@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -353,8 +354,8 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	}
 
 	// 5. CAL030: Structural indentation (full mode) or anchored Variant A indentation (partial large-function mode).
+	markerRE, _ := cfg.Comments.Patterns()
 	if cfg.IsRuleEnabled(config.RuleIndentation) {
-		markerRE, _ := cfg.Comments.Patterns()
 		var changedMap map[int]bool
 		if isPartial {
 			changedMap = getChanged(cur)
@@ -370,6 +371,59 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 				Fixed:    true,
 			})
 		}
+	}
+
+	// 6. Tasks 4.1-4.4: multiline/overlong IN [...] formatting, line wrapping at
+	// maxLineLength (default 132), final spacing/indentation pass, and warnings on
+	// unsplittable lines exceeding maxLineLength.
+	maxLen := cfg.MaxLineLengthValue()
+	wrappedOrFormatted := false
+	if cfg.IsRuleEnabled(config.RuleBeginPlacement) || cfg.IsRuleEnabled(config.RuleIndentation) {
+		next, changed := formatInLists(cur, eol, maxLen, cfg.IndentSize(), getChanged(cur))
+		if changed {
+			cur = next
+			wrappedOrFormatted = true
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleBeginPlacement,
+				Severity: SeverityInfo,
+				Line:     obj.LineOfOffset(fileBaseOffset),
+				Message:  "formatted multiline/long IN list",
+				Fixed:    true,
+			})
+		}
+	}
+	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
+		next, changed := wrapLongLines(cur, eol, maxLen, cfg.IndentSize(), getChanged(cur))
+		if changed {
+			cur = next
+			wrappedOrFormatted = true
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleIndentation,
+				Severity: SeverityInfo,
+				Line:     obj.LineOfOffset(fileBaseOffset),
+				Message:  fmt.Sprintf("wrapped lines exceeding %d characters", maxLen),
+				Fixed:    true,
+			})
+		}
+	}
+	if wrappedOrFormatted {
+		if cfg.IsRuleEnabled(config.RuleSpacing) {
+			if next, changed := applySpacing(cur, getChanged(cur)); changed {
+				cur = next
+			}
+		}
+		if cfg.IsRuleEnabled(config.RuleIndentation) {
+			var changedMap map[int]bool
+			if isPartial {
+				changedMap = getChanged(cur)
+			}
+			if next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE); changed {
+				cur = next
+			}
+		}
+	}
+	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
+		diags = append(diags, checkOverlongLines(cur, maxLen, getChanged(cur), obj, fileBaseOffset)...)
 	}
 
 	return cur, diags
@@ -1156,16 +1210,21 @@ const (
 	frameCase
 	frameSingleStmt
 	frameMultilineCond
+	frameParenCont
+	frameBracketCont
+	frameAssignCont
 )
 
 type indentFrame struct {
 	kind             indentFrameKind
 	indent           int
 	bodyIndent       int
+	openDepth        int
 	fromMultilineIf  bool
 	fromCaseArm      bool
 	caseHasActiveArm bool
 	caseInElse       bool
+	afterIn          bool
 }
 
 type markerIndentEntry struct {
@@ -1233,17 +1292,47 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 		return stack[len(stack)-1].bodyIndent
 	}
 
-	// popSingleStmts pops all contiguous frameSingleStmt entries from top of stack,
-	// returning the outermost popped opener's indent and whether any frame was popped.
+	// popSingleStmts pops all contiguous frameSingleStmt and frameAssignCont entries
+	// from top of stack, returning the outermost popped opener's indent and whether any frame was popped.
 	popSingleStmts := func() (int, bool) {
 		outermost := 0
 		popped := false
-		for len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt {
+		for len(stack) > 0 && (stack[len(stack)-1].kind == frameSingleStmt || stack[len(stack)-1].kind == frameAssignCont) {
 			outermost = stack[len(stack)-1].indent
 			stack = stack[:len(stack)-1]
 			popped = true
 		}
 		return outermost, popped
+	}
+
+	popAssignCont := func() {
+		for len(stack) > 0 && stack[len(stack)-1].kind == frameAssignCont {
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	popOpenParens := func(closeCount int) {
+		for closeCount > 0 && len(stack) > 0 && stack[len(stack)-1].kind == frameParenCont {
+			top := &stack[len(stack)-1]
+			if top.openDepth > closeCount {
+				top.openDepth -= closeCount
+				return
+			}
+			closeCount -= top.openDepth
+			stack = stack[:len(stack)-1]
+		}
+	}
+
+	popOpenBrackets := func(closeCount int) {
+		for closeCount > 0 && len(stack) > 0 && stack[len(stack)-1].kind == frameBracketCont {
+			top := &stack[len(stack)-1]
+			if top.openDepth > closeCount {
+				top.openDepth -= closeCount
+				return
+			}
+			closeCount -= top.openDepth
+			stack = stack[:len(stack)-1]
+		}
 	}
 
 	// updateSiblingAnchor updates the Variant A sibling anchor of the current
@@ -1263,6 +1352,14 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 	for lineIdx, rawLine := range lines {
 		if protected[lineIdx] {
 			// Never re-indent content inside {...} block comments (task 6.3).
+			// However, if a closing '}' on this line is followed by ';' (e.g. "  X := 1 {\n ... \n  };"),
+			// that semicolon terminates the enclosing statement/assignment continuation.
+			if braceIdx := strings.LastIndexByte(rawLine, '}'); braceIdx >= 0 {
+				afterBrace := nonTriviaTokens(strings.TrimSpace(rawLine[braceIdx+1:]))
+				if len(afterBrace) > 0 && afterBrace[len(afterBrace)-1].Kind == cal.TokSemi {
+					popSingleStmts()
+				}
+			}
 			out = append(out, rawLine)
 			continue
 		}
@@ -1364,6 +1461,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 				closedBlockIndent = frame.indent
 			}
 		} else if first.IsWord("ELSE") {
+			popAssignCont()
 			// Pop pending single-statement IF arm if any; if top is a CASE arm
 			// without ';' right before CASE's ELSE, pop it and align ELSE to CASE + indentSize (task 3.2).
 			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt && !stack[len(stack)-1].fromCaseArm {
@@ -1379,10 +1477,15 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			} else {
 				lineIndent = currentIndent()
 			}
+		} else if first.Kind == cal.TokLBracket && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond && stack[len(stack)-1].afterIn {
+			// Task 4.4: "IF Value IN\n  [Value1, ..." places '[' at IF + indentSize (+2).
+			stack[len(stack)-1].afterIn = false
+			lineIndent = stack[len(stack)-1].indent + indentSize
 		} else if (first.IsWord("THEN") || first.IsWord("DO")) && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond {
 			frame := stack[len(stack)-1]
 			lineIndent = frame.indent
 		} else if first.IsWord("BEGIN") {
+			popAssignCont()
 			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt {
 				frame := stack[len(stack)-1]
 				if frame.fromMultilineIf {
@@ -1398,9 +1501,12 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			} else {
 				lineIndent = currentIndent()
 			}
-		} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && !stack[caseIdx].caseInElse && isCaseLabelLine(codeToks) {
-			stack = stack[:caseIdx+1]
-			lineIndent = stack[caseIdx].indent + indentSize
+		} else if isCaseLabelLine(codeToks) {
+			popAssignCont()
+			if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && !stack[caseIdx].caseInElse {
+				stack = stack[:caseIdx+1]
+				lineIndent = stack[caseIdx].indent + indentSize
+			}
 		}
 
 		// Emit line (verbatim if unchanged in partial mode; reformatted otherwise).
@@ -1434,6 +1540,43 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 		}
 
 		// 2. Update stack state AFTER emitting this line.
+		netParens, netBrackets := tokenDelimiterDelta(codeToks)
+
+		// Update open bracket continuation frames (e.g. multiline IN [...] lists, task 4.4).
+		if netBrackets < 0 {
+			popOpenBrackets(-netBrackets)
+		} else if netBrackets > 0 {
+			// If this line also opens a multiline IF/WHILE condition (e.g. "IF Value IN [a,"),
+			// push frameMultilineCond underneath so THEN/DO still aligns with IF/WHILE after ']'.
+			if (first.IsWord("IF") || (first.IsWord("ELSE") && containsWord(codeToks, "IF"))) && !containsWord(codeToks, "THEN") {
+				stack = append(stack, indentFrame{
+					kind:       frameMultilineCond,
+					indent:     lineIndent,
+					bodyIndent: lineIndent + 3,
+				})
+			} else if first.IsWord("WHILE") && !containsWord(codeToks, "DO") {
+				stack = append(stack, indentFrame{
+					kind:       frameMultilineCond,
+					indent:     lineIndent,
+					bodyIndent: lineIndent + 6,
+				})
+			}
+			bBody := lineIndent + indentSize
+			if first.Kind == cal.TokLBracket {
+				bBody = lineIndent + 1
+			}
+			stack = append(stack, indentFrame{
+				kind:       frameBracketCont,
+				indent:     lineIndent,
+				bodyIndent: bBody,
+				openDepth:  netBrackets,
+			})
+			continue
+		}
+		if len(stack) > 0 && stack[len(stack)-1].kind == frameBracketCont {
+			continue
+		}
+
 		// Handle closing of multiline condition when THEN or DO appears on this line.
 		if len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond {
 			if containsWord(codeToks, "THEN") || containsWord(codeToks, "DO") {
@@ -1461,6 +1604,25 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 				continue
 			}
 			// Still inside multiline condition; keep frameMultilineCond.
+			if last.IsWord("IN") {
+				stack[len(stack)-1].afterIn = true
+			}
+			continue
+		}
+
+		// Update open paren continuation frames (multiline function calls, task 4.2).
+		if netParens < 0 {
+			popOpenParens(-netParens)
+		} else if netParens > 0 && !first.IsWord("IF") && !first.IsWord("WHILE") {
+			stack = append(stack, indentFrame{
+				kind:       frameParenCont,
+				indent:     lineIndent,
+				bodyIndent: lineIndent + indentSize,
+				openDepth:  netParens,
+			})
+			continue
+		}
+		if len(stack) > 0 && stack[len(stack)-1].kind == frameParenCont {
 			continue
 		}
 
@@ -1550,6 +1712,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 				kind:       frameMultilineCond,
 				indent:     lineIndent,
 				bodyIndent: lineIndent + 3,
+				afterIn:    last.IsWord("IN"),
 			})
 			continue
 		}
@@ -1558,6 +1721,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 				kind:       frameMultilineCond,
 				indent:     lineIndent,
 				bodyIndent: lineIndent + 6,
+				afterIn:    last.IsWord("IN"),
 			})
 			continue
 		}
@@ -1585,7 +1749,19 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			continue
 		}
 
-		// Statement ended with ';' -> pop any pending single-statement frames.
+		// Multiline assignment continuation (task 4.3): assignment without trailing ';'.
+		if last.Kind != cal.TokSemi && !first.IsWord("FOR") && hasTopLevelAssign(codeToks) {
+			if len(stack) == 0 || stack[len(stack)-1].kind != frameAssignCont {
+				stack = append(stack, indentFrame{
+					kind:       frameAssignCont,
+					indent:     lineIndent,
+					bodyIndent: lineIndent + indentSize,
+				})
+			}
+			continue
+		}
+
+		// Statement ended with ';' -> pop any pending single-statement / assignment-continuation frames.
 		if last.Kind == cal.TokSemi {
 			outermost, popped := popSingleStmts()
 			if isUnchanged && popped {
@@ -1645,6 +1821,47 @@ func isCaseLabelLine(toks []cal.Token) bool {
 				bDepth--
 			}
 		case cal.TokColon:
+			if pDepth == 0 && bDepth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func tokenDelimiterDelta(toks []cal.Token) (netParens int, netBrackets int) {
+	for _, t := range toks {
+		switch t.Kind {
+		case cal.TokLParen:
+			netParens++
+		case cal.TokRParen:
+			netParens--
+		case cal.TokLBracket:
+			netBrackets++
+		case cal.TokRBracket:
+			netBrackets--
+		}
+	}
+	return netParens, netBrackets
+}
+
+func hasTopLevelAssign(toks []cal.Token) bool {
+	pDepth, bDepth := 0, 0
+	for _, t := range toks {
+		switch t.Kind {
+		case cal.TokLParen:
+			pDepth++
+		case cal.TokRParen:
+			if pDepth > 0 {
+				pDepth--
+			}
+		case cal.TokLBracket:
+			bDepth++
+		case cal.TokRBracket:
+			if bDepth > 0 {
+				bDepth--
+			}
+		case cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign:
 			if pDepth == 0 && bDepth == 0 {
 				return true
 			}

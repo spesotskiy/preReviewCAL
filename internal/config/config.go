@@ -66,6 +66,9 @@ type DiffConfig struct {
 	MaxOldFunctionLines int `json:"maxOldFunctionLines"`
 }
 
+// DefaultMaxLineLength is the default maximum line length in characters (task 4.1).
+const DefaultMaxLineLength = 132
+
 // Default patterns for the CAL035 commented-code cleanup (task 6.3).
 const (
 	DefaultCodeMarkerPattern = `^\s*//\s*LCG\s+[A-Za-z]{2,4}\s+(?:[A-Za-z]+-?\d+)\s+\d{2}\.\d{2}\.\d{4}(?:\s*(?:<<|>>).*)?$`
@@ -90,13 +93,14 @@ func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 }
 
 type Config struct {
-	Encoding   string                `json:"encoding"`
-	LineEnding string                `json:"lineEnding"`
-	SymbolsDir string                `json:"symbolsDir"`
-	Comments   CommentsConfig        `json:"comments"`
-	FileNaming FileNamingConfig      `json:"fileNaming"`
-	Diff       DiffConfig            `json:"diff"`
-	Rules      map[string]RuleConfig `json:"rules"`
+	Encoding      string                `json:"encoding"`
+	LineEnding    string                `json:"lineEnding"`
+	SymbolsDir    string                `json:"symbolsDir"`
+	MaxLineLength int                   `json:"maxLineLength"`
+	Comments      CommentsConfig        `json:"comments"`
+	FileNaming    FileNamingConfig      `json:"fileNaming"`
+	Diff          DiffConfig            `json:"diff"`
+	Rules         map[string]RuleConfig `json:"rules"`
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -117,8 +121,9 @@ func Default() *Config {
 		rules[code] = rc
 	}
 	return &Config{
-		Encoding:   "utf-8-nobom",
-		LineEnding: "preserve",
+		Encoding:      "utf-8-nobom",
+		LineEnding:    "preserve",
+		MaxLineLength: DefaultMaxLineLength,
 		Comments: CommentsConfig{
 			CodeMarkerPattern:    DefaultCodeMarkerPattern,
 			CommentedCodePattern: DefaultCommentedCodePattern,
@@ -170,12 +175,13 @@ func Parse(data []byte) (*Config, error) {
 	cfg := Default()
 
 	var raw struct {
-		Encoding   string            `json:"encoding"`
-		LineEnding string            `json:"lineEnding"`
-		SymbolsDir string            `json:"symbolsDir"`
-		Comments   *CommentsConfig   `json:"comments"`
-		FileNaming *FileNamingConfig `json:"fileNaming"`
-		Diff       *struct {
+		Encoding      string            `json:"encoding"`
+		LineEnding    string            `json:"lineEnding"`
+		SymbolsDir    string            `json:"symbolsDir"`
+		MaxLineLength *int              `json:"maxLineLength"`
+		Comments      *CommentsConfig   `json:"comments"`
+		FileNaming    *FileNamingConfig `json:"fileNaming"`
+		Diff          *struct {
 			MaxOldFunctionLines *int `json:"maxOldFunctionLines"`
 		} `json:"diff"`
 		Rules map[string]RuleConfig `json:"rules"`
@@ -192,6 +198,12 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if raw.SymbolsDir != "" {
 		cfg.SymbolsDir = raw.SymbolsDir
+	}
+	if raw.MaxLineLength != nil {
+		if *raw.MaxLineLength < 0 {
+			return nil, fmt.Errorf("maxLineLength must be >= 0, got %d", *raw.MaxLineLength)
+		}
+		cfg.MaxLineLength = *raw.MaxLineLength
 	}
 	if raw.Comments != nil {
 		if raw.Comments.CodeMarkerPattern != "" {
@@ -282,6 +294,14 @@ func (c *Config) IndentSize() int {
 		return rc.IndentSize
 	}
 	return 2
+}
+
+// MaxLineLengthValue returns the configured line length limit (default 132; 0 disables line wrapping).
+func (c *Config) MaxLineLengthValue() int {
+	if c == nil {
+		return DefaultMaxLineLength
+	}
+	return c.MaxLineLength
 }
 
 // PrefixForType returns the configured filename prefix for a NAV object type (case-insensitive).

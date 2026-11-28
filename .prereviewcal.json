@@ -1,6 +1,7 @@
 {
   "encoding": "utf-8-nobom",
   "lineEnding": "preserve",
+  "maxLineLength": 132,
   "fileNaming": {
     "template": "{prefix}{id} - {name}.txt",
     "typePrefixes": {
