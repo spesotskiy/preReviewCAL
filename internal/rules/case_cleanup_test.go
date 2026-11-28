@@ -326,3 +326,129 @@ func hasDiag(diags []Diagnostic, sev Severity, substr string) bool {
 	}
 	return false
 }
+
+// Review fix 2: ELSE / ':' / ';' inside nested BEGIN..END or IF..THEN..ELSE
+// inside a CASE arm must never be confused with the outer CASE's ELSE or arm boundary.
+func TestCaseCleanupNestedIfElseAndBeginNotCorrupted(t *testing.T) {
+	in := "BEGIN\r\n" +
+		"  CASE X OF\r\n" +
+		"    1:\r\n" +
+		"      BEGIN\r\n" +
+		"        IF Cond THEN\r\n" +
+		"          DoA()\r\n" +
+		"        ELSE\r\n" +
+		"          ;\r\n" +
+		"      END;\r\n" +
+		"    2:\r\n" +
+		"      IF Cond2 THEN\r\n" +
+		"        DoB()\r\n" +
+		"      ELSE\r\n" +
+		"        DoC();\r\n" +
+		"    3: ;\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	want := "BEGIN\r\n" +
+		"  CASE X OF\r\n" +
+		"    1:\r\n" +
+		"      BEGIN\r\n" +
+		"        IF Cond THEN\r\n" +
+		"          DoA()\r\n" +
+		"        ELSE\r\n" +
+		"          ;\r\n" +
+		"      END;\r\n" +
+		"    2:\r\n" +
+		"      IF Cond2 THEN\r\n" +
+		"        DoB()\r\n" +
+		"      ELSE\r\n" +
+		"        DoC();\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	got, _ := runCaseCleanup(in)
+	if got != want {
+		t.Fatalf("nested IF..ELSE inside CASE arm corrupted:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// Review fix 3: removing a nested empty CASE inside an outer CASE arm must not
+// fuse the arm label with the following arm or delete the arm when outer CASE has ELSE.
+func TestCaseCleanupNestedCaseWithSiblingArm(t *testing.T) {
+	inNoElse := "BEGIN\r\n" +
+		"  CASE A OF\r\n" +
+		"    1: CASE B OF\r\n" +
+		"         2: ;\r\n" +
+		"       END;\r\n" +
+		"    2: DoTwo();\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	wantNoElse := "BEGIN\r\n" +
+		"  CASE A OF\r\n" +
+		"    2: DoTwo();\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	got, _ := runCaseCleanup(inNoElse)
+	if got != wantNoElse {
+		t.Fatalf("nested empty CASE with sibling arm (no ELSE):\n got: %q\nwant: %q", got, wantNoElse)
+	}
+
+	inWithElse := "BEGIN\r\n" +
+		"  CASE A OF\r\n" +
+		"    1: CASE B OF\r\n" +
+		"         2: ;\r\n" +
+		"       END;\r\n" +
+		"  ELSE\r\n" +
+		"    DoElse();\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	got2, _ := runCaseCleanup(inWithElse)
+	if !strings.Contains(got2, "1: ;") || !strings.Contains(got2, "DoElse();") {
+		t.Fatalf("nested empty CASE with outer ELSE must leave '1: ;' guard:\n got: %q", got2)
+	}
+}
+
+// Review fix 8: malformed CASE without OF must not panic/corrupt, NOT(...) in
+// selector is not a function call, and callable-selector warning is emitted once.
+func TestCaseCleanupEdgeCases(t *testing.T) {
+	// 8a: CASE without OF.
+	malformed := "BEGIN\r\n  CASE X\r\n  END;\r\nEND;\r\n"
+	got, _ := runCaseCleanup(malformed)
+	if got != malformed {
+		t.Fatalf("malformed CASE without OF must be untouched, got %q", got)
+	}
+
+	// 8b: NOT (A = B) in selector is NOT a function call -> empty CASE removed.
+	notSel := "BEGIN\r\n" +
+		"  CASE NOT (A = B) OF\r\n" +
+		"    TRUE: ;\r\n" +
+		"  END;\r\n" +
+		"  Keep();\r\n" +
+		"END;\r\n"
+	gotNot, diagsNot := runCaseCleanup(notSel)
+	if strings.Contains(gotNot, "CASE") {
+		t.Errorf("CASE NOT (A = B) OF must not be mistaken for a function call:\n%s", gotNot)
+	}
+	if hasDiag(diagsNot, SeverityWarning, "side effects") {
+		t.Errorf("unexpected side-effect warning for NOT(...): %+v", diagsNot)
+	}
+
+	// 8c: warning for callable selector emitted once even when another CASE runs multiple passes.
+	multi := "BEGIN\r\n" +
+		"  CASE NextRec() OF\r\n" +
+		"    1: ;\r\n" +
+		"  END;\r\n" +
+		"  CASE A OF\r\n" +
+		"    1: CASE B OF\r\n" +
+		"         2: ;\r\n" +
+		"       END;\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	_, multiDiags := runCaseCleanup(multi)
+	warnCount := 0
+	for _, d := range multiDiags {
+		if d.Severity == SeverityWarning && strings.Contains(d.Message, "side effects") {
+			warnCount++
+		}
+	}
+	if warnCount != 1 {
+		t.Errorf("expected exactly 1 side-effect warning, got %d (%+v)", warnCount, multiDiags)
+	}
+}

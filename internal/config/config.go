@@ -70,9 +70,9 @@ type DiffConfig struct {
 const (
 	DefaultCodeMarkerPattern = `^\s*//\s*LCG\s+[A-Za-z]{2,4}\s+(?:[A-Za-z]+-?\d+)\s+\d{2}\.\d{2}\.\d{4}(?:\s*(?:<<|>>).*)?$`
 	// Applied to the comment text after trimming the leading "//" and whitespace:
-	// matches ':=', a trailing ';', a control keyword at the start, or the whole
+	// matches ':=', a trailing ';', a C/AL control statement line, or the whole
 	// line being a procedure/method call statement like 'DoSomething(...);'.
-	DefaultCommentedCodePattern = `(?i)(:=|;\s*$|^(IF|THEN|ELSE|BEGIN|END|CASE|REPEAT|UNTIL|FOR|WHILE|WITH|EXIT)\b|^[A-Za-z_][A-Za-z0-9_]*([ .][A-Za-z0-9_"]+)?\s*\(.*\)\s*;?$)`
+	DefaultCommentedCodePattern = `(?i)(:=|;\s*$|^(IF\b.*\bTHEN\b|FOR\b.*\bDO\b|WHILE\b.*\bDO\b|WITH\b.*\bDO\b|CASE\b.*\bOF\b|UNTIL\b.*(=|<>|<|>|\()|(BEGIN|END|REPEAT|ELSE|THEN|EXIT)(\s+(BEGIN|ELSE))*\s*;?$)|^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}\p{N}_"]+)*\s*\(.*\)\s*;?$)`
 	DefaultKeepCommentPrefix    = "-"
 )
 

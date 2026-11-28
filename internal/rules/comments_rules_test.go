@@ -183,6 +183,10 @@ func TestBlockContentNeverRetouched(t *testing.T) {
 			t.Errorf("block interior was re-indented, missing %q in:\n%s", frag, indented)
 		}
 	}
+	// Review fix 1: line immediately AFTER the block comment must still be formatted!
+	if !strings.Contains(indented, "\r\n  Do();\r\n") {
+		t.Errorf("code line after block comment must be re-indented, got:\n%s", indented)
+	}
 	spaced, _ := applySpacing(body, nil)
 	if !strings.Contains(spaced, "with   := messy;   spacing") {
 		t.Errorf("block interior was re-spaced:\n%s", spaced)
@@ -190,6 +194,104 @@ func TestBlockContentNeverRetouched(t *testing.T) {
 	blanks, _ := applyBlankLinesAndSemicolons(body, nil)
 	if !strings.Contains(blanks, "with   := messy;   spacing") {
 		t.Errorf("block interior damaged by blank-line pass:\n%s", blanks)
+	}
+}
+
+// Review fix 1: inline {...} on a BEGIN line must NOT skip indentation/spacing
+// for that line or for the code line immediately following it.
+func TestInlineBlockCommentDoesNotBreakFollowingLineFormatting(t *testing.T) {
+	body := "BEGIN\r\n" +
+		"      IF CodeP>0 { inline } THEN BEGIN\r\n" +
+		"  TotalL:=CodeP;\r\n" +
+		"      END;\r\n" +
+		"END;\r\n"
+	spaced, _ := applySpacing(body, nil)
+	indented, _ := applyIndentation(spaced, 0, 2, true)
+	want := "BEGIN\r\n" +
+		"  IF CodeP > 0 { inline } THEN BEGIN\r\n" +
+		"    TotalL := CodeP;\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	if indented != want {
+		t.Fatalf("inline block comment broke formatting:\n got: %q\nwant: %q", indented, want)
+	}
+}
+
+// Review fix 6: a directionless single-line marker ("// LCG ...") must NOT
+// close an earlier "<<" marker with the same tag; remapped changedLines must
+// accurately allow removing an empty pair after earlier lines are deleted.
+func TestDirectionlessMarkerDoesNotCloseOpenPair(t *testing.T) {
+	in := "BEGIN\r\n" +
+		"  // LCG AL STR119 17.09.2008 <<\r\n" +
+		"  // LCG AL STR119 17.09.2008\r\n" +
+		"  Run();\r\n" +
+		"END;\r\n"
+	got, _ := runCommentRules(in, nil)
+	if got != in {
+		t.Fatalf("directionless marker must not close << pair:\n got: %q\nwant: %q", got, in)
+	}
+}
+
+func TestEmptyMarkerPairAfterEarlierDeletionInPartialMode(t *testing.T) {
+	in := "BEGIN\r\n" +
+		"  // RemovedBefore := 1;\r\n" + // line 2 (changed, removed)
+		"  // LCG PSY NAV-99 01.01.2026 <<\r\n" + // line 3 (changed)
+		"  // DeadInside := 2;\r\n" + // line 4 (changed, removed)
+		"  // LCG PSY NAV-99 01.01.2026 >>\r\n" + // line 5 (changed)
+		"  Keep();\r\n" +
+		"END;\r\n"
+	changed := map[int]bool{2: true, 3: true, 4: true, 5: true}
+	got, _ := runCommentRules(in, changed)
+	want := "BEGIN\r\n" +
+		"  Keep();\r\n" +
+		"END;\r\n"
+	if got != want {
+		t.Fatalf("remapped changedLines failed to remove empty pair:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// Review fix 4: marker pair wrapping an empty CASE must be removed in a single
+// pass (idempotent), not only on a second run.
+func TestMarkerPairWrappingEmptyCaseRemovedInSinglePass(t *testing.T) {
+	src := `OBJECT Codeunit 50041 Marker Empty Case
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Run@1(X@1000 : Integer);
+    BEGIN
+      // LCG PSY NAV-46641 23.11.2026 <<
+      CASE X OF
+        1: ;
+      END;
+      // LCG PSY NAV-46641 23.11.2026 >>
+      MESSAGE('%1', X);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res1, out1 := processTestObject(t, src)
+	if strings.Contains(out1, "NAV-46641") || strings.Contains(out1, "CASE") {
+		t.Errorf("empty CASE and surrounding markers must be removed on first run:\n%s", out1)
+	}
+	res2, err := Process(res1.Output, config.Default(), testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Changed {
+		t.Errorf("second pass must be idempotent, got diff:\n%s", string(res2.Output))
 	}
 }
 

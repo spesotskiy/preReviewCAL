@@ -410,11 +410,11 @@ func runEmptyTriggerRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *d
 		if !triggerIsEmpty(obj.Raw, tr) {
 			continue
 		}
-		start, end, ok := triggerPropertySpan(obj.Raw, tr)
+		start, end, repl, ok := triggerPropertySpan(obj.Raw, tr)
 		if !ok {
 			continue
 		}
-		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: start, End: end, NewText: ""})
+		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: start, End: end, NewText: repl})
 		diags = append(diags, Diagnostic{
 			Rule:     config.RuleUnusedLocalVar,
 			Severity: SeverityInfo,
@@ -452,10 +452,10 @@ func triggerIsEmpty(raw string, tr objectfile.TriggerBlock) bool {
 	return true
 }
 
-// triggerPropertySpan returns the byte range of the whole trigger property
-// (from its "Name=" in the owning line/section up to and including "END;", plus
-// trailing separators) suitable for removal from the object text.
-func triggerPropertySpan(raw string, tr objectfile.TriggerBlock) (int, int, bool) {
+// triggerPropertySpan returns the byte range and replacement text for removing a
+// whole trigger property ("Name=...END;"), avoiding a dangling ';' before '}'
+// when the removed trigger is the last/only property of a FIELDS or ELEMENTS entry.
+func triggerPropertySpan(raw string, tr objectfile.TriggerBlock) (int, int, string, bool) {
 	needle := tr.Name + "="
 	// The property name sits directly before VAR/BEGIN; search a small window.
 	winStart := tr.StartOffset - len(needle) - 8
@@ -471,36 +471,66 @@ func triggerPropertySpan(raw string, tr objectfile.TriggerBlock) (int, int, bool
 		}
 	}
 	if nameIdx == -1 {
-		return 0, 0, false
+		return 0, 0, "", false
 	}
 
 	// Extend end past the trailing ';' (EndOffset already includes it when present).
 	end := tr.EndOffset
+	cursor := end
+	for cursor < len(raw) && (raw[cursor] == ' ' || raw[cursor] == '\t' || raw[cursor] == '\r' || raw[cursor] == '\n') {
+		cursor++
+	}
+	nextIsCloseBrace := cursor < len(raw) && raw[cursor] == '}'
+	inEntryBlock := strings.EqualFold(tr.SectionName, "FIELDS") || strings.EqualFold(tr.SectionName, "ELEMENTS")
 
 	lineStart := lineStartPos(raw, nameIdx)
 	inline := strings.TrimSpace(raw[lineStart:nameIdx]) != ""
 
 	if inline {
 		// Property sits mid-line (e.g. Table FIELDS: "...;Code20 ;OnValidate=...END;").
-		// Keep the ';' that separated the previous property; consume whitespace/newline
-		// after END; so the next property (if any) glues back onto the same line.
-		start := nameIdx
-		cursor := end
-		for cursor < len(raw) && (raw[cursor] == ' ' || raw[cursor] == '\t' || raw[cursor] == '\r' || raw[cursor] == '\n') {
-			cursor++
-		}
-		if cursor < len(raw) && raw[cursor] == '}' {
-			// Do not pull the section closing brace onto the property line.
+		if nextIsCloseBrace {
+			// Last/only property before '}': also drop the preceding ';' so no dangling ';' remains.
+			semiPos := nameIdx - 1
+			for semiPos >= lineStart && (raw[semiPos] == ' ' || raw[semiPos] == '\t') {
+				semiPos--
+			}
+			if semiPos >= lineStart && raw[semiPos] == ';' {
+				repl := ""
+				if semiPos > lineStart && raw[semiPos-1] != ' ' && raw[semiPos-1] != '\t' {
+					repl = " "
+				}
+				return semiPos, cursor, repl, true
+			}
+			// Fallback if no ';' preceded the property: keep '}' on its own line.
 			if nl := strings.LastIndexByte(raw[end:cursor], '\n'); nl >= 0 {
 				cursor = end + nl + 1
 			} else {
 				cursor = end
 			}
+			return nameIdx, cursor, "", true
 		}
-		return start, cursor, true
+		// Another property follows: keep the ';' before nameIdx and glue the next property onto it.
+		return nameIdx, cursor, "", true
 	}
 
-	// Whole-line property (PROPERTIES / ELEMENTS sections): remove the full lines.
+	// Whole-line trigger inside a FIELDS / ELEMENTS entry as the last property before '}':
+	// remove the trailing ';' on the previous property line as well.
+	if inEntryBlock && nextIsCloseBrace {
+		prev := lineStart - 1
+		for prev >= 0 && (raw[prev] == ' ' || raw[prev] == '\t' || raw[prev] == '\r' || raw[prev] == '\n') {
+			prev--
+		}
+		if prev >= 0 && raw[prev] == ';' {
+			repl := ""
+			if prev > 0 && raw[prev-1] != ' ' && raw[prev-1] != '\t' {
+				repl = " "
+			}
+			return prev, cursor, repl, true
+		}
+	}
+
+	// Whole-line property (PROPERTIES section, or FIELDS/ELEMENTS with another property after):
+	// remove the full lines.
 	start := lineStart
 	if end < len(raw) && raw[end] == '\n' {
 		end++
@@ -508,10 +538,10 @@ func triggerPropertySpan(raw string, tr objectfile.TriggerBlock) (int, int, bool
 		end += 2
 	}
 	// Also swallow one trailing blank line that NAV exports put after triggers.
-	if rem := raw[end:]; strings.HasPrefix(rem, "\r\n") || strings.HasPrefix(rem, "\n") {
+	if rem := raw[end:]; rem != "" {
 		if nl := strings.IndexByte(rem, '\n'); nl >= 0 && strings.TrimSpace(rem[:nl+1]) == "" {
 			end += nl + 1
 		}
 	}
-	return start, end, true
+	return start, end, "", true
 }

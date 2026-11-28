@@ -26,9 +26,19 @@ import (
 //
 // In diff ModePartial only comments fully on changed lines are touched.
 func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	out, removedLines, diags := removeCommentedCode(body, changedLines, cfg, obj, fileBaseOffset)
+	nextChanged := remapChangedLines(changedLines, removedLines)
+	out2, pairDiags := removeEmptyMarkerPairs(out, nextChanged, cfg, obj, fileBaseOffset)
+	return out2, append(diags, pairDiags...)
+}
+
+// removeCommentedCode performs steps 1 & 2 of CAL035 (standalone {...} blocks
+// and commented-out "//" code lines), also returning the set of 1-based line
+// numbers removed so callers can remap changedLines when needed.
+func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []Diagnostic) {
 	markerRE, commentedRE := cfg.Comments.Patterns()
 	if markerRE == nil || commentedRE == nil {
-		return body, nil
+		return body, nil, nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
 
@@ -44,6 +54,7 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 
 	type span struct{ start, end int } // [start,end) byte ranges
 	var removals []span
+	removedLines := map[int]bool{}
 	nBlock, nCode := 0, 0
 
 	for _, tok := range cal.Lex(body) {
@@ -62,6 +73,9 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 				continue
 			}
 			removals = append(removals, span{lineStart[first-1], lineStart[last]})
+			for ln := first; ln <= last; ln++ {
+				removedLines[ln] = true
+			}
 			nBlock++
 		case cal.TokLineComment:
 			ln := tok.Line
@@ -82,6 +96,7 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 			}
 			if commentedRE.MatchString(content) {
 				removals = append(removals, span{lineStart[ln-1], lineStart[ln]})
+				removedLines[ln] = true
 				nCode++
 			}
 		}
@@ -97,25 +112,56 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 		out = applyTextEdits(body, edits)
 		if nBlock > 0 {
 			diags = append(diags, Diagnostic{
-				Rule: config.RuleCommentedCode, Severity: SeverityInfo,
-				Line: obj.LineOfOffset(fileBaseOffset),
+				Rule:    config.RuleCommentedCode,
+				Severity: SeverityInfo,
+				Line:    obj.LineOfOffset(fileBaseOffset),
 				Message: fmt.Sprintf("removed %d standalone block comment(s) { ... }", nBlock),
 				Fixed:   true,
 			})
 		}
 		if nCode > 0 {
 			diags = append(diags, Diagnostic{
-				Rule: config.RuleCommentedCode, Severity: SeverityInfo,
-				Line: obj.LineOfOffset(fileBaseOffset),
+				Rule:    config.RuleCommentedCode,
+				Severity: SeverityInfo,
+				Line:    obj.LineOfOffset(fileBaseOffset),
 				Message: fmt.Sprintf("removed %d commented-out code line(s)", nCode),
 				Fixed:   true,
 			})
 		}
 	}
 
-	// 3. Empty code-marker pairs.
-	out2, pairDiags := removeEmptyMarkerPairs(out, changedLines, cfg, obj, fileBaseOffset)
-	return out2, append(diags, pairDiags...)
+	return out, removedLines, diags
+}
+
+// remapChangedLines shifts 1-based line numbers in changedLines downward after
+// whole lines in removedLines were deleted.
+func remapChangedLines(changedLines, removedLines map[int]bool) map[int]bool {
+	if changedLines == nil || len(removedLines) == 0 {
+		return changedLines
+	}
+	maxLine := 0
+	for ln := range changedLines {
+		if ln > maxLine {
+			maxLine = ln
+		}
+	}
+	for ln := range removedLines {
+		if ln > maxLine {
+			maxLine = ln
+		}
+	}
+	remapped := make(map[int]bool, len(changedLines))
+	newLn := 0
+	for ln := 1; ln <= maxLine; ln++ {
+		if removedLines[ln] {
+			continue
+		}
+		newLn++
+		if changedLines[ln] {
+			remapped[newLn] = true
+		}
+	}
+	return remapped
 }
 
 type markerLine struct {
@@ -147,7 +193,12 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		}
 		ln := i + 1
 		if markerRE.MatchString(text) {
-			m := markerLine{line: ln, open: strings.Contains(trimmed, "<<")}
+			isOpen := strings.Contains(trimmed, "<<")
+			isClose := strings.Contains(trimmed, ">>")
+			if isOpen == isClose {
+				continue // single-line marker without << / >> direction (or ambiguous) is never paired
+			}
+			m := markerLine{line: ln, open: isOpen}
 			tag := strings.Replace(trimmed, "<<", " ", 1)
 			if !m.open {
 				tag = strings.Replace(trimmed, ">>", " ", 1)
@@ -240,17 +291,31 @@ func linesAllChanged(changed map[int]bool, first, last int) bool {
 	return true
 }
 
-// blockCommentLineSet returns 1-based line numbers fully covered by block
-// comments ({...}); such lines are never re-indented or respaced (task 6.3).
+// blockCommentLineSet returns 0-based line indices that belong strictly to
+// {...} block comments (no code tokens on the opening line) or continuation
+// lines of multi-line {...} comments; such lines are never re-indented or
+// re-spaced (task 6.3). Lines with code + inline {...} are NOT protected so
+// their code tokens and block openers (e.g. BEGIN) are still formatted normally.
 func blockCommentLineSet(text string) map[int]bool {
+	tokens := cal.Lex(text)
+	codeLines := map[int]bool{}
+	for _, tok := range tokens {
+		if tok.IsTrivia() || tok.Kind == cal.TokEOF {
+			continue
+		}
+		codeLines[tok.Line] = true
+	}
 	set := map[int]bool{}
-	for _, tok := range cal.Lex(text) {
+	for _, tok := range tokens {
 		if tok.Kind != cal.TokBlockComment {
 			continue
 		}
 		last := tok.Line + strings.Count(tok.Text, "\n")
-		for ln := tok.Line; ln <= last; ln++ {
-			set[ln] = true
+		if !codeLines[tok.Line] {
+			set[tok.Line-1] = true
+		}
+		for ln := tok.Line + 1; ln <= last; ln++ {
+			set[ln-1] = true
 		}
 	}
 	return set

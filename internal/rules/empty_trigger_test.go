@@ -205,3 +205,105 @@ func TestEmptyTriggerRuleDisabledWithCAL001(t *testing.T) {
 		t.Errorf("with CAL001 disabled the empty-trigger pass must not run:\n%s", out)
 	}
 }
+
+// Review fix 5: removing the ONLY or LAST trigger property on a FIELDS/ELEMENTS
+// entry must not leave a dangling ';' right before '}', while top-level PROPERTIES
+// keeps ';' on preceding properties.
+func TestEmptyTriggerNoDanglingSemicolonBeforeBrace(t *testing.T) {
+	src := `OBJECT Table 50042 Last Trigger Semi
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    DataPerCompany=Yes;
+    OnDelete=BEGIN
+             END;
+  }
+  FIELDS
+  {
+    { 1   ;   ;Only Trig Field     ;Code20         ;OnValidate=BEGIN
+                                                               END;
+                                            }
+    { 2   ;   ;Last Line Trig      ;Integer        ;CaptionML=ENU=Last;
+                                                    OnValidate=BEGIN
+                                                               END;
+                                             }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	_, out := processTestObject(t, src)
+	if strings.Contains(out, "OnDelete=") || strings.Contains(out, "OnValidate=") {
+		t.Errorf("empty triggers must be removed:\n%s", out)
+	}
+	if !strings.Contains(out, "DataPerCompany=Yes;") {
+		t.Errorf("PROPERTIES entry must keep its ';':\n%s", out)
+	}
+	if strings.Contains(out, "; }") || strings.Contains(out, ";\r\n") && strings.Contains(out, "CaptionML=ENU=Last;") {
+		t.Errorf("dangling ';' left before '}':\n%s", out)
+	}
+	if !strings.Contains(out, "{ 1   ;   ;Only Trig Field     ;Code20         }") {
+		t.Errorf("field 1 must have clean closing brace without trailing ';':\n%s", out)
+	}
+	if !strings.Contains(out, "CaptionML=ENU=Last }") {
+		t.Errorf("field 2 must drop trailing ';' before '}':\n%s", out)
+	}
+}
+
+// Review fix 4: a trigger emptied by CAL035 (commented-out code) or CAL034 (empty CASE)
+// must be removed in a single pass so running Process twice is idempotent.
+func TestEmptyTriggerAfterCommentAndCaseCleanupIsIdempotent(t *testing.T) {
+	src := `OBJECT Table 50043 Idempotent Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnInsert=BEGIN
+               // DeadLine := 1;
+             END;
+
+    OnModify=BEGIN
+               CASE "Entry No." OF
+                 1: ;
+               END;
+             END;
+  }
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer        }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	res1, out1 := processTestObject(t, src)
+	if strings.Contains(out1, "OnInsert=") || strings.Contains(out1, "OnModify=") {
+		t.Errorf("triggers emptied by CAL035/CAL034 must be removed on first pass:\n%s", out1)
+	}
+	res2, err := Process(res1.Output, config.Default(), testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Changed {
+		t.Errorf("second pass must be idempotent, got:\n%s", string(res2.Output))
+	}
+}

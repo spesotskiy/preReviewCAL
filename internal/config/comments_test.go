@@ -20,7 +20,17 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 	if marker.MatchString("// some normal comment") {
 		t.Error("normal comment must not match marker pattern")
 	}
-	for _, code := range []string{"OldVal := 1;", "IF Cond THEN", "DoCleanup();", "EXIT;", "Rec.FINDFIRST();"} {
+	for _, code := range []string{
+		"OldVal := 1;",
+		"IF Cond THEN",
+		"DoCleanup();",
+		"EXIT;",
+		"Rec.FINDFIRST();",
+		"УдалитьГТД()",
+		"A.B.C(1, 2)",
+		"UNTIL Rec.NEXT() = 0",
+		"END ELSE BEGIN",
+	} {
 		if !commented.MatchString(code) {
 			t.Errorf("commentedCodePattern must match %q", code)
 		}
@@ -29,10 +39,23 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 		"Total per line",
 		"CAL020: zero-arg calls including TODAY() get ()",
 		"see manual for details",
+		"see manual (v2)",
+		"total amount (net)",
+		"If customer is blocked, skip this check",
+		"For backward compatibility",
+		"With this flag enabled",
+		"Case when order is empty",
+		"Begin processing orders",
+		"'SalesHeader' т.к. переиспользуется JSON структура запроса 'GTD_REVERT'",
 	} {
 		if commented.MatchString(text) {
 			t.Errorf("commentedCodePattern must NOT match explanatory %q", text)
 		}
+	}
+
+	// Repo root .prereviewcal.json must parse cleanly (valid JSON escaping).
+	if _, err := Load("../../.prereviewcal.json"); err != nil {
+		t.Errorf("failed to load repo .prereviewcal.json: %v", err)
 	}
 
 	custom, err := Parse([]byte(`{"comments":{"keepCommentPrefix":"!!","commentedCodePattern":"(?i)^TODO-CODE"}}`))

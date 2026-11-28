@@ -261,10 +261,10 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		return us.ChangedBodyLines(text)
 	}
 
-	// 0. CAL035 (task 6.3): remove standalone {...} block comments and
-	// commented-out "//" code lines; clean empty << / >> marker pairs.
+	// 0a. CAL035 (task 6.3, steps 1-2): remove standalone {...} block comments and
+	// commented-out "//" code lines BEFORE empty-CASE cleanup.
 	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
-		next, d := applyCommentRules(cur, getChanged(cur), cfg, obj, fileBaseOffset)
+		next, _, d := removeCommentedCode(cur, getChanged(cur), cfg, obj, fileBaseOffset)
 		diags = append(diags, d...)
 		if next != cur {
 			cur = next
@@ -275,6 +275,16 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// empty CASE ... END; constructs BEFORE the formatting passes.
 	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
 		next, d := applyCaseCleanup(cur, getChanged(cur), obj, fileBaseOffset)
+		diags = append(diags, d...)
+		if next != cur {
+			cur = next
+		}
+	}
+
+	// 0c. CAL035 (task 6.3, step 3): remove now-empty << / >> code-marker pairs
+	// AFTER both commented-code and empty-CASE cleanup, using fresh changedLines.
+	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
+		next, d := removeEmptyMarkerPairs(cur, getChanged(cur), cfg, obj, fileBaseOffset)
 		diags = append(diags, d...)
 		if next != cur {
 			cur = next

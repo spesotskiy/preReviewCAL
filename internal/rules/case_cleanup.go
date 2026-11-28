@@ -60,7 +60,7 @@ func commentsBetween(tokens []cal.Token, from, to int) bool {
 
 // analyzeCase parses one CASE ... OF ... END block starting at caseIdx.
 func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
-	p := &caseParse{caseIdx: caseIdx, elseIdx: -1, elseSemi: -1}
+	p := &caseParse{caseIdx: caseIdx, ofIdx: -1, elseIdx: -1, elseSemi: -1}
 
 	// Locate OF at selector depth 0.
 	pDepth, bDepth := 0, 0
@@ -103,15 +103,27 @@ func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
 
 	// Scan the CASE body.
 	depth := 1
+	ifDepth := 0
 	pDepth, bDepth = 0, 0
 	armStart := -1
 	colonIdx := -1
-	armCode := 0  // code tokens after the colon of the current arm
+	armCode := 0 // code tokens after the colon of the current arm
 	armComment := false
 	armSeenColon := false
 	inElse := false
 	elseCode := 0
 	elseComment := false
+
+	countToken := func(tokIdx int) {
+		if inElse {
+			elseCode++
+		} else if armSeenColon {
+			armCode++
+		} else if armStart == -1 {
+			armStart = tokIdx
+		}
+	}
+
 	for i := p.ofIdx + 1; i < len(tokens); i++ {
 		t := tokens[i]
 		if t.IsTrivia() {
@@ -127,127 +139,90 @@ func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
 		switch t.Kind {
 		case cal.TokLParen:
 			pDepth++
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			} else {
-				if armStart == -1 {
-					armStart = i
-				}
-			}
+			countToken(i)
 			continue
 		case cal.TokRParen:
 			if pDepth > 0 {
 				pDepth--
 			}
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			}
+			countToken(i)
 			continue
 		case cal.TokLBracket:
 			bDepth++
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			} else if armStart == -1 {
-				armStart = i
-			}
+			countToken(i)
 			continue
 		case cal.TokRBracket:
 			if bDepth > 0 {
 				bDepth--
 			}
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			}
+			countToken(i)
 			continue
 		}
 		if pDepth != 0 || bDepth != 0 {
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			} else if armStart == -1 {
-				armStart = i
+			countToken(i)
+			continue
+		}
+
+		// Block depth tracking applies at all depths.
+		if !isMemberAccess(tokens, i) {
+			switch {
+			case t.IsWord("BEGIN") || t.IsWord("CASE") || t.IsWord("REPEAT"):
+				depth++
+				countToken(i)
+				continue
+			case t.IsWord("UNTIL"):
+				if depth > 1 {
+					depth--
+				}
+				countToken(i)
+				continue
+			case t.IsWord("END"):
+				if depth == 1 {
+					// End of this CASE: close a pending arm/else without ';'.
+					if !inElse && armSeenColon {
+						p.arms = append(p.arms, caseArm{
+							labelStart: armStart, colonIdx: colonIdx, semiIdx: -1,
+							empty: armCode == 0 && !armComment,
+						})
+					}
+					if inElse {
+						p.elseEmpty = elseCode == 0 && !elseComment
+					}
+					p.endIdx = i
+					return p, true
+				}
+				depth--
+				countToken(i)
+				continue
 			}
+		}
+
+		// Inside nested BEGIN..END / CASE..END / REPEAT..UNTIL blocks, never interpret
+		// ELSE, ':', or ';' as top-level CASE delimiters.
+		if depth > 1 {
+			countToken(i)
+			continue
+		}
+
+		// Top level of this CASE (depth == 1).
+		if !isMemberAccess(tokens, i) && t.IsWord("IF") {
+			if !inElse && armSeenColon {
+				ifDepth++
+			}
+			countToken(i)
 			continue
 		}
 
 		switch {
-		case t.IsWord("BEGIN") || t.IsWord("CASE") || t.IsWord("REPEAT"):
-			if isMemberAccess(tokens, i) {
-				break
-			}
-			if t.IsWord("CASE") {
-				if inElse {
-					elseCode++
-				} else if armSeenColon {
-					armCode++
-				} else if armStart == -1 {
-					armStart = i
-				}
-			} else {
-				depth++
-				if inElse {
-					elseCode++
-				} else if armSeenColon {
-					armCode++
-				} else if armStart == -1 {
-					armStart = i
-				}
-				continue
-			}
-			if t.IsWord("CASE") {
-				depth++
-			}
-			continue
-		case t.IsWord("UNTIL"):
-			if isMemberAccess(tokens, i) {
-				break
-			}
-			depth--
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			}
-			continue
-		case t.IsWord("END"):
-			if isMemberAccess(tokens, i) {
-				break
-			}
-			if depth == 1 {
-				// End of this CASE: close a pending arm/else without ';'.
-				if !inElse && armSeenColon {
-					p.arms = append(p.arms, caseArm{
-						labelStart: armStart, colonIdx: colonIdx, semiIdx: -1,
-						empty: armCode == 0 && !armComment,
-					})
-				}
-				if inElse {
-					p.elseEmpty = elseCode == 0 && !elseComment
-				}
-				p.endIdx = i
-				return p, true
-			}
-			depth--
-			if inElse {
-				elseCode++
-			} else if armSeenColon {
-				armCode++
-			} else if armStart == -1 {
-				armStart = i
-			}
-			continue
 		case t.IsWord("ELSE") && !isMemberAccess(tokens, i):
 			if inElse {
 				elseCode++
+				continue
+			}
+			// ELSE belonging to an IF inside the current arm (e.g. "1: IF Cond THEN DoA() ELSE DoB();").
+			if ifDepth > 0 {
+				ifDepth--
+				armCode++
 				continue
 			}
 			// Close a pending arm without ';'.
@@ -257,10 +232,10 @@ func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
 					empty: armCode == 0 && !armComment,
 				})
 			}
-			elseIdx := i
-			p.elseIdx = elseIdx
+			p.elseIdx = i
 			inElse = true
 			armStart, colonIdx, armCode, armComment, armSeenColon = -1, -1, 0, false, false
+			ifDepth = 0
 			continue
 		case t.Kind == cal.TokColon:
 			if inElse {
@@ -278,14 +253,14 @@ func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
 			colonIdx = i
 			armSeenColon = true
 			armCode, armComment = 0, false
+			ifDepth = 0
 			continue
 		case t.Kind == cal.TokSemi:
 			if inElse {
-				p.elseEmpty = elseCode == 0 && !elseComment
-				p.elseSemi = i
-				inElse = false
-				elseCode, elseComment = 0, false
-				armStart, colonIdx, armCode, armComment, armSeenColon = -1, -1, 0, false, false
+				// In C/AL, CASE's ELSE runs until END and may contain multiple statements.
+				if elseCode == 0 && !elseComment {
+					p.elseSemi = i
+				}
 				continue
 			}
 			if armSeenColon {
@@ -295,21 +270,12 @@ func analyzeCase(tokens []cal.Token, caseIdx int) (*caseParse, bool) {
 				})
 			}
 			armStart, colonIdx, armCode, armComment, armSeenColon = -1, -1, 0, false, false
+			ifDepth = 0
 			continue
 		}
 
-		// Ordinary code token.
-		if inElse {
-			elseCode++
-			continue
-		}
-		if armSeenColon {
-			armCode++
-			continue
-		}
-		if armStart == -1 {
-			armStart = i
-		}
+		// Ordinary code token at depth == 1.
+		countToken(i)
 	}
 	return nil, false
 }
@@ -325,10 +291,12 @@ func selectorHasCall(tokens []cal.Token, p *caseParse) bool {
 		}
 		if t.Kind == cal.TokLParen && prevIdx != -1 {
 			pt := tokens[prevIdx]
+			if pt.Kind == cal.TokIdent && cal.IsStatementKeyword(pt.Text) {
+				prevIdx = i
+				continue
+			}
 			if pt.Kind == cal.TokIdent || pt.Kind == cal.TokQuotedIdent || pt.Kind == cal.TokRParen || pt.Kind == cal.TokRBracket {
-				if !isMemberAccess(tokens, i) || pt.Kind == cal.TokRParen {
-					return true
-				}
+				return true
 			}
 		}
 		prevIdx = i
@@ -381,9 +349,11 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 		tokens := cal.Lex(cur)
 		type span struct {
 			start, end int
+			newText    string
 			diag       Diagnostic
 		}
 		var spans []span
+		var passWarnings []Diagnostic
 		changed := false
 
 		for i := 0; i < len(tokens); i++ {
@@ -408,11 +378,11 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 			if allEmpty {
 				if selectorHasCall(tokens, p) {
 					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.caseIdx].Start)
-					diags = append(diags, Diagnostic{
+					passWarnings = append(passWarnings, Diagnostic{
 						Rule:     config.RuleBlankLinesAndSemicols,
 						Severity: SeverityWarning,
 						Line:     lineNum,
-						Message:  fmt.Sprintf("empty CASE at line %d was NOT removed: its selector '%s' may contain a call with side effects",
+						Message: fmt.Sprintf("empty CASE at line %d was NOT removed: its selector '%s' may contain a call with side effects",
 							lineNum, strings.TrimSpace(cur[tokens[p.caseIdx].End:tokens[p.ofIdx].Start])),
 						Fixed: false,
 					})
@@ -423,9 +393,37 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 				if prev != -1 && (tokens[prev].IsWord("THEN") || tokens[prev].IsWord("DO") || tokens[prev].IsWord("ELSE")) {
 					continue
 				}
-				endTok := p.endIdx
 				after := cal.NextCode(tokens, p.endIdx+1)
-				if after != -1 && tokens[after].Kind == cal.TokSemi {
+				hasSemi := after != -1 && tokens[after].Kind == cal.TokSemi
+				// When this empty CASE is the body of an enclosing CASE arm ("1: CASE B OF ... END;"),
+				// replace only CASE..END so the arm becomes "1: ;" and the next pass cleanly drops or
+				// keeps the arm depending on whether the enclosing CASE has an ELSE section.
+				if prev != -1 && tokens[prev].Kind == cal.TokColon {
+					if !tokensChangedOK(tokens, p.caseIdx, p.endIdx, changedLines) {
+						continue
+					}
+					repl := ""
+					if !hasSemi {
+						repl = ";"
+					}
+					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.caseIdx].Start)
+					spans = append(spans, span{
+						start:   tokens[p.caseIdx].Start,
+						end:     tokens[p.endIdx].End,
+						newText: repl,
+						diag: Diagnostic{
+							Rule:     config.RuleBlankLinesAndSemicols,
+							Severity: SeverityInfo,
+							Line:     lineNum,
+							Message:  "removed empty CASE ... END construct",
+							Fixed:    true,
+						},
+					})
+					changed = true
+					continue
+				}
+				endTok := p.endIdx
+				if hasSemi {
 					endTok = after
 				}
 				if !tokensChangedOK(tokens, p.caseIdx, endTok, changedLines) {
@@ -488,14 +486,18 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 		}
 
 		if !changed {
+			diags = append(diags, passWarnings...)
 			break
 		}
 		var edits []textEdit
 		for _, sp := range spans {
-			edits = append(edits, textEdit{start: sp.start, end: sp.end})
+			edits = append(edits, textEdit{start: sp.start, end: sp.end, newText: sp.newText})
 			diags = append(diags, sp.diag)
 		}
 		cur = applyTextEdits(cur, edits)
+		if pass == 9 {
+			diags = append(diags, passWarnings...)
+		}
 	}
 
 	return cur, diags
