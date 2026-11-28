@@ -1,0 +1,393 @@
+package rules
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
+)
+
+func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {
+	cur := body
+	if next, changed := applyBeginPlacement(cur, "\r\n", nil); changed {
+		cur = next
+	}
+	if next, changed := applySpacing(cur, nil); changed {
+		cur = next
+	}
+	if next, changed := applyIndentation(cur, 4, 2, false); changed {
+		cur = next
+	}
+	wrapped := false
+	if next, changed := formatInLists(cur, "\r\n", maxLen, 2, nil); changed {
+		cur = next
+		wrapped = true
+	}
+	if next, changed := wrapLongLines(cur, "\r\n", maxLen, 2, nil); changed {
+		cur = next
+		wrapped = true
+	}
+	if wrapped {
+		if next, changed := applySpacing(cur, nil); changed {
+			cur = next
+		}
+		if next, changed := applyIndentation(cur, 4, 2, false); changed {
+			cur = next
+		}
+	}
+	obj := &objectfile.ObjectFile{Raw: cur}
+	diags := checkOverlongLines(cur, maxLen, nil, obj, 0)
+	return cur, diags
+}
+
+// Task 4.2: already-multiline function calls keep '(' at end of line and shift
+// continuation lines by +2; overlong single-line calls wrap after '(' and pack args <= maxLen.
+func TestWrapAndIndentMultilineCalls(t *testing.T) {
+	// 1. Existing multiline calls with unshifted continuation lines get +2 indent.
+	inExisting := strings.Join([]string{
+		"    BEGIN",
+		"      CreateMockWebSetupJsonViaSOAP(",
+		"      GTDApiMgt.GetGTDSelectionAPI(), GetWebServiceName(), SOAPUrl, 'Selection');",
+		"",
+		"      Assert.AreEqual(",
+		"      FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'),",
+		"      HeaderDict.GetValueAsText('Posting Date'), 'Posting Date');",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	wantExisting := strings.Join([]string{
+		"    BEGIN",
+		"      CreateMockWebSetupJsonViaSOAP(",
+		"        GTDApiMgt.GetGTDSelectionAPI(), GetWebServiceName(), SOAPUrl, 'Selection');",
+		"",
+		"      Assert.AreEqual(",
+		"        FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'),",
+		"        HeaderDict.GetValueAsText('Posting Date'), 'Posting Date');",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(inExisting, 132)
+	if got != wantExisting {
+		t.Fatalf("existing multiline calls mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, wantExisting)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	// Idempotency.
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("multiline calls not idempotent:\n%s", got2)
+	}
+
+	// 2. Single-line call exceeding 132 chars wraps after '(' and packs args within 132 chars.
+	inLong := strings.Join([]string{
+		"    BEGIN",
+		"      Assert.AreEqual(FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'), HeaderDict.GetValueAsText('Posting Date'), 'Posting Date');",
+		"      ERROR(InternetPaidOrderFieldCannotBeChangedErr, FIELDCAPTION(\"Sell-to Customer No.\"), SalesHeader.\"No.\", SalesHeader.\"Bill-to Customer No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	gotLong, diagsLong := formatWithWrap(inLong, 132)
+	if len(diagsLong) != 0 {
+		t.Errorf("expected all wrapped lines <= 132 with no warnings, got %+v\n%s", diagsLong, gotLong)
+	}
+	wantAssert := "      Assert.AreEqual(\r\n" +
+		"        FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'), HeaderDict.GetValueAsText('Posting Date'),\r\n" +
+		"        'Posting Date');"
+	if !strings.Contains(gotLong, wantAssert) {
+		t.Fatalf("wrapped Assert.AreEqual mismatch:\n%s", gotLong)
+	}
+	if !strings.Contains(gotLong, "      ERROR(\r\n        InternetPaidOrderFieldCannotBeChangedErr,") {
+		t.Fatalf("wrapped ERROR call mismatch:\n%s", gotLong)
+	}
+	for _, l := range strings.Split(gotLong, "\r\n") {
+		if utf8.RuneCountInString(l) > 132 {
+			t.Errorf("line still exceeds 132 chars (%d): %q", utf8.RuneCountInString(l), l)
+		}
+	}
+	gotLong2, _ := formatWithWrap(gotLong, 132)
+	if gotLong2 != gotLong {
+		t.Fatalf("wrapped calls not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", gotLong, gotLong2)
+	}
+}
+
+// Task 4.3: multiline assignments shift continuation lines by +2; long single-line
+// assignments wrap after ':=' and after binary operators.
+func TestWrapAndIndentMultilineAssignments(t *testing.T) {
+	inExisting := strings.Join([]string{
+		"    BEGIN",
+		"      EnableGTDReselection :=",
+		"      (Rec.Функциональность = Rec.Функциональность::МежОфис) OR",
+		"      (Rec.\"Document SubType\" = Rec.\"Document SubType\"::External);",
+		"      NextStmt();",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	wantExisting := strings.Join([]string{
+		"    BEGIN",
+		"      EnableGTDReselection :=",
+		"        (Rec.Функциональность = Rec.Функциональность::МежОфис) OR",
+		"        (Rec.\"Document SubType\" = Rec.\"Document SubType\"::External);",
+		"      NextStmt();",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(inExisting, 132)
+	if got != wantExisting {
+		t.Fatalf("existing multiline assignment mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, wantExisting)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+
+	// Single-line assignment > 132 chars whose RHS exceeds 132 chars wraps after ':=' and after 'OR'.
+	inLong := strings.Join([]string{
+		"    BEGIN",
+		"      EnableGTDReselection := (Rec.Функциональность = Rec.Функциональность::МежОфис) OR (Rec.\"Document SubType\" = Rec.\"Document SubType\"::External) OR (Rec.\"Document Type\" = Rec.\"Document Type\"::Order);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	wantLong := strings.Join([]string{
+		"    BEGIN",
+		"      EnableGTDReselection :=",
+		"        (Rec.Функциональность = Rec.Функциональность::МежОфис) OR (Rec.\"Document SubType\" = Rec.\"Document SubType\"::External) OR",
+		"        (Rec.\"Document Type\" = Rec.\"Document Type\"::Order);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	gotLong, diagsLong := formatWithWrap(inLong, 132)
+	if len(diagsLong) != 0 {
+		t.Errorf("expected no warnings after wrapping assignment, got %+v\n%s", diagsLong, gotLong)
+	}
+	if gotLong != wantLong {
+		t.Fatalf("wrapped assignment mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", gotLong, wantLong)
+	}
+	gotLong2, _ := formatWithWrap(gotLong, 132)
+	if gotLong2 != gotLong {
+		t.Fatalf("wrapped assignment not idempotent:\n%s", gotLong2)
+	}
+}
+
+// Task 4.4: single-line IN [...] <= 132 stays single-line; multiline (even with leading comma)
+// or > 132 chars splits one element per line with '[' at +2, items at +3, ']' on last element,
+// and THEN on its own line under IF.
+func TestFormatInListsSingleMultilineAndLong(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF Value IN [Value1, Value2, Value3] THEN",
+		"        DoShort();",
+		"",
+		"      IF GetCurrFieldNo IN [FIELDNO(\"Location Code\"), 0",
+		"         , FIELDNO(\"Sell-to Customer No.\"), FIELDNO(\"Salesperson Code\")] // LCG AL STR119 17.09.2008",
+		"      THEN",
+		"        DoMultiline();",
+		"",
+		"      IF VeryLongFieldIdentifier IN [FIELDNO(\"Location Code\"), FIELDNO(\"Sell-to Customer No.\"), FIELDNO(\"Salesperson Code\"), FIELDNO(\"Responsibility Center\")] THEN",
+		"        DoLong();",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF Value IN [Value1, Value2, Value3] THEN",
+		"        DoShort();",
+		"",
+		"      IF GetCurrFieldNo IN",
+		"        [FIELDNO(\"Location Code\"),",
+		"         0,",
+		"         FIELDNO(\"Sell-to Customer No.\"),",
+		"         FIELDNO(\"Salesperson Code\")] // LCG AL STR119 17.09.2008",
+		"      THEN",
+		"        DoMultiline();",
+		"",
+		"      IF VeryLongFieldIdentifier IN",
+		"        [FIELDNO(\"Location Code\"),",
+		"         FIELDNO(\"Sell-to Customer No.\"),",
+		"         FIELDNO(\"Salesperson Code\"),",
+		"         FIELDNO(\"Responsibility Center\")]",
+		"      THEN",
+		"        DoLong();",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("IN [...] formatting mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	// Idempotency.
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("IN [...] formatting not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Task 4.1: unsplittable lines > 132 chars (long string literal or long comment)
+// stay intact without corrupting syntax and produce a SeverityWarning diagnostic.
+func TestOverlongUnsplittableLineEmitsWarning(t *testing.T) {
+	longStr := strings.Repeat("А", 140)
+	longComment := "// " + strings.Repeat("x", 140)
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      " + longComment,
+		"      MESSAGE('" + longStr + "');",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if !strings.Contains(got, longStr) {
+		t.Fatalf("long string literal must never be broken:\n%s", got)
+	}
+	if !strings.Contains(got, longComment) {
+		t.Fatalf("long comment must never be broken:\n%s", got)
+	}
+	warnCount := 0
+	for _, d := range diags {
+		if d.Severity == SeverityWarning && !d.Fixed && strings.Contains(d.Message, "132-character limit") {
+			warnCount++
+		}
+	}
+	if warnCount != 2 {
+		t.Fatalf("expected 2 overlong-line warnings (comment + string literal), got %d: %+v", warnCount, diags)
+	}
+}
+
+// Task 4.1: UTF-8 Cyrillic lines that are <= 132 runes (even if > 132 UTF-8 bytes)
+// must NOT be falsely wrapped or warned.
+func TestLineLengthMeasuredInRunesNotBytes(t *testing.T) {
+	// 80 Cyrillic chars = 160 UTF-8 bytes, but only 80 runes (< 132).
+	cyr := strings.Repeat("Ж", 80)
+	in := "    BEGIN\r\n      MESSAGE('" + cyr + "');\r\n    END;\r\n"
+	got, diags := formatWithWrap(in, 132)
+	if got != in {
+		t.Fatalf("80-rune Cyrillic line must not be wrapped:\n%s", got)
+	}
+	if len(diags) != 0 {
+		t.Fatalf("80-rune Cyrillic line must not warn, got %+v", diags)
+	}
+}
+
+// Task 4.1 + CAL005 end-to-end: a line that becomes > 132 chars AFTER WITH expansion
+// (like "_Subject := COPYSTR(STRSUBSTNO(..., _ProjectDepartmentDictionary.\"Document Type\", ...))")
+// must be wrapped automatically to <= 132 chars and be idempotent on a second run.
+func TestPostWithExpansionLongLineWrappedEndToEnd(t *testing.T) {
+	tmp := t.TempDir()
+	tableSrc := `OBJECT Table 50900 Project Department Dictionary
+{
+  FIELDS
+  {
+    { 1   ;   ;Document Type       ;Option         }
+    { 2   ;   ;No.                 ;Code20         }
+    { 3   ;   ;Offer Status        ;Option         }
+    { 4   ;   ;Customer No.        ;Code20         }
+    { 5   ;   ;Project Name        ;Text100        }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	if err := os.WriteFile(filepath.Join(tmp, "t50900 - Project Department Dictionary.txt"), []byte(tableSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cuSrc := `OBJECT Codeunit 50901 Post With Wrap
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE BuildSubject@1(_ProjectDepartmentDictionaryP@1000 : Record 50900) _Subject : Text[250];
+    BEGIN
+      WITH _ProjectDepartmentDictionaryP DO
+        _Subject := COPYSTR(STRSUBSTNO('%1 %2 - %3, %4, %5', "Document Type", "No.", "Offer Status", "Customer No.", "Project Name"), 1, 250);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	cfg := config.Default()
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	res1, err := Process([]byte(cuSrc), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+
+	if strings.Contains(out1, "WITH ") {
+		t.Fatalf("WITH must be expanded:\n%s", out1)
+	}
+	if !strings.Contains(out1, `_ProjectDepartmentDictionaryP."Document Type"`) {
+		t.Fatalf("expected WITH fields prefixed:\n%s", out1)
+	}
+	// Every line in the procedure body must now fit within 132 chars!
+	for idx, l := range strings.Split(out1, "\n") {
+		l = strings.TrimRight(l, "\r")
+		if utf8.RuneCountInString(l) > 132 {
+			t.Errorf("line %d still exceeds 132 chars (%d): %q\nfull output:\n%s", idx+1, utf8.RuneCountInString(l), l, out1)
+		}
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed {
+			t.Errorf("unexpected unfixed warning after post-WITH wrapping: %+v", d)
+		}
+	}
+
+	// Idempotency check.
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("post-WITH wrapped output is not idempotent!\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
+	}
+}
+
+// Task 4.1: long IF condition (> 132 chars) wraps on AND/OR and puts THEN BEGIN under IF.
+func TestWrapLongIfCondition(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF (SalesHeader.\"Document Type\" = SalesHeader.\"Document Type\"::Order) AND (SalesHeader.\"Document SubType\" = SalesHeader.\"Document SubType\"::External) THEN BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF (SalesHeader.\"Document Type\" = SalesHeader.\"Document Type\"::Order) AND",
+		"         (SalesHeader.\"Document SubType\" = SalesHeader.\"Document SubType\"::External)",
+		"      THEN BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("long IF condition wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("long IF condition wrap not idempotent:\n%s", got2)
+	}
+}

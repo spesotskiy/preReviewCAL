@@ -77,3 +77,26 @@ func TestDiffConfigMaxOldFunctionLinesZero(t *testing.T) {
 		t.Fatalf("expected explicit 0 to override default, got %d", cfg.Diff.MaxOldFunctionLines)
 	}
 }
+
+func TestConfigMaxLineLength(t *testing.T) {
+	if got := Default().MaxLineLengthValue(); got != DefaultMaxLineLength {
+		t.Fatalf("default MaxLineLength = %d, want %d", got, DefaultMaxLineLength)
+	}
+	cfgZero, err := Parse([]byte(`{ "maxLineLength": 0 }`))
+	if err != nil {
+		t.Fatalf("Parse(0) failed: %v", err)
+	}
+	if cfgZero.MaxLineLengthValue() != 0 {
+		t.Fatalf("explicit 0 must disable limit, got %d", cfgZero.MaxLineLengthValue())
+	}
+	cfgCustom, err := Parse([]byte(`{ "maxLineLength": 100 }`))
+	if err != nil {
+		t.Fatalf("Parse(100) failed: %v", err)
+	}
+	if cfgCustom.MaxLineLengthValue() != 100 {
+		t.Fatalf("custom maxLineLength = %d, want 100", cfgCustom.MaxLineLengthValue())
+	}
+	if _, err := Parse([]byte(`{ "maxLineLength": -1 }`)); err == nil {
+		t.Fatalf("negative maxLineLength must fail validation")
+	}
+}
