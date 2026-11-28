@@ -44,8 +44,8 @@ OBJECT Codeunit 50100 All Rules Combined
       END;
 
       IF (TotalQtyL > 0) AND
-         (UsedGlobal > 0) THEN
-      BEGIN
+         (UsedGlobal > 0)
+      THEN BEGIN
         IF CONFIRM(ConfirmMsg, FALSE, COMPANYNAME()) THEN
           Result := TotalQtyL;
       END;

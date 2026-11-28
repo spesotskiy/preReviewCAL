@@ -538,21 +538,205 @@ func applyBlankLinesAndSemicolons(body string, changedLines map[int]bool) (strin
 	return res, res != body
 }
 
-// --- CAL031: BEGIN Placement ---
+// --- CAL031: Structural Line-Break & BEGIN Placement (tasks 3.1-3.4) ---
+
+type caseScanKind int
+
+const (
+	scanBlock caseScanKind = iota
+	scanCase
+)
+
+type caseScanFrame struct {
+	kind    caseScanKind
+	seenOf  bool
+	inElse  bool
+	ifDepth int
+}
+
+// classifyCaseTokens identifies CASE arm label ':' tokens and CASE-owned ELSE
+// tokens (distinguishing them from IF-owned ELSE tokens inside CASE arms).
+func classifyCaseTokens(tokens []cal.Token) (caseColons map[int]bool, caseElses map[int]bool) {
+	caseColons = make(map[int]bool)
+	caseElses = make(map[int]bool)
+	var stack []caseScanFrame
+	pDepth, bDepth := 0, 0
+
+	for i, tok := range tokens {
+		if tok.IsTrivia() {
+			continue
+		}
+		switch tok.Kind {
+		case cal.TokLParen:
+			pDepth++
+			continue
+		case cal.TokRParen:
+			if pDepth > 0 {
+				pDepth--
+			}
+			continue
+		case cal.TokLBracket:
+			bDepth++
+			continue
+		case cal.TokRBracket:
+			if bDepth > 0 {
+				bDepth--
+			}
+			continue
+		}
+		if pDepth != 0 || bDepth != 0 {
+			continue
+		}
+
+		if !isMemberAccess(tokens, i) {
+			switch {
+			case tok.IsWord("CASE"):
+				stack = append(stack, caseScanFrame{kind: scanCase})
+				continue
+			case tok.IsWord("OF"):
+				if len(stack) > 0 && stack[len(stack)-1].kind == scanCase && !stack[len(stack)-1].seenOf {
+					stack[len(stack)-1].seenOf = true
+				}
+				continue
+			case tok.IsWord("BEGIN") || tok.IsWord("REPEAT"):
+				stack = append(stack, caseScanFrame{kind: scanBlock})
+				continue
+			case tok.IsWord("UNTIL"):
+				if len(stack) > 0 && stack[len(stack)-1].kind == scanBlock {
+					stack = stack[:len(stack)-1]
+				}
+				continue
+			case tok.IsWord("END"):
+				if len(stack) > 0 {
+					stack = stack[:len(stack)-1]
+				}
+				continue
+			}
+		}
+
+		if len(stack) == 0 || stack[len(stack)-1].kind != scanCase || !stack[len(stack)-1].seenOf {
+			continue
+		}
+		top := &stack[len(stack)-1]
+		if !isMemberAccess(tokens, i) && tok.IsWord("IF") {
+			if !top.inElse {
+				top.ifDepth++
+			}
+			continue
+		}
+		if !isMemberAccess(tokens, i) && tok.IsWord("ELSE") {
+			if top.inElse {
+				continue
+			}
+			if top.ifDepth > 0 {
+				top.ifDepth--
+				continue
+			}
+			caseElses[i] = true
+			top.inElse = true
+			top.ifDepth = 0
+			continue
+		}
+		if tok.Kind == cal.TokColon {
+			if !top.inElse {
+				caseColons[i] = true
+				top.ifDepth = 0
+			}
+			continue
+		}
+		if tok.Kind == cal.TokSemi {
+			top.ifDepth = 0
+		}
+	}
+	return caseColons, caseElses
+}
+
+// firstNonWhitespaceAfter returns the byte offset of the first non-whitespace
+// token after tokIdx on the same line (preserving any inline {...} comment
+// attached to the following code token), or tokens[nextIdx].Start.
+func firstNonWhitespaceAfter(tokens []cal.Token, tokIdx, nextIdx int) int {
+	for k := tokIdx + 1; k < nextIdx; k++ {
+		if tokens[k].Kind != cal.TokWhitespace {
+			return tokens[k].Start
+		}
+	}
+	return tokens[nextIdx].Start
+}
+
+func linesBothChanged(changedLines map[int]bool, lineA, lineB int) bool {
+	if changedLines == nil {
+		return true
+	}
+	return changedLines[lineA] && changedLines[lineB]
+}
 
 func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (string, bool) {
 	tokens := cal.Lex(body)
+	caseColons, caseElses := classifyCaseTokens(tokens)
 	var edits []textEdit
+	pDepth, bDepth := 0, 0
 
 	for i := 0; i < len(tokens); i++ {
 		tok := tokens[i]
-		if tok.IsTrivia() || isMemberAccess(tokens, i) {
+		if tok.IsTrivia() {
+			continue
+		}
+		switch tok.Kind {
+		case cal.TokLParen:
+			pDepth++
+			continue
+		case cal.TokRParen:
+			if pDepth > 0 {
+				pDepth--
+			}
+			continue
+		case cal.TokLBracket:
+			bDepth++
+			continue
+		case cal.TokRBracket:
+			if bDepth > 0 {
+				bDepth--
+			}
+			continue
+		}
+
+		if isMemberAccess(tokens, i) {
 			continue
 		}
 		if changedLines != nil && !changedLines[tok.Line] {
 			continue
 		}
 
+		// Task 3.4: split multiple statements separated by ';' on one line.
+		if tok.Kind == cal.TokSemi && pDepth == 0 && bDepth == 0 {
+			nextIdx := cal.NextCode(tokens, i+1)
+			if nextIdx != -1 && tokens[nextIdx].Kind != cal.TokSemi && !hasNewlineBetween(tokens, i, nextIdx) {
+				lineIndent := leadingSpacesOfOffset(body, tok.Start)
+				edits = append(edits, textEdit{
+					start:   tok.End,
+					end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
+					newText: eol + lineIndent,
+				})
+			}
+			continue
+		}
+
+		// Task 3.2: CASE arm label ':' — move body (including BEGIN or one-liner)
+		// to the next line shifted by +2 under the label.
+		if tok.Kind == cal.TokColon && caseColons[i] {
+			nextIdx := cal.NextCode(tokens, i+1)
+			if nextIdx != -1 && !hasNewlineBetween(tokens, i, nextIdx) {
+				labelIndent := leadingSpacesOfOffset(body, tok.Start)
+				edits = append(edits, textEdit{
+					start:   tok.End,
+					end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
+					newText: eol + labelIndent + "  ",
+				})
+			}
+			continue
+		}
+
+		// Task 3.1: IF ... THEN [BEGIN] and WHILE ... DO [BEGIN].
 		if tok.IsWord("IF") || tok.IsWord("WHILE") {
 			closerWord := "THEN"
 			if tok.IsWord("WHILE") {
@@ -562,61 +746,159 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 			if closerIdx == -1 {
 				continue
 			}
-			beginIdx := cal.NextCode(tokens, closerIdx+1)
-			if beginIdx == -1 || !tokens[beginIdx].IsWord("BEGIN") {
-				continue
+			condLastIdx := cal.PrevCode(tokens, closerIdx-1)
+			isMultilineCond := condLastIdx > i && hasNewlineBetween(tokens, i, condLastIdx)
+			ifIndent := leadingSpacesOfOffset(body, tok.Start)
+
+			if condLastIdx > i {
+				hasNLBeforeCloser := hasNewlineBetween(tokens, condLastIdx, closerIdx)
+				hasCommentBeforeCloser := hasCommentBetween(tokens, condLastIdx, closerIdx)
+				if isMultilineCond {
+					// Multiline condition: THEN / DO goes on its own line directly under IF / WHILE.
+					if !hasNLBeforeCloser && !hasCommentBeforeCloser && linesBothChanged(changedLines, tokens[condLastIdx].Line, tokens[closerIdx].Line) {
+						edits = append(edits, textEdit{
+							start:   tokens[condLastIdx].End,
+							end:     tokens[closerIdx].Start,
+							newText: eol + ifIndent,
+						})
+					}
+				} else {
+					// Single-line condition: keep THEN / DO on the same line as IF / WHILE.
+					if hasNLBeforeCloser && !hasCommentBeforeCloser && linesBothChanged(changedLines, tokens[condLastIdx].Line, tokens[closerIdx].Line) {
+						edits = append(edits, textEdit{
+							start:   tokens[condLastIdx].End,
+							end:     tokens[closerIdx].Start,
+							newText: " ",
+						})
+					}
+				}
 			}
 
-			isMultilineCond := hasNewlineBetween(tokens, i, closerIdx)
-			hasNewlineBeforeBegin := hasNewlineBetween(tokens, closerIdx, beginIdx)
-			hasCommentBeforeBegin := hasCommentBetween(tokens, closerIdx, beginIdx)
-
-			if isMultilineCond {
-				// User rule 2: BEGIN must be on a new line directly under IF (not on the same line as THEN).
-				if !hasNewlineBeforeBegin && !hasCommentBeforeBegin {
-					ifIndent := leadingSpacesOfOffset(body, tok.Start)
+			nextIdx := cal.NextCode(tokens, closerIdx+1)
+			if nextIdx == -1 {
+				continue
+			}
+			if tokens[nextIdx].IsWord("BEGIN") {
+				// THEN BEGIN / DO BEGIN must always be on one line (both single-line and multiline).
+				if hasNewlineBetween(tokens, closerIdx, nextIdx) && !hasCommentBetween(tokens, closerIdx, nextIdx) &&
+					linesBothChanged(changedLines, tokens[closerIdx].Line, tokens[nextIdx].Line) {
 					edits = append(edits, textEdit{
 						start:   tokens[closerIdx].End,
-						end:     tokens[beginIdx].Start,
-						newText: eol + ifIndent,
-					})
-				}
-			} else {
-				// Single-line condition: IF Cond THEN BEGIN on the same line.
-				if hasNewlineBeforeBegin && !hasCommentBeforeBegin {
-					edits = append(edits, textEdit{
-						start:   tokens[closerIdx].End,
-						end:     tokens[beginIdx].Start,
+						end:     tokens[nextIdx].Start,
 						newText: " ",
 					})
 				}
+			} else if !hasNewlineBetween(tokens, closerIdx, nextIdx) && linesBothChanged(changedLines, tokens[closerIdx].Line, tokens[nextIdx].Line) {
+				// THEN / DO must be the last word on the line (except BEGIN and comments).
+				edits = append(edits, textEdit{
+					start:   tokens[closerIdx].End,
+					end:     firstNonWhitespaceAfter(tokens, closerIdx, nextIdx),
+					newText: eol + ifIndent + "  ",
+				})
 			}
-		} else if tok.IsWord("FOR") {
+			continue
+		}
+
+		// FOR ... DO [BEGIN]
+		if tok.IsWord("FOR") {
 			doIdx := findConditionCloser(tokens, i+1, "DO")
 			if doIdx == -1 {
 				continue
 			}
-			beginIdx := cal.NextCode(tokens, doIdx+1)
-			if beginIdx == -1 || !tokens[beginIdx].IsWord("BEGIN") {
+			nextIdx := cal.NextCode(tokens, doIdx+1)
+			if nextIdx == -1 {
 				continue
 			}
-			if !hasNewlineBetween(tokens, i, doIdx) && hasNewlineBetween(tokens, doIdx, beginIdx) && !hasCommentBetween(tokens, doIdx, beginIdx) {
-				edits = append(edits, textEdit{
-					start:   tokens[doIdx].End,
-					end:     tokens[beginIdx].Start,
-					newText: " ",
-				})
-			}
-		} else if tok.IsWord("ELSE") {
-			beginIdx := cal.NextCode(tokens, i+1)
-			if beginIdx != -1 && tokens[beginIdx].IsWord("BEGIN") {
-				if hasNewlineBetween(tokens, i, beginIdx) && !hasCommentBetween(tokens, i, beginIdx) {
+			forIndent := leadingSpacesOfOffset(body, tok.Start)
+			if tokens[nextIdx].IsWord("BEGIN") {
+				if hasNewlineBetween(tokens, doIdx, nextIdx) && !hasCommentBetween(tokens, doIdx, nextIdx) &&
+					linesBothChanged(changedLines, tokens[doIdx].Line, tokens[nextIdx].Line) {
 					edits = append(edits, textEdit{
-						start:   tok.End,
-						end:     tokens[beginIdx].Start,
+						start:   tokens[doIdx].End,
+						end:     tokens[nextIdx].Start,
 						newText: " ",
 					})
 				}
+			} else if !hasNewlineBetween(tokens, doIdx, nextIdx) && linesBothChanged(changedLines, tokens[doIdx].Line, tokens[nextIdx].Line) {
+				edits = append(edits, textEdit{
+					start:   tokens[doIdx].End,
+					end:     firstNonWhitespaceAfter(tokens, doIdx, nextIdx),
+					newText: eol + forIndent + "  ",
+				})
+			}
+			continue
+		}
+
+		// Task 3.1 & 3.2: ELSE handling (IF-owned ELSE vs CASE-owned ELSE).
+		if tok.IsWord("ELSE") {
+			elseIndent := leadingSpacesOfOffset(body, tok.Start)
+			// If ELSE is glued after a statement on the same line (not END and not ';'),
+			// move ELSE to its own line first (e.g. "IF C THEN A() ELSE B();").
+			prevIdx := cal.PrevCode(tokens, i-1)
+			if prevIdx != -1 && !tokens[prevIdx].IsWord("END") && tokens[prevIdx].Kind != cal.TokSemi && !hasNewlineBetween(tokens, prevIdx, i) {
+				edits = append(edits, textEdit{
+					start:   tokens[prevIdx].End,
+					end:     tok.Start,
+					newText: eol + elseIndent,
+				})
+			}
+
+			nextIdx := cal.NextCode(tokens, i+1)
+			if nextIdx == -1 {
+				continue
+			}
+			if caseElses[i] {
+				// Task 3.2: inside CASE, BEGIN and single statements after ELSE go on the next line (+2).
+				if !hasNewlineBetween(tokens, i, nextIdx) && tokens[nextIdx].Kind != cal.TokSemi {
+					edits = append(edits, textEdit{
+						start:   tok.End,
+						end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
+						newText: eol + elseIndent + "  ",
+					})
+				}
+			} else if tokens[nextIdx].IsWord("BEGIN") {
+				// IF ... ELSE BEGIN stays on one line.
+				if hasNewlineBetween(tokens, i, nextIdx) && !hasCommentBetween(tokens, i, nextIdx) &&
+					linesBothChanged(changedLines, tok.Line, tokens[nextIdx].Line) {
+					edits = append(edits, textEdit{
+						start:   tok.End,
+						end:     tokens[nextIdx].Start,
+						newText: " ",
+					})
+				}
+			} else if !hasNewlineBetween(tokens, i, nextIdx) {
+				// Task 3.1: ELSE IF, END ELSE IF, and ELSE <stmt> move the body to the next line (+2).
+				edits = append(edits, textEdit{
+					start:   tok.End,
+					end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
+					newText: eol + elseIndent + "  ",
+				})
+			}
+			continue
+		}
+
+		// Task 3.3: REPEAT always starts on its own line (and its body starts on the next line).
+		if tok.IsWord("REPEAT") {
+			repIndent := leadingSpacesOfOffset(body, tok.Start)
+			prevIdx := cal.PrevCode(tokens, i-1)
+			if prevIdx != -1 && !hasNewlineBetween(tokens, prevIdx, i) {
+				alreadySplit := tokens[prevIdx].IsWord("THEN") || tokens[prevIdx].IsWord("DO") ||
+					tokens[prevIdx].IsWord("ELSE") || tokens[prevIdx].Kind == cal.TokSemi || caseColons[prevIdx]
+				if !alreadySplit {
+					edits = append(edits, textEdit{
+						start:   tokens[prevIdx].End,
+						end:     firstNonWhitespaceAfter(tokens, prevIdx, i),
+						newText: eol + repIndent + "  ",
+					})
+				}
+			}
+			nextIdx := cal.NextCode(tokens, i+1)
+			if nextIdx != -1 && !hasNewlineBetween(tokens, i, nextIdx) {
+				edits = append(edits, textEdit{
+					start:   tok.End,
+					end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
+					newText: eol + repIndent + "  ",
+				})
 			}
 		}
 	}
@@ -868,6 +1150,7 @@ type indentFrame struct {
 	fromMultilineIf  bool
 	fromCaseArm      bool
 	caseHasActiveArm bool
+	caseInElse       bool
 }
 
 type markerIndentEntry struct {
@@ -1044,6 +1327,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 		// Determine this line's indentation based on leading keyword/structure.
 		lineIndent := currentIndent()
 		closedBlockIndent := -1
+		enteredCaseElse := false
 
 		// 1. Handle leading closing/continuation keywords BEFORE computing lineIndent.
 		if first.IsWord("END") {
@@ -1066,15 +1350,17 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			}
 		} else if first.IsWord("ELSE") {
 			// Pop pending single-statement IF arm if any; if top is a CASE arm
-			// without ';' right before CASE's ELSE, pop it and align ELSE to CASE.
+			// without ';' right before CASE's ELSE, pop it and align ELSE to CASE + indentSize (task 3.2).
 			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt && !stack[len(stack)-1].fromCaseArm {
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
-			} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 {
+			} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && !stack[caseIdx].caseInElse {
 				stack = stack[:caseIdx+1]
 				stack[caseIdx].caseHasActiveArm = false
-				lineIndent = stack[caseIdx].indent
+				stack[caseIdx].caseInElse = true
+				enteredCaseElse = true
+				lineIndent = stack[caseIdx].indent + indentSize
 			} else {
 				lineIndent = currentIndent()
 			}
@@ -1097,7 +1383,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			} else {
 				lineIndent = currentIndent()
 			}
-		} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && isCaseLabelLine(codeToks) {
+		} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && !stack[caseIdx].caseInElse && isCaseLabelLine(codeToks) {
 			stack = stack[:caseIdx+1]
 			lineIndent = stack[caseIdx].indent + indentSize
 		}
@@ -1126,6 +1412,10 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 				changed = true
 			}
 			out = append(out, rebuilt+le)
+		}
+
+		if enteredCaseElse && len(stack) > 0 && stack[len(stack)-1].kind == frameCase {
+			stack[len(stack)-1].bodyIndent = lineIndent + indentSize
 		}
 
 		// 2. Update stack state AFTER emitting this line.
@@ -1258,6 +1548,10 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 		}
 
 		// Single-statement openers: line ending with THEN, ELSE, DO, or CASE label ':'
+		if enteredCaseElse && last.IsWord("ELSE") {
+			// CASE's ELSE body indent is already tracked on the frameCase (bodyIndent = CASE + 4).
+			continue
+		}
 		if last.IsWord("THEN") || last.IsWord("ELSE") || last.IsWord("DO") {
 			stack = append(stack, indentFrame{
 				kind:       frameSingleStmt,
@@ -1266,7 +1560,7 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			})
 			continue
 		}
-		if len(stack) > 0 && stack[len(stack)-1].kind == frameCase && isCaseLabelLine(codeToks) && last.Kind == cal.TokColon {
+		if len(stack) > 0 && stack[len(stack)-1].kind == frameCase && !stack[len(stack)-1].caseInElse && isCaseLabelLine(codeToks) && last.Kind == cal.TokColon {
 			stack = append(stack, indentFrame{
 				kind:        frameSingleStmt,
 				indent:      lineIndent,
