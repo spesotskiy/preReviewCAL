@@ -1041,7 +1041,22 @@ func formatLineSpacing(line string) string {
 }
 
 func needsSpaceBetween(prevPrev *cal.Token, prev, curr cal.Token) bool {
-	// Always keep a space before/after inline comments.
+	// Task 5 (CAL032): for inline block comments {...}, do NOT insert a space
+	// before closing brackets/delimiters (), ], ,, ; or after opening brackets (, [.
+	if prev.Kind == cal.TokBlockComment {
+		switch curr.Kind {
+		case cal.TokComma, cal.TokSemi, cal.TokRParen, cal.TokRBracket:
+			return false
+		}
+	}
+	if curr.Kind == cal.TokBlockComment {
+		switch prev.Kind {
+		case cal.TokLParen, cal.TokLBracket:
+			return false
+		}
+	}
+
+	// Keep a space before/after comments in all other positions.
 	if prev.IsComment() || curr.IsComment() {
 		return true
 	}
