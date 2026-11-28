@@ -27,7 +27,7 @@ OBJECT Codeunit 50030 Formatting Guidelines
           TotalL:=TotalL+1;
       end;
 
-      // CAL031: multi-line IF puts BEGIN on the next line directly under IF
+      // CAL031: multi-line IF puts THEN BEGIN on the next line directly under IF
       if (QtyP>0) and
          (PriceP>0) then begin
         TotalL:=TotalL+PriceP;

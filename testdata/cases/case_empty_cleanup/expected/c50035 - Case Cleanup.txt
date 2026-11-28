@@ -29,7 +29,8 @@ OBJECT Codeunit 50035 Case Cleanup
 
       // 6.1: selector with a call - CASE stays, warning issued
       CASE SalesHeaderL.IsProcessed() OF
-        TRUE:;
+        TRUE:
+          ;
       END;
       MESSAGE('%1', TotalL);
     END;
