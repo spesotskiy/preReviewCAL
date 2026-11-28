@@ -2,12 +2,47 @@ package rules
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/objectfile"
 )
+
+var defaultCodeMarkerRE = regexp.MustCompile(config.DefaultCodeMarkerPattern)
+
+// parsePairedMarkerLine reports whether text is a pure "//" paired code marker
+// containing either "<<" (isOpen=true) or ">>" (isOpen=false), matching markerRE.
+// The returned tag identifies the marker pair so opening "<<" and closing ">>"
+// can be matched in both CAL035 (empty-pair cleanup) and CAL030 (alignment).
+func parsePairedMarkerLine(text string, markerRE *regexp.Regexp) (tag string, isOpen bool, ok bool) {
+	if markerRE == nil {
+		markerRE = defaultCodeMarkerRE
+	}
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "//") {
+		return "", false, false
+	}
+	if !markerRE.MatchString(text) {
+		return "", false, false
+	}
+	hasOpen := strings.Contains(trimmed, "<<")
+	hasClose := strings.Contains(trimmed, ">>")
+	if hasOpen == hasClose {
+		return "", false, false
+	}
+	delim := ">>"
+	if hasOpen {
+		delim = "<<"
+	}
+	before, _, _ := strings.Cut(trimmed, delim)
+	rawTag := strings.TrimSpace(strings.TrimPrefix(before, "//"))
+	if rawTag == "" {
+		rawTag = strings.TrimSpace(strings.TrimPrefix(strings.Replace(trimmed, delim, " ", 1), "//"))
+	}
+	return strings.Join(strings.Fields(rawTag), " "), hasOpen, true
+}
 
 // Task 6.3 (rule CAL035 / commented-code). Applied as a cleanup pass before
 // formatting in formatCodeBody:
@@ -193,19 +228,9 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		}
 		ln := i + 1
 		if markerRE.MatchString(text) {
-			isOpen := strings.Contains(trimmed, "<<")
-			isClose := strings.Contains(trimmed, ">>")
-			if isOpen == isClose {
-				continue // single-line marker without << / >> direction (or ambiguous) is never paired
+			if tag, isOpen, ok := parsePairedMarkerLine(text, markerRE); ok {
+				markers = append(markers, markerLine{line: ln, tag: tag, open: isOpen})
 			}
-			m := markerLine{line: ln, open: isOpen}
-			tag := strings.Replace(trimmed, "<<", " ", 1)
-			if !m.open {
-				tag = strings.Replace(trimmed, ">>", " ", 1)
-			}
-			tag = strings.TrimSpace(strings.TrimPrefix(tag, "//"))
-			m.tag = strings.Join(strings.Fields(tag), " ")
-			markers = append(markers, m)
 			continue
 		}
 		content := strings.TrimSpace(trimmed[2:])

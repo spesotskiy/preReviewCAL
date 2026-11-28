@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"regexp"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -353,13 +354,12 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 
 	// 5. CAL030: Structural indentation (full mode) or anchored Variant A indentation (partial large-function mode).
 	if cfg.IsRuleEnabled(config.RuleIndentation) {
-		var next string
-		var changed bool
+		markerRE, _ := cfg.Comments.Patterns()
+		var changedMap map[int]bool
 		if isPartial {
-			next, changed = applyAnchoredIndentation(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, getChanged(cur))
-		} else {
-			next, changed = applyIndentation(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent)
+			changedMap = getChanged(cur)
 		}
+		next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE)
 		if changed {
 			cur = next
 			diags = append(diags, Diagnostic{
@@ -866,116 +866,21 @@ type indentFrame struct {
 	indent           int
 	bodyIndent       int
 	fromMultilineIf  bool
+	fromCaseArm      bool
 	caseHasActiveArm bool
 }
 
+type markerIndentEntry struct {
+	tag    string
+	indent int
+}
+
 // applyAnchoredIndentation implements Variant A indentation for large existing functions (ModePartial):
-// untouched old lines stay at their exact original indentation, while each contiguous hunk of new/changed lines
-// anchors onto the nearest preceding old line's actual indentation (adjusted by +indentSize if that old line
-// opens a block) and formats internal nesting using indentSize.
+// untouched old lines stay verbatim while maintaining a full block-context stack (BEGIN/END, CASE/END,
+// REPEAT/UNTIL, multiline conditions, single-statement openers, and paired << / >> code markers) so
+// changed lines anchor accurately without leaking outer ELSE/THEN or misindented END lines.
 func applyAnchoredIndentation(body string, baseIndent int, indentSize int, firstLineNoIndent bool, changedLines map[int]bool) (string, bool) {
-	if indentSize <= 0 {
-		indentSize = 2
-	}
-	lines := splitLinesKeepEOL(body)
-	protected := blockCommentLineSet(body)
-	var out []string
-	changed := false
-
-	lastOldIndent := baseIndent
-	lastOldOpensBlock := false
-	lastOldMultilineIf := false
-	// Stack of opener indents for pending old single-statement IF/ELSE/FOR/WHILE/CASE-label lines
-	// so that once the single statement ends with ';', subsequent new lines anchor back to the opener's level!
-	var pendingOldSingleStmtIndents []int
-
-	i := 0
-	for i < len(lines) {
-		if protected[i] {
-			// Inside a {...} block comment: emit verbatim, do not touch anchors.
-			out = append(out, lines[i])
-			i++
-			continue
-		}
-		if !changedLines[i+1] {
-			// Unchanged old line: preserve verbatim and update anchor state.
-			out = append(out, lines[i])
-			text, _ := splitLineEOL(lines[i])
-			trimmed := strings.TrimSpace(text)
-			if trimmed != "" {
-				sp := countLeadingSpaces(text)
-				codeToks := nonTriviaTokens(trimmed)
-				if len(codeToks) > 0 {
-					first := codeToks[0]
-					last := codeToks[len(codeToks)-1]
-
-					isSingleStmtOpener := last.IsWord("THEN") || last.IsWord("ELSE") || last.IsWord("DO") || last.Kind == cal.TokColon
-					opensBlock := last.IsWord("BEGIN") || last.IsWord("REPEAT") || last.IsWord("OF") || isSingleStmtOpener
-					multilineIf := first.IsWord("IF") && !containsWord(codeToks, "THEN")
-
-					if isSingleStmtOpener {
-						pendingOldSingleStmtIndents = append(pendingOldSingleStmtIndents, sp)
-						lastOldIndent = sp
-					} else if last.Kind == cal.TokSemi && len(pendingOldSingleStmtIndents) > 0 {
-						// This old statement closed one or more pending single-statement openers (e.g. IF ... THEN stmt;).
-						// Subsequent lines belong at the outermost closed opener's indent!
-						lastOldIndent = pendingOldSingleStmtIndents[0]
-						pendingOldSingleStmtIndents = nil
-					} else {
-						if first.IsWord("END") || first.IsWord("UNTIL") || first.IsWord("BEGIN") {
-							pendingOldSingleStmtIndents = nil
-						}
-						lastOldIndent = sp
-					}
-
-					lastOldOpensBlock = opensBlock
-					lastOldMultilineIf = multilineIf
-				}
-			}
-			i++
-			continue
-		}
-
-		// Contiguous hunk of changed/added lines [i, j).
-		j := i
-		for j < len(lines) && changedLines[j+1] {
-			j++
-		}
-
-		anchor := lastOldIndent
-		if lastOldOpensBlock {
-			anchor = lastOldIndent + indentSize
-		} else if lastOldMultilineIf {
-			anchor = lastOldIndent + 3
-		}
-
-		// If the first non-empty changed line in this hunk closes an enclosing old block (END/UNTIL/ELSE),
-		// align it one indent level back unless the immediately preceding old line opened that block.
-		if !lastOldOpensBlock {
-			for k := i; k < j; k++ {
-				text, _ := splitLineEOL(lines[k])
-				codeToks := nonTriviaTokens(strings.TrimSpace(text))
-				if len(codeToks) > 0 {
-					if codeToks[0].IsWord("END") || codeToks[0].IsWord("UNTIL") || codeToks[0].IsWord("ELSE") {
-						if anchor >= baseIndent+indentSize {
-							anchor -= indentSize
-						}
-					}
-					break
-				}
-			}
-		}
-
-		hunk := strings.Join(lines[i:j], "")
-		formattedHunk, hunkChanged := applyIndentation(hunk, anchor, indentSize, i == 0 && firstLineNoIndent)
-		if hunkChanged {
-			changed = true
-		}
-		out = append(out, formattedHunk)
-		i = j
-	}
-
-	return strings.Join(out, ""), changed
+	return indentCodeBody(body, baseIndent, indentSize, firstLineNoIndent, changedLines, defaultCodeMarkerRE)
 }
 
 func countLeadingSpaces(line string) int {
@@ -987,26 +892,73 @@ func countLeadingSpaces(line string) int {
 }
 
 func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIndent bool) (string, bool) {
+	return indentCodeBody(body, baseIndent, indentSize, firstLineNoIndent, nil, defaultCodeMarkerRE)
+}
+
+// enclosingCaseUnderSingleStmts returns the index of the nearest enclosing frameCase
+// if every frame above it is a frameSingleStmt (or it is on top), otherwise -1.
+func enclosingCaseUnderSingleStmts(stack []indentFrame) int {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i].kind == frameCase {
+			return i
+		}
+		if stack[i].kind != frameSingleStmt {
+			return -1
+		}
+	}
+	return -1
+}
+
+// indentCodeBody formats indentation for either full mode (changedLines == nil)
+// or partial Variant A mode (changedLines != nil, untouched lines stay verbatim
+// while still driving the block & code-marker stacks).
+func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoIndent bool, changedLines map[int]bool, markerRE *regexp.Regexp) (string, bool) {
 	if indentSize <= 0 {
 		indentSize = 2
+	}
+	if markerRE == nil {
+		markerRE = defaultCodeMarkerRE
 	}
 
 	lines := splitLinesKeepEOL(body)
 	protected := blockCommentLineSet(body)
 	var out []string
 	var stack []indentFrame
+	var markerStack []markerIndentEntry
+	topLevelAnchor := baseIndent
 	changed := false
 
 	currentIndent := func() int {
 		if len(stack) == 0 {
-			return baseIndent
+			return topLevelAnchor
 		}
 		return stack[len(stack)-1].bodyIndent
 	}
 
-	popSingleStmts := func() {
+	// popSingleStmts pops all contiguous frameSingleStmt entries from top of stack,
+	// returning the outermost popped opener's indent and whether any frame was popped.
+	popSingleStmts := func() (int, bool) {
+		outermost := 0
+		popped := false
 		for len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt {
+			outermost = stack[len(stack)-1].indent
 			stack = stack[:len(stack)-1]
+			popped = true
+		}
+		return outermost, popped
+	}
+
+	// updateSiblingAnchor updates the Variant A sibling anchor of the current
+	// enclosing block (only for BEGIN/REPEAT/top-level; never for CASE so CASE
+	// labels always stay at CASE + indentSize).
+	updateSiblingAnchor := func(ind int) {
+		if len(stack) == 0 {
+			topLevelAnchor = ind
+			return
+		}
+		top := &stack[len(stack)-1]
+		if top.kind == frameBegin || top.kind == frameRepeat {
+			top.bodyIndent = ind
 		}
 	}
 
@@ -1016,9 +968,15 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 			out = append(out, rawLine)
 			continue
 		}
+
+		isUnchanged := changedLines != nil && !changedLines[lineIdx+1]
 		text, le := splitLineEOL(rawLine)
 		trimmed := strings.TrimSpace(text)
 		if trimmed == "" {
+			if isUnchanged {
+				out = append(out, rawLine)
+				continue
+			}
 			if text != "" {
 				changed = true
 			}
@@ -1026,11 +984,47 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 			continue
 		}
 
+		actualIndent := countLeadingSpaces(text)
+		if lineIdx == 0 && firstLineNoIndent {
+			actualIndent = baseIndent
+		}
 		codeToks := nonTriviaTokens(trimmed)
 
-		// Comment-only line: use current indent.
+		// Comment-only line: align paired << / >> code markers (task 2.3),
+		// otherwise use currentIndent().
 		if len(codeToks) == 0 {
+			tag, isOpen, isMarker := parsePairedMarkerLine(trimmed, markerRE)
+			if isUnchanged {
+				if isMarker {
+					if isOpen {
+						markerStack = append(markerStack, markerIndentEntry{tag: tag, indent: actualIndent})
+					} else {
+						for k := len(markerStack) - 1; k >= 0; k-- {
+							if markerStack[k].tag == tag {
+								markerStack = append(markerStack[:k], markerStack[k+1:]...)
+								break
+							}
+						}
+					}
+				}
+				out = append(out, rawLine)
+				continue
+			}
+
 			ind := currentIndent()
+			if isMarker {
+				if isOpen {
+					markerStack = append(markerStack, markerIndentEntry{tag: tag, indent: ind})
+				} else {
+					for k := len(markerStack) - 1; k >= 0; k-- {
+						if markerStack[k].tag == tag {
+							ind = markerStack[k].indent
+							markerStack = append(markerStack[:k], markerStack[k+1:]...)
+							break
+						}
+					}
+				}
+			}
 			var rebuilt string
 			if lineIdx == 0 && firstLineNoIndent {
 				rebuilt = trimmed
@@ -1049,6 +1043,7 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 
 		// Determine this line's indentation based on leading keyword/structure.
 		lineIndent := currentIndent()
+		closedBlockIndent := -1
 
 		// 1. Handle leading closing/continuation keywords BEFORE computing lineIndent.
 		if first.IsWord("END") {
@@ -1057,6 +1052,7 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
+				closedBlockIndent = frame.indent
 			} else {
 				lineIndent = baseIndent
 			}
@@ -1066,28 +1062,30 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
+				closedBlockIndent = frame.indent
 			}
 		} else if first.IsWord("ELSE") {
-			// Pop pending single-statement IF arm if any, or align ELSE inside CASE.
-			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt {
+			// Pop pending single-statement IF arm if any; if top is a CASE arm
+			// without ';' right before CASE's ELSE, pop it and align ELSE to CASE.
+			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt && !stack[len(stack)-1].fromCaseArm {
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
-			} else if len(stack) > 0 && stack[len(stack)-1].kind == frameCase {
-				// ELSE branch of CASE aligns directly with CASE.
-				stack[len(stack)-1].caseHasActiveArm = false
-				lineIndent = stack[len(stack)-1].indent
+			} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 {
+				stack = stack[:caseIdx+1]
+				stack[caseIdx].caseHasActiveArm = false
+				lineIndent = stack[caseIdx].indent
 			} else {
 				lineIndent = currentIndent()
 			}
-		} else if first.IsWord("THEN") && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond {
+		} else if (first.IsWord("THEN") || first.IsWord("DO")) && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond {
 			frame := stack[len(stack)-1]
 			lineIndent = frame.indent
 		} else if first.IsWord("BEGIN") {
 			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt {
 				frame := stack[len(stack)-1]
 				if frame.fromMultilineIf {
-					// User rule 2: BEGIN directly under multiline IF!
+					// BEGIN directly under multiline IF.
 					stack = stack[:len(stack)-1]
 					lineIndent = frame.indent
 				} else {
@@ -1095,28 +1093,40 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 					lineIndent = frame.bodyIndent
 				}
 			} else if len(stack) == 0 {
-				lineIndent = baseIndent
+				lineIndent = topLevelAnchor
 			} else {
 				lineIndent = currentIndent()
 			}
-		} else if len(stack) > 0 && stack[len(stack)-1].kind == frameCase && isCaseLabelLine(codeToks) {
-			lineIndent = stack[len(stack)-1].indent + indentSize
-		} else if len(stack) > 1 && stack[len(stack)-1].kind == frameSingleStmt && stack[len(stack)-2].kind == frameCase && isCaseLabelLine(codeToks) {
-			stack = stack[:len(stack)-1]
-			lineIndent = stack[len(stack)-1].indent + indentSize
+		} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && isCaseLabelLine(codeToks) {
+			stack = stack[:caseIdx+1]
+			lineIndent = stack[caseIdx].indent + indentSize
 		}
 
-		// Emit formatted line.
-		var rebuilt string
-		if lineIdx == 0 && firstLineNoIndent {
-			rebuilt = trimmed
+		// Emit line (verbatim if unchanged in partial mode; reformatted otherwise).
+		if isUnchanged {
+			out = append(out, rawLine)
+			// In partial mode, drive subsequent frames from the untouched line's actual indent.
+			lineIndent = actualIndent
+			// Variant A: update sibling anchor for direct children of BEGIN/REPEAT/top-level.
+			// For END/UNTIL use the closed block's opener indent so a misindented legacy END
+			// does not drift following siblings.
+			if closedBlockIndent >= 0 {
+				updateSiblingAnchor(closedBlockIndent)
+			} else if !first.IsWord("END") && !first.IsWord("UNTIL") && !first.IsWord("ELSE") {
+				updateSiblingAnchor(actualIndent)
+			}
 		} else {
-			rebuilt = strings.Repeat(" ", lineIndent) + trimmed
+			var rebuilt string
+			if lineIdx == 0 && firstLineNoIndent {
+				rebuilt = trimmed
+			} else {
+				rebuilt = strings.Repeat(" ", lineIndent) + trimmed
+			}
+			if rebuilt != text {
+				changed = true
+			}
+			out = append(out, rebuilt+le)
 		}
-		if rebuilt != text {
-			changed = true
-		}
-		out = append(out, rebuilt+le)
 
 		// 2. Update stack state AFTER emitting this line.
 		// Handle closing of multiline condition when THEN or DO appears on this line.
@@ -1137,6 +1147,11 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 						bodyIndent:      condFrame.indent + indentSize,
 						fromMultilineIf: true,
 					})
+				} else if last.Kind == cal.TokSemi {
+					outermost, popped := popSingleStmts()
+					if isUnchanged && popped {
+						updateSiblingAnchor(outermost)
+					}
 				}
 				continue
 			}
@@ -1146,47 +1161,56 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 
 		// Single-line BEGIN ... END; on the same line (e.g. "BEGIN END;")
 		if first.IsWord("BEGIN") && containsWord(codeToks, "END") {
-			popSingleStmts()
+			outermost, popped := popSingleStmts()
+			if isUnchanged && popped {
+				updateSiblingAnchor(outermost)
+			}
 			continue
 		}
 
 		// Leading END followed by ELSE / ELSE BEGIN on same line (e.g. "END ELSE BEGIN" or "END ELSE").
 		if first.IsWord("END") {
+			endBase := lineIndent
+			if isUnchanged && closedBlockIndent >= 0 {
+				endBase = closedBlockIndent
+			}
 			if containsWord(codeToks, "ELSE") {
 				if last.IsWord("BEGIN") {
 					stack = append(stack, indentFrame{
 						kind:       frameBegin,
-						indent:     lineIndent,
-						bodyIndent: lineIndent + indentSize,
+						indent:     endBase,
+						bodyIndent: endBase + indentSize,
 					})
 				} else if last.IsWord("ELSE") {
 					stack = append(stack, indentFrame{
 						kind:       frameSingleStmt,
-						indent:     lineIndent,
-						bodyIndent: lineIndent + indentSize,
+						indent:     endBase,
+						bodyIndent: endBase + indentSize,
 					})
 				} else if containsWord(codeToks, "IF") && !containsWord(codeToks, "THEN") {
 					stack = append(stack, indentFrame{
 						kind:       frameMultilineCond,
-						indent:     lineIndent,
-						bodyIndent: lineIndent + 3,
+						indent:     endBase,
+						bodyIndent: endBase + 3,
 					})
 				} else if last.IsWord("THEN") {
 					stack = append(stack, indentFrame{
 						kind:       frameSingleStmt,
-						indent:     lineIndent,
-						bodyIndent: lineIndent + indentSize,
+						indent:     endBase,
+						bodyIndent: endBase + indentSize,
 					})
 				}
 			} else if last.Kind == cal.TokSemi {
-				popSingleStmts()
+				outermost, popped := popSingleStmts()
+				if isUnchanged && popped {
+					updateSiblingAnchor(outermost)
+				}
 			}
 			continue
 		}
 
-		// Opening BEGIN
+		// Opening BEGIN (including "IF ... THEN BEGIN", "200: BEGIN", "WITH ... DO BEGIN", etc.)
 		if last.IsWord("BEGIN") {
-			// If this line was a CASE label with inline BEGIN (e.g. "1: BEGIN"), body is indented under label.
 			stack = append(stack, indentFrame{
 				kind:       frameBegin,
 				indent:     lineIndent,
@@ -1205,8 +1229,8 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 			continue
 		}
 
-		// Opening CASE ... OF
-		if first.IsWord("CASE") && containsWord(codeToks, "OF") {
+		// Opening CASE ... OF (including "1: CASE B OF")
+		if containsWord(codeToks, "CASE") && containsWord(codeToks, "OF") {
 			stack = append(stack, indentFrame{
 				kind:       frameCase,
 				indent:     lineIndent,
@@ -1216,7 +1240,7 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 		}
 
 		// Multiline IF / WHILE condition started on this line (IF without THEN, or WHILE without DO).
-		if first.IsWord("IF") && !containsWord(codeToks, "THEN") {
+		if (first.IsWord("IF") || (first.IsWord("ELSE") && containsWord(codeToks, "IF"))) && !containsWord(codeToks, "THEN") {
 			stack = append(stack, indentFrame{
 				kind:       frameMultilineCond,
 				indent:     lineIndent,
@@ -1244,16 +1268,20 @@ func applyIndentation(body string, baseIndent int, indentSize int, firstLineNoIn
 		}
 		if len(stack) > 0 && stack[len(stack)-1].kind == frameCase && isCaseLabelLine(codeToks) && last.Kind == cal.TokColon {
 			stack = append(stack, indentFrame{
-				kind:       frameSingleStmt,
-				indent:     lineIndent,
-				bodyIndent: lineIndent + indentSize,
+				kind:        frameSingleStmt,
+				indent:      lineIndent,
+				bodyIndent:  lineIndent + indentSize,
+				fromCaseArm: true,
 			})
 			continue
 		}
 
 		// Statement ended with ';' -> pop any pending single-statement frames.
 		if last.Kind == cal.TokSemi {
-			popSingleStmts()
+			outermost, popped := popSingleStmts()
+			if isUnchanged && popped {
+				updateSiblingAnchor(outermost)
+			}
 		}
 	}
 
@@ -1286,7 +1314,9 @@ func isCaseLabelLine(toks []cal.Token) bool {
 		return false
 	}
 	if toks[0].IsWord("BEGIN") || toks[0].IsWord("END") || toks[0].IsWord("ELSE") ||
-		toks[0].IsWord("IF") || toks[0].IsWord("FOR") || toks[0].IsWord("WHILE") || toks[0].IsWord("REPEAT") {
+		toks[0].IsWord("IF") || toks[0].IsWord("FOR") || toks[0].IsWord("WHILE") ||
+		toks[0].IsWord("REPEAT") || toks[0].IsWord("CASE") || toks[0].IsWord("WITH") ||
+		toks[0].IsWord("UNTIL") || toks[0].IsWord("EXIT") {
 		return false
 	}
 	pDepth := 0
