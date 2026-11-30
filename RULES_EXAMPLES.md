@@ -12,6 +12,7 @@
 | [CAL002](#cal002) | Удаляет неиспользуемые глобальные переменные | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal002_unused_global/input/p50002%20-%20Unused%20Global%20Page.txt) / [expected](testdata/cases/cal002_unused_global/expected/p50002%20-%20Unused%20Global%20Page.txt) |
 | [CAL003](#cal003) | Неиспользуемый параметр — только warning, без правок; [события NAV 2017](#cal003-cal011-nav2017) | [TestDiagnosticWarnings#L124](internal/rules/rules_test.go#L124), [TestNAV2017EventPublisherExclusion](internal/rules/events_rules_test.go#L65), [c50003](testdata/cases/cal003_unused_param/input/c50003%20-%20Unused%20Param.txt) / [c50023](testdata/cases/nav2017_events/input/c50023%20-%20NAV2017%20Events.txt) |
 | [CAL004](#cal004) | Локальные `TextConst` переносит в глобальный `VAR` | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt) |
+| [CAL006](#cal006-hardcoded-textconst) | Пункт 6.4: хардкод-строки выражений -> глобальные `TextConst<N>Err/Qst/Msg` (дедуп, экранирование, тех-контексты) | [TestTextConstSuffixesByContext#L33](internal/rules/textconst_rule_test.go#L33), [input](testdata/cases/hardcoded_textconst/input/c50041%20-%20Hardcoded%20TextConst.txt) / [expected](testdata/cases/hardcoded_textconst/expected/c50041%20-%20Hardcoded%20TextConst.txt) |
 | [CAL005](#cal005) | Удаляет `WITH ... DO`, квалифицирует все ссылки; [строгая схема + обязательный `--symbols-dir`](#cal005-strict) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal005_no_with/input/c50005%20-%20No%20With.txt) / [expected](testdata/cases/cal005_no_with/expected/c50005%20-%20No%20With.txt) |
 | [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; [конфликт с builtin](#cal010-011-033-builtin-conflict) | [TestDiagnosticWarnings#L168](internal/rules/rules_test.go#L168), [input](testdata/cases/cal010_local_suffix/input/c50010%20-%20Local%20Suffix.txt) / [expected](testdata/cases/cal010_local_suffix/expected/c50010%20-%20Local%20Suffix.txt) |
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; [события NAV 2017](#cal003-cal011-nav2017) | [TestDiagnosticWarnings#L143](internal/rules/rules_test.go#L143), [input](testdata/cases/cal011_param_suffix/input/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) / [expected](testdata/cases/cal011_param_suffix/expected/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) |
@@ -27,7 +28,7 @@
 
 ---
 
-## 1. Переменные и параметры (CAL001–CAL005, CAL010–CAL012)
+## 1. Переменные и параметры (CAL001–CAL006, CAL010–CAL012)
 
 <a id="cal001"></a>
 ### CAL001 — неиспользуемые локальные переменные
@@ -170,6 +171,53 @@
 ```
 
 **Тест:** [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt), [all_rules_codeunit](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt), [TestGoldenCases](internal/rules/rules_test.go#L24)
+
+<a id="cal006-hardcoded-textconst"></a>
+### CAL006 — строковые литералы в глобальные `TextConst` (пункт 6.4)
+
+Новое правило CAL006 / hardcoded-textconst: текстовые литералы выражений поднимаются в глобальные `TextConst` с возрастающим номером `<N>` (занятые имена в `VAR` пропускаются) и суффиксом по контексту вызова: `ERROR`/`FIELDERROR` -> `Err`, `CONFIRM` -> `Qst`, `MESSAGE`/`STRSUBSTNO`/`STRMENU`/`DIALOG.*` и прочие выражения -> `Msg`. Порядок в движке — после CAL004 (нет коллизий имён/`@ID`) и перед форматированием CAL030–CAL034. Дедупликация: одинаковая `(значение, суффикс)` — одна константа; идентичная существующая глобальная `TextConst` переиспользуется. Экранирование C/SIDE: `;`->`#3B`, `=`->`#3D`, `,`->`#2C`, `"`->`#22`, `'`->`#27`, `#`->`#23`, ведущие/концевые пробелы -> `#20`. Параметры `textConst`: `languages` (дефолт `["ENU","RUS"]`, одно значение на оба кода), `excludeFunctions`, `excludePatterns` (дефолты: SQL-выражения `SELECT/INSERT/UPDATE...SET/DELETE/EXEC`, строки, начинающиеся с `{`/`[`/`"`).
+
+Не поднимаются (даже если похожи на текст):
+- литералы без пробелов (`''`, `'OPEN'`, `'Selection'`, `'<>0'`, `'NAV-46640'`, `'GTD_REVERT'`);
+- коды без строчных букв (`'SOME CODE 5'`) и чисто шаблонные строки без слов (`'%1 %2 - %3, %4, %5'`);
+- метки `CASE` (перед `:`), операнды сравнений `=`/`<>`/`<`/`>`/`IN [...]`;
+- технические контексты: `SETFILTER`, `SETRANGE`, 3-й аргумент `FORMAT`, `CALCDATE`, `DELCHR`, `CONVERTSTR`, `STRPOS` + настроенные исключения.
+
+**Исходный код:**
+
+```cal
+      IF DocNoP = '' THEN
+        ERROR('Document number is missing');             // НАРУШЕНИЕ: UI-текст в ERROR -> Err
+      MESSAGE('Processed %1 documents for total %2', 5, TotalL);  // НАРУШЕНИЕ: MESSAGE -> Msg
+      IF CONFIRM('Continue with next batch?', FALSE) THEN         // НАРУШЕНИЕ: CONFIRM -> Qst
+        MESSAGE('Continuing now %1', DocNoP);
+      ERROR('Document number is missing');               // дублиат -> переиспользует ту же Err
+      DocNoP := FORMAT(TotalL, 0, '<[ >]');              // НЕ трогать: 3-й аргумент FORMAT
+      IF DocNoP IN ['Draft mode', 'Open state'] THEN     // НЕ трогать: список IN
+        UsedGlobal := 1;
+```
+
+**Исправленный код:**
+
+```cal
+    VAR
+      UsedGlobal@1000 : Integer;
+      TextConst1Err@1001 : TextConst 'ENU=Document number is missing;RUS=Document number is missing';
+      TextConst2Msg@1002 : TextConst 'ENU=Processed %1 documents for total %2;RUS=Processed %1 documents for total %2';
+      TextConst3Qst@1003 : TextConst 'ENU=Continue with next batch?;RUS=Continue with next batch?';
+      TextConst4Msg@1004 : TextConst 'ENU=Continuing now %1;RUS=Continuing now %1';
+    ...
+      IF DocNoP = '' THEN
+        ERROR(TextConst1Err);                            // Исправлено
+      MESSAGE(TextConst2Msg, 5, TotalL);                 // Исправлено
+      IF CONFIRM(TextConst3Qst, FALSE) THEN              // Исправлено
+        MESSAGE(TextConst4Msg, DocNoP);                  // Исправлено
+      ERROR(TextConst1Err);                              // Исправлено: переиспользован дубликат
+      DocNoP := FORMAT(TotalL, 0, '<[ >]');              // НЕ тронуто
+      IF DocNoP IN ['Draft mode', 'Open state'] THEN     // НЕ тронуто
+```
+
+**Тест:** [textconst_rule_test.go](internal/rules/textconst_rule_test.go#L33) ([суффиксы](internal/rules/textconst_rule_test.go#L33), [дедуп](internal/rules/textconst_rule_test.go#L75), [разные суффиксы](internal/rules/textconst_rule_test.go#L94), [исключения](internal/rules/textconst_rule_test.go#L107), [коллизия имён](internal/rules/textconst_rule_test.go#L148), [переиспользование глобала](internal/rules/textconst_rule_test.go#L185), [экранирование](internal/rules/textconst_rule_test.go#L222), [триггеры](internal/rules/textconst_rule_test.go#L243), [выключено](internal/rules/textconst_rule_test.go#L280), [идемпотентность](internal/rules/textconst_rule_test.go#L299), [кастомные параметры](internal/rules/textconst_rule_test.go#L313)), [TestTextConstConfigDefaultsAndOverride](internal/config/textconst_config_test.go#L8), golden: [input](testdata/cases/hardcoded_textconst/input/c50041%20-%20Hardcoded%20TextConst.txt) / [expected](testdata/cases/hardcoded_textconst/expected/c50041%20-%20Hardcoded%20TextConst.txt)
 
 <a id="cal005"></a>
 ### CAL005 — удаление `WITH ... DO`

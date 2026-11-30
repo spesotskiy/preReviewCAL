@@ -133,7 +133,18 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 		}
 	}
 
-	// Pass 4: CAL002 (unused-global-var) & CAL003 (unused-param).
+	// Pass 4: CAL006 (hardcoded-textconst, task 6.4) - lift UI strings to global
+	// TextConst after CAL004 promotion (no name/@ID collisions) and before the
+	// formatting/wrapping rules.
+	if cfg.IsRuleEnabled(config.RuleHardcodedTextConst) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runHardcodedTextConstRule(obj, cfg, fscope)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	// Pass 4b: CAL002 (unused-global-var) & CAL003 (unused-param).
 	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
 			return runUnusedGlobalVarRule(obj, cfg)
