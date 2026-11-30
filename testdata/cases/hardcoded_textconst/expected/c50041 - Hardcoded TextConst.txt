@@ -1,0 +1,41 @@
+OBJECT Codeunit 50041 Hardcoded TextConst
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      UsedGlobal@1000 : Integer;
+      TextConst1Err@1001 : TextConst 'ENU=Document number is missing;RUS=Document number is missing';
+      TextConst2Msg@1002 : TextConst 'ENU=Processed %1 documents for total %2;RUS=Processed %1 documents for total %2';
+      TextConst3Qst@1003 : TextConst 'ENU=Continue with next batch?;RUS=Continue with next batch?';
+      TextConst4Msg@1004 : TextConst 'ENU=Continuing now %1;RUS=Continuing now %1';
+
+    PROCEDURE Process@1(DocNoP@1000 : Code[20];AmountP@1001 : Decimal);
+    VAR
+      TotalL@1002 : Decimal;
+    BEGIN
+      IF DocNoP = '' THEN
+        ERROR(TextConst1Err);
+      TotalL := AmountP;
+      MESSAGE(TextConst2Msg, 5, TotalL);
+      IF CONFIRM(TextConst3Qst, FALSE) THEN
+        MESSAGE(TextConst4Msg, DocNoP);
+      ERROR(TextConst1Err);
+      DocNoP := FORMAT(TotalL, 0, '<[ >]');
+      IF DocNoP IN ['Draft mode', 'Open state'] THEN
+        UsedGlobal := 1;
+    END;
+
+    BEGIN
+    END.
+  }
+}

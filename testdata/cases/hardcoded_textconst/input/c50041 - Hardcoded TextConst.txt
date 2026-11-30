@@ -1,0 +1,37 @@
+OBJECT Codeunit 50041 Hardcoded TextConst
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      UsedGlobal@1000 : Integer;
+
+    PROCEDURE Process@1(DocNoP@1000 : Code[20];AmountP@1001 : Decimal);
+    VAR
+      TotalL@1002 : Decimal;
+    BEGIN
+      IF DocNoP = '' THEN
+        ERROR('Document number is missing');
+      TotalL := AmountP;
+      MESSAGE('Processed %1 documents for total %2', 5, TotalL);
+      IF CONFIRM('Continue with next batch?', FALSE) THEN
+        MESSAGE('Continuing now %1', DocNoP);
+      ERROR('Document number is missing');
+      DocNoP := FORMAT(TotalL, 0, '<[ >]');
+      IF DocNoP IN ['Draft mode','Open state'] THEN
+        UsedGlobal := 1;
+    END;
+
+    BEGIN
+    END.
+  }
+}

@@ -15,6 +15,7 @@ const (
 	RuleUnusedGlobalVar       = "CAL002"
 	RuleUnusedParam           = "CAL003"
 	RuleLocalTextConst        = "CAL004"
+	RuleHardcodedTextConst    = "CAL006"
 	RuleNoWith                = "CAL005"
 	RuleLocalVarSuffix        = "CAL010"
 	RuleParamSuffix           = "CAL011"
@@ -34,6 +35,7 @@ var AllRuleCodes = []string{
 	RuleUnusedGlobalVar,
 	RuleUnusedParam,
 	RuleLocalTextConst,
+	RuleHardcodedTextConst,
 	RuleNoWith,
 	RuleLocalVarSuffix,
 	RuleParamSuffix,
@@ -92,12 +94,46 @@ func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 	return
 }
 
+// TextConstConfig configures CAL006 (hardcoded-textconst, task 6.4).
+type TextConstConfig struct {
+	Languages        []string `json:"languages"`
+	ExcludeFunctions []string `json:"excludeFunctions"`
+	ExcludePatterns  []string `json:"excludePatterns"`
+}
+
+// DefaultTextConst returns the default CAL006 configuration: ENU/RUS languages,
+// technical argument-position functions excluded, plus SQL-statement / JSON-brace
+// default exclude patterns (overridable in .prereviewcal.json).
+func DefaultTextConst() TextConstConfig {
+	return TextConstConfig{
+		Languages:        []string{"ENU", "RUS"},
+		ExcludeFunctions: []string{"SETFILTER", "SETRANGE", "CALCDATE", "DELCHR", "CONVERTSTR", "STRPOS"},
+		ExcludePatterns: []string{
+			`(?i)^\s*(SELECT\b|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|EXEC(UTE)?\s)`,
+			`^\s*[\{\["]`,
+		},
+	}
+}
+
+// CompiledExcludes compiles ExcludePatterns, skipping invalid regexps
+// (validated at config Parse time).
+func (tc TextConstConfig) CompiledExcludes() []*regexp.Regexp {
+	var res []*regexp.Regexp
+	for _, p := range tc.ExcludePatterns {
+		if re, err := regexp.Compile(p); err == nil {
+			res = append(res, re)
+		}
+	}
+	return res
+}
+
 type Config struct {
 	Encoding      string                `json:"encoding"`
 	LineEnding    string                `json:"lineEnding"`
 	SymbolsDir    string                `json:"symbolsDir"`
 	MaxLineLength int                   `json:"maxLineLength"`
 	Comments      CommentsConfig        `json:"comments"`
+	TextConst     TextConstConfig       `json:"textConst"`
 	FileNaming    FileNamingConfig      `json:"fileNaming"`
 	Diff          DiffConfig            `json:"diff"`
 	Rules         map[string]RuleConfig `json:"rules"`
@@ -128,6 +164,11 @@ func Default() *Config {
 			CodeMarkerPattern:    DefaultCodeMarkerPattern,
 			CommentedCodePattern: DefaultCommentedCodePattern,
 			KeepCommentPrefix:    DefaultKeepCommentPrefix,
+		},
+		TextConst: TextConstConfig{
+			Languages:        append([]string{}, DefaultTextConst().Languages...),
+			ExcludeFunctions: append([]string{}, DefaultTextConst().ExcludeFunctions...),
+			ExcludePatterns:  append([]string{}, DefaultTextConst().ExcludePatterns...),
 		},
 		FileNaming: FileNamingConfig{
 			Template: "{prefix}{id} - {name}.txt",
@@ -180,6 +221,7 @@ func Parse(data []byte) (*Config, error) {
 		SymbolsDir    string            `json:"symbolsDir"`
 		MaxLineLength *int              `json:"maxLineLength"`
 		Comments      *CommentsConfig   `json:"comments"`
+		TextConst     *TextConstConfig  `json:"textConst"`
 		FileNaming    *FileNamingConfig `json:"fileNaming"`
 		Diff          *struct {
 			MaxOldFunctionLines *int `json:"maxOldFunctionLines"`
@@ -221,6 +263,22 @@ func Parse(data []byte) (*Config, error) {
 		cfg.Comments.KeepCommentPrefix = raw.Comments.KeepCommentPrefix
 		if cfg.Comments.KeepCommentPrefix == "" {
 			cfg.Comments.KeepCommentPrefix = DefaultKeepCommentPrefix
+		}
+	}
+	if raw.TextConst != nil {
+		if len(raw.TextConst.Languages) > 0 {
+			cfg.TextConst.Languages = raw.TextConst.Languages
+		}
+		if raw.TextConst.ExcludeFunctions != nil {
+			cfg.TextConst.ExcludeFunctions = raw.TextConst.ExcludeFunctions
+		}
+		if raw.TextConst.ExcludePatterns != nil {
+			for _, p := range raw.TextConst.ExcludePatterns {
+				if _, err := regexp.Compile(p); err != nil {
+					return nil, fmt.Errorf("textConst.excludePatterns: invalid regexp %q: %w", p, err)
+				}
+			}
+			cfg.TextConst.ExcludePatterns = raw.TextConst.ExcludePatterns
 		}
 	}
 	if raw.FileNaming != nil {
