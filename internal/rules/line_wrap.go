@@ -18,10 +18,11 @@ import (
 //   subsequent elements aligned under the first element (+indentSize+1), trailing
 //   commas (no leading commas), ']' on the last element, and THEN/DO on its own
 //   line directly under IF/WHILE.
-func formatInLists(body string, eol string, maxLen int, indentSize int, changedLines map[int]bool) (string, bool) {
+func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool) (string, bool) {
 	if indentSize <= 0 {
 		indentSize = 2
 	}
+	codeOrigin := codeOriginOffset(baseIndent, indentSize)
 	tokens := cal.Lex(body)
 	var edits []textEdit
 
@@ -43,7 +44,7 @@ func formatInLists(body string, eol string, maxLen int, indentSize int, changedL
 		}
 
 		isMultiline := hasNewlineBetween(tokens, i, rbIdx)
-		lineLen := lineRuneLengthAt(body, tok.Start)
+		lineLen := codeBlockRuneLen(lineTextAt(body, tok.Start), codeOrigin)
 		if !isMultiline && (maxLen <= 0 || lineLen <= maxLen) {
 			continue
 		}
@@ -193,24 +194,63 @@ func collapseElementWhitespace(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func lineRuneLengthAt(s string, offset int) int {
+func lineTextAt(s string, offset int) string {
 	ls := lineStartPos(s, offset)
 	le := lineEndPos(s, offset)
 	text, _ := splitLineEOL(s[ls:le])
-	return utf8.RuneCountInString(text)
+	return text
 }
 
-// wrapLongLines implements tasks 4.1-4.3: wraps code lines exceeding maxLen runes
-// (function calls ending with '(' and arguments at +indentSize, assignments ':='
+// codeOriginOffset returns the column of the primary "BEGIN + 2" origin for a
+// code block: baseIndent (the column of the block's first BEGIN) plus indentSize
+// (the indentation of the first statement level).
+func codeOriginOffset(baseIndent, indentSize int) int {
+	if indentSize <= 0 {
+		indentSize = 2
+	}
+	return baseIndent + indentSize
+}
+
+// lineEffectiveMaxLen returns the full .txt-line length limit accounting for the
+// codeOrigin shift. For line 0 under firstLineNoIndent (the line starts directly
+// with "BEGIN") the shift is its own leading-space count.
+func lineEffectiveMaxLen(line string, maxLen, codeOrigin int) int {
+	if maxLen <= 0 {
+		return 0
+	}
+	shift := codeOrigin
+	if lead := countLeadingSpaces(line); lead < shift {
+		shift = lead
+	}
+	return maxLen + shift
+}
+
+// codeBlockRuneLen returns the line length measured from the primary BEGIN + 2.
+func codeBlockRuneLen(line string, codeOrigin int) int {
+	n := utf8.RuneCountInString(line)
+	shift := codeOrigin
+	if lead := countLeadingSpaces(line); lead < shift {
+		shift = lead
+	}
+	if n <= shift {
+		return 0
+	}
+	return n - shift
+}
+
+// wrapLongLines implements tasks 4.1-4.3 (and bugs-3 task 2): wraps code lines whose
+// length, measured from the primary BEGIN + 2 (baseIndent + indentSize), exceeds maxLen
+// runes (function calls ending with '(' and arguments at +indentSize, assignments ':='
 // with RHS at +indentSize, long IF/WHILE conditions, and continuation lines).
 // Lines inside {...} block comments and untouched lines in partial mode are never touched.
-func wrapLongLines(body string, eol string, maxLen int, indentSize int, changedLines map[int]bool) (string, bool) {
+func wrapLongLines(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool) (string, bool) {
 	if maxLen <= 0 {
 		return body, false
 	}
 	if indentSize <= 0 {
 		indentSize = 2
 	}
+	codeOrigin := codeOriginOffset(baseIndent, indentSize)
 
 	lines := splitLinesKeepEOL(body)
 	protected := blockCommentLineSet(body)
@@ -223,7 +263,7 @@ func wrapLongLines(body string, eol string, maxLen int, indentSize int, changedL
 			continue
 		}
 		text, le := splitLineEOL(rawLine)
-		if utf8.RuneCountInString(text) <= maxLen {
+		if codeBlockRuneLen(text, codeOrigin) <= maxLen {
 			out = append(out, rawLine)
 			continue
 		}
@@ -231,7 +271,7 @@ func wrapLongLines(body string, eol string, maxLen int, indentSize int, changedL
 		if lineEOL == "" {
 			lineEOL = eol
 		}
-		wrapped, didWrap := wrapLineIteratively(text, indentSize, maxLen, lineEOL)
+		wrapped, didWrap := wrapLineIteratively(text, indentSize, maxLen, codeOrigin, lineEOL)
 		if !didWrap {
 			out = append(out, rawLine)
 			continue
@@ -247,11 +287,13 @@ func wrapLongLines(body string, eol string, maxLen int, indentSize int, changedL
 }
 
 // checkOverlongLines reports SeverityWarning diagnostics for any formatted code line
-// still exceeding maxLen runes after wrapping (task 4.1).
-func checkOverlongLines(body string, maxLen int, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) []Diagnostic {
+// still exceeding maxLen runes (measured from the primary BEGIN + 2) after wrapping
+// (tasks 4.1 and bugs-3 task 2).
+func checkOverlongLines(body string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) []Diagnostic {
 	if maxLen <= 0 {
 		return nil
 	}
+	codeOrigin := codeOriginOffset(baseIndent, indentSize)
 	lines := splitLinesKeepEOL(body)
 	protected := blockCommentLineSet(body)
 	var diags []Diagnostic
@@ -259,7 +301,7 @@ func checkOverlongLines(body string, maxLen int, changedLines map[int]bool, obj 
 	for idx, rawLine := range lines {
 		text, _ := splitLineEOL(rawLine)
 		if !protected[idx] && (changedLines == nil || changedLines[idx+1]) {
-			if n := utf8.RuneCountInString(text); n > maxLen {
+			if n := codeBlockRuneLen(text, codeOrigin); n > maxLen {
 				diags = append(diags, Diagnostic{
 					Rule:     config.RuleIndentation,
 					Severity: SeverityWarning,
@@ -274,7 +316,7 @@ func checkOverlongLines(body string, maxLen int, changedLines map[int]bool, obj 
 	return diags
 }
 
-func wrapLineIteratively(line string, indentSize int, maxLen int, eol string) (string, bool) {
+func wrapLineIteratively(line string, indentSize int, maxLen int, codeOrigin int, eol string) (string, bool) {
 	cur := []string{line}
 	anyChanged := false
 
@@ -282,11 +324,15 @@ func wrapLineIteratively(line string, indentSize int, maxLen int, eol string) (s
 		passChanged := false
 		var next []string
 		for _, l := range cur {
-			if utf8.RuneCountInString(l) <= maxLen {
+			// Recompute the effective limit per line so continuation lines and a
+			// first-line-without-indent ("OnValidate=BEGIN...") measure accurately
+			// from the primary BEGIN + 2 origin.
+			effMax := lineEffectiveMaxLen(l, maxLen, codeOrigin)
+			if utf8.RuneCountInString(l) <= effMax {
 				next = append(next, l)
 				continue
 			}
-			parts, ok := wrapSingleLineOnce(l, indentSize, maxLen)
+			parts, ok := wrapSingleLineOnce(l, indentSize, effMax)
 			if !ok || len(parts) <= 1 {
 				next = append(next, l)
 				continue

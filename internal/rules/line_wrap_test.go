@@ -12,6 +12,12 @@ import (
 )
 
 func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {
+	return formatWithWrapAt(body, maxLen, 4)
+}
+
+// formatWithWrapAt runs the formatting pipeline for a code block whose primary
+// BEGIN sits at baseIndent (line length limit is measured from BEGIN + 2).
+func formatWithWrapAt(body string, maxLen, baseIndent int) (string, []Diagnostic) {
 	cur := body
 	if next, changed := applyBeginPlacement(cur, "\r\n", nil); changed {
 		cur = next
@@ -19,15 +25,15 @@ func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {
 	if next, changed := applySpacing(cur, nil); changed {
 		cur = next
 	}
-	if next, changed := applyIndentation(cur, 4, 2, false); changed {
+	if next, changed := applyIndentation(cur, baseIndent, 2, false); changed {
 		cur = next
 	}
 	wrapped := false
-	if next, changed := formatInLists(cur, "\r\n", maxLen, 2, nil); changed {
+	if next, changed := formatInLists(cur, "\r\n", maxLen, baseIndent, 2, nil); changed {
 		cur = next
 		wrapped = true
 	}
-	if next, changed := wrapLongLines(cur, "\r\n", maxLen, 2, nil); changed {
+	if next, changed := wrapLongLines(cur, "\r\n", maxLen, baseIndent, 2, nil); changed {
 		cur = next
 		wrapped = true
 	}
@@ -35,12 +41,12 @@ func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {
 		if next, changed := applySpacing(cur, nil); changed {
 			cur = next
 		}
-		if next, changed := applyIndentation(cur, 4, 2, false); changed {
+		if next, changed := applyIndentation(cur, baseIndent, 2, false); changed {
 			cur = next
 		}
 	}
 	obj := &objectfile.ObjectFile{Raw: cur}
-	diags := checkOverlongLines(cur, maxLen, nil, obj, 0)
+	diags := checkOverlongLines(cur, maxLen, baseIndent, 2, nil, obj, 0)
 	return cur, diags
 }
 
@@ -96,8 +102,7 @@ func TestWrapAndIndentMultilineCalls(t *testing.T) {
 		t.Errorf("expected all wrapped lines <= 132 with no warnings, got %+v\n%s", diagsLong, gotLong)
 	}
 	wantAssert := "      Assert.AreEqual(\r\n" +
-		"        FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'), HeaderDict.GetValueAsText('Posting Date'),\r\n" +
-		"        'Posting Date');"
+		"        FORMAT(SalesHeader.\"Document Date\", 0, '<Year4>-<Month,2>-<Day,2>'), HeaderDict.GetValueAsText('Posting Date'), 'Posting Date');"
 	if !strings.Contains(gotLong, wantAssert) {
 		t.Fatalf("wrapped Assert.AreEqual mismatch:\n%s", gotLong)
 	}
@@ -105,8 +110,9 @@ func TestWrapAndIndentMultilineCalls(t *testing.T) {
 		t.Fatalf("wrapped ERROR call mismatch:\n%s", gotLong)
 	}
 	for _, l := range strings.Split(gotLong, "\r\n") {
-		if utf8.RuneCountInString(l) > 132 {
-			t.Errorf("line still exceeds 132 chars (%d): %q", utf8.RuneCountInString(l), l)
+		// 132 chars measured from the primary BEGIN + 2 (baseIndent 4 + 2 = 6).
+		if codeBlockRuneLen(l, 6) > 132 {
+			t.Errorf("line still exceeds 132 chars from BEGIN + 2 (%d): %q", codeBlockRuneLen(l, 6), l)
 		}
 	}
 	gotLong2, _ := formatWithWrap(gotLong, 132)
@@ -336,11 +342,11 @@ func TestPostWithExpansionLongLineWrappedEndToEnd(t *testing.T) {
 	if !strings.Contains(out1, `_ProjectDepartmentDictionaryP."Document Type"`) {
 		t.Fatalf("expected WITH fields prefixed:\n%s", out1)
 	}
-	// Every line in the procedure body must now fit within 132 chars!
+	// Every line in the procedure body must now fit within 132 chars from BEGIN + 2!
 	for idx, l := range strings.Split(out1, "\n") {
 		l = strings.TrimRight(l, "\r")
-		if utf8.RuneCountInString(l) > 132 {
-			t.Errorf("line %d still exceeds 132 chars (%d): %q\nfull output:\n%s", idx+1, utf8.RuneCountInString(l), l, out1)
+		if codeBlockRuneLen(l, 6) > 132 {
+			t.Errorf("line %d still exceeds 132 chars from BEGIN + 2 (%d): %q\nfull output:\n%s", idx+1, codeBlockRuneLen(l, 6), l, out1)
 		}
 	}
 	for _, d := range res1.Diagnostics {
@@ -389,5 +395,212 @@ func TestWrapLongIfCondition(t *testing.T) {
 	got2, _ := formatWithWrap(got, 132)
 	if got2 != got {
 		t.Fatalf("long IF condition wrap not idempotent:\n%s", got2)
+	}
+}
+
+// Bugs-3 task 2: table FIELDS trigger (OnValidate=BEGIN, BaseIndent >= 62) whose
+// statement line is > 132 chars ABSOLUTE in the .txt but <= 132 chars from the
+// primary BEGIN + 2 must NOT be falsely wrapped and must NOT warn.
+func TestTableFieldTriggerLineLengthMeasuredFromPrimaryBeginPlusTwo(t *testing.T) {
+	tmp := t.TempDir()
+	ifCode := `IF Cust."Customer Type" <> Cust."Customer Type"::Natural_Person THEN BEGIN`
+	fieldHead := "    { 1   ;   ;Customer Type       ;Option        ;OnValidate=BEGIN"
+	baseIndent := strings.Index(fieldHead, "BEGIN")
+	if baseIndent < 62 {
+		t.Fatalf("precondition: trigger BaseIndent must be >= 62, got %d", baseIndent)
+	}
+	codeOrigin := baseIndent + 2
+	ifAbsLen := utf8.RuneCountInString(strings.Repeat(" ", codeOrigin) + ifCode)
+	if ifAbsLen <= 132 {
+		t.Fatalf("precondition: IF line absolute length must exceed 132 (old false-wrap trigger), got %d", ifAbsLen)
+	}
+	if codeBlockRuneLen(ifCode, 0) > 132 {
+		t.Fatalf("precondition: IF line must fit within 132 from BEGIN + 2, got %d", codeBlockRuneLen(ifCode, 0))
+	}
+
+	src := strings.Join([]string{
+		"OBJECT Table 50903 Line Origin Table",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  FIELDS",
+		"  {",
+		fieldHead,
+		strings.Repeat(" ", codeOrigin) + ifCode,
+		strings.Repeat(" ", codeOrigin+2) + "ERROR('Wrong customer type.');",
+		strings.Repeat(" ", codeOrigin) + "END;",
+		strings.Repeat(" ", baseIndent) + "END;",
+		"    }",
+		"  }",
+		"  CODE",
+		"  {",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	cfg := config.Default()
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	if err := os.WriteFile(filepath.Join(tmp, "t50903 - Line Origin Table.txt"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+
+	if !strings.Contains(out1, strings.Repeat(" ", codeOrigin)+ifCode) {
+		t.Fatalf("short (from BEGIN + 2) trigger line must stay unwrapped:\n%s", out1)
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed {
+			t.Errorf("unexpected unfixed warning: %+v", d)
+		}
+	}
+
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("table trigger formatting not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
+	}
+}
+
+// Bugs-3 task 2: a table FIELDS trigger line that GENUINELY exceeds 132 chars from
+// the primary BEGIN + 2 must still be wrapped cleanly with no warnings.
+func TestTableFieldTriggerGenuinelyOverlongLineWrapped(t *testing.T) {
+	tmp := t.TempDir()
+	longCode := `DoSetup(Cust."Customer No.", Cust."Contact E-Mail", Cust."Phone No.", Cust."Mobile Phone No.", Cust."Company Name", Cust."Telemarketing Code", Cust."Address");`
+	if utf8.RuneCountInString(longCode) <= 132 {
+		t.Fatalf("precondition: statement must exceed 132 chars from BEGIN + 2, got %d", utf8.RuneCountInString(longCode))
+	}
+	fieldHead := "    { 1   ;   ;Customer Type       ;Option        ;OnValidate=BEGIN"
+	baseIndent := strings.Index(fieldHead, "BEGIN")
+	codeOrigin := baseIndent + 2
+
+	src := strings.Join([]string{
+		"OBJECT Table 50904 Line Origin Wrap",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  FIELDS",
+		"  {",
+		fieldHead,
+		strings.Repeat(" ", codeOrigin) + longCode,
+		strings.Repeat(" ", baseIndent) + "END;",
+		"    }",
+		"  }",
+		"  CODE",
+		"  {",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	cfg := config.Default()
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	if err := os.WriteFile(filepath.Join(tmp, "t50904 - Line Origin Wrap.txt"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res1, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+	if strings.Contains(out1, strings.Repeat(" ", codeOrigin)+longCode) {
+		t.Fatalf("overlong (from BEGIN + 2) statement must be wrapped:\n%s", out1)
+	}
+	wrappedAny := false
+	for _, l := range strings.Split(out1, "\r\n") {
+		if codeBlockRuneLen(l, codeOrigin) > 132 {
+			t.Errorf("wrapped line still exceeds 132 chars from BEGIN + 2 (%d): %q", codeBlockRuneLen(l, codeOrigin), l)
+		}
+		if strings.HasPrefix(l, strings.Repeat(" ", codeOrigin)) && !strings.Contains(l, "OnValidate") && strings.TrimSpace(l) != "" {
+			wrappedAny = true
+		}
+	}
+	if !wrappedAny {
+		t.Fatalf("expected wrapped continuation lines at statement indent:\n%s", out1)
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed {
+			t.Errorf("unexpected unfixed warning after wrapping overlong table trigger line: %+v", d)
+		}
+	}
+
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("wrapped table trigger output not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
+	}
+}
+
+// Bugs-3 task 2: CODE procedure boundary — exactly 132 runes after 6 spaces
+// (138 absolute in the .txt) must NOT be wrapped or warned; 133 runes after
+// 6 spaces (139 absolute) must be wrapped.
+func TestCodeProcedureLineLengthBoundaryFromBeginPlusTwo(t *testing.T) {
+	// "ERROR(ErrMsg, " = 14 runes + payload + ");" = 2 runes.
+	fitCode := "ERROR(ErrMsg, " + strings.Repeat("a", 116) + ");"
+	overCode := "ERROR(ErrMsg, " + strings.Repeat("a", 117) + ");"
+	if utf8.RuneCountInString(fitCode) != 132 || utf8.RuneCountInString(overCode) != 133 {
+		t.Fatalf("precondition: payload sizes must yield exactly 132/133 code runes, got %d/%d",
+			utf8.RuneCountInString(fitCode), utf8.RuneCountInString(overCode))
+	}
+
+	inFit := "    BEGIN\r\n      " + fitCode + "\r\n    END;\r\n"
+	if utf8.RuneCountInString("      "+fitCode) != 138 {
+		t.Fatalf("precondition: fitting line must be 138 chars absolute in the .txt")
+	}
+	gotFit, diagsFit := formatWithWrap(inFit, 132)
+	if gotFit != inFit {
+		t.Fatalf("132-rune line from BEGIN + 2 (138 absolute) must NOT be wrapped:\n%s", gotFit)
+	}
+	if len(diagsFit) != 0 {
+		t.Fatalf("132-rune line from BEGIN + 2 must NOT warn, got %+v", diagsFit)
+	}
+
+	inOver := "    BEGIN\r\n      " + overCode + "\r\n    END;\r\n"
+	if utf8.RuneCountInString("      "+overCode) != 139 {
+		t.Fatalf("precondition: overlong line must be 139 chars absolute in the .txt")
+	}
+	gotOver, diagsOver := formatWithWrap(inOver, 132)
+	if gotOver == inOver {
+		t.Fatalf("133-rune line from BEGIN + 2 (139 absolute) must be wrapped:\n%s", gotOver)
+	}
+	if len(diagsOver) != 0 {
+		t.Fatalf("wrapped 133-rune line must not warn, got %+v", diagsOver)
+	}
+	for _, l := range strings.Split(gotOver, "\r\n") {
+		if codeBlockRuneLen(l, 6) > 132 {
+			t.Errorf("wrapped line still exceeds 132 chars from BEGIN + 2 (%d): %q", codeBlockRuneLen(l, 6), l)
+		}
+	}
+	gotOver2, _ := formatWithWrap(gotOver, 132)
+	if gotOver2 != gotOver {
+		t.Fatalf("wrapped overlong line not idempotent:\n%s", gotOver2)
 	}
 }
