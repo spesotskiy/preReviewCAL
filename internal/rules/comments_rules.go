@@ -51,10 +51,13 @@ func parsePairedMarkerLine(text string, markerRE *regexp.Regexp) (tag string, is
 //     Inline block comments (sharing a line with code, e.g. FALSE {OzonOnly}) stay
 //     byte-for-byte; the content/indentation inside any {...} is never analyzed.
 //  2. Pure "//" comment lines matching comments.commentedCodePattern are removed.
-//     Lines matching comments.codeMarkerPattern (change markers like
+//     The pattern is tested against the code candidate produced by
+//     stripInnerLineComment, so commented-out code with a trailing nested
+//     comment (e.g. "// Do(); //STR13513") is still recognized. Lines matching
+//     comments.codeMarkerPattern (change markers like
 //     "// LCG PSY NAV-46641 23.11.2026 <<") are always kept; lines whose text
 //     starts with comments.keepCommentPrefix ("// - ...") are always kept;
-//     ordinary explanatory comments are kept.
+//     ordinary explanatory comments (including URL references) are kept.
 //  3. If between a matching "<<"/">>" marker pair nothing executable and no
 //     protected comment remains (after step 2 removed the commented-out code),
 //     both marker lines are removed too.
@@ -65,6 +68,47 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 	nextChanged := remapChangedLines(changedLines, removedLines)
 	out2, pairDiags := removeEmptyMarkerPairs(out, nextChanged, cfg, obj, fileBaseOffset)
 	return out2, append(diags, pairDiags...)
+}
+
+// stripInnerLineComment (task 5A) trims a nested "//..." tail off the text of
+// a "//" comment line, e.g. 'Do(); //STR13513 ANTONB 18.05.2020 ...' becomes
+// 'Do();', so commentedCodePattern can still see the trailing ';' / call.
+// String literals '...' (with '' escapes) and "..." (with "" escapes) are
+// respected: "//" inside quotes never cuts. A "//" immediately preceded by
+// ':' (http://, https:// URLs) is NOT treated as an inner comment start; the
+// scan continues past it and the original text is returned when nothing else
+// matches.
+func stripInnerLineComment(s string) string {
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\'', '"':
+			q := s[i]
+			i++
+			for i < len(s) {
+				if s[i] == q {
+					if i+1 < len(s) && s[i+1] == q {
+						i += 2 // escaped quote
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+		case '/':
+			if i+1 < len(s) && s[i+1] == '/' {
+				if i > 0 && s[i-1] == ':' {
+					i += 2 // URL scheme separator: keep scanning
+					continue
+				}
+				return strings.TrimSpace(s[:i])
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return s
 }
 
 // removeCommentedCode performs steps 1 & 2 of CAL035 (standalone {...} blocks
@@ -129,7 +173,8 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			if keepPrefix != "" && strings.HasPrefix(content, keepPrefix) {
 				continue // protected explanatory comment
 			}
-			if commentedRE.MatchString(content) {
+			codeCandidate := stripInnerLineComment(content)
+			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
 				removals = append(removals, span{lineStart[ln-1], lineStart[ln]})
 				removedLines[ln] = true
 				nCode++

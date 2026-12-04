@@ -133,6 +133,76 @@ func TestCommentsUnmatchedMarkersKept(t *testing.T) {
 	}
 }
 
+func TestCommentsInnerNestedTagLinesRemovedTask5A(t *testing.T) {
+	in := "BEGIN\r\n" +
+		"  // VALIDATE(\"Task ID\", 0);//STR13513\r\n" + // removed: nested tag after call
+		"  // SalesHeaderExt.MODIFY(FALSE);\r\n" + // removed: method call line
+		"  //IF SalesHeaderExt.GET(\"Document Type\", \"No.\") THEN BEGIN //STR13513\r\n" + // removed: IF..THEN + nested tag
+		"  // SalesHeaderExt.MODIFY(TRUE); //STR13513 ANTONB 18.05.2020 SalesHeaderExt. переносится в rec\r\n" + // removed: call + nested tag note
+		"  //END;\r\n" + // removed: END;
+		"  //IF (_CustFilter = '')\r\n" + // removed: multi-line IF condition
+		"  //THEN SQLBigText.ADDTEXT('  ,@CustomerNo = '''' ')\r\n" + // removed: THEN + call
+		"  // https://example.com/a;\r\n" + // kept: URL, not code
+		"  // if we want to explain something\r\n" + // kept: prose
+		"  // then we continue with next step\r\n" + // kept: prose
+		"  // - VALIDATE(\"Task ID\", 0);//STR13513\r\n" + // kept: keepCommentPrefix
+		"END;\r\n"
+	want := "BEGIN\r\n" +
+		"  // https://example.com/a;\r\n" +
+		"  // if we want to explain something\r\n" +
+		"  // then we continue with next step\r\n" +
+		"  // - VALIDATE(\"Task ID\", 0);//STR13513\r\n" +
+		"END;\r\n"
+	got, diags := runCommentRules(in, nil)
+	if got != want {
+		t.Fatalf("task 5A commented code\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, "removed 7 commented-out code line(s)") {
+		t.Errorf("expected count-7 diagnostic, got %+v", diags)
+	}
+	// Idempotency: second run changes nothing and stays silent.
+	again, diags2 := runCommentRules(got, nil)
+	if again != want {
+		t.Fatalf("task 5A not idempotent:\n got: %q", again)
+	}
+	if len(diags2) != 0 {
+		t.Errorf("second task 5A run must be silent, got %+v", diags2)
+	}
+}
+
+func TestCommentsTask5APartialModeGate(t *testing.T) {
+	in := "BEGIN\r\n" +
+		"  // VALIDATE(\"Task ID\", 0);//STR13513\r\n" + // line 2 changed -> removed
+		"  //IF (_CustFilter = '')\r\n" + // line 3 unchanged -> kept
+		"  //THEN SQLBigText.ADDTEXT('  ,@CustomerNo = '''' ')\r\n" + // line 4 changed -> removed
+		"END;\r\n"
+	changed := map[int]bool{2: true, 4: true}
+	got, _ := runCommentRules(in, changed)
+	if strings.Contains(got, "VALIDATE(\"Task ID\"") || strings.Contains(got, "THEN SQLBigText") {
+		t.Errorf("changed commented code must be removed:\n%s", got)
+	}
+	if !strings.Contains(got, "//IF (_CustFilter = '')") {
+		t.Errorf("unchanged commented code must stay in partial mode:\n%s", got)
+	}
+}
+
+func TestStripInnerLineComment(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`VALIDATE("Task ID", 0);//STR13513`, `VALIDATE("Task ID", 0);`},
+		{`SalesHeaderExt.MODIFY(TRUE); //STR13513 ANTONB 18.05.2020`, `SalesHeaderExt.MODIFY(TRUE);`},
+		{`Do('a // b'); //tag`, `Do('a // b');`},             // "//" inside quotes ignored
+		{`Do("a // b"); //tag`, `Do("a // b");`},             // "//" inside quotes ignored
+		{`Do('it''s ok'); //tag`, `Do('it''s ok');`},         // '' escape inside quotes
+		{`https://example.com/a;`, `https://example.com/a;`}, // URL preserved
+		{`see http://x; // note`, `see http://x;`},           // URL kept, later tag cut
+		{`no comment here`, `no comment here`},               // untouched
+	} {
+		if got := stripInnerLineComment(tc.in); got != tc.want {
+			t.Errorf("stripInnerLineComment(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestCommentsChangedLinesGate(t *testing.T) {
 	in := "BEGIN\r\n" +
 		"  // Old := 1;\r\n" + // line 2 unchanged -> kept
