@@ -324,8 +324,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	}
 
 	// 3. CAL031: BEGIN placement (same line for single-line IF/WHILE/FOR/ELSE, next line directly under IF for multi-line conditions).
+	maxLen := cfg.MaxLineLengthValue()
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-		next, changed := applyBeginPlacement(cur, eol, getChanged(cur))
+		next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
 		if changed {
 			cur = next
 			diags = append(diags, Diagnostic{
@@ -376,7 +377,6 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// 6. Tasks 4.1-4.4: multiline/overlong IN [...] formatting, line wrapping at
 	// maxLineLength (default 132), final spacing/indentation pass, and warnings on
 	// unsplittable lines exceeding maxLineLength.
-	maxLen := cfg.MaxLineLengthValue()
 	wrappedOrFormatted := false
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) || cfg.IsRuleEnabled(config.RuleIndentation) {
 		next, changed := formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
@@ -737,7 +737,7 @@ func linesBothChanged(changedLines map[int]bool, lineA, lineB int) bool {
 	return changedLines[lineA] && changedLines[lineB]
 }
 
-func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (string, bool) {
+func applyBeginPlacement(body string, eol string, changedLines map[int]bool, maxLen, baseIndent, indentSize int) (string, bool) {
 	tokens := cal.Lex(body)
 	caseColons, caseElses := classifyCaseTokens(tokens)
 	var edits []textEdit
@@ -817,6 +817,8 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 			isMultilineCond := condLastIdx > i && hasNewlineBetween(tokens, i, condLastIdx)
 			ifIndent := leadingSpacesOfOffset(body, tok.Start)
 
+			nextIdx := cal.NextCode(tokens, closerIdx+1)
+
 			if condLastIdx > i {
 				hasNLBeforeCloser := hasNewlineBetween(tokens, condLastIdx, closerIdx)
 				hasCommentBeforeCloser := hasCommentBetween(tokens, condLastIdx, closerIdx)
@@ -830,8 +832,11 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 						})
 					}
 				} else {
-					// Single-line condition: keep THEN / DO on the same line as IF / WHILE.
-					if hasNLBeforeCloser && !hasCommentBeforeCloser && linesBothChanged(changedLines, tokens[condLastIdx].Line, tokens[closerIdx].Line) {
+					// Single-line condition: keep THEN / DO on the same line as IF / WHILE,
+					// but never join when the resulting line would exceed the length limit
+					// measured from the primary BEGIN + 2 (bugs-3 task 4).
+					if hasNLBeforeCloser && !hasCommentBeforeCloser && linesBothChanged(changedLines, tokens[condLastIdx].Line, tokens[closerIdx].Line) &&
+						joinedCondFits(body, tokens, i, condLastIdx, closerIdx, nextIdx, maxLen, baseIndent, indentSize) {
 						edits = append(edits, textEdit{
 							start:   tokens[condLastIdx].End,
 							end:     tokens[closerIdx].Start,
@@ -841,7 +846,6 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 				}
 			}
 
-			nextIdx := cal.NextCode(tokens, closerIdx+1)
 			if nextIdx == -1 {
 				continue
 			}
@@ -855,8 +859,10 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 						newText: " ",
 					})
 				}
-			} else if !hasNewlineBetween(tokens, closerIdx, nextIdx) && linesBothChanged(changedLines, tokens[closerIdx].Line, tokens[nextIdx].Line) {
-				// THEN / DO must be the last word on the line (except BEGIN and comments).
+			} else if !hasNewlineBetween(tokens, closerIdx, nextIdx) && linesBothChanged(changedLines, tokens[closerIdx].Line, tokens[nextIdx].Line) &&
+				!(closerWord == "THEN" && tokens[nextIdx].Kind == cal.TokSemi) {
+				// THEN / DO must be the last word on the line (except BEGIN and comments),
+				// but ';' directly after THEN stays on the same line: IF ... THEN; (bugs-3 task 4).
 				edits = append(edits, textEdit{
 					start:   tokens[closerIdx].End,
 					end:     firstNonWhitespaceAfter(tokens, closerIdx, nextIdx),
@@ -974,6 +980,26 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool) (st
 		return body, false
 	}
 	return applyTextEdits(body, edits), true
+}
+
+// joinedCondFits reports whether pulling THEN / DO (plus a BEGIN that the closer-line
+// join below would pull onto the same line) back onto the single-line IF / WHILE
+// condition keeps the resulting line within maxLen runes measured from the primary
+// BEGIN + 2 (bugs-3 task 4). maxLen <= 0 disables the length guard.
+func joinedCondFits(body string, tokens []cal.Token, ifIdx, condLastIdx, closerIdx, nextIdx int, maxLen, baseIndent, indentSize int) bool {
+	if maxLen <= 0 {
+		return true
+	}
+	codeOrigin := codeOriginOffset(baseIndent, indentSize)
+	lineStart := lineStartPos(body, tokens[ifIdx].Start)
+	closerLineEnd := lineEndPos(body, tokens[closerIdx].Start)
+	closerTail, _ := splitLineEOL(body[tokens[closerIdx].Start:closerLineEnd])
+	preview := body[lineStart:tokens[condLastIdx].End] + " " + closerTail
+	if nextIdx != -1 && tokens[nextIdx].IsWord("BEGIN") &&
+		hasNewlineBetween(tokens, closerIdx, nextIdx) && !hasCommentBetween(tokens, closerIdx, nextIdx) {
+		preview += " BEGIN"
+	}
+	return codeBlockRuneLen(preview, codeOrigin) <= maxLen
 }
 
 func findConditionCloser(tokens []cal.Token, start int, word string) int {
