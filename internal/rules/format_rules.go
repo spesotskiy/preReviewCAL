@@ -379,7 +379,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	maxLen := cfg.MaxLineLengthValue()
 	wrappedOrFormatted := false
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) || cfg.IsRuleEnabled(config.RuleIndentation) {
-		next, changed := formatInLists(cur, eol, maxLen, cfg.IndentSize(), getChanged(cur))
+		next, changed := formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
 		if changed {
 			cur = next
 			wrappedOrFormatted = true
@@ -393,7 +393,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
-		next, changed := wrapLongLines(cur, eol, maxLen, cfg.IndentSize(), getChanged(cur))
+		next, changed := wrapLongLines(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
 		if changed {
 			cur = next
 			wrappedOrFormatted = true
@@ -423,7 +423,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
-		diags = append(diags, checkOverlongLines(cur, maxLen, getChanged(cur), obj, fileBaseOffset)...)
+		diags = append(diags, checkOverlongLines(cur, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur), obj, fileBaseOffset)...)
 	}
 
 	return cur, diags
