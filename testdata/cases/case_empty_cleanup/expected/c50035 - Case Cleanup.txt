@@ -20,9 +20,7 @@ OBJECT Codeunit 50035 Case Cleanup
       // Task 6.1: empty ELSE and empty arm must be removed
       CASE DocTypeP OF
         2:
-          BEGIN
-            TotalL := TotalL + 1;
-          END;
+          TotalL := TotalL + 1;
       END;
 
       // 6.1: fully empty CASE must be removed

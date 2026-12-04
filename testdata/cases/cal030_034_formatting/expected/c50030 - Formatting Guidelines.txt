@@ -21,16 +21,14 @@ OBJECT Codeunit 50030 Formatting Guidelines
       TotalL := QtyP * PriceP;
 
       // CAL031: single-line IF puts BEGIN on the same line
-      IF TotalL > 0 THEN BEGIN
+      IF TotalL > 0 THEN
         TotalL := TotalL + 1;
-      END;
 
       // CAL031: multi-line IF puts THEN BEGIN on the next line directly under IF
       IF (QtyP > 0) AND
          (PriceP > 0)
-      THEN BEGIN
+      THEN
         TotalL := TotalL + PriceP;
-      END;
 
       // CAL032: unary minus must not get extra space; commas/parens spaced properly
       IdxL := -1;

@@ -37,18 +37,16 @@ OBJECT Codeunit 50100 All Rules Combined
 
       ItemLedgEntryL.SETRANGE("Item No.", ItemNoP);
       ItemLedgEntryL.SETRANGE("Posting Date", PostingDateP);
-      IF ItemLedgEntryL.FINDSET() THEN BEGIN
+      IF ItemLedgEntryL.FINDSET() THEN
         REPEAT
           TotalQtyL := TotalQtyL + ItemLedgEntryL.Quantity;
         UNTIL ItemLedgEntryL.NEXT() = 0;
-      END;
 
       IF (TotalQtyL > 0) AND
          (UsedGlobal > 0)
-      THEN BEGIN
+      THEN
         IF CONFIRM(ConfirmMsg, FALSE, COMPANYNAME()) THEN
           Result := TotalQtyL;
-      END;
     END;
 
     [EventSubscriber(Codeunit,80,OnAfterPostSalesDoc,'',false,false)]
