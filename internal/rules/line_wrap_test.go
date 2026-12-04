@@ -398,6 +398,130 @@ func TestWrapLongIfCondition(t *testing.T) {
 	}
 }
 
+// Bugs-3 task 3: a long assignment must break after the earliest top-level ':='
+// FIRST (RHS at +2); only if the RHS line still exceeds the limit does the call
+// break after '(' at +4. Never break after '(' on the line that still holds ':='.
+func TestWrapAssignmentBreaksOnAssignOpBeforeCallParens(t *testing.T) {
+	docNoLine := `"Doc. No. Occurrence" := ArchiveManagement.GetNextOccurrenceNo(36 {DATABASE::"Sales Header"}, "Document Type", "No.");`
+
+	// 1. maxLen = 80: RHS at +2 still exceeds the limit -> also break after '(' at +4.
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      " + docNoLine,
+		"    END;",
+	}, "\r\n") + "\r\n"
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      \"Doc. No. Occurrence\" :=",
+		"        ArchiveManagement.GetNextOccurrenceNo(",
+		"          36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 80)
+	if got != want {
+		t.Fatalf("assignment wrap at maxLen=80 mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 80)
+	if got2 != got {
+		t.Fatalf("maxLen=80 assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+
+	// 2. maxLen = 132: line over the limit but RHS fits at +2 after breaking on
+	// the assign op -> stay in 2 lines, do NOT needlessly split '('.
+	inFit := strings.Join([]string{
+		"    BEGIN",
+		"      TelemarkSelectionHeader.\"Document No. Occurrence\" := ArchiveManagement.GetNextOccurrenceNo(36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	if codeBlockRuneLen("      TelemarkSelectionHeader.\"Document No. Occurrence\" := ArchiveManagement.GetNextOccurrenceNo(36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");", 6) <= 132 {
+		t.Fatalf("precondition: line must exceed 132 chars from BEGIN + 2")
+	}
+	gotFit, diagsFit := formatWithWrap(inFit, 132)
+	wantFit := strings.Join([]string{
+		"    BEGIN",
+		"      TelemarkSelectionHeader.\"Document No. Occurrence\" :=",
+		"        ArchiveManagement.GetNextOccurrenceNo(36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	if gotFit != wantFit {
+		t.Fatalf("assignment wrap at maxLen=132 mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", gotFit, wantFit)
+	}
+	if len(diagsFit) != 0 {
+		t.Errorf("expected no warnings at maxLen=132, got %+v", diagsFit)
+	}
+	gotFit2, _ := formatWithWrap(gotFit, 132)
+	if gotFit2 != gotFit {
+		t.Fatalf("maxLen=132 assignment wrap not idempotent:\n%s", gotFit2)
+	}
+}
+
+// Bugs-3 task 3: compound assignment operators ('+=', '-=', '*=', '/=') must break
+// the same way as ':=' (earliest top-level assignment operator first).
+func TestWrapCompoundAssignmentBreaksOnAssignOp(t *testing.T) {
+	// RHS fits at +2 -> 2 lines only.
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      ChangeLogEntryTmpL.\"Total Occurrence Amount\" += TelemarkSelectionMgt.CalcSum(\"Document Type\", \"No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      ChangeLogEntryTmpL.\"Total Occurrence Amount\" +=",
+		"        TelemarkSelectionMgt.CalcSum(\"Document Type\", \"No.\");",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 80)
+	if got != want {
+		t.Fatalf("compound assignment wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 80)
+	if got2 != got {
+		t.Fatalf("compound assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+
+	// Deep indentation with an overlong RHS forces the +4 '(' break too.
+	inDeep := strings.Join([]string{
+		"    BEGIN",
+		"      IF Cond THEN BEGIN",
+		"        IF Cond2 THEN BEGIN",
+		"          TotalAmount += ArchiveManagement.GetNextOccurrenceNo(36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	wantDeep := strings.Join([]string{
+		"    BEGIN",
+		"      IF Cond THEN BEGIN",
+		"        IF Cond2 THEN BEGIN",
+		"          TotalAmount +=",
+		"            ArchiveManagement.GetNextOccurrenceNo(",
+		"              36 {DATABASE::\"Sales Header\"}, \"Document Type\", \"No.\");",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	gotDeep, diagsDeep := formatWithWrap(inDeep, 80)
+	if gotDeep != wantDeep {
+		t.Fatalf("deep compound assignment wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", gotDeep, wantDeep)
+	}
+	if len(diagsDeep) != 0 {
+		t.Errorf("expected no warnings for deep compound assignment, got %+v", diagsDeep)
+	}
+	gotDeep2, _ := formatWithWrap(gotDeep, 80)
+	if gotDeep2 != gotDeep {
+		t.Fatalf("deep compound assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", gotDeep, gotDeep2)
+	}
+}
+
 // Bugs-3 task 2: table FIELDS trigger (OnValidate=BEGIN, BaseIndent >= 62) whose
 // statement line is > 132 chars ABSOLUTE in the .txt but <= 132 chars from the
 // primary BEGIN + 2 must NOT be falsely wrapped and must NOT warn.

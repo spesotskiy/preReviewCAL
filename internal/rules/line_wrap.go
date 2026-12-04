@@ -542,14 +542,9 @@ func wrapAssignmentLine(lead, contIndent, codePart string, maxLen int) ([]string
 		return res, true
 	}
 
-	// Case 2: RHS contains a top-level function call (e.g. _Subject := COPYSTR(...);).
-	// Prefer breaking after '(' if "lead + LHS := Func(" fits within maxLen;
-	// otherwise break after ':=' first.
-	if parts, ok := wrapFunctionCallLine(lead, contIndent, codePart, maxLen); ok {
-		if utf8.RuneCountInString(parts[0]) <= maxLen {
-			return parts, true
-		}
-	}
+	// Case 2 (bugs-3 task 3): always break after the earliest top-level assignment
+	// operator (':=', '+=', '-=', '*=', '/=') first; an overlong RHS is then wrapped
+	// after '(' on the next wrapLineIteratively pass at contIndent + indentSize.
 
 	// Case 3: break after ':=' when that strictly shortens the line.
 	if utf8.RuneCountInString(lead+lhs) < utf8.RuneCountInString(lead+codePart) &&
