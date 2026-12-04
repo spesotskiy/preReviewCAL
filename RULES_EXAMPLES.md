@@ -170,18 +170,20 @@
       ConfirmMsg@1002 : TextConst 'ENU=Proceed with %1?;RUS=Продолжить для %1?';  // Исправлено: перенесён в глобальный VAR
 ```
 
-**Тест:** [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt), [all_rules_codeunit](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt), [TestGoldenCases](internal/rules/rules_test.go#L24)
+**Тест:** [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt), [all_rules_codeunit](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt), [TestGoldenCases](internal/rules/rules_test.go#L24), [TestLocalTextConstStripsLSuffix](internal/rules/textconst_rule_test.go), [TestLocalTextConstReusesIdenticalGlobal](internal/rules/textconst_rule_test.go), [TestLocalTextConstNameConflictWarns](internal/rules/textconst_rule_test.go)
+
+При переносе суффикс локальных переменных (`CAL010.suffix`, дефолт `L`) снимается, если перед ним строчная буква или цифра: `BirthDateErrL` -> `BirthDateErr`, `TextConst1L` -> `TextConst1` (но не `InvalidXML`), ссылки в теле переименовываются. Если в глобальном `VAR` уже есть идентичная `TextConst` с таким именем — она переиспользуется без дубликата; конфликт нового имени с глобалом/процедурой/полем/`DataItem`/локальной переменной — предупреждение без автопереноса.
 
 <a id="cal006-hardcoded-textconst"></a>
 ### CAL006 — строковые литералы в глобальные `TextConst` (пункт 6.4)
 
-Новое правило CAL006 / hardcoded-textconst: текстовые литералы выражений поднимаются в глобальные `TextConst` с возрастающим номером `<N>` (занятые имена в `VAR` пропускаются) и суффиксом по контексту вызова: `ERROR`/`FIELDERROR` -> `Err`, `CONFIRM` -> `Qst`, `MESSAGE`/`STRSUBSTNO`/`STRMENU`/`DIALOG.*` и прочие выражения -> `Msg`. Порядок в движке — после CAL004 (нет коллизий имён/`@ID`) и перед форматированием CAL030–CAL034. Дедупликация: одинаковая `(значение, суффикс)` — одна константа; идентичная существующая глобальная `TextConst` переиспользуется. Экранирование C/SIDE: `;`->`#3B`, `=`->`#3D`, `,`->`#2C`, `"`->`#22`, `'`->`#27`, `#`->`#23`, ведущие/концевые пробелы -> `#20`. Параметры `textConst`: `languages` (дефолт `["ENU","RUS"]`, одно значение на оба кода), `excludeFunctions`, `excludePatterns` (дефолты: SQL-выражения `SELECT/INSERT/UPDATE...SET/DELETE/EXEC`, строки, начинающиеся с `{`/`[`/`"`).
+Новое правило CAL006 / hardcoded-textconst: текстовые литералы выражений поднимаются в глобальные `TextConst` с возрастающим номером `<N>` (занятые имена в `VAR`, поля таблицы, локальные переменные/параметры пропускаются) и суффиксом по контексту вызова: `ERROR`/`FIELDERROR` -> `Err`, `CONFIRM` -> `Qst`, `MESSAGE`/`STRSUBSTNO`/`STRMENU`/`DIALOG.*` и прочие выражения -> `Msg`. Порядок в движке — после CAL004 (нет коллизий имён/`@ID`) и перед форматированием CAL030–CAL034. Дедупликация: одинаковая `(значение, суффикс)` — одна константа; идентичная существующая глобальная `TextConst` переиспользуется. Формат значения — реальный C/SIDE NAV 2017: запятая и `#` не экранируются; сегмент языка `<LANG>=<значение>`, где значение оборачивается в `"..."` (`"` -> `""`) только при наличии `;`, `=`, `"` или ведущих/концевых пробелов; одиночные `'` удваиваются во внешнем литерале `'...'`. Тестовые объекты (`Subtype=Test`/`TestRunner`) пропускаются при `skipTestCodeunits: true` (дефолт). Параметры `textConst`: `languages` (дефолт `["ENU","RUS"]`, одно значение на оба кода), `skipTestCodeunits`, `excludeFunctions` (точные имена и префиксные маски `PREFIX.*`, например `ASSERT.*` для квалифицированных вызовов `Assert.AreEqual`), `excludePatterns` (дефолты: SQL-выражения `SELECT/INSERT/UPDATE...SET/DELETE/EXEC`, строки, начинающиеся с `{`/`[`/`"`).
 
 Не поднимаются (даже если похожи на текст):
 - литералы без пробелов (`''`, `'OPEN'`, `'Selection'`, `'<>0'`, `'NAV-46640'`, `'GTD_REVERT'`);
 - коды без строчных букв (`'SOME CODE 5'`) и чисто шаблонные строки без слов (`'%1 %2 - %3, %4, %5'`);
-- метки `CASE` (перед `:`), операнды сравнений `=`/`<>`/`<`/`>`/`IN [...]`;
-- технические контексты: `SETFILTER`, `SETRANGE`, 3-й аргумент `FORMAT`, `CALCDATE`, `DELCHR`, `CONVERTSTR`, `STRPOS` + настроенные исключения.
+- метки `CASE` (перед `:`), операнды сравнений `=`/`<>`/`<`/`>`/`<=`/`>=` (с любой стороны) и границ диапазонов `..`, списки `IN [...]`;
+- технические контексты: `SETFILTER`, `SETRANGE`, 3-й аргумент `FORMAT`, `CALCDATE`, `DELCHR`, `CONVERTSTR`, `STRPOS` + настроенные исключения (включая маску `ASSERT.*`).
 
 **Исходный код:**
 

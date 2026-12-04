@@ -27,6 +27,15 @@ OBJECT Codeunit 50004 Local TextConst
         MESSAGE('%1', CountL);
     END;
 
+    PROCEDURE CheckBirthDate@2(BirthDateP@1000 : Date);
+    VAR
+      BirthDateErrL@1001 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+    BEGIN
+      // CAL004: the L suffix is stripped, references renamed to BirthDateErr
+      IF BirthDateP = 0D THEN
+        ERROR(BirthDateErrL);
+    END;
+
     BEGIN
     END.
   }

@@ -220,13 +220,14 @@ func TestTextConstReuseIdenticalGlobal(t *testing.T) {
 }
 
 func TestTextConstEscaping(t *testing.T) {
-	got := escapeTextConstValue(`  Total; sum = 5, "quoted" #1 `)
-	want := `#20#20Total#3B sum #3D 5#2C #22quoted#22 #231#20`
-	if got != want {
-		t.Errorf("escapeTextConstValue\n got: %q\nwant: %q", got, want)
+	if got, want := formatTextConstValue(`  Total; sum = 5, "quoted" #1 `), `"  Total; sum = 5, ""quoted"" #1 "`; got != want {
+		t.Errorf("formatTextConstValue\n got: %q\nwant: %q", got, want)
 	}
-	if got != want {
-		t.Errorf("escapeTextConstValue\n got: %q\nwant: %q", got, want)
+	if got, want := formatTextConstValue("It's ok, really"), "It's ok, really"; got != want {
+		t.Errorf("formatTextConstValue\n got: %q\nwant: %q", got, want)
+	}
+	if got, want := formatTextConstValue(`Semicolons; "and" quotes = here`), `"Semicolons; ""and"" quotes = here"`; got != want {
+		t.Errorf("formatTextConstValue\n got: %q\nwant: %q", got, want)
 	}
 
 	src := tcObject(`    PROCEDURE Demo@1();
@@ -235,8 +236,114 @@ func TestTextConstEscaping(t *testing.T) {
     END;
 `)
 	_, out := processTestObject(t, src)
-	if !strings.Contains(out, `TextConst 'ENU=Sum#3B total #3D 5#2C #22Done#22 now;RUS=Sum#3B total #3D 5#2C #22Done#22 now'`) {
-		t.Errorf("declaration must be escaped:\n%s", out)
+	if !strings.Contains(out, `TextConst 'ENU="Sum; total = 5, ""Done"" now";RUS="Sum; total = 5, ""Done"" now"'`) {
+		t.Errorf("declaration must wrap special segments in quotes:\n%s", out)
+	}
+}
+
+// Bug #3 samples: commas and # must not be hex-escaped (#2C) in the TextConst body.
+func TestTextConstBugReportSamples(t *testing.T) {
+	src := tcObject(`    PROCEDURE Demo@1();
+    BEGIN
+      ERROR('Запрещена смена клиента в заказе %1',
+            "Source Document Creation");
+      ERROR('Есть учтенные связанные заказы, удаление монеты невозможно');
+    END;
+`)
+	_, out := processTestObject(t, src)
+	for _, want := range []string{
+		`TextConst 'ENU=Запрещена смена клиента в заказе %1;RUS=Запрещена смена клиента в заказе %1'`,
+		`TextConst 'ENU=Есть учтенные связанные заказы, удаление монеты невозможно;RUS=Есть учтенные связанные заказы, удаление монеты невозможно'`,
+		`ERROR(TextConst1Err,`,
+		`"Source Document Creation");`,
+		`ERROR(TextConst2Err);`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	for _, bad := range []string{"#2C", "#23", "#3B", "#22", "#27"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("hex escape %q must not appear anymore:\n%s", bad, out)
+		}
+	}
+}
+
+func TestTextConstSkipTestCodeunit(t *testing.T) {
+	src := `OBJECT Codeunit 50046 Test Lift
+{
+  OBJECT-PROPERTIES
+  {
+    Date=30.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    Subtype=Test;
+  }
+  CODE
+  {
+    PROCEDURE TestSomething@1();
+    BEGIN
+      MESSAGE('Some helper text here');
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	_, out := processTestObject(t, src)
+	if strings.Contains(out, "TextConst") {
+		t.Errorf("Subtype=Test codeunits must be skipped by default:\n%s", out)
+	}
+
+	cfg, err := config.Parse([]byte(`{"textConst":{"skipTestCodeunits":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Process([]byte(src), cfg, testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.Output), "TextConst1Msg@") {
+		t.Errorf("skipTestCodeunits=false must lift again:\n%s", string(res.Output))
+	}
+}
+
+func TestTextConstAssertExcluded(t *testing.T) {
+	src := tcObject(`    PROCEDURE TestDemo@1();
+    VAR
+      Assert@1000 : Codeunit Assert;
+      Actual@1001 : Text;
+    BEGIN
+      Assert.AreEqual('Expected value here', Actual);
+      MESSAGE('Business message text %1', 1);
+    END;
+`)
+	_, out := processTestObject(t, src)
+	if !strings.Contains(out, "'Expected value here'") {
+		t.Errorf("ASSERT.* prefix mask must exclude qualified test calls:\n%s", out)
+	}
+	if !strings.Contains(out, "MESSAGE(TextConst1Msg, 1);") {
+		t.Errorf("non-assert literals must still lift:\n%s", out)
+	}
+}
+
+func TestTextConstComparisonAndRangeSkips(t *testing.T) {
+	src := tcObject(`    PROCEDURE Demo@1(Status@1000 : Text[20]);
+    BEGIN
+      IF 'Another code value' <> Status THEN
+        Status := 'x';
+      IF Status >= 'Lower bound text' THEN
+        Status := 'y';
+    END;
+`)
+	_, out := processTestObject(t, src)
+	if strings.Contains(out, "TextConst") {
+		t.Errorf("comparison operands on either side must not lift:\n%s", out)
 	}
 }
 
@@ -343,6 +450,121 @@ func TestTextConstCustomExcludesAndLanguages(t *testing.T) {
 		t.Errorf("single-language declaration expected:\n%s", out)
 	}
 	_ = res
+}
+
+func TestLocalTextConstStripsLSuffix(t *testing.T) {
+	src := tcObject(`    PROCEDURE CheckBirthDate@1(BirthDateP@1000 : Date);
+    VAR
+      BirthDateErrL@1001 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+    BEGIN
+      IF BirthDateP = 0D THEN
+        ERROR(BirthDateErrL);
+    END;
+
+    PROCEDURE ShowText@2();
+    VAR
+      TextConst1L@1000 : TextConst 'ENU=Some text here;RUS=Некий текст';
+      InvalidXMLL@1001 : TextConst 'ENU=Bad xml text;RUS=Плохой xml-текст';
+    BEGIN
+      MESSAGE(TextConst1L);
+      ERROR(InvalidXMLL);
+    END;
+`)
+	_, out := processTestObject(t, src)
+	for _, want := range []string{
+		"BirthDateErr@1000 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';",
+		"ERROR(BirthDateErr);",
+		"TextConst1@1001 : TextConst",
+		"MESSAGE(TextConst1);",
+		"InvalidXMLL@1002 : TextConst",
+		"ERROR(InvalidXMLL);",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "BirthDateErrL") || strings.Contains(out, "TextConst1L") {
+		t.Errorf("stripped-suffix references must be renamed:\n%s", out)
+	}
+}
+
+func TestLocalTextConstReusesIdenticalGlobal(t *testing.T) {
+	src := `OBJECT Codeunit 50047 Local TextConst Reuse
+{
+  OBJECT-PROPERTIES
+  {
+    Date=30.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      BirthDateErr@1000 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+
+    PROCEDURE CheckBirthDate@1(BirthDateP@1000 : Date);
+    VAR
+      BirthDateErrL@1001 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+    BEGIN
+      IF BirthDateP = 0D THEN
+        ERROR(BirthDateErrL);
+    END;
+
+    PROCEDURE CheckBirthDateSameName@2(BirthDateP@1000 : Date);
+    VAR
+      BirthDateErr@1001 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+    BEGIN
+      IF BirthDateP = 0D THEN
+        ERROR(BirthDateErr);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	_, out := processTestObject(t, src)
+	if strings.Contains(out, "BirthDateErrL") {
+		t.Errorf("local declaration and references must be gone:\n%s", out)
+	}
+	if !strings.Contains(out, "ERROR(BirthDateErr);") {
+		t.Errorf("references must point to the global constant:\n%s", out)
+	}
+	if strings.Count(out, "TextConst '") != 1 {
+		t.Errorf("no duplicate declaration expected:\n%s", out)
+	}
+}
+
+func TestLocalTextConstNameConflictWarns(t *testing.T) {
+	src := tcObject(`    VAR
+      BirthDateErr@1000 : Text[50];
+
+    PROCEDURE CheckBirthDate@1(BirthDateP@1000 : Date);
+    VAR
+      BirthDateErrL@1001 : TextConst 'ENU=Wrong birth date;RUS=Неверная дата рождения';
+    BEGIN
+      IF BirthDateP = 0D THEN
+        ERROR(BirthDateErrL);
+    END;
+`)
+	res, out := processTestObject(t, src)
+	if !strings.Contains(out, "BirthDateErrL@1001 : TextConst") {
+		t.Errorf("conflicting local must not be moved:\n%s", out)
+	}
+	found := false
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleLocalTextConst && !d.Fixed && d.Severity == SeverityWarning &&
+			strings.Contains(d.Message, "not moved automatically") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("expected CAL004 warning, got %+v", res.Diagnostics)
+	}
 }
 
 func hasWarningOrInfo(diags []Diagnostic, rule, substr string) bool {

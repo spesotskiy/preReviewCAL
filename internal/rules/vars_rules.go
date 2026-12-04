@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
@@ -184,17 +186,28 @@ func runUnusedParamRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *di
 }
 
 // runLocalTextConstRule implements CAL004: TextConst must be global (promote local TextConst to global VAR).
-func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+// When the local name ends with the configured local-var suffix (default "L") preceded by a lowercase
+// letter or digit, the suffix is stripped for the global name (BirthDateErrL -> BirthDateErr,
+// TextConst1L -> TextConst1, but InvalidXML is kept). An identical global TextConst (same lower name
+// and same TypeText) is reused instead of adding a duplicate declaration. Name conflicts block the
+// automatic move with a warning.
+func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj.Code == nil {
 		return nil, nil
 	}
 	cs := cal.ParseCodeSection(obj.Code.Raw)
+	osym := buildObjectSymbols(obj, cs)
+	localSuffix := "L"
+	if cfg != nil {
+		localSuffix = cfg.LocalVarSuffix()
+	}
 
-	existingGlobals := make(map[string]bool)
+	existingGlobals := make(map[string]*cal.VarDecl)
 	maxGlobalID := 1000
 	if cs.GlobalVars != nil {
 		for _, gv := range cs.GlobalVars.Decls {
-			existingGlobals[strings.ToLower(gv.Name)] = true
+			g := *gv
+			existingGlobals[strings.ToLower(gv.Name)] = &g
 			if id, err := strconv.Atoi(gv.ID); err == nil && id >= maxGlobalID {
 				maxGlobalID = id + 1
 			}
@@ -206,11 +219,12 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 	var codeEdits []textEdit
 	var diags []Diagnostic
 
-	promoteFromVarSection := func(raw string, vs *cal.VarSection, us *diffscope.UnitScope, isTrigger bool, baseIndent int, fileBaseOffset int) []textEdit {
+	promoteFromVarSection := func(raw string, vs *cal.VarSection, us *diffscope.UnitScope, isTrigger bool, baseIndent int, fileBaseOffset int, bodyStart, bodyEnd int, localNames map[string]bool) []textEdit {
 		if us.Mode == diffscope.ModeSkip || vs == nil || len(vs.Decls) == 0 {
 			return nil
 		}
 		var toRemove []*cal.VarDecl
+		renames := make(map[string]string)
 		for _, vd := range vs.Decls {
 			if !vd.IsTextConst {
 				continue
@@ -220,7 +234,64 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 			}
 			lineNum := obj.LineOfOffset(fileBaseOffset + vd.NameStart)
 			lower := strings.ToLower(vd.Name)
-			if existingGlobals[lower] {
+			newName := vd.Name
+			renamed := false
+
+			if stripped, ok := stripLocalVarSuffix(vd.Name, localSuffix); ok {
+				newLower := strings.ToLower(stripped)
+				if g, exists := existingGlobals[newLower]; exists {
+					if g.IsTextConst && g.TypeText == vd.TypeText {
+						// Identical global TextConst already declared: reuse it,
+						// drop the local one and repoint references.
+						toRemove = append(toRemove, vd)
+						renames[lower] = g.Name
+						diags = append(diags, Diagnostic{
+							Rule:     config.RuleLocalTextConst,
+							Severity: SeverityInfo,
+							Line:     lineNum,
+							Message:  fmt.Sprintf("removed local TextConst '%s'; references point to global '%s'", vd.Name, g.Name),
+							Fixed:    true,
+						})
+						continue
+					}
+					diags = append(diags, Diagnostic{
+						Rule:     config.RuleLocalTextConst,
+						Severity: SeverityWarning,
+						Line:     lineNum,
+						Message:  fmt.Sprintf("local TextConst '%s' conflicts with global '%s' after stripping suffix '%s'; not moved automatically", vd.Name, g.Name, localSuffix),
+						Fixed:    false,
+					})
+					continue
+				}
+				_, procConflict := osym.procs[newLower]
+				_, fieldConflict := osym.ownFields[newLower]
+				_, diConflict := osym.dataItems[newLower]
+				if procConflict || fieldConflict || diConflict || obj.ExternalRefs[newLower] || localNames[newLower] {
+					diags = append(diags, Diagnostic{
+						Rule:     config.RuleLocalTextConst,
+						Severity: SeverityWarning,
+						Line:     lineNum,
+						Message:  fmt.Sprintf("local TextConst '%s' name '%s' (suffix '%s' stripped) conflicts with an existing symbol; not moved automatically", vd.Name, stripped, localSuffix),
+						Fixed:    false,
+					})
+					continue
+				}
+				newName = stripped
+				renamed = true
+			}
+
+			if g := existingGlobals[lower]; g != nil && !renamed {
+				if g.IsTextConst && g.TypeText == vd.TypeText {
+					toRemove = append(toRemove, vd)
+					diags = append(diags, Diagnostic{
+						Rule:     config.RuleLocalTextConst,
+						Severity: SeverityInfo,
+						Line:     lineNum,
+						Message:  fmt.Sprintf("removed local TextConst '%s'; references point to global '%s'", vd.Name, g.Name),
+						Fixed:    true,
+					})
+					continue
+				}
 				diags = append(diags, Diagnostic{
 					Rule:     config.RuleLocalTextConst,
 					Severity: SeverityWarning,
@@ -230,18 +301,25 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 				})
 				continue
 			}
-			existingGlobals[lower] = true
 
 			// Build global declaration line with fresh @ID if needed.
-			declLine := rebuildGlobalVarDecl(vd, &maxGlobalID)
+			declLine := rebuildGlobalVarDecl(vd, newName, &maxGlobalID)
 			promotedLines = append(promotedLines, "      "+declLine+obj.LineEnding)
 			toRemove = append(toRemove, vd)
+			existingGlobals[strings.ToLower(newName)] = &cal.VarDecl{Name: newName, IsTextConst: true, TypeText: vd.TypeText}
+			if renamed {
+				renames[lower] = newName
+			}
 
+			msg := fmt.Sprintf("moved local TextConst '%s' to global VAR", vd.Name)
+			if renamed {
+				msg = fmt.Sprintf("moved local TextConst '%s' to global VAR as '%s'", vd.Name, newName)
+			}
 			diags = append(diags, Diagnostic{
 				Rule:     config.RuleLocalTextConst,
 				Severity: SeverityInfo,
 				Line:     lineNum,
-				Message:  fmt.Sprintf("moved local TextConst '%s' to global VAR", vd.Name),
+				Message:  msg,
 				Fixed:    true,
 			})
 		}
@@ -249,7 +327,28 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 		if len(toRemove) == 0 {
 			return nil
 		}
-		return buildVarRemovalEdits(raw, vs, toRemove, isTrigger, baseIndent)
+		edits := buildVarRemovalEdits(raw, vs, toRemove, isTrigger, baseIndent)
+		if len(renames) > 0 && bodyStart >= 0 && bodyEnd > bodyStart {
+			newBody := applyIdentifierRenames(raw[bodyStart:bodyEnd], renames)
+			edits = append(edits, textEdit{start: bodyStart, end: bodyEnd, newText: newBody})
+		}
+		return edits
+	}
+
+	unitLocalNames := func(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection) map[string]bool {
+		names := make(map[string]bool)
+		for _, p := range params {
+			names[strings.ToLower(p.Name)] = true
+		}
+		if retVar != nil {
+			names[strings.ToLower(retVar.Name)] = true
+		}
+		if localVars != nil {
+			for _, lv := range localVars.Decls {
+				names[strings.ToLower(lv.Name)] = true
+			}
+		}
+		return names
 	}
 
 	// Embedded triggers.
@@ -259,7 +358,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 			continue
 		}
 		td := cal.ParseTrigger(tr.Raw)
-		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset)
+		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset, td.BodyStart, td.BodyEnd, unitLocalNames(nil, nil, td.LocalVars))
 		if len(edits) > 0 {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
 				Start:   tr.StartOffset,
@@ -275,47 +374,66 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		edits := promoteFromVarSection(obj.Code.Raw, proc.LocalVars, us, false, 4, obj.Code.StartOffset)
+		edits := promoteFromVarSection(obj.Code.Raw, proc.LocalVars, us, false, 4, obj.Code.StartOffset, proc.BodyStart, proc.BodyEnd, unitLocalNames(proc.Params, proc.ReturnVar, proc.LocalVars))
 		codeEdits = append(codeEdits, edits...)
 	}
 
-	if len(promotedLines) == 0 {
-		return spanEdits, diags
-	}
-
 	// Insert promoted TextConst lines into global VAR section (or create global VAR at top of CODE).
-	joined := strings.Join(promotedLines, "")
-	if cs.GlobalVars != nil {
-		codeEdits = append(codeEdits, textEdit{
-			start:   cs.GlobalVars.EndOffset,
-			end:     cs.GlobalVars.EndOffset,
-			newText: joined,
-		})
-	} else {
-		newGlobalBlock := "    VAR" + obj.LineEnding + joined + obj.LineEnding
-		codeEdits = append(codeEdits, textEdit{
-			start:   0,
-			end:     0,
-			newText: newGlobalBlock,
-		})
+	if len(promotedLines) > 0 {
+		joined := strings.Join(promotedLines, "")
+		if cs.GlobalVars != nil {
+			codeEdits = append(codeEdits, textEdit{
+				start:   cs.GlobalVars.EndOffset,
+				end:     cs.GlobalVars.EndOffset,
+				newText: joined,
+			})
+		} else {
+			newGlobalBlock := "    VAR" + obj.LineEnding + joined + obj.LineEnding
+			codeEdits = append(codeEdits, textEdit{
+				start:   0,
+				end:     0,
+				newText: newGlobalBlock,
+			})
+		}
 	}
 
-	spanEdits = append(spanEdits, objectfile.SpanEdit{
-		Start:   obj.Code.StartOffset,
-		End:     obj.Code.EndOffset,
-		NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-	})
+	if len(codeEdits) > 0 {
+		spanEdits = append(spanEdits, objectfile.SpanEdit{
+			Start:   obj.Code.StartOffset,
+			End:     obj.Code.EndOffset,
+			NewText: applyTextEdits(obj.Code.Raw, codeEdits),
+		})
+	}
 
 	return spanEdits, diags
 }
 
-func rebuildGlobalVarDecl(vd *cal.VarDecl, nextID *int) string {
+// stripLocalVarSuffix removes a trailing local-variable suffix (e.g. "L") from an
+// identifier name when the preceding rune is a lowercase letter or digit
+// (BirthDateErrL -> BirthDateErr, TextConst1L -> TextConst1; InvalidXML is kept).
+func stripLocalVarSuffix(name, suffix string) (string, bool) {
+	if suffix == "" || len(name) <= len(suffix) || !strings.HasSuffix(name, suffix) {
+		return "", false
+	}
+	base := name[:len(name)-len(suffix)]
+	prev, _ := utf8.DecodeLastRuneInString(base)
+	if !unicode.IsLower(prev) && !unicode.IsDigit(prev) {
+		return "", false
+	}
+	return base, true
+}
+
+func rebuildGlobalVarDecl(vd *cal.VarDecl, name string, nextID *int) string {
 	idStr := ""
 	if vd.ID != "" {
 		idStr = fmt.Sprintf("@%d", *nextID)
 		*nextID++
 	}
-	return fmt.Sprintf("%s%s : %s;", vd.RawName, idStr, vd.TypeText)
+	rawName := vd.RawName
+	if name != vd.Name {
+		rawName = cal.FormatIdent(name, false)
+	}
+	return fmt.Sprintf("%s%s : %s;", rawName, idStr, vd.TypeText)
 }
 
 func removeUnusedVars(raw string, vs *cal.VarSection, used map[string]bool, eligible func(string) bool, isTrigger bool, baseIndent int, eol string, obj *objectfile.ObjectFile, fileBaseOffset int, ruleCode string) ([]textEdit, []Diagnostic) {

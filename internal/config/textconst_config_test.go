@@ -13,6 +13,12 @@ func TestTextConstConfigDefaultsAndOverride(t *testing.T) {
 	if !containsFold(cfg.TextConst.ExcludeFunctions, "SETFILTER") || !containsFold(cfg.TextConst.ExcludeFunctions, "STRPOS") {
 		t.Errorf("default excludeFunctions = %v", cfg.TextConst.ExcludeFunctions)
 	}
+	if !containsFold(cfg.TextConst.ExcludeFunctions, "ASSERT.*") {
+		t.Errorf("default excludeFunctions must include ASSERT.* mask: %v", cfg.TextConst.ExcludeFunctions)
+	}
+	if !cfg.TextConst.SkipTestObjects() {
+		t.Error("skipTestCodeunits must default to true")
+	}
 	res := cfg.TextConst.CompiledExcludes()
 	if len(res) != len(cfg.TextConst.ExcludePatterns) || res == nil {
 		t.Fatalf("exclude patterns must compile: %v", cfg.TextConst.ExcludePatterns)
@@ -41,6 +47,17 @@ func TestTextConstConfigDefaultsAndOverride(t *testing.T) {
 	}
 	if len(custom.TextConst.ExcludePatterns) != 1 {
 		t.Errorf("excludePatterns override = %v", custom.TextConst.ExcludePatterns)
+	}
+	if !custom.TextConst.SkipTestObjects() {
+		t.Error("skipTestCodeunits must stay true when not overridden")
+	}
+
+	off, err := Parse([]byte(`{"textConst":{"skipTestCodeunits":false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.TextConst.SkipTestObjects() {
+		t.Error("skipTestCodeunits=false must disable test-object skipping")
 	}
 
 	if _, err := Parse([]byte(`{"textConst":{"excludePatterns":["("]}}`)); err == nil {

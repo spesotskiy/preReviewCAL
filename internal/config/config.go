@@ -96,18 +96,26 @@ func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 
 // TextConstConfig configures CAL006 (hardcoded-textconst, task 6.4).
 type TextConstConfig struct {
-	Languages        []string `json:"languages"`
-	ExcludeFunctions []string `json:"excludeFunctions"`
-	ExcludePatterns  []string `json:"excludePatterns"`
+	Languages         []string `json:"languages"`
+	SkipTestCodeunits *bool    `json:"skipTestCodeunits,omitempty"`
+	ExcludeFunctions  []string `json:"excludeFunctions"`
+	ExcludePatterns   []string `json:"excludePatterns"`
+}
+
+// SkipTestObjects reports whether CAL006 must skip objects with
+// Subtype=Test / Subtype=TestRunner (default true).
+func (tc TextConstConfig) SkipTestObjects() bool {
+	return tc.SkipTestCodeunits == nil || *tc.SkipTestCodeunits
 }
 
 // DefaultTextConst returns the default CAL006 configuration: ENU/RUS languages,
-// technical argument-position functions excluded, plus SQL-statement / JSON-brace
-// default exclude patterns (overridable in .prereviewcal.json).
+// technical argument-position functions excluded (plus the ASSERT.* test-helper
+// prefix mask), SQL-statement / JSON-brace default exclude patterns
+// (overridable in .prereviewcal.json).
 func DefaultTextConst() TextConstConfig {
 	return TextConstConfig{
 		Languages:        []string{"ENU", "RUS"},
-		ExcludeFunctions: []string{"SETFILTER", "SETRANGE", "CALCDATE", "DELCHR", "CONVERTSTR", "STRPOS"},
+		ExcludeFunctions: []string{"SETFILTER", "SETRANGE", "CALCDATE", "DELCHR", "CONVERTSTR", "STRPOS", "ASSERT.*"},
 		ExcludePatterns: []string{
 			`(?i)^\s*(SELECT\b|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|EXEC(UTE)?\s)`,
 			`^\s*[\{\["]`,
@@ -166,9 +174,10 @@ func Default() *Config {
 			KeepCommentPrefix:    DefaultKeepCommentPrefix,
 		},
 		TextConst: TextConstConfig{
-			Languages:        append([]string{}, DefaultTextConst().Languages...),
-			ExcludeFunctions: append([]string{}, DefaultTextConst().ExcludeFunctions...),
-			ExcludePatterns:  append([]string{}, DefaultTextConst().ExcludePatterns...),
+			Languages:         append([]string{}, DefaultTextConst().Languages...),
+			SkipTestCodeunits: boolPtr(true),
+			ExcludeFunctions:  append([]string{}, DefaultTextConst().ExcludeFunctions...),
+			ExcludePatterns:   append([]string{}, DefaultTextConst().ExcludePatterns...),
 		},
 		FileNaming: FileNamingConfig{
 			Template: "{prefix}{id} - {name}.txt",
@@ -268,6 +277,9 @@ func Parse(data []byte) (*Config, error) {
 	if raw.TextConst != nil {
 		if len(raw.TextConst.Languages) > 0 {
 			cfg.TextConst.Languages = raw.TextConst.Languages
+		}
+		if raw.TextConst.SkipTestCodeunits != nil {
+			cfg.TextConst.SkipTestCodeunits = raw.TextConst.SkipTestCodeunits
 		}
 		if raw.TextConst.ExcludeFunctions != nil {
 			cfg.TextConst.ExcludeFunctions = raw.TextConst.ExcludeFunctions

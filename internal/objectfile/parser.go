@@ -54,20 +54,21 @@ type DataItemDecl struct {
 
 // ObjectFile is the lossless Level-1 representation of a NAV 2017 .txt object file.
 type ObjectFile struct {
-	Raw          string
-	LineEnding   string // "\r\n" or "\n"
-	HadBOM       bool
-	ObjectType   string
-	ObjectID     int
-	ObjectName   string
-	SourceTable  int // TableNo / SourceTable ID if present (or ObjectID for Table)
-	Sections     []Section
-	Code         *CodeBlock
-	Triggers     []TriggerBlock
-	TableFields  []TableField
-	DataItems    []DataItemDecl
-	ExternalRefs map[string]bool // lowercased identifiers referenced in non-C/AL sections
-	HasRDLData   bool
+	Raw           string
+	LineEnding    string // "\r\n" or "\n"
+	HadBOM        bool
+	ObjectType    string
+	ObjectID      int
+	ObjectName    string
+	ObjectSubtype string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
+	SourceTable   int    // TableNo / SourceTable ID if present (or ObjectID for Table)
+	Sections      []Section
+	Code          *CodeBlock
+	Triggers      []TriggerBlock
+	TableFields   []TableField
+	DataItems     []DataItemDecl
+	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
+	HasRDLData    bool
 }
 
 // SpanEdit represents a replacement for a byte range [Start, End) in ObjectFile.Raw.
@@ -79,6 +80,7 @@ type SpanEdit struct {
 
 var objectHeaderRe = regexp.MustCompile(`^OBJECT\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\s+(\d+)\s+(.+)$`)
 var sourceTableRe = regexp.MustCompile(`(?i)\b(?:SourceTable|TableNo)\s*=\s*(?:Table)?(\d+)\b`)
+var objectSubtypeRe = regexp.MustCompile(`(?im)^\s*Subtype\s*=\s*([^;\r\n]*)`)
 
 // Parse parses a single NAV 2017 .txt object file without losing any bytes.
 func Parse(data []byte) (*ObjectFile, error) {
@@ -634,6 +636,9 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 			if id, err := strconv.Atoi(m[1]); err == nil && obj.SourceTable == 0 {
 				obj.SourceTable = id
 			}
+		}
+		if m := objectSubtypeRe.FindStringSubmatch(cleaned); m != nil {
+			obj.ObjectSubtype = strings.TrimSpace(m[1])
 		}
 	}
 

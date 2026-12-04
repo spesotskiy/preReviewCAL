@@ -21,7 +21,8 @@
   },
   "textConst": {
     "languages": ["ENU", "RUS"],
-    "excludeFunctions": ["SETFILTER", "SETRANGE", "CALCDATE", "DELCHR", "CONVERTSTR", "STRPOS"],
+    "skipTestCodeunits": true,
+    "excludeFunctions": ["SETFILTER", "SETRANGE", "CALCDATE", "DELCHR", "CONVERTSTR", "STRPOS", "ASSERT.*"],
     "excludePatterns": ["(?i)^\\s*(SELECT\\b|INSERT\\s+INTO|UPDATE\\s+\\w+\\s+SET|DELETE\\s+FROM|EXEC(UTE)?\\s)", "^\\s*[\\{\\[\"]"]
   },
   "comments": {

@@ -43,6 +43,10 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	if obj.Code == nil {
 		return nil, nil
 	}
+	if cfg.TextConst.SkipTestObjects() &&
+		(strings.EqualFold(obj.ObjectSubtype, "Test") || strings.EqualFold(obj.ObjectSubtype, "TestRunner")) {
+		return nil, nil
+	}
 	cs := cal.ParseCodeSection(obj.Code.Raw)
 	osym := buildObjectSymbols(obj, cs)
 
@@ -51,11 +55,36 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		langs = config.DefaultTextConst().Languages
 	}
 	exclFuncs := map[string]bool{}
+	var exclPrefixes []string
+	addExcl := func(f string) {
+		fu := strings.ToUpper(f)
+		if strings.HasSuffix(fu, ".*") {
+			exclPrefixes = append(exclPrefixes, strings.ToUpper(f[:len(f)-2])+".")
+		} else {
+			exclFuncs[fu] = true
+		}
+	}
 	for _, f := range cfg.TextConst.ExcludeFunctions {
-		exclFuncs[strings.ToUpper(f)] = true
+		addExcl(f)
 	}
 	for _, f := range config.DefaultTextConst().ExcludeFunctions {
-		exclFuncs[f] = true
+		addExcl(f)
+	}
+	excludedFn := func(names ...string) bool {
+		for _, n := range names {
+			if n == "" {
+				continue
+			}
+			if exclFuncs[n] {
+				return true
+			}
+			for _, p := range exclPrefixes {
+				if n == strings.TrimSuffix(p, ".") || strings.HasPrefix(n, p) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	exclRes := compileExcludePatterns(cfg.TextConst.ExcludePatterns)
 
@@ -69,6 +98,33 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	for k := range osym.dataItems {
 		occupied[k] = true
 	}
+	for k := range osym.ownFields {
+		occupied[k] = true
+	}
+	for k := range obj.ExternalRefs {
+		occupied[k] = true
+	}
+	for _, tr := range obj.Triggers {
+		td := cal.ParseTrigger(tr.Raw)
+		if td.LocalVars != nil {
+			for _, lv := range td.LocalVars.Decls {
+				occupied[strings.ToLower(lv.Name)] = true
+			}
+		}
+	}
+	for _, proc := range cs.Procedures {
+		for _, p := range proc.Params {
+			occupied[strings.ToLower(p.Name)] = true
+		}
+		if proc.ReturnVar != nil {
+			occupied[strings.ToLower(proc.ReturnVar.Name)] = true
+		}
+		if proc.LocalVars != nil {
+			for _, lv := range proc.LocalVars.Decls {
+				occupied[strings.ToLower(lv.Name)] = true
+			}
+		}
+	}
 
 	nextID := 1000
 	if cs.GlobalVars != nil {
@@ -80,12 +136,12 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	}
 
 	literalDeclBody := func(value string) string {
-		escaped := escapeTextConstValue(value)
 		parts := make([]string, 0, len(langs))
 		for _, l := range langs {
-			parts = append(parts, strings.ToUpper(l)+"="+escaped)
+			parts = append(parts, strings.ToUpper(l)+"="+formatTextConstValue(value))
 		}
-		return strings.Join(parts, ";")
+		// Outer C/AL single-quoted literal: double the single quotes.
+		return strings.ReplaceAll(strings.Join(parts, ";"), "'", "''")
 	}
 
 	counter := 0
@@ -129,12 +185,19 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		for i, tok := range tokens {
 			switch tok.Kind {
 			case cal.TokLParen:
-				fn := ""
+				fn, qualFn := "", ""
 				if prev := cal.PrevCode(tokens, i-1); prev != -1 &&
 					(tokens[prev].Kind == cal.TokIdent || tokens[prev].Kind == cal.TokQuotedIdent) {
 					fn = strings.ToUpper(tokens[prev].IdentName())
+					dot := cal.PrevCode(tokens, prev-1)
+					if dot != -1 && tokens[dot].Kind == cal.TokDot {
+						rcv := cal.PrevCode(tokens, dot-1)
+						if rcv != -1 && (tokens[rcv].Kind == cal.TokIdent || tokens[rcv].Kind == cal.TokQuotedIdent) {
+							qualFn = strings.ToUpper(tokens[rcv].IdentName()) + "." + fn
+						}
+					}
 				}
-				stack = append(stack, &tcFrame{fn: fn, excl: exclFuncs[fn]})
+				stack = append(stack, &tcFrame{fn: fn, excl: excludedFn(fn, qualFn)})
 				continue
 			case cal.TokRParen:
 				if len(stack) > 0 {
@@ -189,6 +252,14 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 					switch tokens[prev].Kind {
 					case cal.TokEQ, cal.TokNE, cal.TokLT, cal.TokGT, cal.TokLE, cal.TokGE:
 						skip = true
+					}
+				}
+			}
+			if !skip {
+				if next := cal.NextCode(tokens, i+1); next != -1 {
+					switch tokens[next].Kind {
+					case cal.TokEQ, cal.TokNE, cal.TokLT, cal.TokGT, cal.TokLE, cal.TokGE, cal.TokRange:
+						skip = true // comparison operand or '..' range bound
 					}
 				}
 			}
@@ -361,21 +432,18 @@ func unquoteCALString(lit string) string {
 	return lit
 }
 
-// escapeTextConstValue escapes a value for the C/SIDE TextConst format: special
-// characters as #nn hex codes; leading/trailing spaces as #20.
-func escapeTextConstValue(v string) string {
-	lead := len(v) - len(strings.TrimLeft(v, " "))
-	tail := len(v) - len(strings.TrimRight(v, " "))
-	trimmed := strings.Trim(v, " ")
-	r := strings.NewReplacer(
-		"#", "#23",
-		";", "#3B",
-		"=", "#3D",
-		",", "#2C",
-		`"`, "#22",
-		"'", "#27",
-	)
-	return strings.Repeat("#20", lead) + r.Replace(trimmed) + strings.Repeat("#20", tail)
+// formatTextConstValue renders one language-segment value in the real NAV 2017
+// C/SIDE TextConst format: commas and '#' are NOT escaped; the value is wrapped in
+// double quotes (with " doubled to "") only when it contains ';', '=' or '"' or
+// has leading/trailing spaces. Single quotes are doubled later, when the whole
+// declaration body becomes the outer C/AL '...' literal.
+func formatTextConstValue(v string) string {
+	needsQuotes := v == "" || strings.ContainsAny(v, ";=\"") ||
+		strings.HasPrefix(v, " ") || strings.HasSuffix(v, " ")
+	if !needsQuotes {
+		return v
+	}
+	return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
 }
 
 func compileExcludePatterns(pats []string) []*regexp.Regexp {
