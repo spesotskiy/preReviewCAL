@@ -377,7 +377,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 
 			if allEmpty {
 				if selectorHasCall(tokens, p) {
-					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.caseIdx].Start)
+					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.caseIdx].Line - 1
 					passWarnings = append(passWarnings, Diagnostic{
 						Rule:     config.RuleBlankLinesAndSemicols,
 						Severity: SeverityWarning,
@@ -406,7 +406,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 					if !hasSemi {
 						repl = ";"
 					}
-					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.caseIdx].Start)
+					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.caseIdx].Line - 1
 					spans = append(spans, span{
 						start:   tokens[p.caseIdx].Start,
 						end:     tokens[p.endIdx].End,
@@ -430,7 +430,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 					continue
 				}
 				st, en := deletionRange(cur, tokens, p.caseIdx, endTok)
-				lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.caseIdx].Start)
+				lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.caseIdx].Line - 1
 				spans = append(spans, span{start: st, end: en, diag: Diagnostic{
 					Rule:     config.RuleBlankLinesAndSemicols,
 					Severity: SeverityInfo,
@@ -450,7 +450,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 				}
 				if tokensChangedOK(tokens, p.elseIdx, endTok, changedLines) {
 					st, en := deletionRange(cur, tokens, p.elseIdx, endTok)
-					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.elseIdx].Start)
+					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.elseIdx].Line - 1
 					spans = append(spans, span{start: st, end: en, diag: Diagnostic{
 						Rule:     config.RuleBlankLinesAndSemicols,
 						Severity: SeverityInfo,
@@ -472,7 +472,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 						continue
 					}
 					st, en := deletionRange(cur, tokens, a.labelStart, a.semiIdx)
-					lineNum := obj.LineOfOffset(fileBaseOffset + tokens[a.labelStart].Start)
+					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[a.labelStart].Line - 1
 					spans = append(spans, span{start: st, end: en, diag: Diagnostic{
 						Rule:     config.RuleBlankLinesAndSemicols,
 						Severity: SeverityInfo,

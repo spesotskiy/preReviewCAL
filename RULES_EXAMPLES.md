@@ -8,7 +8,7 @@
 
 | Правило | Что делает | Тест |
 |---|---|---|
-| [CAL001](#cal001) | Удаляет неиспользуемые локальные переменные, пустые `VAR`-блоки и [пустые триггеры](#cal001-empty-triggers) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [TestEmptyTriggerTableRemoval](internal/rules/empty_trigger_test.go#L68), [c50001](testdata/cases/cal001_unused_local/input/c50001%20-%20Unused%20Local%20Var.txt) / [t50036](testdata/cases/empty_trigger_cleanup/input/t50036%20-%20Empty%20Trig%20Table.txt) |
+| [CAL001](#cal001) | Удаляет неиспользуемые локальные переменные, пустые `VAR`-блоки, [пустые триггеры и неиспользуемые пустые `LOCAL PROCEDURE`](#cal001-empty-triggers); `warning` на триггеры/процедуры только с комментариями (bugs #3, задача 7) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [TestEmptyTriggerTableRemoval](internal/rules/empty_trigger_test.go#L68), [TestUnreferencedCommentOnlyLocalProcedureRemoved](internal/rules/empty_proc_test.go) |
 | [CAL002](#cal002) | Удаляет неиспользуемые глобальные переменные | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal002_unused_global/input/p50002%20-%20Unused%20Global%20Page.txt) / [expected](testdata/cases/cal002_unused_global/expected/p50002%20-%20Unused%20Global%20Page.txt) |
 | [CAL003](#cal003) | Неиспользуемый параметр — только warning, без правок; [события NAV 2017](#cal003-cal011-nav2017) | [TestDiagnosticWarnings#L124](internal/rules/rules_test.go#L124), [TestNAV2017EventPublisherExclusion](internal/rules/events_rules_test.go#L65), [c50003](testdata/cases/cal003_unused_param/input/c50003%20-%20Unused%20Param.txt) / [c50023](testdata/cases/nav2017_events/input/c50023%20-%20NAV2017%20Events.txt) |
 | [CAL004](#cal004) | Локальные `TextConst` переносит в глобальный `VAR` | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt) |
@@ -112,6 +112,17 @@
 ```
 
 **Тест:** [TestEmptyTriggerTableRemoval](internal/rules/empty_trigger_test.go#L68), [TestEmptyTriggerCodeunitOnRunKept](internal/rules/empty_trigger_test.go#L104), [TestEmptyTriggerXMLportElements](internal/rules/empty_trigger_test.go#L134), [TestEmptyTriggerDiffModeKeepsUntouched](internal/rules/empty_trigger_test.go#L179), [TestEmptyTriggerRuleDisabledWithCAL001](internal/rules/empty_trigger_test.go#L193), golden: [input](testdata/cases/empty_trigger_cleanup/input/t50036%20-%20Empty%20Trig%20Table.txt) / [expected](testdata/cases/empty_trigger_cleanup/expected/t50036%20-%20Empty%20Trig%20Table.txt)
+
+<a id="cal001-empty-procs"></a>
+### CAL001 — пустые и comment-only процедуры (bugs #3, задача 7)
+
+Pass 9 (`runEmptyTriggersAndProcsRule`) дополнительно анализирует `PROCEDURE` в `CODE` (только `ModeFull`, в diff-режиме нетронутые процедуры не удаляются и не получают warning):
+- **глобальная `PROCEDURE`** с пустым телом или только с комментариями (в т.ч. после `CAL035`) — остаётся + `warning` (`global procedure '...' contains no/only comments...`);
+- **`LOCAL PROCEDURE`** без исполняемого кода: если имя нигде не referenced (тела всех процедур, встроенные триггеры, `obj.ExternalRefs`, имена `EVENT`/атрибуты; включая квалифицированные `Rec.LocalProc()`) — удаляется целиком (атрибуты, заголовок, локальный `VAR`, тело `BEGIN ... END;` и пустая строка-разделитель); при наличии ссылок — остаётся + `warning` (чтобы не сломать компиляцию);
+- удаление каскадное: если удаление `LocalA` освободило единственную ссылку на пустую `LocalB` — удаляется и `LocalB`; при удалении хотя бы одной локальной процедуры повторно запускается `CAL002` (освободившийся глобал удаляется за один прогон — идемпотентность);
+- **исключения (не удалять и не предупреждать):** издатели событий `[Integration]`/`[Business]`/`[IntegrationEvent]`/`[BusinessEvent]`, `[EventSubscriber]`, `[Test]` и любые атрибуты с суффиксом `Handler` (`[MessageHandler]`, `[ModalPageHandler]`, `[StrMenuHandler]`, ...), `EVENT`-процедуры, триггеры `OnLookup` и `OnRun` в Codeunit.
+
+**Тест:** [empty_proc_test.go](internal/rules/empty_proc_test.go) — [comment-only trigger warned](internal/rules/empty_proc_test.go), [global procs warned](internal/rules/empty_proc_test.go), [unreferenced local removed](internal/rules/empty_proc_test.go), [cascading + CAL002 one pass](internal/rules/empty_proc_test.go), [referenced kept](internal/rules/empty_proc_test.go), [exclusions silent](internal/rules/empty_proc_test.go), [diff mode keeps untouched](internal/rules/empty_proc_test.go)
 
 <a id="cal002"></a>
 ### CAL002 — неиспользуемые глобальные переменные
@@ -603,6 +614,34 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 
 **Тест:** [TestKeywordCasingDotNetGuard](internal/rules/dotnet_guard_test.go#L25), [TestCallParensDotNetGuard](internal/rules/dotnet_guard_test.go#L83), [TestChainRootVarAndInterop](internal/rules/dotnet_guard_test.go#L138), golden: [input](testdata/cases/dotnet_member_guard/input/c50022%20-%20DotNet%20Guard.txt) / [expected](testdata/cases/dotnet_member_guard/expected/c50022%20-%20DotNet%20Guard.txt)
 
+<a id="cal020-cal033-type-aware"></a>
+### CAL020 + CAL033 — типобезопасная проверка встроенных методов (bugs #3, задача 1)
+
+Имена встроенных методов больше не сопоставляются по всему глобальному списку — набор методов определяется по типу непосредственного получателя (`directReceiverInfo` в `internal/rules/engine.go`, наборы `IsBuiltinMethodForType` / `IsZeroArgMethodForType` в `internal/cal/builtins.go`):
+- `Record` (`Rec`/`xRec`/`DataItem`): **только** `AllRecordMethods` — `UPDATE`, `RUN`, `CLOSE`, `SKIP`, `BREAK` и т.п. к Record **не** применяются;
+- `Codeunit`: только `RUN`; `Page`/`Form`/`CurrPage`, `Report`, `XMLport`, `Query`, `Dialog`, `File`, `InStream`/`OutStream`, `BigText`, `RecordRef`/`FieldRef`/`KeyRef`, `TestPage` — свои наборы;
+- тип неизвестен (цепочка `A.B.C`, результат вызова `Func().Method`, undeclared-идентификатор) — **нет ни UPPERCASE, ни авто-`()`**;
+- если у получателя по `--symbols-dir` (`ws.LookupObject`) резолвится пользовательская процедура с таким именем — она **не** переводится в UPPERCASE даже при совпадении с builtin.
+
+**Пример (без изменений — типы не совпадают):**
+
+```cal
+      EXIT(TelemetryData.Count());                     // Codeunit.Count() — НЕ трогать (не Record.COUNT)
+      TELRecordToListen.Update(RecIDL, EnableL);       // процедура Record 50101 — НЕ трогать (не Page/Dialog.UPDATE)
+      IF SalesHeader."Update" THEN ...                 // поле таблицы "Update" — CAL020 НЕ добавляет ()
+      SomeRec.GetHelper().Count();                     // тип промежуточного результата неизвестен — НЕ трогать
+```
+
+**Исправляется корректно (тип получателя известен):**
+
+```cal
+      SalesHeaderL.findset();                          // -> SalesHeaderL.FINDSET()   (Record)
+      MyCodeunitL.run();                               // -> MyCodeunitL.RUN()        (Codeunit)
+      CurrPage.update(FALSE);                          // -> CurrPage.UPDATE(FALSE)   (Page)
+```
+
+**Тест:** [TestKeywordCasingTypeAware](internal/rules/type_safe_methods_test.go), [TestCallParensTypeAware](internal/rules/type_safe_methods_test.go), [TestKeywordCasingUserProcShadowedByBuiltinName](internal/rules/type_safe_methods_test.go), [TestTypeAwareMethodsEndToEnd](internal/rules/type_safe_methods_test.go), [TestTypeAwareChainEndToEnd](internal/rules/type_safe_methods_test.go)
+
 <a id="cal003-cal011-nav2017"></a>
 ### CAL003 + CAL011 — события NAV 2017 `[Integration]` / `[Business]` (пункт 1.4)
 
@@ -713,12 +752,18 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 <a id="cal030-line-wrap"></a>
 #### CAL030 — лимит длины строки (`maxLineLength`, по умолчанию 132) и многострочные выражения
 
-Строки кода длиннее `maxLineLength` (длина считается в рунах, корректно для кириллицы) автоматически переносятся:
+Длина строки считается в рунах от **первичного `BEGIN + 2`** (`codeOrigin = tr.BaseIndent + indentSize`; bugs #3, задача 2), а не от колонки 0 файла `.txt`:
+- для процедуры в `CODE` (`    BEGIN`) — отсчёт от колонки 6, для `OnRun=BEGIN` (`baseIndent=10`) — от 12, для триггера поля таблицы (`baseIndent≈62`) — от `baseIndent + 2`; поэтому длинные тела табличных триггеров больше не переносятся ложно;
 - длинные вызовы функций и `ERROR(...)` оканчиваются на `(`, аргументы переносятся на следующие строки со сдвигом `+2` и упаковываются в лимит 132;
 - многострочные присваивания (`:=`) сдвигают продолжение на `+2` и переносятся по бинарным операторам (`AND`/`OR`/`+`/`-`);
-- длинные условия `IF`/`WHILE` переносятся по `AND`/`OR` с выносом `THEN` / `THEN BEGIN` под `IF`;
+- длинное присваивание с вызовом сначала разрывается **по самому раннему top-level `:=`** (bugs #3, задача 3); если строка RHS всё ещё длиннее лимита — на следующем итерационном проходе разрывается после `(` со сдвигом `+4`:
+  `"Doc. No. Occurrence" :=` / `  ArchiveManagement.GetNextOccurrenceNo(` / `    36 {DATABASE::"Sales Header"}, "Document Type", "No.");`
+- длинные условия `IF`/`WHILE` переносятся по `AND`/`OR` с выносом `THEN` / `THEN BEGIN` под `IF`; если `AND`/`OR` нет, а условие не влезает — перенос после `(`/бинарных операторов, `THEN [BEGIN]` / `DO [BEGIN]` **всегда** отдельной строкой под `IF`/`WHILE` (bugs #3, задача 4);
 - строки, удлинившиеся после раскрытия `WITH` (`CAL005`), также переносятся;
 - для неразбиваемых строк > 132 (длинный строковый литерал `'...'` или комментарий) выдаётся `warning`.
+
+<a id="cal030-final-pass"></a>
+**Точные номера строк в warning (bugs #3, задача 6).** Проверка неразбиваемых строк перенесена из `formatCodeBody` в **финальный read-only проход** `runOverlongLineCheck` (после Pass 8 и Pass 9): файл перепарсится по итоговому тексту, поэтому `line N` в предупреждении `[CAL030]` — точный 1-based номер строки в результате (даже если выше были добавлены `TextConst` (`CAL006`), удалены строки закомментированного кода (`CAL035`), удалены пустые триггеры/`LOCAL PROCEDURE` (Pass 9) или выполнены переносы). Аналогично исправлены номера строк в диагностиках `applyCaseCleanup`/`removeUnnecessaryBeginEnd`/`runEmptyProcsRule` (смещения больше не смешиваются с исходным `obj.Raw`). В diff-режиме (`ModePartial`) warning выдаётся только на изменённые строки; `ModeSkip`-блоки не проверяются.
 
 ```cal
       CreateMockWebSetupJsonViaSOAP(
@@ -729,13 +774,13 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
         (Rec."Document SubType" = Rec."Document SubType"::External);
 ```
 
-**Тест:** [input](testdata/cases/all_rules_codeunit/input/c50100%20-%20All%20Rules%20Combined.txt) / [expected](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt), [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [line_wrap_test.go](internal/rules/line_wrap_test.go), [TestConfigMaxLineLength](internal/config/config_test.go#L81)
+**Тест:** [input](testdata/cases/all_rules_codeunit/input/c50100%20-%20All%20Rules%20Combined.txt) / [expected](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt), [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [TestTableFieldTriggerLineLengthMeasuredFromPrimaryBeginPlusTwo](internal/rules/line_wrap_test.go), [TestCodeProcedureLineLengthBoundaryFromBeginPlusTwo](internal/rules/line_wrap_test.go), [TestWrapAssignmentBreaksOnAssignOpBeforeCallParens](internal/rules/line_wrap_test.go), [TestOverlongLineFinalPassCodeUnitExactLineNumber](internal/rules/line_wrap_test.go), [TestOverlongLineFinalPassTableTriggerExactLineNumber](internal/rules/line_wrap_test.go), [TestOverlongLineFinalPassDiffModeExactLineNumbers](internal/rules/line_wrap_test.go), [TestConfigMaxLineLength](internal/config/config_test.go#L81)
 
 <a id="cal031-single"></a>
 ### CAL031 — размещение управляющих конструкций (`IF`/`THEN`/`ELSE`, `CASE`, `REPEAT`, `;`)
 
-- **Однострочный `IF`/`WHILE`:** `THEN`/`DO` остаётся в строке с `IF`/`WHILE`; `THEN BEGIN` / `ELSE BEGIN` в одной строке; любой другой оператор после `THEN`/`ELSE` переносится на следующую строку (`+2`), кроме хвостового комментария.
-- **Многострочный `IF`/`WHILE`:** продолжения условия выравниваются под первым выражением (`IF ` -> `+3`, `WHILE ` -> `+6`), `THEN`/`DO` выносится на отдельную строку под `IF`/`WHILE`, при наличии `BEGIN` — `THEN BEGIN` / `DO BEGIN` в одной строке.
+- **Однострочный `IF`/`WHILE`:** `THEN`/`DO` остаётся в строке с `IF`/`WHILE`; `THEN BEGIN` / `ELSE BEGIN` в одной строке; любой другой оператор после `THEN`/`ELSE` переносится на следующую строку (`+2`), кроме хвостового комментария. Исключение (bugs #3, задача 4): `IF ... THEN;` (пустой оператор) остаётся в одну строку — `;` не переносится; после `ELSE`/`DO` перенос `;` выполняется как обычно.
+- **Многострочный `IF`/`WHILE`:** продолжения условия выравниваются под первым выражением (`IF ` -> `+3`, `WHILE ` -> `+6`), `THEN`/`DO` выносится на отдельную строку под `IF`/`WHILE`, при наличии `BEGIN` — `THEN BEGIN` / `DO BEGIN` в одной строке. `IF <однострочное условие>\nTHEN [BEGIN]` **не склеивается**, если объединённая строка превышает лимит от `BEGIN + 2` (задача 4); при переносе длинного вызова в условии `THEN BEGIN` / `DO BEGIN` никогда не приклеивается к последней строке аргументов.
 - **`ELSE IF` / `END ELSE IF`:** `IF` переносится на новую строку со сдвигом `+2`.
 - **`CASE ... OF`:** `ELSE` сдвинут на `+2` от `CASE` (на уровне меток); однострочные ветки (`200: EXIT(TRUE);`) и `BEGIN` в ветках и `ELSE` переносятся на новую строку (`+2`), `END;` под `BEGIN`.
 - **`REPEAT ... UNTIL`:** `REPEAT` всегда на новой строке (`+2`), `UNTIL` ровно под `REPEAT`.
@@ -810,7 +855,24 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
       THEN
 ```
 
-**Тест:** [input](testdata/cases/cal030_034_formatting/input/c50030%20-%20Formatting%20Guidelines.txt) / [expected](testdata/cases/cal030_034_formatting/expected/c50030%20-%20Formatting%20Guidelines.txt), [control_flow_format_test.go](internal/rules/control_flow_format_test.go), [TestFormatInListsSingleMultilineAndLong](internal/rules/line_wrap_test.go#L156)
+**Тест:** [input](testdata/cases/cal030_034_formatting/input/c50030%20-%20Formatting%20Guidelines.txt) / [expected](testdata/cases/cal030_034_formatting/expected/c50030%20-%20Formatting%20Guidelines.txt), [control_flow_format_test.go](internal/rules/control_flow_format_test.go), [TestFormatInListsSingleMultilineAndLong](internal/rules/line_wrap_test.go#L156), [TestFormatIfThenSemicolonKeptOnOneLine](internal/rules/control_flow_format_test.go), [TestNoJoinWhenIfThenBeginExceedsMaxLen](internal/rules/line_wrap_test.go)
+
+<a id="cal031-beginend"></a>
+#### CAL031 — снятие лишних `BEGIN ... END;` вокруг одного оператора (bugs #3, задача 5C)
+
+`removeUnnecessaryBeginEnd` (`internal/rules/begin_end_cleanup.go`, шаг 0d в `formatCodeBody` — после `CAL035`/очистки `CASE`, до размещения `BEGIN` и отступов) убирает `BEGIN ... END;`, содержащие **ровно один оператор** (простой или составной: `IF`, `REPEAT`, `FOR`/`WHILE`, вложенный `CASE`), в:
+1. именованных ветках `CASE` (`WorkMode::"Load Cust 2GIS": BEGIN LoadFromLine := 2; END;` -> `...:\r\n  LoadFromLine := 2;`);
+2. ветке `CASE ... ELSE` (`ELSE BEGIN Processed := FALSE; END;` -> `ELSE\r\n  Processed := FALSE;`);
+3. `IF ... THEN BEGIN <1 stmt> END`, `ELSE BEGIN ... END` и `FOR`/`WHILE ... DO BEGIN ... END`.
+
+Гарантии:
+- комментарии (в т.ч. маркеры `// LCG ... << / >>`) внутри блока сохраняются;
+- **dangling `ELSE`:** блок не снимается, если единственный внутренний оператор — `IF ... THEN` без собственного `ELSE` и далее следует `ELSE`;
+- `;` на границе: `IF C THEN BEGIN DoA(); END ELSE DoB();` -> `IF C THEN\r\n  DoA()\r\nELSE\r\n  DoB();` (точка с запятой перед `ELSE` удаляется); `BEGIN DoA() END;` -> `DoA();` (`;` сохраняется у оператора); хвостовой комментарий на строке `END;` не теряется;
+- внешний `BEGIN ... END;` тела процедуры/триггера никогда не трогается;
+- итеративно до 10 проходов (вложенные разворачиваются за один запуск, идемпотентно); в `ModePartial` — только если `BEGIN`, `END` и содержимое на изменённых строках.
+
+**Тест:** [begin_end_cleanup_test.go](internal/rules/begin_end_cleanup_test.go) — [CASE arm (п.12)](internal/rules/begin_end_cleanup_test.go), [CASE ELSE](internal/rules/begin_end_cleanup_test.go), [IF/THEN](internal/rules/begin_end_cleanup_test.go), [dangling ELSE kept](internal/rules/begin_end_cleanup_test.go), [комментарии сохранены](internal/rules/begin_end_cleanup_test.go), [end-to-end п.10](internal/rules/begin_end_cleanup_test.go), [partial gate](internal/rules/begin_end_cleanup_test.go)
 
 <a id="cal032"></a>
 ### CAL032 — пробелы вокруг операторов, запятых и inline-комментариев `{...}`
@@ -883,11 +945,20 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 
 ```cal
       UsedGlobal := 1;                   // Исправлено: одинарный ;
-
+ 
       TotalL := QtyP * PriceP;           // Исправлено: одинарный ;, пустые строки схлопнуты до одной
 ```
 
-**Тест:** [input](testdata/cases/cal030_034_formatting/input/c50030%20-%20Formatting%20Guidelines.txt) / [expected](testdata/cases/cal030_034_formatting/expected/c50030%20-%20Formatting%20Guidelines.txt), [TestGoldenCases](internal/rules/rules_test.go#L24)
+<a id="cal034-blank-begin-end"></a>
+**Пустые строки у `BEGIN`/`END` (bugs #3, задача 5B).** В `applyBlankLinesAndSemicolons` помимо схлопывания 2+ пустых строк удаляются пустые строки **сразу после строки, оканчивающейся на `BEGIN`**, и **сразу перед строкой, начинающейся с `END`** (в т.ч. после удаления `{...}`-блока в `CAL035`). Строки внутри `{...}` и нетронутые строки в `ModePartial` не затрагиваются.
+
+```cal
+        BEGIN
+
+          IF FlagL THEN                  // Исправлено: пустая строка после BEGIN удалена
+```
+
+**Тест:** [input](testdata/cases/cal030_034_formatting/input/c50030%20-%20Formatting%20Guidelines.txt) / [expected](testdata/cases/cal030_034_formatting/expected/c50030%20-%20Formatting%20Guidelines.txt), [TestGoldenCases](internal/rules/rules_test.go#L24), [TestBlankLinesAfterBeginBeforeEndRemoved](internal/rules/blank_lines_format_test.go), [TestBlankLinesAfterCommentRemovalEndToEnd](internal/rules/blank_lines_format_test.go), [TestBlankLinesBoundaryPartialModeGate](internal/rules/blank_lines_format_test.go)
 
 <a id="cal034-case-cleanup"></a>
 ### CAL034 — очистка пустых веток и пустого `CASE`
@@ -947,6 +1018,7 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 - Параметры `.prereviewcal.json` (секция `comments`): `codeMarkerPattern` (дефолт — regex маркеров `// LCG <TEAM> <TAG><num> <дата> [<<|>>]`), `commentedCodePattern` (дефолт: `:=`, `;` в конце, управляющее слово в начале строки, вся строка — вызов `Name(...)`), `keepCommentPrefix` (дефолт `-`).
 - Отдельные (не inline) блочные комментарии `{...}` — однострочные и многострочные — удаляются; **inline** `{...}` на строке с кодом сохраняются байт-в-байт; содержимое/отступы внутри `{...}` никогда не анализируются и не меняются (защита строк block-комментариев в `applyIndentation`/`applySpacing`/`applyBlankLines`/`applyAnchoredIndentation` работает всегда, в т.ч. при выключенном правиле).
 - Строковые `//` комментарии: совпал `codeMarkerPattern` -> оставить; текст начинается с `keepCommentPrefix` (`// - ...`) -> всегда оставить; совпал `commentedCodePattern` -> удалить; обычный поясняющий комментарий -> оставить.
+- **Вложенные `//` и `//THEN`/`//ELSE` (bugs #3, задача 5A):** перед проверкой `commentedCodePattern` из комментария срезается вложенный хвостовой `//...` (`stripInnerLineComment`, с учётом `'...'`/`"` `"`, URL `http://`/`https://` не обрезаются) — поэтому `skip // VALIDATE("Task ID", 0);//STR13513` и `// SalesHeaderExt.MODIFY(TRUE); //STR13513 ANTONB ...` удаляются; паттерн распознаёт `//THEN <вызов/ключевое слово>` / `//ELSE ...` (`THEN SQLBigText.ADDTEXT(...)` удаляется) и незавершённые многострочные условия `^IF ...`, не трогая пояснения вида `// if you need to check`.
 - Если после удаления закомментированного кода между парными маркерами `<<`/`>>` (с одинаковой меткой) не осталось исполняемого кода и защищённых комментариев — удаляются оба маркера; непарные/безнаправленные маркеры и пары с кодом остаются.
 - Хвостовые комментарии на строках с кодом (`Do(); // ...`) не затрагиваются; в diff-режиме обрабатываются только полностью изменённые строки.
 
@@ -983,7 +1055,7 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
       END;
 ```
 
-**Тест:** [TestCommentsConfigDefaultsAndOverride](internal/config/comments_test.go#L5), [comments_rules_test.go](internal/rules/comments_rules_test.go#L17) ([блоки](internal/rules/comments_rules_test.go#L17), [заметки с кодом](internal/rules/comments_rules_test.go#L40), [keep-префикс](internal/rules/comments_rules_test.go#L64), [пустая пара](internal/rules/comments_rules_test.go#L80), [пара с кодом](internal/rules/comments_rules_test.go#L100), [защищённый комментарий в паре](internal/rules/comments_rules_test.go#L112), [непарные маркеры](internal/rules/comments_rules_test.go#L124), [гейт diff](internal/rules/comments_rules_test.go#L136), [идемпотентность](internal/rules/comments_rules_test.go#L151), [защита содержимого {...}](internal/rules/comments_rules_test.go#L172), [правило выключено](internal/rules/comments_rules_test.go#L196), [end-to-end](internal/rules/comments_rules_test.go#L246)), golden: [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt)
+**Тест:** [TestCommentsConfigDefaultsAndOverride](internal/config/comments_test.go#L5), [comments_rules_test.go](internal/rules/comments_rules_test.go#L17) ([блоки](internal/rules/comments_rules_test.go#L17), [заметки с кодом](internal/rules/comments_rules_test.go#L40), [keep-префикс](internal/rules/comments_rules_test.go#L64), [пустая пара](internal/rules/comments_rules_test.go#L80), [пара с кодом](internal/rules/comments_rules_test.go#L100), [защищённый комментарий в паре](internal/rules/comments_rules_test.go#L112), [непарные маркеры](internal/rules/comments_rules_test.go#L124), [гейт diff](internal/rules/comments_rules_test.go#L136), [идемпотентность](internal/rules/comments_rules_test.go#L151), [защита содержимого {...}](internal/rules/comments_rules_test.go#L172), [правило выключено](internal/rules/comments_rules_test.go#L196), [end-to-end](internal/rules/comments_rules_test.go#L246)), [вложенные `//`-хвосты (5A)](internal/rules/comments_rules_test.go), [`stripInnerLineComment`](internal/rules/comments_rules_test.go), golden: [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt)
 
 ---
 

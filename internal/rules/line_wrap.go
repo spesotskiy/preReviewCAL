@@ -7,6 +7,7 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -313,6 +314,68 @@ func checkOverlongLines(body string, maxLen int, baseIndent int, indentSize int,
 		}
 		byteOff += len(rawLine)
 	}
+	return diags
+}
+
+// runOverlongLineCheck is the final read-only pass (bugs #3 task 6). It runs
+// checkOverlongLines over the fully transformed file so the reported [CAL030]
+// warning line numbers are exact 1-based positions in the output: obj here is
+// parsed from the final `current` buffer, and each body's file offset is stable.
+func runOverlongLineCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	if !cfg.IsRuleEnabled(config.RuleIndentation) {
+		return nil
+	}
+	maxLen := cfg.MaxLineLengthValue()
+	if maxLen <= 0 {
+		return nil
+	}
+	var diags []Diagnostic
+
+	// Embedded triggers: body slice start computed identically to formatTrigger.
+	for _, tr := range obj.Triggers {
+		us := fscope.TriggerScope(tr)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		td := cal.ParseTrigger(tr.Raw)
+		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+			continue
+		}
+		bodySliceStart := td.BodyStart
+		if td.LocalVars != nil {
+			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
+				bodySliceStart = ls
+			}
+		}
+		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		var changedLines map[int]bool
+		if us.Mode == diffscope.ModePartial {
+			changedLines = us.ChangedBodyLines(body)
+		}
+		diags = append(diags, checkOverlongLines(body, maxLen, tr.BaseIndent, cfg.IndentSize(), changedLines, obj, tr.StartOffset+bodySliceStart)...)
+	}
+
+	// CODE procedures.
+	if obj.Code != nil {
+		cs := cal.ParseCodeSection(obj.Code.Raw)
+		for _, proc := range cs.Procedures {
+			us := fscope.ProcScope(proc)
+			if us.Mode == diffscope.ModeSkip {
+				continue
+			}
+			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+				continue
+			}
+			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
+			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			var changedLines map[int]bool
+			if us.Mode == diffscope.ModePartial {
+				changedLines = us.ChangedBodyLines(body)
+			}
+			diags = append(diags, checkOverlongLines(body, maxLen, 4, cfg.IndentSize(), changedLines, obj, obj.Code.StartOffset+bodyLineStart)...)
+		}
+	}
+
 	return diags
 }
 

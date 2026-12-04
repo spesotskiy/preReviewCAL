@@ -236,6 +236,17 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 		}
 	}
 
+	// Pass 10 (bugs #3 task 6): final read-only overlong-line check on the fully
+	// transformed file so [CAL030] warnings report exact 1-based line numbers of
+	// the output (earlier passes may add/remove lines above the warned line).
+	if cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0 {
+		finalObj, err := objectfile.Parse(current)
+		if err != nil {
+			return nil, err
+		}
+		allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
+	}
+
 	// Ensure UTF-8 without BOM and optional line ending preference.
 	out := current
 	if bytes.HasPrefix(out, []byte{0xEF, 0xBB, 0xBF}) {

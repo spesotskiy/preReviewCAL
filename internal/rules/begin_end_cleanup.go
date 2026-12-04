@@ -632,7 +632,7 @@ func removeUnnecessaryBeginEnd(body string, changedLines map[int]bool, obj *obje
 			passDiags = append(passDiags, Diagnostic{
 				Rule:     config.RuleBeginPlacement,
 				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset + tokens[c.beginIdx].Start),
+				Line:     obj.LineOfOffset(fileBaseOffset) + tokens[c.beginIdx].Line - 1,
 				Message:  "removed unnecessary BEGIN ... END around a single statement",
 				Fixed:    true,
 			})
