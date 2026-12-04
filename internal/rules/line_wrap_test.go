@@ -656,9 +656,11 @@ func TestMultilineIfWhileWrapEndToEndIdempotent(t *testing.T) {
       WHILE CountL < 10 DO BEGIN
         IF CREATEDATETIME(_TelemarkSelectionHeaderL."Starting Date", _TelemarkSelectionHeaderL."Starting Time") < CURRENTDATETIME() THEN BEGIN
           DoA();
+          DoA2();
         END;
         IF NOT _SalesHeaderL.GET(_SalesHeaderL."Document Type"::Order, TelemarkSelectionLineL."No.") THEN BEGIN
           DoB();
+          DoB2();
         END;
       END;
     END;
@@ -752,6 +754,7 @@ func TestTableFieldTriggerLineLengthMeasuredFromPrimaryBeginPlusTwo(t *testing.T
 		fieldHead,
 		strings.Repeat(" ", codeOrigin) + ifCode,
 		strings.Repeat(" ", codeOrigin+2) + "ERROR('Wrong customer type.');",
+		strings.Repeat(" ", codeOrigin+2) + "ERROR('Contact Citi support.');",
 		strings.Repeat(" ", codeOrigin) + "END;",
 		strings.Repeat(" ", baseIndent) + "END;",
 		"    }",

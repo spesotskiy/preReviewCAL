@@ -293,6 +293,17 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 	}
 
+	// 0d. CAL031 (task 5C): unwrap BEGIN ... END blocks that contain exactly one
+	// statement in CASE arms / CASE ELSE / THEN / ELSE / DO bodies, BEFORE the
+	// keyword-casing, blank-line, placement and indentation passes run.
+	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
+		next, d := removeUnnecessaryBeginEnd(cur, getChanged(cur), obj, fileBaseOffset)
+		diags = append(diags, d...)
+		if next != cur {
+			cur = next
+		}
+	}
+
 	// 1. CAL033: Keyword casing (UPPERCASE).
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
 		next, changed := applyKeywordCasing(cur, getChanged(cur), scope, osym, ws)
@@ -1305,6 +1316,7 @@ type indentFrame struct {
 	openDepth        int
 	fromMultilineIf  bool
 	fromCaseArm      bool
+	fromElseOpener   bool
 	caseHasActiveArm bool
 	caseInElse       bool
 	afterIn          bool
@@ -1545,6 +1557,13 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 			}
 		} else if first.IsWord("ELSE") {
 			popAssignCont()
+			// Task 5C: when the previous ELSE arm is complete, this ELSE closes
+			// the enclosing IF; pop the contiguous ELSE-opener single-statement
+			// frames so a second ELSE aligns with the outer IF, not the inner.
+			for len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt &&
+				stack[len(stack)-1].fromElseOpener && !stack[len(stack)-1].fromCaseArm {
+				stack = stack[:len(stack)-1]
+			}
 			// Pop pending single-statement IF arm if any; if top is a CASE arm
 			// without ';' right before CASE's ELSE, pop it and align ELSE to CASE + indentSize (task 3.2).
 			if len(stack) > 0 && stack[len(stack)-1].kind == frameSingleStmt && !stack[len(stack)-1].fromCaseArm {
@@ -1733,9 +1752,10 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 					})
 				} else if last.IsWord("ELSE") {
 					stack = append(stack, indentFrame{
-						kind:       frameSingleStmt,
-						indent:     endBase,
-						bodyIndent: endBase + indentSize,
+						kind:           frameSingleStmt,
+						indent:         endBase,
+						bodyIndent:     endBase + indentSize,
+						fromElseOpener: true,
 					})
 				} else if containsWord(codeToks, "IF") && !containsWord(codeToks, "THEN") {
 					stack = append(stack, indentFrame{
@@ -1816,9 +1836,10 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 		}
 		if last.IsWord("THEN") || last.IsWord("ELSE") || last.IsWord("DO") {
 			stack = append(stack, indentFrame{
-				kind:       frameSingleStmt,
-				indent:     lineIndent,
-				bodyIndent: lineIndent + indentSize,
+				kind:           frameSingleStmt,
+				indent:         lineIndent,
+				bodyIndent:     lineIndent + indentSize,
+				fromElseOpener: last.IsWord("ELSE"),
 			})
 			continue
 		}

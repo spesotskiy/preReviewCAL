@@ -155,6 +155,7 @@ func TestBlankLinesAfterCommentRemovalEndToEnd(t *testing.T) {
 
             IF NOT _SalesHeaderL.GET(_SalesHeaderL."Document Type"::Order, TelemarkSelectionLineL."No.") THEN
               ERROR('');
+            TelemarkSelectionLineL.RESET();
 
           END;
       END;
@@ -175,6 +176,7 @@ func TestBlankLinesAfterCommentRemovalEndToEnd(t *testing.T) {
 	want := "          BEGIN\n" +
 		"            IF NOT _SalesHeaderL.GET(_SalesHeaderL.\"Document Type\"::Order, TelemarkSelectionLineL.\"No.\") THEN\n" +
 		"              ERROR('');\n" +
+		"            TelemarkSelectionLineL.RESET();\n" +
 		"          END;"
 	if !strings.Contains(out, want) {
 		t.Errorf("blank lines after BEGIN / before END; must be removed:\n--- WANT ---\n%s\n--- GOT ---\n%s", want, out)

@@ -394,11 +394,13 @@ func TestMultilineIfThenBeginEndToEnd(t *testing.T) {
          _TelemarkSelectionHeaderL."Starting Time") < CURRENTDATETIME()
       THEN BEGIN
         DoA();
+        DoA2();
       END;
       IF NOT _SalesHeaderL.GET(
          _SalesHeaderL."Document Type"::Order, TelemarkSelectionLineL."No.")
       THEN BEGIN
         DoB();
+        DoB2();
       END;
     END;
 
@@ -413,11 +415,13 @@ func TestMultilineIfThenBeginEndToEnd(t *testing.T) {
 		"         _TelemarkSelectionHeaderL.\"Starting Time\") < CURRENTDATETIME()\n" +
 		"      THEN BEGIN\n" +
 		"        DoA();\n" +
+		"        DoA2();\n" +
 		"      END;\n" +
 		"      IF NOT _SalesHeaderL.GET(\n" +
 		"         _SalesHeaderL.\"Document Type\"::Order, TelemarkSelectionLineL.\"No.\")\n" +
 		"      THEN BEGIN\n" +
 		"        DoB();\n" +
+		"        DoB2();\n" +
 		"      END;"
 	if !strings.Contains(out, want) {
 		t.Fatalf("multiline IF THEN BEGIN e2e mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", want, out)
@@ -483,7 +487,7 @@ func TestControlFlowFormattingEndToEnd(t *testing.T) {
 	res1, out := processTestObject(t, src)
 	expectedSubstrings := []string{
 		"      IF SalesLineL.FINDSET() THEN\n        REPEAT\n          SalesLineL.MODIFY(FALSE);\n          CheckRules();\n        UNTIL SalesLineL.NEXT() = 0;",
-		"      CASE StatusP OF\n        200:\n          EXIT;\n        ELSE\n          BEGIN\n            IF (StatusP > 0) AND\n               FlagP\n            THEN BEGIN\n              CheckRules();\n            END ELSE\n              IF StatusP = 0 THEN\n                EXIT;\n          END;\n      END;",
+		"      CASE StatusP OF\n        200:\n          EXIT;\n        ELSE\n          IF (StatusP > 0) AND\n             FlagP\n          THEN\n            CheckRules()\n          ELSE\n            IF StatusP = 0 THEN\n              EXIT;\n      END;",
 	}
 	for _, sub := range expectedSubstrings {
 		if !strings.Contains(out, sub) {
