@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -921,5 +922,387 @@ func TestCodeProcedureLineLengthBoundaryFromBeginPlusTwo(t *testing.T) {
 	gotOver2, _ := formatWithWrap(gotOver, 132)
 	if gotOver2 != gotOver {
 		t.Fatalf("wrapped overlong line not idempotent:\n%s", gotOver2)
+	}
+}
+
+// Bugs-3 task 6: the overlong-line check runs as the FINAL read-only pass on the
+// fully transformed file, so the [CAL030] warning must point at the EXACT 1-based
+// line in res.Output even when earlier passes added/removed lines above it:
+// CAL006 promotes hardcoded strings into global TextConst (adds VAR lines),
+// CAL035 removes 10+ commented-out code lines, CAL030 wraps long calls above,
+// and Pass 9 removes an unreferenced comment-only LOCAL PROCEDURE above.
+func TestOverlongLineFinalPassCodeUnitExactLineNumber(t *testing.T) {
+	tmp := t.TempDir()
+
+	longComment := "// this telemetry session cleanup note explains why historic session rows are archived monthly by the compliance retention job before year end"
+	if codeBlockRuneLen("      "+longComment, 6) <= 132 {
+		t.Fatalf("precondition: comment must exceed 132 chars from BEGIN + 2, got %d", codeBlockRuneLen("      "+longComment, 6))
+	}
+
+	lines := []string{
+		"OBJECT Codeunit 50905 Exact Line Numbers Code",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    LOCAL PROCEDURE DeadCommentedProc@100();",
+		"    BEGIN",
+		"      // OldFilterL := 'ABC';",
+		"      // DoLegacyCleanup();",
+		"    END;",
+		"",
+		"    PROCEDURE Main@1();",
+		"    VAR",
+		"      TotalCounterL@1000 : Integer;",
+		"    BEGIN",
+		"      ERROR('Please verify the customer ledger entry posting setup before continuing');",
+		"      MESSAGE('The sales document batch was processed successfully for all selected rows');",
+		"      IF CONFIRM('Do you want to continue with the next batch of customer entries?', TRUE) THEN",
+		"        TotalCounterL := 0;",
+	}
+	for i := 1; i <= 11; i++ {
+		lines = append(lines, fmt.Sprintf("      // CleanedUpOldCodeStep%02dL := 0;", i))
+	}
+	lines = append(lines,
+		"      TelemetryBatchMgt.ApplyRetentionPoliciesForAllOpenEntries(TelemarketingSelectionCodeL, SalesHeaderNumberL, SalesHeaderPostingDateL, OldDocumentNoOccurrenceL);",
+		"      TelemetryBatchMgt.CollectSessionTelemetryEntriesForCompanyAndPeriod(TelemarketingCompanyInfoNameL, TelemarkStartDateL, TelemarkEndDateL, SessionLoginUserIDL);",
+		"      "+longComment,
+		"    END;",
+		"",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	)
+	src := strings.Join(lines, "\r\n") + "\r\n"
+
+	cfg := config.Default()
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	if err := os.WriteFile(filepath.Join(tmp, "c50905 - Exact Line Numbers Code.txt"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out := string(res.Output)
+
+	// Preconditions: the pipeline really moved lines above the warned comment.
+	if strings.Contains(out, "DeadCommentedProc") {
+		t.Fatalf("unreferenced comment-only LOCAL PROCEDURE must be removed by Pass 9:\n%s", out)
+	}
+	if !strings.Contains(out, "TextConst1Err") || !strings.Contains(out, "TextConst2Msg") {
+		t.Fatalf("CAL006 must promote hardcoded strings to global TextConst:\n%s", out)
+	}
+	if strings.Contains(out, "CleanedUpOldCodeStep01L") {
+		t.Fatalf("CAL035 must remove the commented-out code lines:\n%s", out)
+	}
+	if strings.Contains(out, "ApplyRetentionPoliciesForAllOpenEntries(TelemarketingSelectionCodeL") {
+		t.Fatalf("CAL030 must wrap the long telemetry call:\n%s", out)
+	}
+
+	warnLines := map[int]string{}
+	var warned []Diagnostic
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation && d.Severity == SeverityWarning && !d.Fixed {
+			warned = append(warned, d)
+		}
+	}
+	if len(warned) != 1 {
+		t.Fatalf("expected exactly one unfixed [CAL030] overlong warning, got %+v\n%s", warned, out)
+	}
+	d := warned[0]
+	diagLines := strings.Split(string(res.Output), "\n")
+	if d.Line < 1 || d.Line > len(diagLines) {
+		t.Fatalf("warning line %d out of range (%d lines):\n%s", d.Line, len(diagLines), out)
+	}
+	target := strings.TrimRight(diagLines[d.Line-1], "\r")
+	if want := "      " + longComment; target != want {
+		t.Fatalf("warning line %d must be the overlong comment line:\n GOT  %q\n WANT %q", d.Line, target, want)
+	}
+	warnLines[d.Line] = target
+
+	var maxLenP, charsP int
+	if _, err := fmt.Sscanf(d.Message, "line exceeds %d-character limit (%d chars)", &maxLenP, &charsP); err != nil {
+		t.Fatalf("cannot parse warning message %q: %v", d.Message, err)
+	}
+	if maxLenP != 132 {
+		t.Fatalf("warning must reference the 132-char limit, got %d", maxLenP)
+	}
+	if n := codeBlockRuneLen(target, 6); n != charsP {
+		t.Fatalf("message chars=%d but codeBlockRuneLen(target, 6)=%d for %q", charsP, n, target)
+	}
+
+	res2, err := Process(res.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("final output not idempotent:\n%s", string(res2.Output))
+	}
+	var warned2 []Diagnostic
+	for _, dd := range res2.Diagnostics {
+		if dd.Rule == config.RuleIndentation && dd.Severity == SeverityWarning && !dd.Fixed {
+			warned2 = append(warned2, dd)
+		}
+	}
+	if len(warned2) != 1 || warned2[0].Line != d.Line {
+		t.Fatalf("second run must repeat the exact warning: %+v", warned2)
+	}
+}
+
+// Bugs-3 task 6: for an embedded FIELDS table trigger the [CAL030] overlong-line
+// warning must carry the exact 1-based line in res.Output, even though Pass 9
+// removes an empty trigger above it (line shift) and the trigger body starts on
+// the property line itself ("OnValidate=BEGIN").
+func TestOverlongLineFinalPassTableTriggerExactLineNumber(t *testing.T) {
+	tmp := t.TempDir()
+
+	longComment := "// this retention note documents why validated customer entries stay queued for telemetry export until the compliance archive job completes"
+	fieldHead1 := "    { 1   ;   ;Zero Flag         ;Boolean        ;OnValidate=BEGIN"
+	fieldHead2 := "    { 2   ;   ;Retention Flag    ;Boolean        ;OnValidate=BEGIN"
+	baseIndent2 := strings.Index(fieldHead2, "BEGIN")
+	if baseIndent2 < 40 {
+		t.Fatalf("precondition: trigger BaseIndent must be >= 40, got %d", baseIndent2)
+	}
+	codeOrigin2 := baseIndent2 + 2
+	if codeBlockRuneLen(strings.Repeat(" ", codeOrigin2)+longComment, codeOrigin2) <= 132 {
+		t.Fatalf("precondition: comment must exceed 132 chars from BEGIN + 2, got %d",
+			codeBlockRuneLen(strings.Repeat(" ", codeOrigin2)+longComment, codeOrigin2))
+	}
+
+	src := strings.Join([]string{
+		"OBJECT Table 50906 Exact Line Trigger",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  FIELDS",
+		"  {",
+		fieldHead1,
+		strings.Repeat(" ", strings.Index(fieldHead1, "BEGIN")) + "END;",
+		"    }",
+		fieldHead2,
+		strings.Repeat(" ", codeOrigin2) + longComment,
+		strings.Repeat(" ", baseIndent2) + "END;",
+		"    }",
+		"  }",
+		"  CODE",
+		"  {",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	cfg := config.Default()
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	if err := os.WriteFile(filepath.Join(tmp, "t50906 - Exact Line Trigger.txt"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out := string(res.Output)
+
+	if n := strings.Count(out, "OnValidate"); n != 1 {
+		t.Fatalf("the empty field trigger must be removed, leaving exactly one OnValidate (got %d):\n%s", n, out)
+	}
+	foundCommentOnly := false
+	for _, d := range res.Diagnostics {
+		if strings.Contains(d.Message, "contains only comments") {
+			foundCommentOnly = true
+		}
+	}
+	if !foundCommentOnly {
+		t.Fatalf("comment-only trigger must produce a warning:\n%+v", res.Diagnostics)
+	}
+
+	var warned []Diagnostic
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation && d.Severity == SeverityWarning && !d.Fixed {
+			warned = append(warned, d)
+		}
+	}
+	if len(warned) != 1 {
+		t.Fatalf("expected exactly one unfixed [CAL030] overlong warning, got %+v\n%s", warned, out)
+	}
+	d := warned[0]
+	diagLines := strings.Split(string(res.Output), "\n")
+	if d.Line < 1 || d.Line > len(diagLines) {
+		t.Fatalf("warning line %d out of range (%d lines):\n%s", d.Line, len(diagLines), out)
+	}
+	target := strings.TrimRight(diagLines[d.Line-1], "\r")
+	if !strings.Contains(target, "retention note documents") {
+		t.Fatalf("warning line %d must be the overlong comment line, got %q:\n%s", d.Line, target, out)
+	}
+	headIdx := strings.Index(target, "BEGIN")
+	if headIdx < 0 {
+		if hi := strings.Index(out, "OnValidate=BEGIN"); hi >= 0 {
+			lineStart := strings.LastIndex(out[:hi], "\n") + 1
+			headIdx = strings.Index(out[lineStart:], "BEGIN")
+		}
+	}
+	if headIdx < 0 {
+		t.Fatalf("cannot locate BEGIN indent in output:\n%s", out)
+	}
+	var maxLenP, charsP int
+	if _, err := fmt.Sscanf(d.Message, "line exceeds %d-character limit (%d chars)", &maxLenP, &charsP); err != nil {
+		t.Fatalf("cannot parse warning message %q: %v", d.Message, err)
+	}
+	if n := codeBlockRuneLen(target, headIdx+2); n != charsP {
+		t.Fatalf("message chars=%d but codeBlockRuneLen(target, %d)=%d for %q", charsP, headIdx+2, n, target)
+	}
+
+	res2, err := Process(res.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("table trigger output not idempotent:\n%s", string(res2.Output))
+	}
+}
+
+// Bugs-3 task 6: in diff mode (ModePartial) overlong-line warnings must also hit
+// the exact final line: only NEW overlong lines warn, wrapped new lines above
+// shift the warned line, and old untouched overlong lines stay silent.
+func TestOverlongLineFinalPassDiffModeExactLineNumbers(t *testing.T) {
+	tmp := t.TempDir()
+
+	longComment := "// this diff telemetry retention note explains why queued session rows stay archived until the monthly compliance cleanup job completes"
+	if codeBlockRuneLen("      "+longComment, 6) <= 132 {
+		t.Fatalf("precondition: comment must exceed 132 chars from BEGIN + 2, got %d", codeBlockRuneLen("      "+longComment, 6))
+	}
+
+	baseLines := []string{
+		"OBJECT Codeunit 50907 Exact Diff Lines",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE SyncAll@10();",
+		"    VAR",
+		"      TelemetryCounterL@1000 : Integer;",
+		"    BEGIN",
+		"      TelemetryCounterL := 0;",
+		"      TelemetryCounterL := TelemetryCounterL + 1;",
+		"      SaveBatchRunResult(TelemetryCounterL);",
+		"    END;",
+		"",
+		"    PROCEDURE SaveBatchRunResult@11(CounterP@1000 : Integer);",
+		"    BEGIN",
+		"      // archived batch results are never rewritten by the incremental sync worker",
+		"    END;",
+		"",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}
+	base := strings.Join(baseLines, "\r\n") + "\r\n"
+
+	currLines := []string{
+		"OBJECT Codeunit 50907 Exact Diff Lines",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=05.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE SyncAll@10();",
+		"    VAR",
+		"      TelemetryCounterL@1000 : Integer;",
+		"    BEGIN",
+		"      TelemetryBatchMgt.ApplyRetentionPoliciesForAllOpenEntries(TelemarketingSelectionCodeL, SalesHeaderNumberL, SalesHeaderPostingDateL, OldDocumentNoOccurrenceL);",
+		"      "+longComment,
+		"      TelemetryCounterL := 0;",
+		"      TelemetryCounterL := TelemetryCounterL + 1;",
+		"      SaveBatchRunResult(TelemetryCounterL);",
+		"    END;",
+		"",
+		"    PROCEDURE SaveBatchRunResult@11(CounterP@1000 : Integer);",
+		"    BEGIN",
+		"      // archived batch results are never rewritten by the incremental sync worker",
+		"    END;",
+		"",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}
+	curr := strings.Join(currLines, "\r\n") + "\r\n"
+
+	cfg := config.Default()
+	cfg.Diff.MaxOldFunctionLines = 2
+	ws := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	if err := os.WriteFile(filepath.Join(tmp, "c50907 - Exact Diff Lines.txt"), []byte(curr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ProcessDiff([]byte(base), []byte(curr), cfg, ws)
+	if err != nil {
+		t.Fatalf("ProcessDiff failed: %v", err)
+	}
+	out := string(res.Output)
+
+	var warned []Diagnostic
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation && d.Severity == SeverityWarning && !d.Fixed {
+			warned = append(warned, d)
+		}
+	}
+	if len(warned) != 1 {
+		t.Fatalf("expected exactly one unfixed [CAL030] overlong warning in diff mode, got %+v\n%s", warned, out)
+	}
+	d := warned[0]
+	diagLines := strings.Split(string(res.Output), "\n")
+	if d.Line < 1 || d.Line > len(diagLines) {
+		t.Fatalf("warning line %d out of range (%d lines):\n%s", d.Line, len(diagLines), out)
+	}
+	target := strings.TrimRight(diagLines[d.Line-1], "\r")
+	if want := "      " + longComment; target != want {
+		t.Fatalf("warning line %d must be the inserted overlong comment line:\n GOT  %q\n WANT %q", d.Line, target, want)
+	}
+	var maxLenP, charsP int
+	if _, err := fmt.Sscanf(d.Message, "line exceeds %d-character limit (%d chars)", &maxLenP, &charsP); err != nil {
+		t.Fatalf("cannot parse warning message %q: %v", d.Message, err)
+	}
+	if n := codeBlockRuneLen(target, 6); n != charsP {
+		t.Fatalf("message chars=%d but codeBlockRuneLen(target, 6)=%d for %q", charsP, n, target)
 	}
 }

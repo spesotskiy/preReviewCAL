@@ -733,7 +733,7 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 				// Kept; warned once after the loop.
 				continue
 			}
-			line := obj.LineOfOffset(obj.Code.StartOffset + proc.StartOffset)
+			line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
 			dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
 			msg := fmt.Sprintf("removed unreferenced empty local procedure '%s'", proc.Name)
 			if hasComments {
@@ -773,7 +773,7 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 		if hasCode {
 			continue
 		}
-		line := obj.LineOfOffset(obj.Code.StartOffset + proc.StartOffset)
+		line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
 		if !proc.IsLocal {
 			msg := fmt.Sprintf("global procedure '%s' contains no executable code", proc.Name)
 			if hasComments {

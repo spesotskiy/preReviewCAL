@@ -433,9 +433,8 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 			}
 		}
 	}
-	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
-		diags = append(diags, checkOverlongLines(cur, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur), obj, fileBaseOffset)...)
-	}
+	// Bugs #3 task 6: overlong-line warnings moved to the final read-only pass
+	// (runOverlongLineCheck in engine.go) so [CAL030] line numbers are exact.
 
 	return cur, diags
 }
