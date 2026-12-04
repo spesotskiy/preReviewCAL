@@ -582,23 +582,67 @@ func applyBlankLinesAndSemicolons(body string, changedLines map[int]bool) (strin
 		cur = applyTextEdits(cur, edits)
 	}
 
-	// 2. Collapse consecutive blank lines (2+ blank lines -> 1 blank line).
+	// 2. Collapse consecutive blank lines (2+ blank lines -> 1 blank line) and,
+	// per task 5B, remove blank lines immediately after a line whose last code
+	// token is BEGIN and immediately before a line whose first code token is END.
 	lines := splitLinesKeepEOL(cur)
 	protected := blockCommentLineSet(cur)
+
+	toks := cal.Lex(cur)
+	firstCodeLine := make(map[int]int)
+	lastCodeLine := make(map[int]int)
+	for i := range toks {
+		if toks[i].IsTrivia() || toks[i].Kind == cal.TokEOF {
+			continue
+		}
+		ln := toks[i].Line
+		if _, ok := firstCodeLine[ln]; !ok {
+			firstCodeLine[ln] = i
+		}
+		lastCodeLine[ln] = i
+	}
+	lineEndsWithBegin := func(ln int) bool {
+		idx, ok := lastCodeLine[ln]
+		return ok && !isMemberAccess(toks, idx) && toks[idx].IsWord("BEGIN")
+	}
+	lineStartsWithEnd := func(ln int) bool {
+		idx, ok := firstCodeLine[ln]
+		return ok && !isMemberAccess(toks, idx) && toks[idx].IsWord("END")
+	}
+
 	var out []string
-	blankRun := 0
-	for idx, l := range lines {
-		text, le := splitLineEOL(l)
-		if !protected[idx] && strings.TrimSpace(text) == "" {
-			blankRun++
-			if blankRun <= 1 {
-				out = append(out, le)
-			} else if changedLines != nil && !changedLines[idx+1] {
-				out = append(out, l)
+	for idx := 0; idx < len(lines); {
+		text, _ := splitLineEOL(lines[idx])
+		if protected[idx] || strings.TrimSpace(text) != "" {
+			out = append(out, lines[idx])
+			idx++
+			continue
+		}
+		start := idx
+		for idx < len(lines) {
+			t2, _ := splitLineEOL(lines[idx])
+			if protected[idx] || strings.TrimSpace(t2) != "" {
+				break
 			}
-		} else {
-			blankRun = 0
-			out = append(out, l)
+			idx++
+		}
+		afterBegin := start > 0 && lineEndsWithBegin(start)
+		beforeEnd := idx < len(lines) && lineStartsWithEnd(idx+1)
+		for j := start; j < idx; j++ {
+			_, leJ := splitLineEOL(lines[j])
+			switch {
+			case (afterBegin || beforeEnd) && (changedLines == nil || changedLines[j+1]):
+				// Boundary blank line removed entirely.
+			case (afterBegin || beforeEnd) && j > start:
+				// Boundary blank line protected by partial-mode gate: keep verbatim.
+				out = append(out, lines[j])
+			case (afterBegin || beforeEnd):
+				out = append(out, leJ)
+			case j == start:
+				out = append(out, leJ)
+			case changedLines != nil && !changedLines[j+1]:
+				out = append(out, lines[j])
+			}
 		}
 	}
 	res := strings.Join(out, "")
