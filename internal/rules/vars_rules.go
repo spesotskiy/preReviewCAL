@@ -499,15 +499,28 @@ func buildVarRemovalEdits(raw string, vs *cal.VarSection, toRemove []*cal.VarDec
 	return edits
 }
 
-// runEmptyTriggerRule implements task 6.2: a trigger in FIELDS / PROPERTIES / ELEMENTS
-// with no executable code and no comments (initially, or after CAL001 removed its
-// unused variables) is removed entirely ("OnValidate=...;", "OnPostXMLport=...;").
-// Exceptions: OnLookup is never removed (an empty OnLookup changes NAV UI behavior -
-// the "..." button appears) and OnRun is never removed in Codeunits (entry point).
+// runEmptyTriggersAndProcsRule implements task 6.2 and bugs #3 task 7.
+//
+// Triggers in FIELDS / PROPERTIES / ELEMENTS with no executable code and no
+// comments (initially, or after CAL001 removed their unused variables) are
+// removed entirely ("OnValidate=...;", "OnPostXMLport=...;"). Exceptions:
+// OnLookup is never removed (an empty OnLookup changes NAV UI behavior - the
+// "..." button appears) and OnRun is never removed in Codeunits (entry point).
+// A trigger that contains ONLY comments is kept but produces a warning.
+//
+// Procedures in CODE (full-scope units only): a global PROCEDURE with no
+// executable code (empty, comment-only, or emptied by CAL035/CAL034) is kept
+// with a warning. A LOCAL PROCEDURE with no executable code that is not
+// referenced anywhere in the object (any procedure/trigger text including
+// qualified member access, ExternalRefs, EVENT names) is removed entirely -
+// cascading until no more unreferenced empties remain; if still referenced it
+// is kept with a warning. Event publishers/subscribers, [Test]/*Handler
+// attributes, and EVENT declarations are excluded.
 // Diagnostics are reported under CAL001 (unused-local-var cleanup family).
-func runEmptyTriggerRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic, bool) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
+	removedLocalProcs := false
 
 	for _, tr := range obj.Triggers {
 		switch strings.ToLower(tr.SectionName) {
@@ -525,7 +538,25 @@ func runEmptyTriggerRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *d
 		if strings.EqualFold(tr.Name, "OnRun") && strings.EqualFold(obj.ObjectType, "Codeunit") {
 			continue
 		}
-		if !triggerIsEmpty(obj.Raw, tr) {
+		td := cal.ParseTrigger(tr.Raw)
+		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+			continue
+		}
+		hasCode, hasComments := bodyCodeState(tr.Raw[td.BodyStart:td.BodyEnd])
+		if hasCode {
+			continue
+		}
+		if hasComments {
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleUnusedLocalVar,
+				Severity: SeverityWarning,
+				Line:     obj.LineOfOffset(tr.StartOffset),
+				Message:  fmt.Sprintf("trigger '%s' in %s section contains only comments and no executable code", tr.Name, tr.SectionName),
+				Fixed:    false,
+			})
+			continue
+		}
+		if td.LocalVars != nil && len(td.LocalVars.Decls) > 0 {
 			continue
 		}
 		start, end, repl, ok := triggerPropertySpan(obj.Raw, tr)
@@ -541,33 +572,280 @@ func runEmptyTriggerRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *d
 			Fixed:    true,
 		})
 	}
-	return spanEdits, diags
+
+	if obj.Code != nil {
+		procEdits, procDiags, removed := runEmptyProcsRule(obj, fscope)
+		spanEdits = append(spanEdits, procEdits...)
+		diags = append(diags, procDiags...)
+		removedLocalProcs = removed
+	}
+
+	return spanEdits, diags, removedLocalProcs
 }
 
-// triggerIsEmpty reports whether the trigger has no VAR declarations, no comments
-// and no executable code between BEGIN and END.
-func triggerIsEmpty(raw string, tr objectfile.TriggerBlock) bool {
-	td := cal.ParseTrigger(raw[tr.StartOffset:tr.EndOffset])
-	if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-		return false
-	}
-	if td.LocalVars != nil && len(td.LocalVars.Decls) > 0 {
-		return false
-	}
-	// The parsed body spans BEGIN..END[;]; emptiness means nothing in between.
-	for _, t := range cal.Lex(raw[tr.StartOffset+td.BodyStart : tr.StartOffset+td.BodyEnd]) {
-		if t.IsComment() {
-			return false
-		}
+// bodyCodeState reports whether a BEGIN ... END[;] body contains executable
+// code tokens and/or comments between its outer BEGIN and its matching END.
+// The outer BEGIN/END themselves, the trailing ';', whitespace/newlines and
+// statement-separator semicolons are not code (so "BEGIN ; END;" is empty),
+// while any nested BEGIN/END pair or other token is code (so
+// "BEGIN BEGIN END; END;" is NOT empty).
+func bodyCodeState(body string) (hasCode bool, hasComments bool) {
+	tokens := cal.Lex(body)
+	beginIdx := -1
+	endIdx := -1
+	depth := 0
+	for i := range tokens {
+		t := tokens[i]
 		if t.IsTrivia() || t.Kind == cal.TokEOF {
 			continue
 		}
-		if t.IsWord("BEGIN") || t.IsWord("END") || t.Kind == cal.TokSemi {
+		if beginIdx == -1 {
+			if t.IsWord("BEGIN") {
+				beginIdx = i
+				depth = 1
+			}
 			continue
 		}
-		return false
+		if t.IsWord("BEGIN") || t.IsWord("CASE") {
+			depth++
+		} else if t.IsWord("END") {
+			depth--
+			if depth == 0 {
+				endIdx = i
+				break
+			}
+		}
 	}
-	return true
+	if beginIdx == -1 {
+		return false, false
+	}
+	inner := tokens[beginIdx+1:]
+	if endIdx != -1 {
+		inner = tokens[beginIdx+1 : endIdx]
+	}
+	for _, t := range inner {
+		if t.Kind == cal.TokEOF {
+			continue
+		}
+		if t.IsComment() {
+			hasComments = true
+			continue
+		}
+		if t.IsTrivia() {
+			continue
+		}
+		if t.Kind == cal.TokSemi {
+			continue
+		}
+		hasCode = true
+		if hasComments {
+			break
+		}
+	}
+	return hasCode, hasComments
+}
+
+// collectAllIdentRefs returns lowercased identifier names appearing in the
+// text, INCLUDING qualified member access ("Rec.DoThing()" -> "dothing"),
+// unlike collectUnqualifiedRefs which skips dotted names.
+func collectAllIdentRefs(text string) map[string]bool {
+	refs := make(map[string]bool)
+	for _, tok := range cal.Lex(text) {
+		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
+			continue
+		}
+		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
+			continue
+		}
+		refs[strings.ToLower(tok.IdentName())] = true
+	}
+	return refs
+}
+
+// runEmptyProcsRule warns on empty (global or still-referenced local)
+// procedures and removes unreferenced empty LOCAL procedures, cascading until
+// no more can go. Returns CODE span edits, diagnostics, and whether at least
+// one LOCAL PROCEDURE was deleted.
+func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic, bool) {
+	if obj.Code == nil {
+		return nil, nil, false
+	}
+	var diags []Diagnostic
+	removed := false
+	code := obj.Code.Raw
+
+	// Object-level reference space: non-C/AL sections and all embedded triggers.
+	objRefs := make(map[string]bool)
+	for k := range obj.ExternalRefs {
+		objRefs[k] = true
+	}
+	for _, tr := range obj.Triggers {
+		for k := range collectAllIdentRefs(tr.Raw) {
+			objRefs[k] = true
+		}
+	}
+
+	for {
+		cs := cal.ParseCodeSection(code)
+
+		// Reference sets per procedure, from their full text (attributes,
+		// header/params, local VAR section, body).
+		procRefs := make([]map[string]bool, len(cs.Procedures))
+		for i, proc := range cs.Procedures {
+			end := proc.EndOffset
+			if end < proc.BodyStart {
+				end = len(code)
+			}
+			procRefs[i] = collectAllIdentRefs(code[proc.StartOffset:end])
+		}
+
+		type span = [2]int
+		var dels []span
+		for i, proc := range cs.Procedures {
+			if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
+				proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
+				continue
+			}
+			us := fscope.ProcScope(proc)
+			if us.Mode != diffscope.ModeFull {
+				continue
+			}
+			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+				continue
+			}
+			hasCode, hasComments := bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
+			if hasCode {
+				continue
+			}
+			if !proc.IsLocal {
+				// Global empty procedures are kept; warned once after the loop.
+				continue
+			}
+			lower := strings.ToLower(proc.Name)
+			referenced := objRefs[lower]
+			for j := range procRefs {
+				if j != i && procRefs[j][lower] {
+					referenced = true
+					break
+				}
+			}
+			if referenced {
+				// Kept; warned once after the loop.
+				continue
+			}
+			line := obj.LineOfOffset(obj.Code.StartOffset + proc.StartOffset)
+			dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
+			msg := fmt.Sprintf("removed unreferenced empty local procedure '%s'", proc.Name)
+			if hasComments {
+				msg = fmt.Sprintf("removed unreferenced comment-only local procedure '%s'", proc.Name)
+			}
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleUnusedLocalVar,
+				Severity: SeverityInfo,
+				Line:     line,
+				Message:  msg,
+				Fixed:    true,
+			})
+		}
+		if len(dels) == 0 {
+			break
+		}
+		removed = true
+		code = applySpanDeletions(code, dels)
+	}
+
+	// Warn on remaining empty (still-referenced or global) procedures once,
+	// based on the final text, so cascading deletions do not duplicate them.
+	cs := cal.ParseCodeSection(code)
+	for _, proc := range cs.Procedures {
+		if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
+			proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
+			continue
+		}
+		us := fscope.ProcScope(proc)
+		if us.Mode != diffscope.ModeFull {
+			continue
+		}
+		if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			continue
+		}
+		hasCode, hasComments := bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
+		if hasCode {
+			continue
+		}
+		line := obj.LineOfOffset(obj.Code.StartOffset + proc.StartOffset)
+		if !proc.IsLocal {
+			msg := fmt.Sprintf("global procedure '%s' contains no executable code", proc.Name)
+			if hasComments {
+				msg = fmt.Sprintf("global procedure '%s' contains only comments and no executable code", proc.Name)
+			}
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleUnusedLocalVar,
+				Severity: SeverityWarning,
+				Line:     line,
+				Message:  msg,
+				Fixed:    false,
+			})
+		} else {
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleUnusedLocalVar,
+				Severity: SeverityWarning,
+				Line:     line,
+				Message:  fmt.Sprintf("local procedure '%s' contains no executable code but is still referenced", proc.Name),
+				Fixed:    false,
+			})
+		}
+	}
+
+	if !removed {
+		return nil, diags, false
+	}
+	return []objectfile.SpanEdit{{
+		Start:   obj.Code.StartOffset,
+		End:     obj.Code.EndOffset,
+		NewText: code,
+	}}, diags, true
+}
+
+// procRemovalEnd extends a procedure's EndOffset (which already includes the
+// newline after "END;") across one trailing blank-line separator so the CODE
+// section stays tidy after deletion.
+func procRemovalEnd(code string, end int) int {
+	if end >= len(code) {
+		return end
+	}
+	nl := strings.IndexByte(code[end:], '\n')
+	lineEnd := len(code)
+	if nl >= 0 {
+		lineEnd = end + nl + 1
+	}
+	if lineEnd > end && strings.TrimSpace(code[end:lineEnd]) == "" {
+		return lineEnd
+	}
+	return end
+}
+
+// applySpanDeletions removes non-overlapping [start, end) spans (sorted or not)
+// from src.
+func applySpanDeletions(src string, dels [][2]int) string {
+	sorted := make([][2]int, len(dels))
+	copy(sorted, dels)
+	for i := 1; i < len(sorted); i++ {
+		for j := i; j > 0 && sorted[j][0] < sorted[j-1][0]; j-- {
+			sorted[j], sorted[j-1] = sorted[j-1], sorted[j]
+		}
+	}
+	var b strings.Builder
+	cursor := 0
+	for _, d := range sorted {
+		if d[0] < cursor {
+			continue
+		}
+		b.WriteString(src[cursor:d[0]])
+		cursor = d[1]
+	}
+	b.WriteString(src[cursor:])
+	return b.String()
 }
 
 // triggerPropertySpan returns the byte range and replacement text for removing a

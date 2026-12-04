@@ -210,14 +210,29 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 		}
 	}
 
-	// Pass 9: task 6.2 - remove empty triggers (FIELDS/PROPERTIES/ELEMENTS) that were
-	// empty initially or became empty after CAL001 / CAL035 / CAL034 empty-CASE cleanup;
-	// OnLookup and Codeunit OnRun are kept.
+	// Pass 9: task 6.2 + bugs #3 task 7 - remove empty triggers (FIELDS/PROPERTIES/ELEMENTS)
+	// that were empty initially or became empty after CAL001 / CAL035 / CAL034 empty-CASE
+	// cleanup (OnLookup and Codeunit OnRun are kept), warn on comment-only triggers, and
+	// remove unreferenced empty LOCAL procedures (cascading) while warning on kept empty
+	// procedures.
 	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
+		removedLocalProcs := false
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runEmptyTriggerRule(obj, cfg, fscope)
+			edits, diags, removed := runEmptyTriggersAndProcsRule(obj, cfg, fscope)
+			removedLocalProcs = removed
+			return edits, diags
 		}); err != nil {
 			return nil, err
+		}
+		// Strict idempotency: a deleted LOCAL PROCEDURE may orphan a global
+		// variable used only by it - re-run CAL002 so the first Process call
+		// already produces the final text.
+		if removedLocalProcs && cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
+			if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+				return runUnusedGlobalVarRule(obj, cfg)
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 

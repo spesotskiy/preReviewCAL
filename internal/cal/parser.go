@@ -86,6 +86,21 @@ func (p *ProcDecl) IsEventPublisher() bool {
 		p.HasAttribute("IntegrationEvent") || p.HasAttribute("BusinessEvent")
 }
 
+// HasHandlerOrTestAttribute reports whether the procedure is a test method
+// ([Test]) or a handler ([MessageHandler], [ConfirmHandler], [ModalPageHandler],
+// [PageHandler], [ReportHandler], [RequestPageHandler], [StrMenuHandler],
+// [HyperlinkHandler], [SendNotificationHandler], [RecallNotificationHandler],
+// [FilterPageHandler], ...). Case-insensitive.
+func (p *ProcDecl) HasHandlerOrTestAttribute() bool {
+	for _, a := range p.Attributes {
+		lower := strings.ToLower(a.Name)
+		if lower == "test" || strings.HasSuffix(lower, "handler") {
+			return true
+		}
+	}
+	return false
+}
+
 // CodeSection is the parsed structure of a NAV object's CODE section body.
 type CodeSection struct {
 	Raw        string
