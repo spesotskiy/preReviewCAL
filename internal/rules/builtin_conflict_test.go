@@ -60,14 +60,14 @@ func TestKeywordCasingDeclaredNameGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := applyKeywordCasing(tc.in, nil, scope)
+			got, _ := applyKeywordCasing(tc.in, nil, scope, nil, nil)
 			if got != tc.want {
 				t.Fatalf("applyKeywordCasing():\n got: %q\nwant: %q", got, tc.want)
 			}
 		})
 	}
 	// Without scope the declared-var guard must not apply (only the ':=' guard).
-	got, _ := applyKeywordCasing("MESSAGE('%1', Time);", nil, nil)
+	got, _ := applyKeywordCasing("MESSAGE('%1', Time);", nil, nil, nil, nil)
 	if got != "MESSAGE('%1', TIME);" {
 		t.Errorf("without scope, undeclared Time is still treated as builtin, got %q", got)
 	}

@@ -204,7 +204,7 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 		cfg.IsRuleEnabled(config.RuleBeginPlacement) ||
 		cfg.IsRuleEnabled(config.RuleIndentation) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runFormatRules(obj, cfg, fscope)
+			return runFormatRules(obj, cfg, ws, fscope)
 		}); err != nil {
 			return nil, err
 		}
@@ -383,22 +383,99 @@ func chainRootVar(tokens []cal.Token, recvIdx int, scope *localScope) *cal.VarDe
 	return scope.vars[strings.ToLower(t.IdentName())]
 }
 
+// directReceiverInfo resolves the immediate receiver of a member access (the token
+// directly before the '.') to a NAV base type. recvIdx is the index of that token
+// (or of the ']' closing an indexer on the root identifier). It returns ok = false
+// for chained receivers (A.B.C, A.B().C) and call results (Func().Method), where
+// the intermediate type is unknown (prereview bugs #3, task 1).
+func directReceiverInfo(tokens []cal.Token, recvIdx int, scope *localScope, osym *objectSymbols) (baseType string, subtypeID int, ok bool) {
+	if recvIdx < 0 || recvIdx >= len(tokens) {
+		return "", 0, false
+	}
+	// Skip a trailing indexer: Arr[...]  ->  root identifier.
+	if tokens[recvIdx].Kind == cal.TokRBracket {
+		lb := matchOpenBack(tokens, recvIdx, cal.TokLBracket, cal.TokRBracket)
+		if lb < 0 {
+			return "", 0, false
+		}
+		recvIdx = cal.PrevCode(tokens, lb-1)
+		if recvIdx < 0 || recvIdx >= len(tokens) {
+			return "", 0, false
+		}
+	}
+	// Chain receiver A.B.C, call result Func().Method, or Option value Type::Opt: intermediate type unknown.
+	if p := cal.PrevCode(tokens, recvIdx-1); p != -1 && (tokens[p].Kind == cal.TokDot || tokens[p].Kind == cal.TokRParen || tokens[p].Kind == cal.TokScope) {
+		return "", 0, false
+	}
+	t := tokens[recvIdx]
+	if t.Kind != cal.TokIdent && t.Kind != cal.TokQuotedIdent {
+		return "", 0, false
+	}
+	lower := strings.ToLower(t.IdentName())
+	if scope != nil {
+		if vd, isVar := scope.vars[lower]; isVar && vd != nil {
+			return vd.BaseType, vd.SubtypeID, true
+		}
+	}
+	if osym != nil {
+		if tableID, isDI := osym.dataItems[lower]; isDI {
+			return "Record", tableID, true
+		}
+	}
+	if t.Kind == cal.TokQuotedIdent {
+		return "", 0, false
+	}
+	switch strings.ToUpper(t.Text) {
+	case "REC", "XREC":
+		st := 0
+		if osym != nil {
+			st = osym.sourceTable
+		}
+		return "Record", st, true
+	case "CURRPAGE":
+		return "CurrPage", 0, true
+	case "CURRREPORT":
+		return "CurrReport", 0, true
+	case "CURRXMLPORT":
+		return "CurrXMLport", 0, true
+	case "CODEUNIT":
+		return "Codeunit", 0, true
+	case "PAGE":
+		return "Page", 0, true
+	case "FORM":
+		return "Form", 0, true
+	case "REPORT":
+		return "Report", 0, true
+	case "XMLPORT":
+		return "XMLport", 0, true
+	case "QUERY":
+		return "Query", 0, true
+	case "FILE":
+		return "File", 0, true
+	case "DIALOG":
+		return "Dialog", 0, true
+	}
+	return "", 0, false
+}
+
 // objectSymbols caches globals, procedures, dataitems, and table fields for an ObjectFile.
 type objectSymbols struct {
-	globals   map[string]*cal.VarDecl
-	procs     map[string]*cal.ProcDecl
-	dataItems map[string]int // lower -> tableID
-	ownFields map[string]string
-	hasOwnRec bool
+	globals     map[string]*cal.VarDecl
+	procs       map[string]*cal.ProcDecl
+	dataItems   map[string]int // lower -> tableID
+	ownFields   map[string]string
+	hasOwnRec   bool
+	sourceTable int
 }
 
 func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *objectSymbols {
 	osym := &objectSymbols{
-		globals:   make(map[string]*cal.VarDecl),
-		procs:     make(map[string]*cal.ProcDecl),
-		dataItems: make(map[string]int),
-		ownFields: make(map[string]string),
-		hasOwnRec: obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0,
+		globals:     make(map[string]*cal.VarDecl),
+		procs:       make(map[string]*cal.ProcDecl),
+		dataItems:   make(map[string]int),
+		ownFields:   make(map[string]string),
+		hasOwnRec:   obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0,
+		sourceTable: obj.SourceTable,
 	}
 	if cs != nil {
 		if cs.GlobalVars != nil {

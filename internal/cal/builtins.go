@@ -129,6 +129,74 @@ var ObjectZeroArgMethods = map[string]bool{
 	"UPDATECONTROLS": true,
 }
 
+// TypeMethodSet holds the built-in method names (UPPERCASE) of one NAV object type:
+// all methods and the zero-argument subset (prereview bugs #3, task 1).
+type TypeMethodSet struct {
+	Methods map[string]bool
+	ZeroArg map[string]bool
+}
+
+func methodSet(names ...string) map[string]bool {
+	m := make(map[string]bool, len(names))
+	for _, n := range names {
+		m[n] = true
+	}
+	return m
+}
+
+// BuiltinMethodsByType maps a case-insensitive base type name (as declared in C/AL,
+// e.g. "Record", "Codeunit", "Page", "XMLport", system names like "CurrPage") to the
+// built-in methods of that object type. CAL033/CAL020 must only uppercase or add ()
+// to a member call when the receiver type actually owns that built-in method,
+// otherwise user procedures like Codeunit.Count() or Table.Update() get corrupted.
+var BuiltinMethodsByType = map[string]TypeMethodSet{
+	"record":          {Methods: AllRecordMethods, ZeroArg: RecordZeroArgMethods},
+	"rec":             {Methods: AllRecordMethods, ZeroArg: RecordZeroArgMethods},
+	"xrec":            {Methods: AllRecordMethods, ZeroArg: RecordZeroArgMethods},
+	"codeunit":        {Methods: methodSet("RUN"), ZeroArg: methodSet("RUN")},
+	"page":            {Methods: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SETRECORD", "GETRECORD", "SETTABLEVIEW", "GETTABLEVIEW", "LOOKUPMODE", "EDITABLE", "CAPTION", "SAVEASEXCEL", "SAVEASPDF", "SAVEASWORD", "SAVERECORD", "OBJECTID", "URL", "RUNREQUESTPAGE"), ZeroArg: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SAVERECORD")},
+	"currpage":        {Methods: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SETRECORD", "GETRECORD", "SETTABLEVIEW", "GETTABLEVIEW", "LOOKUPMODE", "EDITABLE", "CAPTION", "SAVEASEXCEL", "SAVEASPDF", "SAVEASWORD", "SAVERECORD", "OBJECTID", "URL", "RUNREQUESTPAGE"), ZeroArg: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SAVERECORD")},
+	"form":            {Methods: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SETRECORD", "GETRECORD", "SETTABLEVIEW", "GETTABLEVIEW", "LOOKUPMODE", "EDITABLE", "CAPTION", "SAVEASEXCEL", "SAVEASPDF", "SAVEASWORD", "SAVERECORD", "OBJECTID", "URL", "RUNREQUESTPAGE"), ZeroArg: methodSet("RUN", "RUNMODAL", "CLOSE", "UPDATE", "UPDATECONTROLS", "ACTIVATE", "SAVERECORD")},
+	"report":          {Methods: methodSet("RUN", "RUNMODAL", "RUNREQUESTPAGE", "BREAK", "SKIP", "QUIT", "NEWPAGE", "PREVIEW", "USEREQUESTPAGE", "SETTABLEVIEW", "SAVEASHTML", "SAVEASPDF", "SAVEASEXCEL", "SAVEASWORD", "SAVEASXML", "OBJECTID", "LANGUAGE", "PAGENO", "TOTALSCAUSEDBY"), ZeroArg: methodSet("RUN", "RUNMODAL", "BREAK", "SKIP", "QUIT", "NEWPAGE", "PREVIEW", "PAGENO")},
+	"currreport":      {Methods: methodSet("RUN", "RUNMODAL", "RUNREQUESTPAGE", "BREAK", "SKIP", "QUIT", "NEWPAGE", "PREVIEW", "USEREQUESTPAGE", "SETTABLEVIEW", "SAVEASHTML", "SAVEASPDF", "SAVEASEXCEL", "SAVEASWORD", "SAVEASXML", "OBJECTID", "LANGUAGE", "PAGENO", "TOTALSCAUSEDBY"), ZeroArg: methodSet("RUN", "RUNMODAL", "BREAK", "SKIP", "QUIT", "NEWPAGE", "PREVIEW", "PAGENO")},
+	"xmlport":         {Methods: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT", "SETTABLEVIEW", "SETSOURCE", "SETDESTINATION", "FILENAME", "IMPORTFILE", "EXPORTFILE", "DIRECTION", "TEXTENCODING", "OBJECTID"), ZeroArg: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT")},
+	"currxmlport":     {Methods: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT", "SETTABLEVIEW", "SETSOURCE", "SETDESTINATION", "FILENAME", "IMPORTFILE", "EXPORTFILE", "DIRECTION", "TEXTENCODING", "OBJECTID"), ZeroArg: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT")},
+	"port":            {Methods: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT", "SETTABLEVIEW", "SETSOURCE", "SETDESTINATION", "FILENAME", "IMPORTFILE", "EXPORTFILE", "DIRECTION", "TEXTENCODING", "OBJECTID"), ZeroArg: methodSet("RUN", "IMPORT", "EXPORT", "BREAK", "SKIP", "QUIT")},
+	"query":           {Methods: methodSet("OPEN", "READ", "CLOSE", "TOPNUMBEROFROWS", "SETFILTER", "SETRANGE", "SAVEASXML", "SAVEASCSV"), ZeroArg: methodSet("OPEN", "READ", "CLOSE")},
+	"dialog":          {Methods: methodSet("OPEN", "UPDATE", "CLOSE"), ZeroArg: methodSet("CLOSE")},
+	"file":            {Methods: methodSet("OPEN", "CREATE", "CLOSE", "READ", "WRITE", "SEEK", "LEN", "POS", "TRUNC", "TEXTMODE", "WRITEMODE", "CREATETEMPFILE", "CREATEINSTREAM", "CREATEOUTSTREAM", "NAME", "EXISTS", "ERASE", "COPY", "RENAME", "UPLOAD", "DOWNLOAD"), ZeroArg: methodSet("CLOSE", "LEN", "POS", "TRUNC", "CREATETEMPFILE", "NAME")},
+	"instream":        {Methods: methodSet("EOS", "READ", "READTEXT"), ZeroArg: methodSet("EOS")},
+	"outstream":       {Methods: methodSet("WRITE", "WRITETEXT"), ZeroArg: methodSet()},
+	"bigtext":         {Methods: methodSet("ADDTEXT", "GETSUBTEXT", "LENGTH", "READ", "TEXTPOS", "WRITE"), ZeroArg: methodSet("LENGTH")},
+	"textbuffer":      {Methods: methodSet("ADDTEXT", "GETSUBTEXT", "LENGTH", "READ", "TEXTPOS", "WRITE"), ZeroArg: methodSet("LENGTH")},
+	"recordref":       {Methods: methodSet("OPEN", "CLOSE", "GETRECORD", "SETRECORD", "FIND", "FINDFIRST", "FINDLAST", "FINDSET", "NEXT", "ISEMPTY", "COUNT", "COUNTAPPROX", "DELETE", "DELETEALL", "MODIFY", "INSERT", "INIT", "RESET", "SETRECFILTER", "SETCURRENTKEY", "SETFILTER", "SETRANGE", "GETFILTER", "FIELDNAME", "FIELDCAPTION", "TABLENUMBER", "TABLECAPTION"), ZeroArg: methodSet("CLOSE", "FIND", "FINDFIRST", "FINDLAST", "FINDSET", "NEXT", "ISEMPTY", "COUNT", "COUNTAPPROX", "DELETE", "DELETEALL", "INIT", "RESET", "TABLENUMBER", "TABLECAPTION")},
+	"fieldref":        {Methods: methodSet("NAME", "CAPTION", "TYPE", "LENGTH", "DECIMALS", "ACTIVE", "TABLE", "NUMBER", "GETVALUE", "SETVALUE"), ZeroArg: methodSet("NAME", "CAPTION", "TYPE", "LENGTH", "DECIMALS", "ACTIVE", "TABLE", "NUMBER")},
+	"keyref":          {Methods: methodSet("NAME"), ZeroArg: methodSet("NAME")},
+	"testpage":        {Methods: methodSet("RUN", "RUNMODAL", "CLOSE", "EDIT", "GETRECORD", "SETRECORD", "ACTION", "VALUE", "VISUAL"), ZeroArg: methodSet("RUN", "RUNMODAL", "CLOSE")},
+	"testform":        {Methods: methodSet("RUN", "RUNMODAL", "CLOSE", "EDIT", "GETRECORD", "SETRECORD", "ACTION", "VALUE", "VISUAL"), ZeroArg: methodSet("RUN", "RUNMODAL", "CLOSE")},
+	"testrequestpage": {Methods: methodSet("VALUE", "ACTION"), ZeroArg: methodSet()},
+}
+
+// IsBuiltinMethodForType reports whether methodName is a built-in method of baseType
+// (case-insensitive on both, prereview bugs #3 task 1).
+func IsBuiltinMethodForType(baseType, methodName string) bool {
+	set, ok := BuiltinMethodsByType[strings.ToLower(baseType)]
+	if !ok {
+		return false
+	}
+	return set.Methods[strings.ToUpper(methodName)]
+}
+
+// IsZeroArgMethodForType reports whether methodName is a zero-argument built-in
+// method of baseType (case-insensitive on both, prereview bugs #3 task 1).
+func IsZeroArgMethodForType(baseType, methodName string) bool {
+	set, ok := BuiltinMethodsByType[strings.ToLower(baseType)]
+	if !ok {
+		return false
+	}
+	return set.ZeroArg[strings.ToUpper(methodName)]
+}
+
 // AllRecordMethods lists NAV 2017 Record methods (0-arg and N-arg) for CAL005 (WITH replacement).
 var AllRecordMethods = map[string]bool{
 	"ADDLINK":             true,

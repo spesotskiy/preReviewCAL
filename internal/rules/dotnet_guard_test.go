@@ -72,7 +72,7 @@ func TestKeywordCasingDotNetGuard(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, _ := applyKeywordCasing(tc.in, nil, scope)
+			got, _ := applyKeywordCasing(tc.in, nil, scope, nil, nil)
 			if got != tc.want {
 				t.Fatalf("applyKeywordCasing():\n got: %q\nwant: %q", got, tc.want)
 			}

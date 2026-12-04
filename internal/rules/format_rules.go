@@ -13,7 +13,7 @@ import (
 
 // runFormatRules executes CAL033 (keyword-casing), CAL034 (blank-lines-and-semicolons),
 // CAL032 (spacing), CAL031 (begin-placement), and CAL030 (indentation).
-func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
@@ -29,7 +29,7 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		newRaw, d := formatTrigger(tr, cfg, obj, us, osym)
+		newRaw, d := formatTrigger(tr, cfg, obj, ws, us, osym)
 		diags = append(diags, d...)
 		if newRaw != tr.Raw {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
@@ -42,7 +42,7 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 	// CODE section.
 	if obj.Code != nil {
-		newCode, d := formatCodeSection(obj.Code, cfg, obj, fscope, cs, osym)
+		newCode, d := formatCodeSection(obj.Code, cfg, obj, ws, fscope, cs, osym)
 		diags = append(diags, d...)
 		if newCode != obj.Code.Raw {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
@@ -56,7 +56,7 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 	return spanEdits, diags
 }
 
-func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfile.ObjectFile, us *diffscope.UnitScope, osym *objectSymbols) (string, []Diagnostic) {
+func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, osym *objectSymbols) (string, []Diagnostic) {
 	cur := tr.Raw
 	var diags []Diagnostic
 	eol := obj.LineEnding
@@ -90,7 +90,7 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 		}
 	}
 	body := cur[bodySliceStart:td.BodyEnd]
-	newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, us, tr.StartOffset+bodySliceStart, scope)
+	newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
 	diags = append(diags, bodyDiags...)
 	if newBody != body {
 		edits = append(edits, textEdit{start: bodySliceStart, end: td.BodyEnd, newText: newBody})
@@ -99,7 +99,7 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 	return applyTextEdits(cur, edits), diags
 }
 
-func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *objectfile.ObjectFile, fscope *diffscope.FileScope, cs *cal.CodeSection, osym *objectSymbols) (string, []Diagnostic) {
+func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, cs *cal.CodeSection, osym *objectSymbols) (string, []Diagnostic) {
 	var edits []textEdit
 	var diags []Diagnostic
 	eol := obj.LineEnding
@@ -160,7 +160,7 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
 			bodyLineStart := lineStartPos(cb.Raw, proc.BodyStart)
 			body := cb.Raw[bodyLineStart:proc.BodyEnd]
-			newBody, bodyDiags := formatCodeBody(body, 4, false, cfg, obj, us, cb.StartOffset+bodyLineStart, scope)
+			newBody, bodyDiags := formatCodeBody(body, 4, false, cfg, obj, ws, us, cb.StartOffset+bodyLineStart, scope, osym)
 			diags = append(diags, bodyDiags...)
 			if newBody != body {
 				edits = append(edits, textEdit{start: bodyLineStart, end: proc.BodyEnd, newText: newBody})
@@ -250,7 +250,7 @@ func formatVarSection(raw string, baseIndent int, firstLineNoIndent bool, cfg *c
 	return cur
 }
 
-func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *config.Config, obj *objectfile.ObjectFile, us *diffscope.UnitScope, fileBaseOffset int, scope *localScope) (string, []Diagnostic) {
+func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, fileBaseOffset int, scope *localScope, osym *objectSymbols) (string, []Diagnostic) {
 	cur := body
 	var diags []Diagnostic
 	eol := obj.LineEnding
@@ -295,7 +295,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 
 	// 1. CAL033: Keyword casing (UPPERCASE).
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		next, changed := applyKeywordCasing(cur, getChanged(cur), scope)
+		next, changed := applyKeywordCasing(cur, getChanged(cur), scope, osym, ws)
 		if changed {
 			cur = next
 			diags = append(diags, Diagnostic{
@@ -441,7 +441,7 @@ var pascalCaseBuiltinObjects = map[string]bool{
 	"SYSTEM":      true,
 }
 
-func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScope) (string, bool) {
+func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, ws *objectfile.WorkspaceIndex) (string, bool) {
 	tokens := cal.Lex(body)
 	var edits []textEdit
 	for i, tok := range tokens {
@@ -459,14 +459,27 @@ func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScop
 		}
 		if prev != -1 && tokens[prev].Kind == cal.TokDot {
 			// DotNet/Automation/OCX members are case-sensitive: never touch them (task 1.2).
-			if isInteropVarDecl(chainRootVar(tokens, cal.PrevCode(tokens, prev-1), scope)) {
+			recvIdx := cal.PrevCode(tokens, prev-1)
+			if isInteropVarDecl(chainRootVar(tokens, recvIdx, scope)) {
 				continue
 			}
-			// Uppercase built-in Record/Object method calls when invoked with '('.
-			if next != -1 && tokens[next].Kind == cal.TokLParen && (cal.IsRecordMethod(tok.Text) || cal.IsObjectZeroArgMethod(tok.Text)) {
-				upper := strings.ToUpper(tok.Text)
-				if tok.Text != upper {
-					edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
+			// Uppercase built-in method calls only when the receiver type actually
+			// owns that method; user procedures with builtin-like names (e.g. a
+			// Codeunit's Count or a Table's Update) must stay untouched (bugs #3 task 1).
+			if next != -1 && tokens[next].Kind == cal.TokLParen {
+				if baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym); ok {
+					customProc := false
+					if ws != nil && subtypeID > 0 {
+						if schema := ws.LookupObject(baseType, subtypeID); schema != nil && schema.HasProc(tok.Text) {
+							customProc = true
+						}
+					}
+					if !customProc && cal.IsBuiltinMethodForType(baseType, tok.Text) {
+						upper := strings.ToUpper(tok.Text)
+						if tok.Text != upper {
+							edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
+						}
+					}
 				}
 			}
 			continue

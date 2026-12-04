@@ -173,7 +173,9 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 				}
 			}
 
-			if cal.IsRecordZeroArgMethod(name) || cal.IsObjectZeroArgMethod(name) {
+			// Add () only for zero-arg built-in methods of the receiver's actual type;
+			// table fields named Update/Close/Skip/... must NOT get () (bugs #3 task 1).
+			if baseType, _, typeOK := directReceiverInfo(tokens, recvIdx, scope, osym); typeOK && cal.IsZeroArgMethodForType(baseType, name) {
 				needsParens = true
 			} else if recvVar != nil && strings.EqualFold(recvVar.BaseType, "Codeunit") {
 				// Codeunits have no fields; any member reference without '(' is a zero-arg call.

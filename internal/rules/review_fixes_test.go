@@ -262,12 +262,12 @@ func TestKeywordCasingOwnFieldGuard(t *testing.T) {
 	}
 	scope := buildLocalScope(nil, nil, nil, osym)
 	in := "Total := Time + Duration(UserID);"
-	got, _ := applyKeywordCasing(in, nil, scope)
+	got, _ := applyKeywordCasing(in, nil, scope, nil, nil)
 	if got != in {
 		t.Errorf("own fields Time/UserID must keep declared casing, got %q", got)
 	}
 	// Unknown (not declared) colliding names are still treated as builtins.
-	got2, _ := applyKeywordCasing("X := today;", nil, scope)
+	got2, _ := applyKeywordCasing("X := today;", nil, scope, nil, nil)
 	if got2 != "X := TODAY;" {
 		t.Errorf("undeclared builtin must still be uppercased, got %q", got2)
 	}
