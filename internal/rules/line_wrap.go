@@ -480,10 +480,29 @@ func wrapConditionLine(lead, codePart string, maxLen int) ([]string, bool) {
 		}
 	}
 
-	// If no AND/OR break exists, check if the condition contains a long function call
-	// (e.g. IF SomeLongFunc(a, b, c) THEN -> move THEN to next line or break call).
-	if closerText != "" && utf8.RuneCountInString(lead+condSlice) <= maxLen {
-		return []string{lead + condSlice, lead + closerText}, true
+	// If no AND/OR break exists, handle the trailing THEN / DO (e.g.
+	// IF SomeLongFunc(a, b, c) THEN BEGIN) so wrapSingleLineOnce never falls
+	// through to wrapFunctionCallLine with THEN BEGIN glued onto the last line
+	// (bugs-3 task 4).
+	if closerText != "" {
+		if utf8.RuneCountInString(lead+condSlice) <= maxLen {
+			return []string{lead + condSlice, lead + closerText}, true
+		}
+		// The condition itself is overlong: wrap it after '(' (or at top-level
+		// binary ops) and always keep THEN / DO on its own line under IF / WHILE.
+		if parts, ok := wrapFunctionCallLine(lead, condContIndent, condSlice, maxLen); ok && len(parts) > 1 {
+			return append(parts, lead+closerText), true
+		}
+		if chunks := splitAfterBinaryOps(condSlice, 0); len(chunks) > 1 {
+			if lines := packChunks(lead, condContIndent, chunks, " ", maxLen); len(lines) > 1 {
+				return append(lines, lead+closerText), true
+			}
+		}
+		// Unbreakable condition (e.g. one long string literal): still detach
+		// THEN / DO when that strictly shortens the first line.
+		if utf8.RuneCountInString(lead+condSlice) < utf8.RuneCountInString(lead+codePart) {
+			return []string{lead + condSlice, lead + closerText}, true
+		}
 	}
 	return nil, false
 }

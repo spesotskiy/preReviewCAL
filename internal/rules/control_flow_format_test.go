@@ -9,7 +9,7 @@ import (
 
 func formatBodyFull(body string) string {
 	cur := body
-	if next, changed := applyBeginPlacement(cur, "\r\n", nil); changed {
+	if next, changed := applyBeginPlacement(cur, "\r\n", nil, 132, 4, 2); changed {
 		cur = next
 	}
 	if next, changed := applySpacing(cur, nil); changed {
@@ -286,6 +286,152 @@ func TestFormatSplitMultipleStatementsPerLine(t *testing.T) {
 	}, "\r\n") + "\r\n"
 
 	assertFormatIdempotent(t, "split multiple statements", in, want)
+}
+
+// Bugs-3 task 4: ';' directly after THEN stays on the same line (IF ... THEN;),
+// while a following statement is still split onto the next line by the ';' rule.
+// The exception applies to THEN only, not DO / ELSE.
+func TestFormatIfThenSemicolonKeptOnOneLine(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF _SalesHeader.FIND('-') THEN;",
+		"      IF A.INSERT() THEN; NextStmt();",
+		"      IF ChangeLogEntryTmpL.INSERT() THEN; // LCG SVD NAV-40167 31.10.2024",
+		"      WHILE A.COUNT() > 0 DO;",
+		"      IF FlagL THEN DoA()",
+		"      ELSE;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF _SalesHeader.FIND('-') THEN;",
+		"      IF A.INSERT() THEN;",
+		"      NextStmt();",
+		"      IF ChangeLogEntryTmpL.INSERT() THEN; // LCG SVD NAV-40167 31.10.2024",
+		"      WHILE A.COUNT() > 0 DO",
+		"        ;",
+		"      IF FlagL THEN",
+		"        DoA()",
+		"      ELSE",
+		"        ;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	assertFormatIdempotent(t, "IF ... THEN; kept on one line", in, want)
+}
+
+// Bugs-3 task 4 end-to-end: IF ... THEN; (incl. CAL020 zero-arg paren insertion and a
+// trailing LCG marker comment) must stay on one line and be idempotent through Process().
+func TestIfThenSemicolonEndToEnd(t *testing.T) {
+	src := `OBJECT Codeunit 50046 IF THEN Semicolon
+{
+  OBJECT-PROPERTIES
+  {
+    Date=05.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Demo@1();
+    VAR
+      _SalesHeaderL@1000 : Record 36;
+      ChangeLogEntryTmpL@1001 : Record 36;
+    BEGIN
+      IF _SalesHeaderL.FIND('-') THEN;
+      IF ChangeLogEntryTmpL.INSERT THEN; // LCG SVD NAV-40167 31.10.2024
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	_, out := processTestObject(t, src)
+	want := "      IF _SalesHeaderL.FIND('-') THEN;\n" +
+		"      IF ChangeLogEntryTmpL.INSERT() THEN; // LCG SVD NAV-40167 31.10.2024"
+	if !strings.Contains(out, want) {
+		t.Fatalf("IF ... THEN; e2e mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", want, out)
+	}
+
+	res2, out2 := processTestObject(t, out)
+	if res2.Changed {
+		t.Fatalf("IF ... THEN; not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out, out2)
+	}
+}
+
+// Bugs-3 task 4 end-to-end through Process(): a wrapped multiline IF condition with a
+// function call keeps its argument indentation (+3 for IF), aligns THEN BEGIN directly under
+// IF, and is idempotent on the second Process pass.
+func TestMultilineIfThenBeginEndToEnd(t *testing.T) {
+	src := `OBJECT Codeunit 50048 Multiline IF Then Begin
+{
+  OBJECT-PROPERTIES
+  {
+    Date=05.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Demo@1();
+    VAR
+      _TelemarkSelectionHeaderL@1000 : Record 50900;
+      _SalesHeaderL@1001 : Record 36;
+      TelemarkSelectionLineL@1002 : Record 50901;
+    BEGIN
+      IF CREATEDATETIME(
+         _TelemarkSelectionHeaderL."Starting Date",
+         _TelemarkSelectionHeaderL."Starting Time") < CURRENTDATETIME()
+      THEN BEGIN
+        DoA();
+      END;
+      IF NOT _SalesHeaderL.GET(
+         _SalesHeaderL."Document Type"::Order, TelemarkSelectionLineL."No.")
+      THEN BEGIN
+        DoB();
+      END;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res1, out := processTestObject(t, src)
+	want := "      IF CREATEDATETIME(\n" +
+		"         _TelemarkSelectionHeaderL.\"Starting Date\",\n" +
+		"         _TelemarkSelectionHeaderL.\"Starting Time\") < CURRENTDATETIME()\n" +
+		"      THEN BEGIN\n" +
+		"        DoA();\n" +
+		"      END;\n" +
+		"      IF NOT _SalesHeaderL.GET(\n" +
+		"         _SalesHeaderL.\"Document Type\"::Order, TelemarkSelectionLineL.\"No.\")\n" +
+		"      THEN BEGIN\n" +
+		"        DoB();\n" +
+		"      END;"
+	if !strings.Contains(out, want) {
+		t.Fatalf("multiline IF THEN BEGIN e2e mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", want, out)
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed && strings.Contains(d.Message, "character limit") {
+			t.Errorf("unexpected overlong-line warning: %+v", d)
+		}
+	}
+
+	res2, out2 := processTestObject(t, out)
+	if res2.Changed {
+		t.Fatalf("multiline IF THEN BEGIN not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out, out2)
+	}
 }
 
 // End-to-end test through full Process() pipeline verifying rules 3.1-3.4 + CAL020 + idempotency.

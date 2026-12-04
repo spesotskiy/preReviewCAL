@@ -19,7 +19,7 @@ func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {
 // BEGIN sits at baseIndent (line length limit is measured from BEGIN + 2).
 func formatWithWrapAt(body string, maxLen, baseIndent int) (string, []Diagnostic) {
 	cur := body
-	if next, changed := applyBeginPlacement(cur, "\r\n", nil); changed {
+	if next, changed := applyBeginPlacement(cur, "\r\n", nil, maxLen, baseIndent, 2); changed {
 		cur = next
 	}
 	if next, changed := applySpacing(cur, nil); changed {
@@ -519,6 +519,198 @@ func TestWrapCompoundAssignmentBreaksOnAssignOp(t *testing.T) {
 	gotDeep2, _ := formatWithWrap(gotDeep, 80)
 	if gotDeep2 != gotDeep {
 		t.Fatalf("deep compound assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", gotDeep, gotDeep2)
+	}
+}
+
+// Bugs-3 task 4: a single-line IF/WHILE condition followed by THEN BEGIN / DO BEGIN on
+// the next line must NOT be joined when the joined line would exceed the limit measured
+// from the primary BEGIN + 2; THEN BEGIN stays on its own line directly under IF, and the
+// result is idempotent.
+func TestNoJoinWhenIfThenBeginExceedsMaxLen(t *testing.T) {
+	cond := `IF CREATEDATETIME(_TelemarkSelectionHeader."Starting Date", _TelemarkSelectionHeader."Starting Time") < CURRENTDATETIME()`
+	// Nested indent (10 spaces): the condition alone fits, joined with " THEN BEGIN" does not.
+	if codeBlockRuneLen("          "+cond, 6) > 132 {
+		t.Fatalf("precondition: single-line condition must fit within the limit, got %d", codeBlockRuneLen("          "+cond, 6))
+	}
+	if codeBlockRuneLen("          "+cond+" THEN BEGIN", 6) <= 132 {
+		t.Fatalf("precondition: joined line must exceed the limit, got %d", codeBlockRuneLen("          "+cond+" THEN BEGIN", 6))
+	}
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF Cond1 THEN BEGIN",
+		"        IF Cond2 THEN BEGIN",
+		"          " + cond,
+		"          THEN BEGIN",
+		"            DoWork();",
+		"          END;",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != in {
+		t.Fatalf("overlong IF...THEN BEGIN must stay 2 lines and never be mangled:\n--- GOT ---\n%s", got)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("unjoined IF...THEN BEGIN not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Bugs-3 task 4: a long IF condition with a function call but no AND/OR wraps after '('
+// with THEN BEGIN placed on its own line directly under IF (never glued to the last
+// wrapped argument line), and the result is idempotent.
+func TestWrapIfFuncCallConditionMovesThenBeginToOwnLine(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF NOT _SalesHeader.GET(_SalesHeader.\"Document Type\"::Order, TelemarkSelectionLine.\"No.\") THEN BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF NOT _SalesHeader.GET(",
+		"         _SalesHeader.\"Document Type\"::Order, TelemarkSelectionLine.\"No.\")",
+		"      THEN BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 80)
+	if got != want {
+		t.Fatalf("long IF func-call condition wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 80)
+	if got2 != got {
+		t.Fatalf("IF func-call condition wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Bugs-3 task 4: WHILE equivalent — long condition with a function call and no AND/OR
+// wraps after '(' with DO BEGIN on its own line under WHILE, idempotent.
+func TestWrapWhileFuncCallConditionMovesDoBeginToOwnLine(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      WHILE NOT _SalesHeader.GET(_SalesHeader.\"Document Type\"::Order, TelemarkSelectionLine.\"No.\") DO BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      WHILE NOT _SalesHeader.GET(",
+		"            _SalesHeader.\"Document Type\"::Order, TelemarkSelectionLine.\"No.\")",
+		"      DO BEGIN",
+		"        DoWork();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 80)
+	if got != want {
+		t.Fatalf("long WHILE func-call condition wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 80)
+	if got2 != got {
+		t.Fatalf("WHILE func-call condition wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Bugs-3 task 4: through the full Process() pipeline wrapped multiline IF/WHILE
+// conditions keep their indentation (+3 for IF, +6 for WHILE argument lines) with
+// THEN BEGIN / DO BEGIN directly under IF/WHILE, and a second Process() pass is a no-op.
+func TestMultilineIfWhileWrapEndToEndIdempotent(t *testing.T) {
+	src := `OBJECT Codeunit 50047 Multiline IF Wrap
+{
+  OBJECT-PROPERTIES
+  {
+    Date=05.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Demo@1();
+    VAR
+      _TelemarkSelectionHeaderL@1000 : Record 36;
+      _SalesHeaderL@1001 : Record 36;
+      TelemarkSelectionLineL@1002 : Record 36;
+      CountL@1003 : Integer;
+    BEGIN
+      WHILE CountL < 10 DO BEGIN
+        IF CREATEDATETIME(_TelemarkSelectionHeaderL."Starting Date", _TelemarkSelectionHeaderL."Starting Time") < CURRENTDATETIME() THEN BEGIN
+          DoA();
+        END;
+        IF NOT _SalesHeaderL.GET(_SalesHeaderL."Document Type"::Order, TelemarkSelectionLineL."No.") THEN BEGIN
+          DoB();
+        END;
+      END;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	cfg := config.Default()
+	cfg.MaxLineLength = 80
+	root := repoRoot(t)
+	ws := objectfile.NewWorkspaceIndex(filepath.Join(root, "testdata", "symbols"), cfg.FileNaming)
+	res1, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+
+	wantBlocks := []string{
+		"        IF CREATEDATETIME(\n" +
+			"           _TelemarkSelectionHeaderL.\"Starting Date\",\n" +
+			"           _TelemarkSelectionHeaderL.\"Starting Time\") < CURRENTDATETIME()\n" +
+			"        THEN BEGIN",
+		"        IF NOT _SalesHeaderL.GET(\n" +
+			"           _SalesHeaderL.\"Document Type\"::Order, TelemarkSelectionLineL.\"No.\")\n" +
+			"        THEN BEGIN",
+		"      WHILE CountL < 10 DO BEGIN",
+	}
+	for _, sub := range wantBlocks {
+		if !strings.Contains(out1, sub) {
+			t.Fatalf("expected block not found:\n--- WANT ---\n%s\n--- GOT ---\n%s", sub, out1)
+		}
+	}
+	for idx, l := range strings.Split(out1, "\n") {
+		l = strings.TrimRight(l, "\r")
+		if codeBlockRuneLen(l, 6) > 80 {
+			t.Errorf("line %d still exceeds 80 chars from BEGIN + 2 (%d): %q", idx+1, codeBlockRuneLen(l, 6), l)
+		}
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed && strings.Contains(d.Message, "-character limit") {
+			t.Errorf("unexpected overlong-line warning: %+v", d)
+		}
+	}
+
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("multiline IF/WHILE wrap not idempotent through Process():\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
 	}
 }
 
