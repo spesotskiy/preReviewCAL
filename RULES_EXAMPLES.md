@@ -31,6 +31,7 @@
 | [CAL051](#cal051-calcdate) | AL AA0462: строковая формула даты в `CALCDATE(...)` должна быть заключена в угловые скобки `<...>`; **только warning**, файл не изменяется | [TestCAL051StringLiterals](internal/rules/cal051_calcdate_test.go), [TestCAL051StrSubstNo](internal/rules/cal051_calcdate_test.go), [TestCAL051Variables](internal/rules/cal051_calcdate_test.go), [TestCAL051DiffModes](internal/rules/cal051_calcdate_test.go) |
 | [CAL052](#cal052) | Только проверка (без правок): паттерны доступа к Record — `FINDSET`/`FIND('-')`/`FIND('+')` без `NEXT` (AA0181), `GET`/`FINDFIRST`/`FINDLAST` вместе с `NEXT` (AA0233), проверки существования через `COUNT()` в сравнении с 0 и неиспользуемые по данным `FINDFIRST`/`FINDLAST` у локальных Record — нужен `ISEMPTY()` (LC0081) | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `|`, `&`, `<`/`>`, ведущий `@`) в аргументах `FromValue`/`ToValue` вызова `SETRANGE` — вместо них нужен `SETFILTER`; `DotNet`/`Automation`/`OCX`-ресиверы пропускаются | [TestCAL053PositiveCases#L103](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases#L126](internal/rules/cal053_setrange_test.go#L126), [TestCAL053DiffModes#L287](internal/rules/cal053_setrange_test.go#L287) |
+| [CAL054](#cal054) | AL AA0224: число опций в language-записи `OptionCaptionML` не совпадает с `OptionString` того же поля/control/element — только warning, файл не меняется | [TestCal054RusMismatchOnly](internal/rules/cal054_option_caption_test.go), [TestCal054PageControls](internal/rules/cal054_option_caption_test.go), [TestCal054DiffModeScopesToChangedLines](internal/rules/cal054_option_caption_test.go) |
 
 ---
 
@@ -1235,6 +1236,40 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) — `TestCAL052AA0181FINDSETWithoutNext`, `TestCAL052AA0181FINDPlusMinus`, `TestCAL052AA0181Negatives`, `TestCAL052AA0233FindFirstRepeatUntilNext`, `TestCAL052AA0233WhileNextAndGet`, `TestCAL052AA0233WarnsOncePerPositioning`, `TestCAL052AA0233ResetClearsPositioning`, `TestCAL052LC0081CountZero`, `TestCAL052LC0081CountNegatives`, `TestCAL052LC0081CountUnqualifiedRec`, `TestCAL052LC0081UnusedFindFirst`, `TestCAL052LC0081ExitContext`, `TestCAL052LC0081UnusedNegatives`, `TestCAL052NonRecordReceiversIgnored`, `TestCAL052UnqualifiedRec`, `TestCAL052WithBlockBlocksUnqualifiedAttribution`, `TestCAL052EndToEndReadOnly`, `TestCAL052DiffModeSkip`, `TestCAL052DiffModePartialAndFull`, `TestCAL052ModeFullNoScope`.
+
+---
+
+<a id="cal054"></a>
+### CAL054 — `OptionString` vs `OptionCaptionML` (AL AA0224, только warning)
+
+Правило выполняется в **Pass 10** (финальный read-only проход по полностью преображённому файлу, рядом с `runOverlongLineCheck`; один общий парсинг `finalObj` на все проверки прохода) и **никогда не меняет байты файла** (`Fixed: false`, `res.Changed` не появляется).
+
+Сканируются метаданные-секции объектов: `FIELDS` (Table), `CONTROLS` (Page), `REQUESTPAGE` (Report/XMLport), `ELEMENTS` (XMLport), `DATASET` (Report). Секции `CODE`, `RDLDATA`, `WORDLAYOUT` и встроенные C/AL-триггеры (`OnValidate=BEGIN...END;`, маскируются по `obj.Triggers`) **не сканируются**.
+
+Для каждой пары `OptionString` / `OptionCaptionML` внутри одного `{ ... }`-entry (свойства в вложенных `PROPERTIES`-блоках принадлежат самому блоку):
+- `OptionString`: снимается внешняя `[...]`, число опций = 1 + количество запятых **вне** кавычек `"..."`; ведущие/концевые пустые опции — валидные опции (`[ ,Order,Invoice]` = 3, `A,B,` = 3);
+- `OptionCaptionML`: снимается внешняя `[...]`, значение ре-джойнится по переносам NAV `.txt` (новая строка + отступ продолжения внутри `[...]` удаляются), сегменты `<LANG>=<значение>` разделяются по `;` вне кавычек; псевдо-язык `@@@` (комментарий) пропускается; целиком заключённое в кавычки значение раскавычивается (`""` -> `"`) и считается по всем запятым;
+- при несовпадении числа опций у языка с `OptionString` -> `warning` на строку `OptionCaptionML`.
+
+В diff-режиме диагностика выдаётся, только если хотя бы одна строка в диапазоне `OptionString` или `OptionCaptionML` этого entry помечена `fscope.LineChanged`.
+
+**Код (остаётся без изменений, только предупреждение):**
+
+```cal
+  FIELDS
+  {
+    { 1   ;   ;Status             ;Option       ;OptionString=[Open,Released,Pending];
+                                                OptionCaptionML=[ENU=Open,Released,Pending;
+                                                                 RUS=Открыт,Выпущен] }  // НАРУШЕНИЕ: RUS=2 опции, ожидалось 3
+    { 2   ;   ;Stage              ;Option       ;OptionString=[One,Two,Three];
+                                                OptionCaptionML=[ENU=One,Two,
+                                                 Three;RUS=Один,Два,Три] }               // НЕ трогать: перенос внутри [...] = 3 опции
+  }
+```
+
+**Диагностика:** `line 13: [CAL054] (warn) OptionCaptionML language 'RUS' has 2 option(s), expected 3 to match OptionString (AA0224)`
+
+**Тест:** [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) — [совпадающие количества (в т.ч. переносы и пустая опция)](internal/rules/cal054_option_caption_test.go), [только RUS не совпадает](internal/rules/cal054_option_caption_test.go), [OptionString короче caption](internal/rules/cal054_option_caption_test.go), [неквадрированные значения](internal/rules/cal054_option_caption_test.go), [кавычки защищают запятые](internal/rules/cal054_option_caption_test.go), [Page CONTROLS + вложенный PROPERTIES](internal/rules/cal054_option_caption_test.go), [OptionString без OptionCaptionML](internal/rules/cal054_option_caption_test.go), [триггер с текстом OptionString не мешает](internal/rules/cal054_option_caption_test.go), [язык-комментарий @@@](internal/rules/cal054_option_caption_test.go), [CODE/PROPERTIES не сканируются](internal/rules/cal054_option_caption_test.go), [выключено в конфиге](internal/rules/cal054_option_caption_test.go), [diff-режим: только изменённые entry](internal/rules/cal054_option_caption_test.go), [включено по умолчанию](internal/rules/cal054_option_caption_test.go)
 
 ---
 

@@ -56,6 +56,10 @@ const (
 	// operators (.., *, |, &, <, > or a leading @): SETFILTER must be used
 	// for filter expressions instead.
 	RuleSetRangeFilter = "CAL053"
+	// RuleOptionCaptionCount (CAL054, AL AA0224) warns when an OptionCaptionML
+	// language entry lists a different number of comma-separated options than
+	// the OptionString of the same field/control/element. Read-only check.
+	RuleOptionCaptionCount = "CAL054"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -88,6 +92,7 @@ var AllRuleCodes = []string{
 	RuleCalcDateFormula,
 	RuleRecordAccess,
 	RuleSetRangeFilter,
+	RuleOptionCaptionCount,
 }
 
 type FileNamingConfig struct {
