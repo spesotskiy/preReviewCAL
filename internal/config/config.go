@@ -60,6 +60,11 @@ const (
 	// language entry lists a different number of comma-separated options than
 	// the OptionString of the same field/control/element. Read-only check.
 	RuleOptionCaptionCount = "CAL054"
+	// RuleEventSignature (CAL055) is a read-only check (AL AA0207 + LC0073):
+	// NAV 2017 [EventSubscriber] procedures must be declared LOCAL, and the
+	// Boolean "handled" flags of event publishers ([Integration]/[Business]
+	// and AL [IntegrationEvent]/[BusinessEvent]) must be passed by VAR.
+	RuleEventSignature = "CAL055"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -93,6 +98,7 @@ var AllRuleCodes = []string{
 	RuleRecordAccess,
 	RuleSetRangeFilter,
 	RuleOptionCaptionCount,
+	RuleEventSignature,
 }
 
 type FileNamingConfig struct {

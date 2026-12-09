@@ -282,7 +282,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
 	setRangeCheck := cfg.IsRuleEnabled(config.RuleSetRangeFilter)
 	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck {
+	eventSignatureCheck := cfg.IsRuleEnabled(config.RuleEventSignature)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -304,6 +305,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if optionCaptionCheck {
 			allDiags = append(allDiags, runOptionCaptionCountCheck(finalObj, fscope)...)
+		}
+		if eventSignatureCheck {
+			allDiags = append(allDiags, runEventSignatureCheck(finalObj, cfg, fscope)...)
 		}
 	}
 

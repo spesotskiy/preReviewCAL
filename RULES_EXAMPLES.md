@@ -32,6 +32,7 @@
 | [CAL052](#cal052) | Только проверка (без правок): паттерны доступа к Record — `FINDSET`/`FIND('-')`/`FIND('+')` без `NEXT` (AA0181), `GET`/`FINDFIRST`/`FINDLAST` вместе с `NEXT` (AA0233), проверки существования через `COUNT()` в сравнении с 0 и неиспользуемые по данным `FINDFIRST`/`FINDLAST` у локальных Record — нужен `ISEMPTY()` (LC0081) | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `|`, `&`, `<`/`>`, ведущий `@`) в аргументах `FromValue`/`ToValue` вызова `SETRANGE` — вместо них нужен `SETFILTER`; `DotNet`/`Automation`/`OCX`-ресиверы пропускаются | [TestCAL053PositiveCases#L103](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases#L126](internal/rules/cal053_setrange_test.go#L126), [TestCAL053DiffModes#L287](internal/rules/cal053_setrange_test.go#L287) |
 | [CAL054](#cal054) | AL AA0224: число опций в language-записи `OptionCaptionML` не совпадает с `OptionString` того же поля/control/element — только warning, файл не меняется | [TestCal054RusMismatchOnly](internal/rules/cal054_option_caption_test.go), [TestCal054PageControls](internal/rules/cal054_option_caption_test.go), [TestCal054DiffModeScopesToChangedLines](internal/rules/cal054_option_caption_test.go) |
+| [CAL055](#cal055) | Check-only (AL AA0207 + LC0073): процедуры-подписчики `[EventSubscriber]` должны быть `LOCAL`; Boolean-флаги `Handled`/`IsHandled` издателей событий (`[Integration]`/`[Business]`, `[IntegrationEvent]`/`[BusinessEvent]`) должны передаваться по `VAR`; байты файла не изменяются | [TestCAL055SubscriberMustBeLocal](internal/rules/cal055_events_test.go), [TestCAL055PublisherHandledMustBeVAR](internal/rules/cal055_events_test.go), [TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go) |
 
 ---
 
@@ -1520,6 +1521,41 @@ use SETFILTER instead (LC0008)`.
 ```
 
 **Тест:** [TestCAL053PositiveCases](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases](internal/rules/cal053_setrange_test.go#L126), [TestCAL053EmbeddedTriggers](internal/rules/cal053_setrange_test.go#L217), [TestCAL053ConfigDisabled](internal/rules/cal053_setrange_test.go#L230), [TestCAL053DefaultPipelineCheckOnly](internal/rules/cal053_setrange_test.go#L244), [TestCAL053DiffModes](internal/rules/cal053_setrange_test.go#L287)
+
+<a id="cal055"></a>
+### CAL055 - event-signature-check (AA0207 + LC0073)
+
+**Только проверка** (`Severity: warning`, `Fixed: false`), выполняется в финальном
+`Pass 10` по полностью преобразованному файлу (байты файла никогда не меняются).
+
+- **AA0207**: процедура с атрибутом `[EventSubscriber(...)]`, объявленная без
+  `LOCAL`, даёт `event subscriber procedure '<имя>' must be declared LOCAL (AA0207)`.
+- **LC0073**: у издателей событий — NAV 2017 `[Integration]` / `[Business]`
+  (в т.ч. с параметрами) и AL `[IntegrationEvent]` / `[BusinessEvent]` — каждый
+  параметр типа `Boolean` с именем `Handled` / `IsHandled` (или оканчивающимся на
+  `handled`, допускается суффикс CAL011: `IsHandledP` -> `IsHandled`), объявленный
+  без `VAR`, даёт `handled parameter '<имя>' in event publisher '<процедура>' must be passed by VAR (LC0073)`.
+  Не-Boolean параметры (`HandledBy : Code[50]`, `HandledDate : Date`) и обычные
+  процедуры не затрагиваются.
+
+Diff-режим: неизменённые процедуры (`ModeSkip`) не проверяются; в `ModePartial`
+нарушение сообщается только если изменена строка атрибутов/заголовка процедуры.
+
+Пример (check):
+
+```cal
+    [EventSubscriber(Codeunit,50055,OnAfterCalc)]
+    PROCEDURE SubNotLocal@10(CustomerNo@1000 : Code[20]);   // CAL055: нужен LOCAL (AA0207)
+
+    [Integration]
+    LOCAL PROCEDURE OnIntegration@11(IsHandled@1000 : Boolean);  // CAL055: нужен VAR (LC0073)
+```
+
+**Тесты:** [TestCAL055SubscriberMustBeLocal](internal/rules/cal055_events_test.go),
+[TestCAL055PublisherHandledMustBeVAR](internal/rules/cal055_events_test.go),
+[TestCAL055DisabledViaConfig](internal/rules/cal055_events_test.go),
+[TestCAL055DiffModes](internal/rules/cal055_events_test.go),
+[TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go).
 
 ---
 
