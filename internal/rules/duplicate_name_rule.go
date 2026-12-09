@@ -1,0 +1,965 @@
+package rules
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"prereviewcal/internal/cal"
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/objectfile"
+)
+
+// CAL041 enforces uniqueness of variable and function (procedure) names within
+// their scope, targeting duplicates introduced by git merges.
+//
+// Scopes checked: the global VAR block, each procedure/trigger-local VAR block,
+// each procedure's parameter list, and the set of procedure names in CODE.
+//
+// A declaration is "incoming" when its normalized text is not found (in
+// occurrence order) among the baseline-version declarations of that name, or the
+// name does not exist in the baseline at all: names that exist in untouched
+// baseline code are immutable and never rewritten.
+//
+//   - Pure duplicate (identical normalized declaration; for procedures the whole
+//     unit text up to END, normalized case/whitespace-insensitively and with
+//     @IDs stripped) -> the incoming copy is removed automatically.
+//   - Conflict (different types/properties or different bodies) -> error
+//     diagnostic listing both locations. With rules.CAL041.renameSuffix set, the
+//     incoming declaration is renamed with that suffix and references are
+//     updated only inside diff-changed code of the same object; references
+//     outside the diff scope produce a warning and are left untouched.
+//   - Incoming local/parameter shadowing a global name -> warning only.
+//
+// CAL041 is enabled by default but runs only in diff mode (ProcessDiff, or a
+// brand-new file without a base version): in full-file Process there is no
+// baseline, so incoming duplicates cannot be told apart from untouched code and
+// the rule stays silent. Builtin-name conflicts are handled by the existing
+// rules (see builtin_conflict tests) and are not duplicated here.
+
+const (
+	dupScopeGlobal = 0 // global VAR declaration (references scanned object-wide)
+	dupScopeUnit   = 1 // procedure-local VAR or parameter
+	dupScopeTrig   = 2 // trigger-local VAR declaration
+	dupScopeProc   = 3 // CODE procedure name
+	dupMaxPasses   = 8
+)
+
+// dupInfo is one duplicate group of same-named declarations.
+type dupInfo struct {
+	lower    string
+	decls    []*cal.VarDecl
+	norms    []string
+	incoming []bool
+	keepIdx  int
+}
+
+// classifyDupGroup greedily matches current normalized declaration texts against
+// the ordered baseline texts for the name: unmatched occurrences are incoming.
+// The kept (immutable anchor) declaration is the first baseline-side one, or the
+// first occurrence when the whole group is new.
+func classifyDupGroup(norms []string, oldTexts []string) (incoming []bool, keepIdx int) {
+	incoming = make([]bool, len(norms))
+	oi := 0
+	for i, n := range norms {
+		if oi < len(oldTexts) && oldTexts[oi] == n {
+			oi++
+			continue
+		}
+		incoming[i] = true
+	}
+	keepIdx = -1
+	for i := range norms {
+		if !incoming[i] {
+			keepIdx = i
+			break
+		}
+	}
+	if keepIdx == -1 {
+		keepIdx = 0
+		incoming[0] = false
+	}
+	return incoming, keepIdx
+}
+
+func findVarDupGroups(decls []*cal.VarDecl, oldTexts func(string) []string) []dupInfo {
+	var order []string
+	byName := make(map[string][]*cal.VarDecl)
+	for _, vd := range decls {
+		if vd.Name == "" {
+			continue
+		}
+		k := strings.ToLower(vd.Name)
+		if _, seen := byName[k]; !seen {
+			order = append(order, k)
+		}
+		byName[k] = append(byName[k], vd)
+	}
+	var groups []dupInfo
+	for _, k := range order {
+		ds := byName[k]
+		if len(ds) < 2 {
+			continue
+		}
+		norms := make([]string, len(ds))
+		for i, vd := range ds {
+			norms[i] = cal.NormalizeSignature(vd.DeclText, false)
+		}
+		var old []string
+		if oldTexts != nil {
+			old = oldTexts(k)
+		}
+		incoming, keepIdx := classifyDupGroup(norms, old)
+		groups = append(groups, dupInfo{lower: k, decls: ds, norms: norms, incoming: incoming, keepIdx: keepIdx})
+	}
+	return groups
+}
+
+// groupProcsByName groups non-EVENT procedures by lowercased name.
+func groupProcsByName(cs *cal.CodeSection) ([]string, map[string][]int) {
+	var order []string
+	byName := make(map[string][]int)
+	for i, p := range cs.Procedures {
+		if p.Name == "" || p.IsEvent {
+			continue
+		}
+		k := strings.ToLower(p.Name)
+		if _, seen := byName[k]; !seen {
+			order = append(order, k)
+		}
+		byName[k] = append(byName[k], i)
+	}
+	return order, byName
+}
+
+func procNorms(code string, ps []*cal.ProcDecl) []string {
+	norms := make([]string, len(ps))
+	for i, p := range ps {
+		if p.EndOffset > p.StartOffset && p.EndOffset <= len(code) {
+			norms[i] = cal.NormalizeSignature(code[p.StartOffset:p.EndOffset], true)
+		}
+	}
+	// Unparsable/empty units are never treated as incoming (immutable).
+	for i, n := range norms {
+		if n == "" {
+			norms[i] = dupUnparsed
+		}
+	}
+	return norms
+}
+
+// dupUnparsed marks procedure units whose text could not be normalized; they are
+// excluded from duplicate removal (we never delete what we cannot read).
+const dupUnparsed = "\x00unparsed"
+
+func isUnparsedNorm(norms []string, i int) bool { return norms[i] == dupUnparsed }
+
+// dupRefRegion is a searchable body region for reference updates. Offsets of the
+// returned edits are relative to region text; owners translate by sliceStart.
+type dupRefRegion struct {
+	text       string
+	fileBase   int // absolute file offset of text[0]
+	sliceStart int // offset of text inside its owner string (code or trigger raw)
+	inCode     bool
+	allowed    map[int]bool // non-nil: only these body-relative token lines may be edited
+	skipAll    bool         // untouched baseline unit: every reference is out of scope
+	shadow     map[string]bool
+	triggerIdx int // index into obj.Triggers; -1 for CODE procedures
+}
+
+// pendingRename records a resolved rename whose reference updates run after the
+// declaration edits have been committed and offsets re-parsed.
+type pendingRename struct {
+	scope       int
+	targetProc  int // dupScopeUnit: index into cs.Procedures (owner)
+	targetTrig  int // dupScopeTrig: index into obj.Triggers (owner)
+	oldLower    string
+	newName     string
+	line        int // file line of the renamed declaration
+	isProc      bool
+	procIdx     int // dupScopeProc: index into cs.Procedures of the renamed procedure
+	keepProcIdx int // dupScopeProc: index into cs.Procedures of the survivor
+}
+
+func (p *pendingRename) label() string {
+	if p.isProc {
+		return "procedure"
+	}
+	return "declaration"
+}
+
+type dupCtx struct {
+	obj       *objectfile.ObjectFile
+	cfg       *config.Config
+	fscope    *diffscope.FileScope
+	suffix    string
+	diags     []Diagnostic
+	finalCode string // CODE text after Pass A/B/C ("" when unchanged/unavailable)
+}
+
+func (c *dupCtx) diag(sev Severity, fixed bool, line int, format string, args ...interface{}) {
+	c.diags = append(c.diags, Diagnostic{
+		Rule:     config.RuleDuplicateName,
+		Severity: sev,
+		Fixed:    fixed,
+		Line:     line,
+		Message:  fmt.Sprintf(format, args...),
+	})
+}
+
+// runDuplicateNameRule is the CAL041 pass entry point (engine Pass 0b).
+func runDuplicateNameRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	if !fscope.HasDiff() {
+		return nil, nil
+	}
+	c := &dupCtx{obj: obj, cfg: cfg, fscope: fscope, suffix: cfg.DuplicateRenameSuffix()}
+
+	var edits []objectfile.SpanEdit
+	if obj.Code != nil {
+		edits = append(edits, c.processCode()...)
+	}
+	for ti := range obj.Triggers {
+		edits = append(edits, c.processTrigger(ti)...)
+	}
+	c.shadowWarnings()
+	return edits, c.diags
+}
+
+// varConflict reports a non-identical incoming duplicate that was not renamed.
+func (c *dupCtx) varConflict(name string, line, keepLine int, where, reason string) {
+	c.diag(SeverityError, false, line,
+		"duplicate declaration of '%s' conflicts with the declaration at line %d (%s): %s; not fixed automatically",
+		name, keepLine, where, reason)
+}
+
+// resolveRenameName applies the renameSuffix policy for one conflicting
+// declaration: returns the new name, or ok=false when renaming is disabled or
+// would collide (with an error diagnostic emitted in both cases).
+func (c *dupCtx) resolveRenameName(name, lower string, occupied map[string]bool, line, keepLine int, where string) (string, bool) {
+	if c.suffix == "" {
+		c.varConflict(name, line, keepLine, where, "definitions differ")
+		return "", false
+	}
+	newName := name + c.suffix
+	newLower := strings.ToLower(newName)
+	if newLower == lower || occupied[newLower] || conflictsGlobalBuiltin(newName) {
+		c.varConflict(name, line, keepLine, where,
+			fmt.Sprintf("rename suffix %q would collide with an existing symbol", c.suffix))
+		return "", false
+	}
+	occupied[newLower] = true
+	return newName, true
+}
+
+// ---------------------------------------------------------------------------
+// CODE section
+// ---------------------------------------------------------------------------
+
+func (c *dupCtx) processCode() []objectfile.SpanEdit {
+	code := c.obj.Code.Raw
+	codeBase := c.obj.Code.StartOffset
+	codeLine := func(off int) int {
+		if off > len(code) {
+			off = len(code)
+		}
+		return c.obj.LineOfOffset(codeBase) + strings.Count(code[:off], "\n")
+	}
+
+	// ---- Pass A: remove pure duplicates (iterate until stable). ----
+	for pass := 0; pass < dupMaxPasses; pass++ {
+		cs := cal.ParseCodeSection(code)
+		var edits []textEdit
+
+		if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
+			for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
+				edits = append(edits, c.pureVarRemovals(code, cs.GlobalVars, codeLine, info, "global VAR")...)
+			}
+		}
+		for pi := range cs.Procedures {
+			proc := cs.Procedures[pi]
+			us := c.fscope.ProcScope(proc)
+			if us.Mode == diffscope.ModeSkip {
+				continue
+			}
+			if proc.LocalVars != nil && len(proc.LocalVars.Decls) > 1 {
+				where := fmt.Sprintf("local VAR of procedure '%s'", proc.Name)
+				for _, info := range findVarDupGroups(proc.LocalVars.Decls, us.OldLocalDeclTexts) {
+					edits = append(edits, c.pureVarRemovals(code, proc.LocalVars, codeLine, info, where)...)
+				}
+			}
+			if len(proc.Params) > 1 {
+				where := fmt.Sprintf("parameters of procedure '%s'", proc.Name)
+				for _, info := range findVarDupGroups(proc.Params, us.OldParamDeclTexts) {
+					edits = append(edits, c.pureParamRemovals(code, proc, codeLine, info, where)...)
+				}
+			}
+		}
+		edits = append(edits, c.pureProcRemovals(code, cs, codeLine)...)
+
+		if len(edits) == 0 {
+			break
+		}
+		code = applyTextEdits(code, edits)
+	}
+
+	// ---- Pass B: conflicts -> error diagnostics or renames. ----
+	cs := cal.ParseCodeSection(code)
+	occupied := c.occupiedNames(cs)
+	var editsB []textEdit
+	var pendings []pendingRename
+
+	if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
+		for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
+			ed, ps := c.varConflicts(code, codeLine, info, dupScopeGlobal, -1, occupied, "global VAR")
+			editsB = append(editsB, ed...)
+			pendings = append(pendings, ps...)
+		}
+	}
+	for pi := range cs.Procedures {
+		proc := cs.Procedures[pi]
+		us := c.fscope.ProcScope(proc)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		if proc.LocalVars != nil && len(proc.LocalVars.Decls) > 1 {
+			where := fmt.Sprintf("local VAR of procedure '%s'", proc.Name)
+			for _, info := range findVarDupGroups(proc.LocalVars.Decls, us.OldLocalDeclTexts) {
+				ed, ps := c.varConflicts(code, codeLine, info, dupScopeUnit, pi, occupied, where)
+				editsB = append(editsB, ed...)
+				pendings = append(pendings, ps...)
+			}
+		}
+		if len(proc.Params) > 1 {
+			where := fmt.Sprintf("parameters of procedure '%s'", proc.Name)
+			for _, info := range findVarDupGroups(proc.Params, us.OldParamDeclTexts) {
+				ed, ps := c.varConflicts(code, codeLine, info, dupScopeUnit, pi, occupied, where)
+				editsB = append(editsB, ed...)
+				pendings = append(pendings, ps...)
+			}
+		}
+	}
+	ed, ps := c.procConflicts(code, cs, codeLine, occupied)
+	editsB = append(editsB, ed...)
+	pendings = append(pendings, ps...)
+
+	if len(editsB) > 0 {
+		code = applyTextEdits(code, editsB)
+	}
+
+	// ---- Pass C: reference updates for the renames decided in Pass B. ----
+	allTrigEdits := make([][]textEdit, len(c.obj.Triggers))
+	if len(pendings) > 0 {
+		csC := cal.ParseCodeSection(code)
+		for _, p := range pendings {
+			codeEdits, trigEdits := c.applyRename(csC, p)
+			code = applyTextEdits(code, codeEdits)
+			for ti, e := range trigEdits {
+				if len(e) > 0 {
+					allTrigEdits[ti] = append(allTrigEdits[ti], e...)
+				}
+			}
+			if len(codeEdits) > 0 {
+				csC = cal.ParseCodeSection(code)
+			}
+		}
+	}
+	c.finalCode = code
+
+	var spanEdits []objectfile.SpanEdit
+	if code != c.obj.Code.Raw {
+		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: codeBase, End: c.obj.Code.EndOffset, NewText: code})
+	}
+	for ti, e := range allTrigEdits {
+		if len(e) == 0 {
+			continue
+		}
+		tr := c.obj.Triggers[ti]
+		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: tr.StartOffset, End: tr.EndOffset, NewText: applyTextEdits(tr.Raw, e)})
+	}
+	return spanEdits
+}
+
+// pureVarRemovals removes incoming VAR declarations identical (normalized) to a
+// surviving declaration of the same section.
+func (c *dupCtx) pureVarRemovals(raw string, vs *cal.VarSection, codeLine func(int) int, info dupInfo, where string) []textEdit {
+	var edits []textEdit
+	survivors := make(map[string]bool)
+	for i, vd := range info.decls {
+		if i == info.keepIdx || !info.incoming[i] {
+			survivors[info.norms[i]] = true
+			continue
+		}
+		if survivors[info.norms[i]] {
+			edits = append(edits, buildVarRemovalEdits(raw, vs, []*cal.VarDecl{vd}, false, 4)...)
+			c.diag(SeverityInfo, true, codeLine(vd.NameStart), "duplicate declaration of '%s' removed (%s)", vd.Name, where)
+			continue
+		}
+		survivors[info.norms[i]] = true
+	}
+	return edits
+}
+
+// pureParamRemovals removes incoming parameters identical to a surviving one.
+func (c *dupCtx) pureParamRemovals(code string, proc *cal.ProcDecl, codeLine func(int) int, info dupInfo, where string) []textEdit {
+	var edits []textEdit
+	survivors := make(map[string]bool)
+	for i, vd := range info.decls {
+		if i == info.keepIdx || !info.incoming[i] {
+			survivors[info.norms[i]] = true
+			continue
+		}
+		if survivors[info.norms[i]] {
+			edits = append(edits, paramRemovalEdit(code, proc, vd))
+			c.diag(SeverityInfo, true, codeLine(vd.NameStart), "duplicate declaration of '%s' removed (%s)", vd.Name, where)
+			continue
+		}
+		survivors[info.norms[i]] = true
+	}
+	return edits
+}
+
+// paramRemovalEdit removes a parameter together with its separating ';'
+// (the following one, or the preceding one for the last parameter).
+func paramRemovalEdit(code string, proc *cal.ProcDecl, vd *cal.VarDecl) textEdit {
+	headerEnd := proc.HeaderEnd
+	if headerEnd > len(code) {
+		headerEnd = len(code)
+	}
+	i := vd.EndOffset
+	for i < headerEnd && (code[i] == ' ' || code[i] == '\t' || code[i] == '\r' || code[i] == '\n') {
+		i++
+	}
+	if i < headerEnd && code[i] == ';' {
+		return textEdit{start: vd.StartOffset, end: i + 1}
+	}
+	j := vd.StartOffset - 1
+	for j > proc.HeaderStart && (code[j] == ' ' || code[j] == '\t' || code[j] == '\r' || code[j] == '\n') {
+		j--
+	}
+	if j > proc.HeaderStart && code[j] == ';' {
+		return textEdit{start: j, end: vd.EndOffset}
+	}
+	return textEdit{start: vd.StartOffset, end: vd.EndOffset}
+}
+
+// pureProcRemovals removes incoming procedures identical (normalized, incl. the
+// whole BEGIN..END body) to a surviving one.
+func (c *dupCtx) pureProcRemovals(code string, cs *cal.CodeSection, codeLine func(int) int) []textEdit {
+	order, byName := groupProcsByName(cs)
+	var edits []textEdit
+	for _, k := range order {
+		idxs := byName[k]
+		if len(idxs) < 2 {
+			continue
+		}
+		ps := make([]*cal.ProcDecl, len(idxs))
+		for i, pi := range idxs {
+			ps[i] = cs.Procedures[pi]
+		}
+		norms := procNorms(code, ps)
+		incoming, keepIdx := classifyDupGroup(norms, c.fscope.OldProcTexts(k))
+		survivors := make(map[string]bool)
+		for i, p := range ps {
+			if i == keepIdx || !incoming[i] {
+				survivors[norms[i]] = true
+				continue
+			}
+			if isUnparsedNorm(norms, i) || isUnparsedNorm(norms, keepIdx) {
+				continue
+			}
+			if survivors[norms[i]] {
+				edits = append(edits, textEdit{start: p.StartOffset, end: procRemovalEnd(code, p.EndOffset)})
+				c.diag(SeverityInfo, true, codeLine(p.NameStart), "duplicate declaration of '%s' removed (CODE section)", p.Name)
+				continue
+			}
+			survivors[norms[i]] = true
+		}
+	}
+	return edits
+}
+
+// procConflicts reports (or renames, with renameSuffix) incoming procedures that
+// share a name with a surviving procedure but are not identical.
+func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeLine func(int) int, occupied map[string]bool) ([]textEdit, []pendingRename) {
+	order, byName := groupProcsByName(cs)
+	var edits []textEdit
+	var pendings []pendingRename
+	for _, k := range order {
+		idxs := byName[k]
+		if len(idxs) < 2 {
+			continue
+		}
+		ps := make([]*cal.ProcDecl, len(idxs))
+		for i, pi := range idxs {
+			ps[i] = cs.Procedures[pi]
+		}
+		norms := procNorms(code, ps)
+		incoming, keepIdx := classifyDupGroup(norms, c.fscope.OldProcTexts(k))
+		keepLine := codeLine(cs.Procedures[idxs[keepIdx]].NameStart)
+		survivors := make(map[string]bool)
+		for i, pi := range idxs {
+			if i == keepIdx || !incoming[i] {
+				survivors[norms[i]] = true
+				continue
+			}
+			if isUnparsedNorm(norms, i) || isUnparsedNorm(norms, keepIdx) {
+				continue
+			}
+			if survivors[norms[i]] {
+				continue // pure duplicate: removed by Pass A
+			}
+			survivors[norms[i]] = true
+			p := cs.Procedures[pi]
+			line := codeLine(p.NameStart)
+			newName, ok := c.resolveRenameName(p.Name, k, occupied, line, keepLine, "CODE section")
+			if !ok {
+				continue
+			}
+			edits = append(edits, textEdit{start: p.NameStart, end: p.NameEnd, newText: cal.FormatIdent(newName, false)})
+			pendings = append(pendings, pendingRename{
+				scope:       dupScopeProc,
+				oldLower:    k,
+				newName:     newName,
+				line:        line,
+				isProc:      true,
+				procIdx:     pi,
+				keepProcIdx: idxs[keepIdx],
+			})
+			c.diag(SeverityInfo, true, line,
+				"duplicate procedure '%s' conflicts with the declaration at line %d (CODE section): renamed to '%s'",
+				p.Name, keepLine, newName)
+		}
+	}
+	return edits, pendings
+}
+
+// varConflicts turns conflicting (non-identical) incoming duplicates of a VAR
+// declaration group into rename edits + pending reference renames, or into error
+// diagnostics when renameSuffix is unset.
+func (c *dupCtx) varConflicts(code string, codeLine func(int) int, info dupInfo, scope, procIdx int, occupied map[string]bool, where string) ([]textEdit, []pendingRename) {
+	var edits []textEdit
+	var pendings []pendingRename
+	keepLine := codeLine(info.decls[info.keepIdx].NameStart)
+	survivors := make(map[string]bool)
+	for i, vd := range info.decls {
+		if i == info.keepIdx || !info.incoming[i] {
+			survivors[info.norms[i]] = true
+			continue
+		}
+		if survivors[info.norms[i]] {
+			continue // pure duplicate: removed by Pass A
+		}
+		survivors[info.norms[i]] = true
+		line := codeLine(vd.NameStart)
+		newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, keepLine, where)
+		if !ok {
+			continue
+		}
+		edits = append(edits, textEdit{start: vd.NameStart, end: vd.NameEnd, newText: cal.FormatIdent(newName, vd.IsQuoted)})
+		pendings = append(pendings, pendingRename{scope: scope, targetProc: procIdx, targetTrig: -1, oldLower: info.lower, newName: newName, line: line})
+		c.diag(SeverityInfo, true, line, "duplicate declaration of '%s' renamed to '%s' (%s)", vd.Name, newName, where)
+	}
+	return edits, pendings
+}
+
+// occupiedNames gathers all lowercased names that a CAL041 rename must not
+// collide with inside the object.
+func (c *dupCtx) occupiedNames(cs *cal.CodeSection) map[string]bool {
+	occupied := make(map[string]bool)
+	add := func(name string) {
+		if name != "" {
+			occupied[strings.ToLower(name)] = true
+		}
+	}
+	if cs != nil {
+		if cs.GlobalVars != nil {
+			for _, vd := range cs.GlobalVars.Decls {
+				add(vd.Name)
+			}
+		}
+		for _, p := range cs.Procedures {
+			if !p.IsEvent {
+				add(p.Name)
+			}
+			for _, vd := range p.Params {
+				add(vd.Name)
+			}
+			if p.ReturnVar != nil {
+				add(p.ReturnVar.Name)
+			}
+			if p.LocalVars != nil {
+				for _, vd := range p.LocalVars.Decls {
+					add(vd.Name)
+				}
+			}
+		}
+	}
+	for _, di := range c.obj.DataItems {
+		add(di.Name)
+	}
+	for _, f := range c.obj.TableFields {
+		add(f.Name)
+	}
+	for k := range c.obj.ExternalRefs {
+		occupied[k] = true
+	}
+	return occupied
+}
+
+// ---------------------------------------------------------------------------
+// Embedded triggers
+// ---------------------------------------------------------------------------
+
+func (c *dupCtx) processTrigger(ti int) []objectfile.SpanEdit {
+	tr := c.obj.Triggers[ti]
+	us := c.fscope.TriggerScope(tr)
+	if us.Mode == diffscope.ModeSkip {
+		return nil
+	}
+	td := cal.ParseTrigger(tr.Raw)
+	if td.LocalVars == nil || len(td.LocalVars.Decls) < 2 {
+		return nil
+	}
+	where := fmt.Sprintf("local VAR of trigger '%s'", tr.Name)
+
+	var cs *cal.CodeSection
+	if c.obj.Code != nil {
+		code := c.obj.Code.Raw
+		if c.finalCode != "" {
+			code = c.finalCode
+		}
+		cs = cal.ParseCodeSection(code)
+	}
+	occupied := c.occupiedNames(cs)
+
+	var edits []textEdit
+	var pendings []pendingRename
+	lineOf := func(vd *cal.VarDecl) int { return c.obj.LineOfOffset(tr.StartOffset + vd.NameStart) }
+	for _, info := range findVarDupGroups(td.LocalVars.Decls, us.OldLocalDeclTexts) {
+		keepLine := lineOf(info.decls[info.keepIdx])
+		survivors := make(map[string]bool)
+		for i, vd := range info.decls {
+			if i == info.keepIdx || !info.incoming[i] {
+				survivors[info.norms[i]] = true
+				continue
+			}
+			line := lineOf(vd)
+			if survivors[info.norms[i]] {
+				edits = append(edits, buildVarRemovalEdits(tr.Raw, td.LocalVars, []*cal.VarDecl{vd}, true, tr.BaseIndent)...)
+				c.diag(SeverityInfo, true, line, "duplicate declaration of '%s' removed (%s)", vd.Name, where)
+				continue
+			}
+			survivors[info.norms[i]] = true
+			newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, keepLine, where)
+			if !ok {
+				continue
+			}
+			edits = append(edits, textEdit{start: vd.NameStart, end: vd.NameEnd, newText: cal.FormatIdent(newName, vd.IsQuoted)})
+			pendings = append(pendings, pendingRename{scope: dupScopeTrig, targetProc: -1, targetTrig: ti, oldLower: info.lower, newName: newName, line: line})
+			c.diag(SeverityInfo, true, line, "duplicate declaration of '%s' renamed to '%s' (%s)", vd.Name, newName, where)
+		}
+	}
+	if len(pendings) > 0 && td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
+		var allowed map[int]bool
+		if us.Mode == diffscope.ModePartial {
+			allowed = us.ChangedBodyLines(tr.Raw[td.BodyStart:td.BodyEnd])
+		}
+		region := dupRefRegion{
+			text:       tr.Raw[td.BodyStart:td.BodyEnd],
+			fileBase:   tr.StartOffset + td.BodyStart,
+			sliceStart: td.BodyStart,
+			inCode:     false,
+			allowed:    allowed,
+			triggerIdx: ti,
+		}
+		for _, p := range pendings {
+			_, re := c.renameRefsInRegion(region, p)
+			for _, ed := range re {
+				edits = append(edits, textEdit{start: ed.start + td.BodyStart, end: ed.end + td.BodyStart, newText: ed.newText})
+			}
+		}
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	return []objectfile.SpanEdit{{Start: tr.StartOffset, End: tr.EndOffset, NewText: applyTextEdits(tr.Raw, edits)}}
+}
+
+// ---------------------------------------------------------------------------
+// Reference updates
+// ---------------------------------------------------------------------------
+
+// applyRename rewrites references to a renamed symbol inside diff-changed code
+// and collects out-of-scope reference lines for warnings.
+func (c *dupCtx) applyRename(cs *cal.CodeSection, p pendingRename) ([]textEdit, [][]textEdit) {
+	var codeEdits []textEdit
+	out := make([][]textEdit, len(c.obj.Triggers))
+	var outside []int
+
+	var regions []dupRefRegion
+	switch p.scope {
+	case dupScopeUnit:
+		if p.targetProc >= 0 && p.targetProc < len(cs.Procedures) {
+			regions = append(regions, c.procRegion(cs, p.targetProc))
+		}
+	case dupScopeTrig:
+		// references were updated inside processTrigger
+	default:
+		for pi := range cs.Procedures {
+			if p.isProc && pi == p.keepProcIdx {
+				continue // survivor body's references resolve to the survivor itself
+			}
+			regions = append(regions, c.procRegion(cs, pi))
+		}
+		for ti := range c.obj.Triggers {
+			regions = append(regions, c.triggerRegion(ti))
+		}
+	}
+
+	for _, r := range regions {
+		ro, re := c.renameRefsInRegion(r, p)
+		outside = append(outside, ro...)
+		for _, ed := range re {
+			if r.inCode {
+				codeEdits = append(codeEdits, textEdit{start: r.sliceStart + ed.start, end: r.sliceStart + ed.end, newText: ed.newText})
+			} else {
+				out[r.triggerIdx] = append(out[r.triggerIdx], ed)
+			}
+		}
+	}
+
+	if p.isProc && c.obj.ExternalRefs[p.oldLower] {
+		c.diag(SeverityWarning, false, p.line,
+			"reference to renamed procedure '%s' in object properties/expressions; not updated", p.oldLower)
+	}
+	c.warnOutsideRefs(p, outside)
+	return codeEdits, out
+}
+
+func (c *dupCtx) warnOutsideRefs(p pendingRename, outside []int) {
+	if len(outside) == 0 {
+		return
+	}
+	sort.Ints(outside)
+	dedup := outside[:0]
+	for i, ln := range outside {
+		if i == 0 || ln != outside[i-1] {
+			dedup = append(dedup, ln)
+		}
+	}
+	const maxListed = 5
+	shown := dedup
+	extra := 0
+	if len(shown) > maxListed {
+		extra = len(shown) - maxListed
+		shown = shown[:maxListed]
+	}
+	lines := make([]string, 0, len(shown))
+	for _, ln := range shown {
+		lines = append(lines, fmt.Sprintf("%d", ln))
+	}
+	msg := fmt.Sprintf("reference%s to renamed %s '%s' (now '%s') outside diff-changed code at line%s %s; not updated",
+		pluralSuffix(len(dedup) > 1), p.label(), p.oldLower, p.newName, pluralSuffix(len(shown) > 1), strings.Join(lines, ", "))
+	if extra > 0 {
+		msg = fmt.Sprintf("%s (+%d more)", msg, extra)
+	}
+	c.diag(SeverityWarning, false, p.line, "%s", msg)
+}
+
+func pluralSuffix(many bool) string {
+	if many {
+		return "s"
+	}
+	return ""
+}
+
+func (c *dupCtx) procRegion(cs *cal.CodeSection, pi int) dupRefRegion {
+	proc := cs.Procedures[pi]
+	us := c.fscope.ProcScope(proc)
+	r := dupRefRegion{inCode: true, sliceStart: proc.BodyStart, triggerIdx: -1}
+	if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+		r.skipAll = true
+		return r
+	}
+	body := cs.Raw[proc.BodyStart:proc.BodyEnd]
+	r.text = body
+	r.fileBase = c.obj.Code.StartOffset + proc.BodyStart
+	r.shadow = unitShadowNames(proc.Params, proc.ReturnVar, proc.LocalVars)
+	switch us.Mode {
+	case diffscope.ModePartial:
+		r.allowed = us.ChangedBodyLines(body)
+	case diffscope.ModeSkip:
+		r.skipAll = true
+	}
+	return r
+}
+
+func (c *dupCtx) triggerRegion(ti int) dupRefRegion {
+	tr := c.obj.Triggers[ti]
+	us := c.fscope.TriggerScope(tr)
+	r := dupRefRegion{triggerIdx: ti}
+	td := cal.ParseTrigger(tr.Raw)
+	if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		r.skipAll = true
+		return r
+	}
+	body := tr.Raw[td.BodyStart:td.BodyEnd]
+	r.text = body
+	r.fileBase = tr.StartOffset + td.BodyStart
+	r.sliceStart = td.BodyStart
+	if us.Mode == diffscope.ModePartial {
+		r.allowed = us.ChangedBodyLines(body)
+	} else if us.Mode == diffscope.ModeSkip {
+		r.skipAll = true
+	}
+	return r
+}
+
+func unitShadowNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection) map[string]bool {
+	names := make(map[string]bool)
+	for _, vd := range params {
+		names[strings.ToLower(vd.Name)] = true
+	}
+	if retVar != nil {
+		names[strings.ToLower(retVar.Name)] = true
+	}
+	if localVars != nil {
+		for _, vd := range localVars.Decls {
+			names[strings.ToLower(vd.Name)] = true
+		}
+	}
+	return names
+}
+
+// renameRefsInRegion renames unqualified identifier references oldLower ->
+// newName inside one region, restricted to allowed lines, and returns the
+// out-of-scope file lines. Returned edits use region-relative offsets.
+func (c *dupCtx) renameRefsInRegion(r dupRefRegion, p pendingRename) ([]int, []textEdit) {
+	if r.text == "" {
+		return nil, nil
+	}
+	var outside []int
+	var edits []textEdit
+	tokens := cal.Lex(r.text)
+	for i, tok := range tokens {
+		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
+			continue
+		}
+		if strings.ToLower(tok.IdentName()) != p.oldLower {
+			continue
+		}
+		if isMemberAccess(tokens, i) {
+			continue
+		}
+		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
+			continue
+		}
+		if tok.Kind == cal.TokIdent && cal.IsGlobalBuiltin(tok.Text) {
+			next := cal.NextCode(tokens, i+1)
+			isAssignLHS := next != -1 && (tokens[next].Kind == cal.TokAssign || tokens[next].Kind == cal.TokPlusAssign ||
+				tokens[next].Kind == cal.TokMinusAssign || tokens[next].Kind == cal.TokMulAssign || tokens[next].Kind == cal.TokDivAssign)
+			if !isAssignLHS && tok.Text == strings.ToUpper(tok.Text) {
+				continue // bare uppercase builtin reference in RHS position
+			}
+		}
+		if r.skipAll {
+			outside = append(outside, c.obj.LineOfOffset(r.fileBase+tok.Start))
+			continue
+		}
+		if p.scope == dupScopeGlobal && r.shadow != nil && r.shadow[p.oldLower] {
+			continue // shadowed by a unit-local declaration
+		}
+		if r.allowed != nil && !r.allowed[tok.Line] {
+			outside = append(outside, c.obj.LineOfOffset(r.fileBase+tok.Start))
+			continue
+		}
+		edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: cal.FormatIdent(p.newName, tok.Kind == cal.TokQuotedIdent)})
+	}
+	return outside, edits
+}
+
+// ---------------------------------------------------------------------------
+// Shadowing warnings (never auto-fixed)
+// ---------------------------------------------------------------------------
+
+func (c *dupCtx) shadowWarnings() {
+	var cs *cal.CodeSection
+	code := ""
+	if c.obj.Code != nil {
+		code = c.obj.Code.Raw
+		if c.finalCode != "" {
+			code = c.finalCode
+		}
+		cs = cal.ParseCodeSection(code)
+	}
+	globals := make(map[string]*cal.VarDecl)
+	if cs != nil && cs.GlobalVars != nil {
+		for _, gv := range cs.GlobalVars.Decls {
+			if gv.Name != "" {
+				globals[strings.ToLower(gv.Name)] = gv
+			}
+		}
+	}
+	codeBase := 0
+	if c.obj.Code != nil {
+		codeBase = c.obj.Code.StartOffset
+	}
+	for _, proc := range proceduresOf(cs) {
+		us := c.fscope.ProcScope(proc)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		check := func(vd *cal.VarDecl, kind string) {
+			if vd.Name == "" {
+				return
+			}
+			g, ok := globals[strings.ToLower(vd.Name)]
+			if !ok {
+				return
+			}
+			if len(us.OldLocalDeclTexts(vd.Name)) > 0 || len(us.OldParamDeclTexts(vd.Name)) > 0 {
+				return // shadow existed already in the untouched baseline
+			}
+			c.diag(SeverityWarning, false, c.obj.LineOfOffset(codeBase+vd.NameStart),
+				"%s '%s' in procedure '%s' shadows global variable '%s'", kind, vd.Name, proc.Name, g.Name)
+		}
+		for _, vd := range proc.Params {
+			check(vd, "parameter")
+		}
+		if proc.LocalVars != nil {
+			for _, vd := range proc.LocalVars.Decls {
+				check(vd, "local variable")
+			}
+		}
+	}
+	for ti := range c.obj.Triggers {
+		tr := c.obj.Triggers[ti]
+		us := c.fscope.TriggerScope(tr)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		td := cal.ParseTrigger(tr.Raw)
+		if td.LocalVars == nil {
+			continue
+		}
+		for _, vd := range td.LocalVars.Decls {
+			if vd.Name == "" {
+				continue
+			}
+			g, ok := globals[strings.ToLower(vd.Name)]
+			if !ok || len(us.OldLocalDeclTexts(vd.Name)) > 0 {
+				continue
+			}
+			c.diag(SeverityWarning, false, c.obj.LineOfOffset(tr.StartOffset+vd.NameStart),
+				"local variable '%s' in trigger '%s' shadows global variable '%s'", vd.Name, tr.Name, g.Name)
+		}
+	}
+}
+
+func proceduresOf(cs *cal.CodeSection) []*cal.ProcDecl {
+	if cs == nil {
+		return nil
+	}
+	return cs.Procedures
+}

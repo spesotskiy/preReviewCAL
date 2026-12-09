@@ -25,6 +25,7 @@
 | [CAL033](#cal033) | Ключевые слова и встроенные функции в UPPERCASE; [защита DotNet](#cal020-cal033-dotnet) и [конфликтов builtin](#cal010-011-033-builtin-conflict) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [builtin_conflict_test.go](internal/rules/builtin_conflict_test.go) |
 | [CAL034](#cal034) | Убирает двойные `;;`, лишние пустые строки и [пустые `CASE` / `ELSE;`](#cal034-case-cleanup) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [case_cleanup_test.go](internal/rules/case_cleanup_test.go), [c50035](testdata/cases/case_empty_cleanup/input/c50035%20-%20Case%20Cleanup.txt) |
 | [CAL035](#cal035-commented-code) | Удаляет отдельные `{...}`-блоки и закомментированный `//`-код, чистит пустые пары `<<`/`>>`, защищает `{...}` | [comments_rules_test.go](internal/rules/comments_rules_test.go), [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt) |
+| [CAL041](#cal041) | Уникальность имен в области видимости (дубли git-мерджей): идентичные дубли удаляются, конфликты — ошибка; `renameSuffix` переименовает входящий дуп и правит ссылки только в измененном коде; только diff-режим | [TestCal041DuplicateVarIdentical#L77](internal/rules/cal041_test.go#L77), [TestCal041DuplicateFuncConflictRenameSuffix#L256](internal/rules/cal041_test.go#L256), [TestCal041BaselineNameImmutable#L374](internal/rules/cal041_test.go#L374) |
 
 ---
 
@@ -984,6 +985,61 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [TestCommentsConfigDefaultsAndOverride](internal/config/comments_test.go#L5), [comments_rules_test.go](internal/rules/comments_rules_test.go#L17) ([блоки](internal/rules/comments_rules_test.go#L17), [заметки с кодом](internal/rules/comments_rules_test.go#L40), [keep-префикс](internal/rules/comments_rules_test.go#L64), [пустая пара](internal/rules/comments_rules_test.go#L80), [пара с кодом](internal/rules/comments_rules_test.go#L100), [защищённый комментарий в паре](internal/rules/comments_rules_test.go#L112), [непарные маркеры](internal/rules/comments_rules_test.go#L124), [гейт diff](internal/rules/comments_rules_test.go#L136), [идемпотентность](internal/rules/comments_rules_test.go#L151), [защита содержимого {...}](internal/rules/comments_rules_test.go#L172), [правило выключено](internal/rules/comments_rules_test.go#L196), [end-to-end](internal/rules/comments_rules_test.go#L246)), golden: [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt)
+
+---
+
+<a id="cal041"></a>
+### CAL041 — уникальность имен в области видимости (дубли git-мерджей)
+
+Правило выполняется в отдельном проходе `Pass 0b` (до CAL005/CAL001 и до форматирования) и работает **только в diff-режиме** (`--staged`, `--git-base`, либо совсем новый файл): без базовой версии невозможно отличить «входящий» дубль от неизменяемого baseline. Включение по умолчанию; в полнофайловом `Process` правило молча ничего не делает (осознанный выбор вместо выключенного дефолта — так конфигурация `CAL041.enabled` остаётся единой для всех режимов).
+
+Проверяемые области: глобальный `VAR`, локальные `VAR` процедур и триггеров, списки параметров процедур, имена процедур в `CODE`. Объявление считается «входящим», если его нормализованный текст отсутствует в baseline-версии соответствующей области (сверка по порядку вхождений); имена, существующие в неизменённом baseline, **неизменяемы** — такие дубли не репортятся и не правятся.
+
+- **Чистый дубль** (одинаковые имя, тип и свойства без учёта `@ID`; для процедур — побайтово совпадающее нормализованное объявление целиком: lower-case, схлопнутые пробелы, удалённые `@<номер>`, строковые литералы body тоже нормализуются по регистру) -> входящая копия удаляется автоматически (строка объявления / вся вторая процедура вместе с `BEGIN..END;`): `duplicate declaration of '<name>' removed (<где>)`.
+- **Конфликт** (разные типы/свойства или разные тела) -> `error` с указанием строки конфликтующего объявления; без `renameSuffix` файл не меняется.
+- Опция `rules.CAL041.renameSuffix` (дефолт `""`): при непустом значении (например `"P"`) входящее объявление переименовывается с суффиксом, а ссылки на него обновляются **только внутри diff-изменённого кода этого же объекта** (`ModeFull` — всё тело новой/малой изменённой функции, `ModePartial` — только изменённые строки); ссылки вне изменённого кода не трогаются и дают warning `reference(s) to renamed ... outside diff-changed code at line ... ; not updated`. Переименование процедуры не трогает ссылки внутри тела выжившей процедуры.
+- Локальная переменная/параметр, затеняющий глобальное имя -> только warning, никогда не правится.
+- Конфликты с builtin-именами остаются за существующими правилами (`builtin_conflict`), CAL041 их не дублирует.
+
+**Исходный код (merge двух веток — копия переменной в локальном `VAR`):**
+
+```cal
+    PROCEDURE DoWork@1();
+    VAR
+      Total@1000 : Integer;
+      Buffer@1001 : Text[50];         // Исправлено: идентичный дубль из baseline удалён
+      Buffer@1002 : Text[50];         // НАРУШЕНИЕ: чистый дубль (тот же тип, другой @ID)
+    BEGIN
+      Total := 1;
+      Buffer := 'x';
+    END;
+```
+
+**Конфликт с `renameSuffix: "P"` (вторая копия процедуры — другая реализация):**
+
+```cal
+    PROCEDURE DoCalc@1000(Value@1000 : Integer);   // НЕ трогать: выжившее объявление
+    BEGIN
+      Value := Value + 1;
+    END;
+
+    PROCEDURE DoCalc@1001(Value@1001 : Integer);   // НАРУШЕНИЕ: другой body -> DoCalcP@1001
+    BEGIN
+      Value := Value * 2;
+    END;
+
+    PROCEDURE Added@3();                           // новый код: вызов обновлён
+    BEGIN
+      DoCalc(5);                                   // Исправлено -> DoCalcP(5)
+    END;
+
+    PROCEDURE RunCalc@2();                         // неизменённый baseline: НЕ трогать
+    BEGIN
+      DoCalc(1);                                   // + warning: ссылка вне diff-скоупа
+    END;
+```
+
+**Тест:** [TestCal041DuplicateVarIdentical](internal/rules/cal041_test.go#L77), [TestCal041DuplicateGlobalVarIdentical](internal/rules/cal041_test.go#L131), [TestCal041DuplicateVarConflict](internal/rules/cal041_test.go#L167), [TestCal041DuplicateFuncIdenticalBody](internal/rules/cal041_test.go#L206), [TestCal041DuplicateFuncConflictRenameSuffix](internal/rules/cal041_test.go#L256), [TestCal041DuplicateVarConflictRenameSuffix](internal/rules/cal041_test.go#L327), [TestCal041BaselineNameImmutable](internal/rules/cal041_test.go#L374), [TestCal041ShadowGlobalWarningOnly](internal/rules/cal041_test.go#L424), [TestCal041TriggerDuplicateVar](internal/rules/cal041_test.go#L466), [TestCal041SilentInFullFileMode](internal/rules/cal041_test.go#L533)
 
 ---
 
