@@ -42,6 +42,10 @@ const (
 	// MESSAGE / CONFIRM calls against the number of supplied value arguments.
 	// Read-only: it only reports warnings and never modifies the file.
 	RuleStringPlaceholders = "CAL050"
+	// RuleCalcDateFormula (CAL051, AL AA0462) warns when an unqualified builtin
+	// CALCDATE() call uses a string date formula whose tokens are not enclosed
+	// in angle brackets <...>. Check-only, never modifies file bytes.
+	RuleCalcDateFormula = "CAL051"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -71,6 +75,7 @@ var AllRuleCodes = []string{
 	RuleNumericIDUniqueness,
 	RuleDuplicateName,
 	RuleStringPlaceholders,
+	RuleCalcDateFormula,
 }
 
 type FileNamingConfig struct {

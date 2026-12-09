@@ -28,6 +28,7 @@
 | [CAL040](#cal040) | Уникальность числовых ID после git-слияний: ID из `--priority-ref` неизменяемы, дубликаты входящих объектов перенумеровываются (+переименование файла), дубликаты секций/`@anchor` — внутри объекта | [TestCAL040ObjectIDDuplicateRenumber](internal/cli/cal040_test.go), [TestBuildPlanModifiedDuplicateConflicts](internal/uniqueness/uniqueness_test.go), [cal040_section_ids](testdata/cases/cal040_section_ids/input/p50060%20-%20CAL040%20Section%20IDs.txt) |
 | [CAL041](#cal041) | Уникальность имен в области видимости (дубли git-мерджей): идентичные дубли удаляются, конфликты — ошибка; `renameSuffix` переименовает входящий дуп и правит ссылки только в измененном коде; только diff-режим | [TestCal041DuplicateVarIdentical#L77](internal/rules/cal041_test.go#L77), [TestCal041DuplicateFuncConflictRenameSuffix#L256](internal/rules/cal041_test.go#L256), [TestCal041BaselineNameImmutable#L374](internal/rules/cal041_test.go#L374) |
 | [CAL050](#cal050) | AL AA0131: число `%1..%99`-плейсхолдеров в формате `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` против числа аргументов; формат из литерала или `TextConst` (все языки); только warning, файл не изменяется (Pass 10) | [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go) |
+| [CAL051](#cal051-calcdate) | AL AA0462: строковая формула даты в `CALCDATE(...)` должна быть заключена в угловые скобки `<...>`; **только warning**, файл не изменяется | [TestCAL051StringLiterals](internal/rules/cal051_calcdate_test.go), [TestCAL051StrSubstNo](internal/rules/cal051_calcdate_test.go), [TestCAL051Variables](internal/rules/cal051_calcdate_test.go), [TestCAL051DiffModes](internal/rules/cal051_calcdate_test.go) |
 
 ---
 
@@ -234,6 +235,38 @@ Pass 9 (`runEmptyTriggersAndProcsRule`) дополнительно анализ�
 ```
 
 **Тест:** [textconst_rule_test.go](internal/rules/textconst_rule_test.go#L33) ([суффиксы](internal/rules/textconst_rule_test.go#L33), [дедуп](internal/rules/textconst_rule_test.go#L75), [разные суффиксы](internal/rules/textconst_rule_test.go#L94), [исключения](internal/rules/textconst_rule_test.go#L107), [коллизия имён](internal/rules/textconst_rule_test.go#L148), [переиспользование глобала](internal/rules/textconst_rule_test.go#L185), [экранирование](internal/rules/textconst_rule_test.go#L222), [триггеры](internal/rules/textconst_rule_test.go#L243), [выключено](internal/rules/textconst_rule_test.go#L280), [идемпотентность](internal/rules/textconst_rule_test.go#L299), [кастомные параметры](internal/rules/textconst_rule_test.go#L313)), [TestTextConstConfigDefaultsAndOverride](internal/config/textconst_config_test.go#L8), golden: [input](testdata/cases/hardcoded_textconst/input/c50041%20-%20Hardcoded%20TextConst.txt) / [expected](testdata/cases/hardcoded_textconst/expected/c50041%20-%20Hardcoded%20TextConst.txt)
+
+<a id="cal051-calcdate"></a>
+### CAL051 — формула даты `CALCDATE` в угловых скобках (AL AA0462)
+
+**Только warning** (`Fixed: false`), проверка без правок байт файла. Исполняется в `Pass 10` движка — финальном read-only проходе по полностью преобразованному файлу (рядом с проверкой длинных строк `CAL030`), поэтому номера строк в диагностиках точны для выхода. В diff-режиме: `ModeSkip`-единицы пропускаются, в `ModePartial` реагируют только изменённые строки тела.
+
+Проверяются неквалифицированные вызовы builtin `CALCDATE(dateExpr [, refDate])` (методы вида `Obj.CALCDATE(...)` не трогаются) в аргументе 0:
+
+- строковый литерал — все токены формулы должны сидеть внутри пары `<...>`; пустая строка `''` валидна; буквы/цифры вне `<...>` или полное отсутствие пары `<...>` в непустой строке -> warning;
+- `STRSUBSTNO(fmt, ...)` как аргумент 0 — та же проверка литерала `fmt` (цифры плейсхолдеров `%1..%N` вне скобок игнорируются);
+- переменная `TextConst` (локальная или глобальная) — проверяются языковые значения объявления (сегмент `@@@` пропускается);
+- переменная типа `DateFormula`, `Text`, любое другое выражение — всегда валидно, никогда не предупреждает.
+
+**Пример (фрагмент `PROCEDURE`):**
+
+```cal
+      ResL := CALCDATE('<1M>', RefDateL);            // НЕ трогать: корректная формула
+      ResL := CALCDATE('<1M>+<2D>', RefDateL);       // НЕ трогать
+      ResL := CALCDATE('', RefDateL);                // НЕ трогать: пустая строка валидна
+      ResL := CALCDATE('1M', RefDateL);              // НАРУШЕНИЕ (AA0462) -> '<1M>'
+      ResL := CALCDATE('-1D', TODAY());              // НАРУШЕНИЕ -> '<-1D>'
+      ResL := CALCDATE('<1M>+2D', RefDateL);         // НАРУШЕНИЕ: '2D' вне скобок
+      ResL := CALCDATE(STRSUBSTNO('+%1D', DaysL), TODAY());   // НАРУШЕНИЕ -> '<+%1D>'
+      ResL := CALCDATE(STRSUBSTNO('<+%1D>', DaysL), TODAY()); // НЕ трогать
+      ResL := CALCDATE(BadTC, TODAY());              // НАРУШЕНИЕ: значение TextConst 'ENU=1M' без <...>
+      ResL := CALCDATE(FormulaDF, TODAY());          // НЕ трогать: DateFormula всегда валиден
+      CalcDateMgt.CALCDATE('1M', TODAY());           // НЕ трогать: квалифицированный вызов — не builtin
+```
+
+**Диагностика:** `line N: [CAL051] (warn) CALCDATE date formula '1M' must be enclosed in angle brackets: CALCDATE('<1M>', ...) (AA0462)`.
+
+**Тест:** [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) ([литералы](internal/rules/cal051_calcdate_test.go), [`STRSUBSTNO`](internal/rules/cal051_calcdate_test.go), [`TextConst`/`DateFormula`/`Text`](internal/rules/cal051_calcdate_test.go), [табличный триггер + CODE-процедура](internal/rules/cal051_calcdate_test.go), [квалифицированный вызов игнорируется](internal/rules/cal051_calcdate_test.go), [выключено в конфиге](internal/rules/cal051_calcdate_test.go), [diff-режимы Skip/Partial/Full](internal/rules/cal051_calcdate_test.go))
 
 <a id="cal005"></a>
 ### CAL005 — удаление `WITH ... DO`

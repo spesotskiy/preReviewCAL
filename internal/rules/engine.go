@@ -273,14 +273,13 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 	}
 
-	// Pass 10 (bugs #3 task 6 + CAL050): final read-only checks on the fully
-	// transformed file so warnings report exact 1-based line numbers of the
-	// output (earlier passes may add/remove lines above the warned line;
-	// WITH / CAL004 / CAL006 have already run). A single finalObj parse is
-	// reused when any Pass 10 check is enabled.
+	// Pass 10: final read-only checks on the fully transformed file so warnings
+	// report exact 1-based line numbers of the output. A single finalObj parse
+	// is shared by all enabled Pass 10 checks.
 	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
 	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
-	if overlongCheck || placeholderCheck {
+	calcDateCheck := cfg.IsRuleEnabled(config.RuleCalcDateFormula)
+	if overlongCheck || placeholderCheck || calcDateCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -290,6 +289,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if placeholderCheck {
 			allDiags = append(allDiags, runStringPlaceholderCheck(finalObj, cfg, fscope)...)
+		}
+		if calcDateCheck {
+			allDiags = append(allDiags, runCalcDateFormulaCheck(finalObj, cfg, fscope)...)
 		}
 	}
 
