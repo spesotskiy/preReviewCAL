@@ -33,6 +33,7 @@
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `|`, `&`, `<`/`>`, ведущий `@`) в аргументах `FromValue`/`ToValue` вызова `SETRANGE` — вместо них нужен `SETFILTER`; `DotNet`/`Automation`/`OCX`-ресиверы пропускаются | [TestCAL053PositiveCases#L103](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases#L126](internal/rules/cal053_setrange_test.go#L126), [TestCAL053DiffModes#L287](internal/rules/cal053_setrange_test.go#L287) |
 | [CAL054](#cal054) | AL AA0224: число опций в language-записи `OptionCaptionML` не совпадает с `OptionString` того же поля/control/element — только warning, файл не меняется | [TestCal054RusMismatchOnly](internal/rules/cal054_option_caption_test.go), [TestCal054PageControls](internal/rules/cal054_option_caption_test.go), [TestCal054DiffModeScopesToChangedLines](internal/rules/cal054_option_caption_test.go) |
 | [CAL055](#cal055) | Check-only (AL AA0207 + LC0073): процедуры-подписчики `[EventSubscriber]` должны быть `LOCAL`; Boolean-флаги `Handled`/`IsHandled` издателей событий (`[Integration]`/`[Business]`, `[IntegrationEvent]`/`[BusinessEvent]`) должны передаваться по `VAR`; байты файла не изменяются | [TestCAL055SubscriberMustBeLocal](internal/rules/cal055_events_test.go), [TestCAL055PublisherHandledMustBeVAR](internal/rules/cal055_events_test.go), [TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go) |
+| [CAL056](#cal056) | Только warning (read-only, AL LC0002): unqualified `COMMIT;` / `COMMIT();` без поясняющего комментария (предыдущей строкой или в конце той же строки); чистые маркеры `// LCG ... <<`/`>>` пояснением не считаются | [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056DiffModePartial](internal/rules/cal056_commit_test.go) |
 
 ---
 
@@ -1271,6 +1272,42 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 **Диагностика:** `line 13: [CAL054] (warn) OptionCaptionML language 'RUS' has 2 option(s), expected 3 to match OptionString (AA0224)`
 
 **Тест:** [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) — [совпадающие количества (в т.ч. переносы и пустая опция)](internal/rules/cal054_option_caption_test.go), [только RUS не совпадает](internal/rules/cal054_option_caption_test.go), [OptionString короче caption](internal/rules/cal054_option_caption_test.go), [неквадрированные значения](internal/rules/cal054_option_caption_test.go), [кавычки защищают запятые](internal/rules/cal054_option_caption_test.go), [Page CONTROLS + вложенный PROPERTIES](internal/rules/cal054_option_caption_test.go), [OptionString без OptionCaptionML](internal/rules/cal054_option_caption_test.go), [триггер с текстом OptionString не мешает](internal/rules/cal054_option_caption_test.go), [язык-комментарий @@@](internal/rules/cal054_option_caption_test.go), [CODE/PROPERTIES не сканируются](internal/rules/cal054_option_caption_test.go), [выключено в конфиге](internal/rules/cal054_option_caption_test.go), [diff-режим: только изменённые entry](internal/rules/cal054_option_caption_test.go), [включено по умолчанию](internal/rules/cal054_option_caption_test.go)
+
+---
+
+<a id="cal056"></a>
+### CAL056 — `COMMIT()` требует поясняющего комментария (AL LC0002)
+
+Правило **только warning** и **только проверка**: байты файла никогда не меняются (`Fixed: false`). Выполняется в финальном `Pass 10` на полностью преобразованном файле (рядом с проверкой длины строк CAL030; один общий парсинг `finalObj`), поэтому номера строк в диагностике точны для выходного текста. В diff-режиме учитывается `fscope`: `ModeSkip` — пропуск юнита, `ModePartial` — только изменённые строки тела.
+
+Проверяются unqualified вызовы встроенной функции `COMMIT` в теле embedded-триггеров и процедур `CODE`: `COMMIT;` и `COMMIT();` (регистр не важен). Не репортятся:
+
+- квалифицированные обращения: `Trans.Commit()`, `SomeCodeunit::Commit()` (после `.` / `::`);
+- `commit`, объявленная в области видимости как переменная/параметр/поле, и любые чтения вида `X := COMMIT;` (не позиция начала оператора);
+- вхождения в комментариях и строковых литералах (токенный разбор `cal.Lex`).
+
+`COMMIT` считается пояснённым, если рядом есть **комментарий с текстом**, не являющийся чистым маркером изменений (`comments.codeMarkerPattern`):
+
+- **Check 1 (та же строка):** `COMMIT(); // Commit before web service call` или `COMMIT(); { Save batch progress }` -> ok.
+- **Check 2 (сверху, построчно вверх от строки над `COMMIT`):** строка-маркер (`// LCG PSY NAV-12345 01.01.2026 <<`) пропускается и обход продолжается выше; комментарий-only строка с текстом (`// ...`, `{ ... }`, включая закрывающую строку многострочного `{...}`-блока) -> ok; пустая строка или строка с кодом -> стоп, нарушение.
+
+Сообщение: `COMMIT() must have a leading or trailing explanatory comment (LC0002)`.
+
+**Исходный код:**
+
+```cal
+    PROCEDURE DoWork@1();
+    BEGIN
+      COMMIT();                                        // НАРУШЕНИЕ: без комментария
+      COMMIT(); // LCG PSY NAV-12345 01.01.2026        // НАРУШЕНИЕ: маркер — не пояснение
+      // LCG PSY NAV-12345 01.01.2026 <<
+      // Ensure invoice is saved before external call
+      COMMIT();                                        // НЕ трогать: маркер пропущен, выше есть текст
+      Tx.Commit();                                     // НЕ трогать: member call
+    END;
+```
+
+**Тест:** [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056TrailingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056LeadingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056MarkerSeparatedLeadingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056BlankLineBetweenCommentAndCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MemberAndScopedCallsIgnored](internal/rules/cal056_commit_test.go), [TestCal056DeclaredCommitIgnored](internal/rules/cal056_commit_test.go), [TestCal056TriggerAndProcedure](internal/rules/cal056_commit_test.go), [TestCal056ConfigDisabled](internal/rules/cal056_commit_test.go), [TestCal056DiffModeSkip/Full/Partial](internal/rules/cal056_commit_test.go)
 
 ---
 

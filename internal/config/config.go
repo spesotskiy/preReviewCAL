@@ -65,6 +65,10 @@ const (
 	// Boolean "handled" flags of event publishers ([Integration]/[Business]
 	// and AL [IntegrationEvent]/[BusinessEvent]) must be passed by VAR.
 	RuleEventSignature = "CAL055"
+	// RuleCommitComment (CAL056) warns on unqualified built-in COMMIT() calls
+	// without a leading or trailing explanatory comment (AL LC0002). Read-only:
+	// it never modifies the file.
+	RuleCommitComment = "CAL056"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -99,6 +103,7 @@ var AllRuleCodes = []string{
 	RuleSetRangeFilter,
 	RuleOptionCaptionCount,
 	RuleEventSignature,
+	RuleCommitComment,
 }
 
 type FileNamingConfig struct {
