@@ -98,6 +98,12 @@ const (
 	// and VALIDATE(Field, ...) calls on Record variables or the implicit Rec of
 	// the object - filters must be set with SETRANGE / SETFILTER instead.
 	RuleFlowFilterAssign = "CAL062"
+	// RuleRecordGetArgs (CAL063, AL LC0075) warns when a Record.GET() call
+	// receives a number of arguments different from the table's primary key
+	// or an argument whose statically known type/length is incompatible with
+	// the corresponding primary key field. The single-Code-PK Setup-table
+	// idiom (GLSetup.GET()) is exempt. Check-only: never modifies file bytes.
+	RuleRecordGetArgs = "CAL063"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -139,6 +145,7 @@ var AllRuleCodes = []string{
 	RuleCalcFieldsTarget,
 	RuleTransferFields,
 	RuleFlowFilterAssign,
+	RuleRecordGetArgs,
 }
 
 type FileNamingConfig struct {

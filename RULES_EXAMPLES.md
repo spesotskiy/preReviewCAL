@@ -40,6 +40,7 @@
 | [CAL060](#cal060) | AL AA0211: аргументы `CALCFIELDS`/`SETAUTOCALCFIELDS` должны быть только `FlowField` или `BLOB` полями таблицы-ресивера (`Normal`, `FlowFilter` — warning); неквалифицированный вызов относится к собственному `Rec` только без выжившего `WITH`; неизвестные таблицы/поля — молча пропускаются; только warning, файл не изменяется (Pass 10) | [TestCAL060QualifiedFlowFieldAndBlobOK](internal/rules/cal060_calcfields_test.go), [TestCAL060WarnsNormalAndFlowFilter](internal/rules/cal060_calcfields_test.go), [TestCAL060DiffModes](internal/rules/cal060_calcfields_test.go) |
 | [CAL061](#cal061) | AL LC0044: совместимость типов и длин полей с одинаковым ID в исходной и целевой таблицах вызова `TRANSFERFIELDS` (допустимо только `Code` <-> `Text`; усечение строки — warning; disabled/FlowField/FlowFilter и отсутствие схемы пропускаются; **только warning**, файл не изменяется) | [TestCAL061TypeMismatchWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061LengthTruncationWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061DiffModes](internal/rules/cal061_transferfields_test.go) |
 | [CAL062](#cal062) | AL LC0074: прямая запись в `FlowFilter`-поле — `:=`/`+=`/`-=`/`*=`/`/=` или `VALIDATE(Field, ...)` по квалифицированному Record-ресиверу или неявному `Rec` объекта — только warning, файл не изменяется; `SETRANGE`/`SETFILTER` и чтение полей — НЕ трогать (Pass 10) | [TestCAL062QualifiedAssignAndValidate](internal/rules/cal062_flowfilter_assign_test.go), [TestCAL062UnqualifiedInTable](internal/rules/cal062_flowfilter_assign_test.go), [TestCAL062DiffModes](internal/rules/cal062_flowfilter_assign_test.go) |
+| [CAL063](#cal063) | AL LC0075: вызовы `Record.GET()` — число аргументов должно совпадать с первичным ключом таблицы, типы/длину аргументов правило сверяет со схемой таблицы (статически известные литералы, переменные, поля `Rec.Field`, опции `X::Y`); `Setup.GET()` с одиночным `Code`-ключом — идиома, не нарушается; неизвестные выражения и нерезолвнутые таблицы молча пропускаются; **только warning**, файл не изменяется (Pass 10) | [TestCAL063CountAndTypeViolations](internal/rules/cal063_record_get_test.go), [TestCAL063ValidCallsNotFlagged](internal/rules/cal063_record_get_test.go), [TestCAL063UnqualifiedInTableNoWorkspace](internal/rules/cal063_record_get_test.go), [TestCAL063DiffModes](internal/rules/cal063_record_get_test.go) |
 
 ---
 
@@ -1405,6 +1406,47 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 **Сообщение:** `line N: [CAL059] (warn) possible string truncation assigning length 100 to 'ShortL' (max length 10); consider COPYSTR (AA0139)` (для неограниченного источника — `assigning unlimited Text to ...`).
 
 **Тест:** [cal059_string_truncation_test.go](internal/rules/cal059_string_truncation_test.go) — переменные (в т.ч. `ARRAY`/`Integer`-пропуски), литералы и `''`-конкатенации с кириллицей, `TextConst` с пропуском `@@@`-сегмента, `Record.Field` через `WorkspaceIndex` и собственные поля таблицы без `ws`, `VALIDATE` (включая встроенные триггеры FIELDS), `COPYSTR` (число/`MAXSTRLEN`/неизвестная граница), неизвестные функции и отсутствующая схема (тишина), отключённое правило, дефолтный пайплайн, diff-режимы `ModeSkip`/`ModePartial`/`ModeFull` и `res.Changed == false`.
+
+---
+
+<a id="cal063"></a>
+### CAL063 — аргументы `Record.GET()` vs первичный ключ (AL LC0075, только warning)
+
+Правило **только проверочное** (`internal/rules/cal063_record_get.go`), выполняется в **Pass 10** на полностью преобразованном файле (общий парсинг `finalObj`), байты файла никогда не меняются (`Fixed: false`, `res.Changed == false`). В diff-режиме `fscope` учитывается как у `runOverlongLineCheck`: `ModeSkip`-юниты пропускаются, в `ModePartial` — только изменённые строки тела.
+
+Проверяются вызовы `GET(...)` (после CAL020 скобки уже проставлены):
+
+- **квалифицированные** `Recv.GET(...)` — `Recv` резолвится через `directReceiverInfo` строго в `Record` с известным ID таблицы ( receivers `DotNet`, `Codeunit`, `RecordRef`, цепочки `A.B.C` и результаты вызовов не флагуются);
+- **унквалифицированные** `GET(...)` — только в объектах с собственным Rec (Table / Page / объект с `SourceTable`) и только если в теле не осталось `WITH`-блока.
+
+Схема таблицы ищется через `lookupTableSchema` (объект-таблица сам / `--symbols-dir`); при неразрешимой схеме или пустом PK — молчаливый пропуск.
+
+Диагностики на строке вызова:
+
+1. **Число аргументов** не равно числу полей PK: `GET() on table '%s' expects %d primary key argument(s) (%s), got %d (LC0075)`. Исключение-идиома NAV 2017: одиночный `Code`-ключ Setup-таблицы (`GLSetup.GET()`, `SalesSetup.GET()`) при **0 аргументах не нарушается**.
+2. **Несовместимый тип** статически известного аргумента (строковый/числовой/boolean/date-литералы, опции `X::Y`, переменные и параметры, поля `Rec.Field` и собственные поля таблицы): `GET() argument %d for primary key field '%s' on table '%s' has incompatible type %s (expected %s) (LC0075)`. Допустимы: точное совпадение, `Code`<->`Text`, семейство `Integer`/`BigInteger`/`Option`, `Integer` -> `Decimal`.
+3. **Переполнение длины** строкового литерала для `Code`/`Text`-поля ключа: `... exceeds the declared length: %d characters > %d (LC0075)`.
+
+Любые составные выражения (вызовы функций, конкатенации, арифметика) считаются неизвестными и не флагуются — ноль ложных срабатываний.
+
+**Нарушения:**
+
+```cal
+      SalesHeader.GET(1);                                   // НАРУШЕНИЕ: expects 2 PK args (Document Type, No.), got 1
+      SalesHeader.GET('SO-001', 1);                         // НАРУШЕНИЯ: Text для Option, Integer для Code
+      ItemLedgEntry.GET();                                  // НАРУШЕНИЕ: Integer-ключ, got 0 (Code-исключение не действует)
+```
+
+**Не нарушения:**
+
+```cal
+      SalesHeader.GET(SalesHeader."Document Type"::Order, 'SO-001');  // опция + Code20
+      SalesHeader.GET(1, 'SO-001');                                    // Integer -> Option допустим
+      SetupL.GET();                                                    // Setup-таблица с PK "Primary Key" : Code10
+      RegexHelper.Get('a', 'b');                                       // DotNet-ресивер
+```
+
+**Тест:** [cal063_record_get_test.go](internal/rules/cal063_record_get_test.go) — композитный PK (число/тип/длина), одиночный `Integer`-PK (`Entry No.`), Setup-исключение `Code10`, унквалифицированный `GET` в Table без `ws`, `WITH`-блок, не-Record-ресиверы и неизвестные таблицы, отключённый конфиг, `ModeSkip`/`ModePartial`/`ModeFull` и неизменность байтов.
 
 ---
 

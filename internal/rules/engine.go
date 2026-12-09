@@ -290,7 +290,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	calcFieldsCheck := cfg.IsRuleEnabled(config.RuleCalcFieldsTarget)
 	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
 	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck {
+	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -336,6 +337,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if flowFilterCheck {
 			allDiags = append(allDiags, runFlowFilterAssignCheck(finalObj, cfg, ws, fscope)...)
+		}
+		if recordGetArgsCheck {
+			allDiags = append(allDiags, runRecordGetArgsCheck(finalObj, cfg, ws, fscope)...)
 		}
 	}
 
