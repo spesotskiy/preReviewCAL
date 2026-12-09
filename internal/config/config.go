@@ -28,7 +28,18 @@ const (
 	RuleKeywordCasing         = "CAL033"
 	RuleBlankLinesAndSemicols = "CAL034"
 	RuleCommentedCode         = "CAL035"
+	// RuleNumericIDUniqueness (CAL040) enforces uniqueness of numeric object/element
+	// IDs introduced by git merges: object IDs against a priority baseline and
+	// numeric element IDs (fields, page sections, report sections, menu items,
+	// TextConst anchors) inside each object.
+	RuleNumericIDUniqueness = "CAL040"
 )
+
+// DefaultObjectIDRange is used for object types without a configured range.
+const DefaultObjectIDRange = "50000-99999"
+
+// DefaultOnConflict is the default conflict policy.
+const DefaultOnConflict = "error"
 
 var AllRuleCodes = []string{
 	RuleUnusedLocalVar,
@@ -48,6 +59,7 @@ var AllRuleCodes = []string{
 	RuleKeywordCasing,
 	RuleBlankLinesAndSemicols,
 	RuleCommentedCode,
+	RuleNumericIDUniqueness,
 }
 
 type FileNamingConfig struct {
@@ -137,6 +149,71 @@ func (tc TextConstConfig) CompiledExcludes() []*regexp.Regexp {
 	return res
 }
 
+// UniquenessConfig configures CAL040 (numeric ID uniqueness across git merges).
+//
+// PrioritySource is a git ref whose tree is authoritative: numeric object IDs
+// present in that ref are never changed; duplicate IDs among diff-changed
+// (incoming) objects get renumbered upward from the maximum used ID in the
+// configured range (e.g. "origin/TEST" when merging into TEST,
+// "origin/master" when pulling master).
+//
+// ObjectIDRanges maps a NAV object type (or "Default") to an "min-max" ID range.
+// OnConflict is "error" (default: duplicate involving a changed existing object
+// is reported as an unresolvable conflict) or "renumber" (auto-renumber anyway).
+type UniquenessConfig struct {
+	PrioritySource string            `json:"prioritySource"`
+	ObjectIDRanges map[string]string `json:"objectIDRanges"`
+	OnConflict     string            `json:"onConflict"`
+}
+
+// RangeFor returns the numeric object ID range for an object type
+// (case-insensitive lookup, falls back to "Default", then 50000-99999).
+func (u UniquenessConfig) RangeFor(objectType string) (min, max int) {
+	spec, ok := u.ObjectIDRanges[objectType]
+	if !ok {
+		for k, v := range u.ObjectIDRanges {
+			if strings.EqualFold(k, objectType) {
+				spec, ok = v, true
+				break
+			}
+		}
+	}
+	if !ok {
+		spec = u.ObjectIDRanges["Default"]
+	}
+	if strings.TrimSpace(spec) == "" {
+		spec = DefaultObjectIDRange
+	}
+	return parseIDRange(spec)
+}
+
+func parseIDRange(spec string) (min, max int) {
+	spec = strings.TrimSpace(spec)
+	if dash := strings.IndexByte(spec, '-'); dash > 0 {
+		lo, err1 := strconv.Atoi(strings.TrimSpace(spec[:dash]))
+		hi, err2 := strconv.Atoi(strings.TrimSpace(spec[dash+1:]))
+		if err1 == nil && err2 == nil && lo <= hi {
+			return lo, hi
+		}
+		return 0, 0
+	}
+	v, err := strconv.Atoi(spec)
+	if err != nil {
+		return 0, 0
+	}
+	return v, v
+}
+
+// ConflictMode returns the normalized onConflict policy ("error" or "renumber").
+func (u UniquenessConfig) ConflictMode() string {
+	switch strings.ToLower(strings.TrimSpace(u.OnConflict)) {
+	case "renumber", "auto", "auto-renumber":
+		return "renumber"
+	default:
+		return DefaultOnConflict
+	}
+}
+
 type Config struct {
 	Encoding      string                `json:"encoding"`
 	LineEnding    string                `json:"lineEnding"`
@@ -146,6 +223,7 @@ type Config struct {
 	TextConst     TextConstConfig       `json:"textConst"`
 	FileNaming    FileNamingConfig      `json:"fileNaming"`
 	Diff          DiffConfig            `json:"diff"`
+	Uniqueness    UniquenessConfig      `json:"uniqueness"`
 	Rules         map[string]RuleConfig `json:"rules"`
 }
 
@@ -198,6 +276,11 @@ func Default() *Config {
 		Diff: DiffConfig{
 			MaxOldFunctionLines: 50,
 		},
+		Uniqueness: UniquenessConfig{
+			PrioritySource: "",
+			ObjectIDRanges: map[string]string{"Default": DefaultObjectIDRange},
+			OnConflict:     DefaultOnConflict,
+		},
 		Rules: rules,
 	}
 }
@@ -237,7 +320,8 @@ func Parse(data []byte) (*Config, error) {
 		Diff          *struct {
 			MaxOldFunctionLines *int `json:"maxOldFunctionLines"`
 		} `json:"diff"`
-		Rules map[string]RuleConfig `json:"rules"`
+		Uniqueness    *UniquenessConfig   `json:"uniqueness"`
+		Rules         map[string]RuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -308,6 +392,26 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("diff.maxOldFunctionLines must be >= 0, got %d", *raw.Diff.MaxOldFunctionLines)
 		}
 		cfg.Diff.MaxOldFunctionLines = *raw.Diff.MaxOldFunctionLines
+	}
+	if raw.Uniqueness != nil {
+		if raw.Uniqueness.PrioritySource != "" {
+			cfg.Uniqueness.PrioritySource = raw.Uniqueness.PrioritySource
+		}
+		for k, v := range raw.Uniqueness.ObjectIDRanges {
+			lo, hi := parseIDRange(v)
+			if lo == 0 && hi == 0 {
+				return nil, fmt.Errorf("uniqueness.objectIDRanges: invalid range %q for %q (expected \"min-max\")", v, k)
+			}
+			cfg.Uniqueness.ObjectIDRanges[k] = v
+		}
+		if raw.Uniqueness.OnConflict != "" {
+			switch strings.ToLower(raw.Uniqueness.OnConflict) {
+			case "error", "renumber", "auto", "auto-renumber":
+				cfg.Uniqueness.OnConflict = strings.ToLower(raw.Uniqueness.OnConflict)
+			default:
+				return nil, fmt.Errorf("uniqueness.onConflict must be \"error\" or \"renumber\", got %q", raw.Uniqueness.OnConflict)
+			}
+		}
 	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))

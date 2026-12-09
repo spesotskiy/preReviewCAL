@@ -54,9 +54,23 @@ func (u *UnitScope) ChangedBodyLines(currBody string) map[int]bool {
 
 // FileScope describes diff-mode scoping for an entire NAV object file.
 type FileScope struct {
-	Enabled       bool
+	Enabled bool
+	// ChangedLines holds 1-based line numbers of the CURRENT file that differ
+	// from the base version (nil in full-file / new-file mode = everything changed).
+	// Used by CAL040 to never renumber IDs in untouched code.
+	ChangedLines  map[int]bool
 	procScopes    map[string]*UnitScope
 	triggerScopes map[string]*UnitScope
+}
+
+// LineChanged reports whether the given 1-based line of the current file was
+// added/modified relative to the git base. Untouched files (full-file mode,
+// brand-new files) report true.
+func (fs *FileScope) LineChanged(line int) bool {
+	if fs == nil || !fs.Enabled || fs.ChangedLines == nil {
+		return true
+	}
+	return fs.ChangedLines[line]
 }
 
 // FullFileScope returns a FileScope with diff restriction disabled (all procedures/triggers ModeFull).
@@ -109,6 +123,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 		procScopes:    make(map[string]*UnitScope),
 		triggerScopes: make(map[string]*UnitScope),
 	}
+	fs.ChangedLines = ChangedLineNumbers(baseObj.Raw, currObj.Raw)
 
 	// 1. Match embedded triggers by OwnerKey (fallback to occurrence key).
 	baseTriggers := make(map[string]objectfile.TriggerBlock, len(baseObj.Triggers))

@@ -297,6 +297,36 @@ func gitShowBlob(repoRoot, spec string) ([]byte, error) {
 	return runGit(repoRoot, "show", spec)
 }
 
+// LsTreeTxt lists repo-relative paths of all .txt files in the tree of a git ref.
+func LsTreeTxt(repoDir, ref string) ([]string, error) {
+	out, err := runGit(repoDir, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", ref)
+	if err != nil {
+		return nil, err
+	}
+	return txtLines(out), nil
+}
+
+// LsFilesTxt lists tracked .txt files in the repository index/worktree.
+func LsFilesTxt(repoDir string) ([]string, error) {
+	out, err := runGit(repoDir, "-c", "core.quotepath=false", "ls-files", "--cached")
+	if err != nil {
+		return nil, err
+	}
+	return txtLines(out), nil
+}
+
+func txtLines(raw []byte) []string {
+	var files []string
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		p := strings.TrimSpace(line)
+		if p == "" || !strings.EqualFold(filepath.Ext(p), ".txt") {
+			continue
+		}
+		files = append(files, p)
+	}
+	return files
+}
+
 func runGit(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	if dir != "" {
