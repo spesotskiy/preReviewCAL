@@ -52,7 +52,7 @@ func initTestRepo(t *testing.T) string {
 // fix must renumber the second one (path order) to max+1 and rename its file.
 func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, `cal040_object_id_dup\input`, repo)
+	copyFixture(t, filepath.Join("cal040_object_id_dup","input"), repo)
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"fix", "--git-base", "HEAD", "--repo", repo}, &stdout, &stderr)
@@ -86,12 +86,12 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 // changed; the incoming duplicate gets renumbered instead.
 func TestCAL040PriorityBaselineImmutable(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, `cal040_baseline_immutable\baseline`, repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable","baseline"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "priority baseline")
 	priorityAlpha := readFile(t, filepath.Join(repo, "t50050 - Priority Alpha.txt"))
 
-	copyFixture(t, `cal040_baseline_immutable\input`, repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable","input"), repo)
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
@@ -127,7 +127,7 @@ func TestCAL040PriorityBaselineImmutable(t *testing.T) {
 // same ID - not auto-resolvable, check must exit 1 with a CONFLICT diagnostic.
 func TestCAL040DuplicateConflict(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, `cal040_conflict\input`, repo)
+	copyFixture(t, filepath.Join("cal040_conflict","input"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "merge brought duplicate ids")
 
@@ -166,7 +166,7 @@ func TestCAL040DuplicateConflict(t *testing.T) {
 // duplicate: the merge-into-TEST workflow must not flag every edited file.
 func TestCAL040ModifiedSamePathNoConflict(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, `cal040_baseline_immutable\baseline`, repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable","baseline"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "priority baseline")
 
