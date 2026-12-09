@@ -25,6 +25,31 @@ type UnitScope struct {
 	OldBodyRaw   string
 	OldBodyLines int
 	OldLocalVars map[string]bool
+	// OldVarTexts / OldParamTexts map a lowercased declaration name to the
+	// normalized declaration texts of the same-named declarations in the base
+	// version of this unit (in base order). Empty when the unit does not exist
+	// in the base version. Used by CAL041 to tell merge-introduced duplicate
+	// declarations apart from immutable baseline ones.
+	OldVarTexts   map[string][]string
+	OldParamTexts map[string][]string
+}
+
+// OldLocalDeclTexts returns the normalized base-version texts of the local VAR
+// declarations with the given name (nil when unknown / unit is new).
+func (u *UnitScope) OldLocalDeclTexts(name string) []string {
+	if u == nil {
+		return nil
+	}
+	return u.OldVarTexts[strings.ToLower(name)]
+}
+
+// OldParamDeclTexts returns the normalized base-version texts of the procedure
+// parameters with the given name (nil when unknown / unit is new).
+func (u *UnitScope) OldParamDeclTexts(name string) []string {
+	if u == nil {
+		return nil
+	}
+	return u.OldParamTexts[strings.ToLower(name)]
 }
 
 // IsNewLocalVar reports whether varName was newly added compared to the base version.
@@ -55,12 +80,45 @@ func (u *UnitScope) ChangedBodyLines(currBody string) map[int]bool {
 // FileScope describes diff-mode scoping for an entire NAV object file.
 type FileScope struct {
 	Enabled bool
+	// NoBaseline is set when diff mode was requested but no comparable base
+	// content exists (brand-new file or unparsable base): everything in the
+	// current file counts as incoming/changed code.
+	NoBaseline bool
 	// ChangedLines holds 1-based line numbers of the CURRENT file that differ
 	// from the base version (nil in full-file / new-file mode = everything changed).
 	// Used by CAL040 to never renumber IDs in untouched code.
-	ChangedLines  map[int]bool
+	ChangedLines map[int]bool
 	procScopes    map[string]*UnitScope
 	triggerScopes map[string]*UnitScope
+	// oldGlobals / oldProcs hold the normalized declaration texts of the base
+	// version's global VAR block and CODE procedures, keyed by lowercased name
+	// (occurrence order preserved). Used by CAL041. nil when no base version.
+	oldGlobals map[string][]string
+	oldProcs   map[string][]string
+}
+
+// HasDiff reports whether the file was processed in diff mode with an
+// incoming-vs-baseline distinction available (including brand-new files).
+func (fs *FileScope) HasDiff() bool {
+	return fs != nil && (fs.Enabled || fs.NoBaseline)
+}
+
+// OldGlobalDeclTexts returns the normalized base-version texts of the global VAR
+// declarations with the given name (nil when unknown).
+func (fs *FileScope) OldGlobalDeclTexts(name string) []string {
+	if fs == nil {
+		return nil
+	}
+	return fs.oldGlobals[strings.ToLower(name)]
+}
+
+// OldProcTexts returns the normalized base-version texts of the CODE procedures
+// with the given name (nil when unknown).
+func (fs *FileScope) OldProcTexts(name string) []string {
+	if fs == nil {
+		return nil
+	}
+	return fs.oldProcs[strings.ToLower(name)]
 }
 
 // LineChanged reports whether the given 1-based line of the current file was
@@ -105,13 +163,13 @@ func (fs *FileScope) TriggerScope(tr objectfile.TriggerBlock) *UnitScope {
 // If len(baseBytes) == 0 (brand-new file), all units are ModeFull.
 func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error) {
 	if len(baseBytes) == 0 {
-		return FullFileScope(), nil
+		return &FileScope{NoBaseline: true}, nil
 	}
 
 	baseObj, err := objectfile.Parse(baseBytes)
 	if err != nil {
 		// If base file cannot be parsed (e.g. non-NAV or empty stub), treat current file as new.
-		return FullFileScope(), nil
+		return &FileScope{NoBaseline: true}, nil
 	}
 	currObj, err := objectfile.Parse(currBytes)
 	if err != nil {
@@ -142,6 +200,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 			continue
 		}
 		baseTD := cal.ParseTrigger(baseTr.Raw)
+		oldVarTexts := normalizedDeclTexts(baseTD.LocalVars)
 		oldBody := ""
 		if baseTD.BodyStart >= 0 && baseTD.BodyEnd > baseTD.BodyStart {
 			oldBody = baseTr.Raw[baseTD.BodyStart:baseTD.BodyEnd]
@@ -152,6 +211,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 				Mode:         ModeFull,
 				OldBodyRaw:   oldBody,
 				OldBodyLines: oldBodyLines,
+				OldVarTexts:  oldVarTexts,
 			}
 		} else {
 			fs.triggerScopes[key] = &UnitScope{
@@ -159,6 +219,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 				OldBodyRaw:   oldBody,
 				OldBodyLines: oldBodyLines,
 				OldLocalVars: collectLocalVarNames(baseTD.LocalVars),
+				OldVarTexts:  oldVarTexts,
 			}
 		}
 	}
@@ -176,6 +237,17 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 				if bp.ID != "" {
 					baseByID[bp.ID] = bp
 				}
+			}
+			// CAL041: normalized declaration inventory of the base CODE section.
+			fs.oldGlobals = normalizedDeclTexts(baseCS.GlobalVars)
+			fs.oldProcs = make(map[string][]string, len(baseCS.Procedures))
+			for _, bp := range baseCS.Procedures {
+				if bp.Name == "" || bp.IsEvent || bp.EndOffset <= bp.StartOffset {
+					continue
+				}
+				k := strings.ToLower(bp.Name)
+				fs.oldProcs[k] = append(fs.oldProcs[k],
+					cal.NormalizeSignature(baseObj.Code.Raw[bp.StartOffset:bp.EndOffset], true))
 			}
 		}
 
@@ -204,16 +276,20 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 			oldBodyLines := countLines(oldBody)
 			if maxOldFuncLines == 0 || oldBodyLines <= maxOldFuncLines {
 				fs.procScopes[key] = &UnitScope{
-					Mode:         ModeFull,
-					OldBodyRaw:   oldBody,
-					OldBodyLines: oldBodyLines,
+					Mode:          ModeFull,
+					OldBodyRaw:    oldBody,
+					OldBodyLines:  oldBodyLines,
+					OldVarTexts:   normalizedDeclTexts(bp.LocalVars),
+					OldParamTexts: normalizedParamTexts(bp.Params),
 				}
 			} else {
 				fs.procScopes[key] = &UnitScope{
-					Mode:         ModePartial,
-					OldBodyRaw:   oldBody,
-					OldBodyLines: oldBodyLines,
-					OldLocalVars: collectLocalVarNames(bp.LocalVars),
+					Mode:          ModePartial,
+					OldBodyRaw:    oldBody,
+					OldBodyLines:  oldBodyLines,
+					OldLocalVars:  collectLocalVarNames(bp.LocalVars),
+					OldVarTexts:   normalizedDeclTexts(bp.LocalVars),
+					OldParamTexts: normalizedParamTexts(bp.Params),
 				}
 			}
 		}
@@ -308,6 +384,35 @@ func collectLocalVarNames(vs *cal.VarSection) map[string]bool {
 	}
 	for _, vd := range vs.Decls {
 		m[strings.ToLower(vd.Name)] = true
+	}
+	return m
+}
+
+// normalizedDeclTexts maps lowercased declaration names to their normalized
+// declaration texts (base occurrence order), for CAL041 duplicate classification.
+func normalizedDeclTexts(vs *cal.VarSection) map[string][]string {
+	m := make(map[string][]string)
+	if vs == nil {
+		return m
+	}
+	for _, vd := range vs.Decls {
+		if vd.Name == "" {
+			continue
+		}
+		k := strings.ToLower(vd.Name)
+		m[k] = append(m[k], cal.NormalizeSignature(vd.DeclText, false))
+	}
+	return m
+}
+
+func normalizedParamTexts(params []*cal.VarDecl) map[string][]string {
+	m := make(map[string][]string)
+	for _, vd := range params {
+		if vd.Name == "" {
+			continue
+		}
+		k := strings.ToLower(vd.Name)
+		m[k] = append(m[k], cal.NormalizeSignature(vd.DeclText, false))
 	}
 	return m
 }

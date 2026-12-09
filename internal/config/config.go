@@ -33,6 +33,10 @@ const (
 	// numeric element IDs (fields, page sections, report sections, menu items,
 	// TextConst anchors) inside each object.
 	RuleNumericIDUniqueness = "CAL040"
+	// RuleDuplicateName (CAL041) enforces uniqueness of variable/parameter/
+	// procedure names within their scope, cleaning up duplicates introduced
+	// by git merges.
+	RuleDuplicateName = "CAL041"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -60,6 +64,7 @@ var AllRuleCodes = []string{
 	RuleBlankLinesAndSemicols,
 	RuleCommentedCode,
 	RuleNumericIDUniqueness,
+	RuleDuplicateName,
 }
 
 type FileNamingConfig struct {
@@ -71,6 +76,10 @@ type RuleConfig struct {
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
 	IndentSize int    `json:"indentSize,omitempty"`
+	// RenameSuffix is the CAL041 option: when non-empty (e.g. "P"), conflicting
+	// (non-identical) merge duplicates are renamed with this suffix instead of
+	// only being reported; references are updated within diff-changed code.
+	RenameSuffix string `json:"renameSuffix,omitempty"`
 }
 
 type DiffConfig struct {
@@ -422,6 +431,9 @@ func Parse(data []byte) (*Config, error) {
 		if rc.Suffix != "" {
 			existing.Suffix = rc.Suffix
 		}
+		if rc.RenameSuffix != "" {
+			existing.RenameSuffix = rc.RenameSuffix
+		}
 		if rc.IndentSize > 0 {
 			existing.IndentSize = rc.IndentSize
 		}
@@ -463,6 +475,20 @@ func (c *Config) ParamSuffix() string {
 		return rc.Suffix
 	}
 	return "P"
+}
+
+// DuplicateRenameSuffix returns the CAL041 rename suffix (default "" = conflicting
+// duplicates are only reported as errors, never renamed automatically).
+// CAL041 is enabled by default but is a no-op outside diff mode: without a base
+// version there is no "incoming vs untouched baseline" distinction to key on.
+func (c *Config) DuplicateRenameSuffix() string {
+	if c == nil {
+		return ""
+	}
+	if rc, ok := c.Rules[RuleDuplicateName]; ok {
+		return rc.RenameSuffix
+	}
+	return ""
 }
 
 func (c *Config) IndentSize() int {
