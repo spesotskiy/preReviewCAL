@@ -78,6 +78,11 @@ const (
 	// never execute because they follow an unconditional EXIT / ERROR in a
 	// BEGIN..END, REPEAT..UNTIL or CASE ELSE statement sequence. Check-only.
 	RuleUnreachableCode = "CAL058"
+	// RuleStringTruncation (CAL059, AL AA0139) warns when a Text/Code value
+	// with a statically known length exceeds the declared maximum length of
+	// the assignment / VALIDATE target (potential silent truncation).
+	// Check-only: never modifies file bytes.
+	RuleStringTruncation = "CAL059"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -115,6 +120,7 @@ var AllRuleCodes = []string{
 	RuleCommitComment,
 	RuleUnusedLocalProc,
 	RuleUnreachableCode,
+	RuleStringTruncation,
 }
 
 type FileNamingConfig struct {

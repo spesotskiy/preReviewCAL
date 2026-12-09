@@ -286,7 +286,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
 	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
 	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	stringTruncationCheck := cfg.IsRuleEnabled(config.RuleStringTruncation)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -320,6 +321,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if unreachableCheck {
 			allDiags = append(allDiags, runUnreachableCodeCheck(finalObj, cfg, fscope)...)
+		}
+		if stringTruncationCheck {
+			allDiags = append(allDiags, runStringTruncationCheck(finalObj, cfg, ws, fscope)...)
 		}
 	}
 

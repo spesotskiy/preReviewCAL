@@ -36,6 +36,7 @@
 | [CAL056](#cal056) | Только warning (read-only, AL LC0002): unqualified `COMMIT;` / `COMMIT();` без поясняющего комментария (предыдущей строкой или в конце той же строки); чистые маркеры `// LCG ... <<`/`>>` пояснением не считаются | [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056DiffModePartial](internal/rules/cal056_commit_test.go) |
 | [CAL057](#cal057) | `warning` на неиспользуемые `LOCAL PROCEDURE` (AL AA0228): только проверка (Pass 10), байты файла не изменяются; саморекурсия не считается использованием; исключения — события, атрибуты `[Test]`/`*Handler`, системные триггеры; в diff-режиме нетронутые (`ModeSkip`) процедуры не флагуются; при включенном CAL001 пустые неиспользуемые процедуры уже удалены Pass 9 — дублирующего warning нет | [TestCAL057UnusedLocalProcedureWarnsFileUnmodified](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057SelfRecursiveWarns](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057CAL001Interaction](internal/rules/cal057_unused_local_proc_test.go) |
 | [CAL058](#cal058) | AL AA0136: недостижимый код после безусловного `EXIT`/`ERROR(...)` внутри `BEGIN..END`, `REPEAT..UNTIL`, `CASE..ELSE` (только warning, без правок; встроенный `ERROR` не считается при квалифицированном доступе или затенении переменной `Error`) | [TestCal058WarnsAfterExitInBeginEnd](internal/rules/cal058_unreachable_test.go), [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) |
+| [CAL059](#cal059) | AL AA0139: запись значения Text/Code со статически известной длиной в цель с меньшим объявленным максимумом (присваивание и `VALIDATE(Field, Value)`) — риск молчаливого усечения, предлагается `COPYSTR`; длина берется из литералов/конкатенаций, переменных/параметров/`TextConst`, полей таблиц (`--symbols-dir` желателен, но не обязателен) и `COPYSTR(..., N|MAXSTRLEN(target))`; только warning, файл не изменяется (Pass 10) | [TestCAL059VariableToVariable](internal/rules/cal059_string_truncation_test.go), [TestCAL059StringLiterals](internal/rules/cal059_string_truncation_test.go), [TestCAL059RecordFieldsWithWorkspace](internal/rules/cal059_string_truncation_test.go), [TestCAL059OwnTableFields](internal/rules/cal059_string_truncation_test.go), [TestCAL059CopyStr](internal/rules/cal059_string_truncation_test.go), [TestCAL059DiffModes](internal/rules/cal059_string_truncation_test.go) |
 
 ---
 
@@ -1355,6 +1356,52 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) — EXIT/ERROR-хвосты однократный warning, мёртвые ветки внутри `IF THEN BEGIN`, `IF/ELSE` с обеими терминациями, `REPEAT..UNTIL`, тишина для `CASE`, комментариев/пустых `;`, `Obj.Error`, затеняющей переменной `Error`, `ModeSkip`/`ModePartial`/отключённого правила и `res.Changed == false`.
+
+---
+
+<a id="cal059"></a>
+### CAL059 — возможное усечение строки при присваивании / `VALIDATE` (AL AA0139)
+
+Только-проверочное (read-only) правило `internal/rules/cal059_string_truncation.go`, выполняемое в **Pass 10** на финальном тексте (общий перепарсинг `finalObj`, точные 1-based номера строк вывода). Файл никогда не меняется (`res.Changed == false`). Не требует `--symbols-dir`: без индекса воркспейса пропускаются внешние поля неизвестных таблиц, но переменные, литералы и поля собственной таблицы проверяются.
+
+Проверяются две формы записи:
+
+- присваивание `<target> := <rhs>;`;
+- вызов `[Recv.]VALIDATE(<field>, <value>)` с двумя аргументами.
+
+Цель учитывается только если это `Code`/`Text` с явным ограничением длины (локальная/глобальная/параметр-переменная без `ARRAY`, квалифицированное `Rec.Field`/`Rec."Field Name"` через `directReceiverInfo` + схему таблицы, либо поле собственной таблицы — но не внутри выжившего блока `WITH`). Неограниченный `Text` в цели (длины нет) не флагуется.
+
+Длина источника статически вычисляется для: строковых литералов (в `''`-котировках, считается по ранам — кириллица тоже), конкатенаций `'a' + 'b'` только из литералов, идентификаторов (переменные/параметры/`TextConst` — максимум по всем языкам без `@@@`/поля таблиц), и `COPYSTR(expr, pos, maxLen)` с числовым литералом `maxLen` (`COPYSTR(..., 1, MAXSTRLEN(target))` безопасен). Результаты функций (`FORMAT`, `UPPERCASE`, `STRSUBSTNO`, пользовательские) и прочие выражения считаются неизвестными — предупреждения нет (защита от ложных срабатываний).
+
+**Нарушения:**
+
+```cal
+    PROCEDURE Copy@1(LongTextP@1000 : Text[100]);
+    VAR
+      ShortL@1010 : Code[10];
+      FreeL@1011 : Text;
+      ItemL@1012 : Record 27;        // schema from --symbols-dir
+    BEGIN
+      ShortL := LongTextP;           // длина 100 > 10 (AA0139)
+      ShortL := '0123456789ABC';     // длина 13 > 10
+      ShortL := FreeL;               // неограниченный Text
+      ItemL."No." := LongTextP;      // Code20 <- Text[100]
+      ItemL.VALIDATE("No.", LongTextP);
+    END;
+```
+
+**Не нарушение:**
+
+```cal
+      ShortL := COPYSTR(LongTextP, 1, MAXSTRLEN(ShortL));  // безопасно
+      ShortL := COPYSTR(LongTextP, 1, 10);
+      ShortL := FORMAT(LongTextP);                         // длина неизвестна
+      FreeL := ShortL;                                     // цель неограниченная
+```
+
+**Сообщение:** `line N: [CAL059] (warn) possible string truncation assigning length 100 to 'ShortL' (max length 10); consider COPYSTR (AA0139)` (для неограниченного источника — `assigning unlimited Text to ...`).
+
+**Тест:** [cal059_string_truncation_test.go](internal/rules/cal059_string_truncation_test.go) — переменные (в т.ч. `ARRAY`/`Integer`-пропуски), литералы и `''`-конкатенации с кириллицей, `TextConst` с пропуском `@@@`-сегмента, `Record.Field` через `WorkspaceIndex` и собственные поля таблицы без `ws`, `VALIDATE` (включая встроенные триггеры FIELDS), `COPYSTR` (число/`MAXSTRLEN`/неизвестная граница), неизвестные функции и отсутствующая схема (тишина), отключённое правило, дефолтный пайплайн, diff-режимы `ModeSkip`/`ModePartial`/`ModeFull` и `res.Changed == false`.
 
 ---
 
