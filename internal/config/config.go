@@ -83,6 +83,11 @@ const (
 	// the assignment / VALIDATE target (potential silent truncation).
 	// Check-only: never modifies file bytes.
 	RuleStringTruncation = "CAL059"
+	// RuleCalcFieldsTarget (CAL060, AL AA0211) warns when an argument of a
+	// CALCFIELDS / SETAUTOCALCFIELDS call on a resolvable Record receiver is a
+	// single identifier that is neither a FlowField nor a BLOB field of the
+	// target table. Check-only: it never modifies file bytes.
+	RuleCalcFieldsTarget = "CAL060"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -121,6 +126,7 @@ var AllRuleCodes = []string{
 	RuleUnusedLocalProc,
 	RuleUnreachableCode,
 	RuleStringTruncation,
+	RuleCalcFieldsTarget,
 }
 
 type FileNamingConfig struct {

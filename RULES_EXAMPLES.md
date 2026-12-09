@@ -37,6 +37,7 @@
 | [CAL057](#cal057) | `warning` на неиспользуемые `LOCAL PROCEDURE` (AL AA0228): только проверка (Pass 10), байты файла не изменяются; саморекурсия не считается использованием; исключения — события, атрибуты `[Test]`/`*Handler`, системные триггеры; в diff-режиме нетронутые (`ModeSkip`) процедуры не флагуются; при включенном CAL001 пустые неиспользуемые процедуры уже удалены Pass 9 — дублирующего warning нет | [TestCAL057UnusedLocalProcedureWarnsFileUnmodified](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057SelfRecursiveWarns](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057CAL001Interaction](internal/rules/cal057_unused_local_proc_test.go) |
 | [CAL058](#cal058) | AL AA0136: недостижимый код после безусловного `EXIT`/`ERROR(...)` внутри `BEGIN..END`, `REPEAT..UNTIL`, `CASE..ELSE` (только warning, без правок; встроенный `ERROR` не считается при квалифицированном доступе или затенении переменной `Error`) | [TestCal058WarnsAfterExitInBeginEnd](internal/rules/cal058_unreachable_test.go), [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) |
 | [CAL059](#cal059) | AL AA0139: запись значения Text/Code со статически известной длиной в цель с меньшим объявленным максимумом (присваивание и `VALIDATE(Field, Value)`) — риск молчаливого усечения, предлагается `COPYSTR`; длина берется из литералов/конкатенаций, переменных/параметров/`TextConst`, полей таблиц (`--symbols-dir` желателен, но не обязателен) и `COPYSTR(..., N|MAXSTRLEN(target))`; только warning, файл не изменяется (Pass 10) | [TestCAL059VariableToVariable](internal/rules/cal059_string_truncation_test.go), [TestCAL059StringLiterals](internal/rules/cal059_string_truncation_test.go), [TestCAL059RecordFieldsWithWorkspace](internal/rules/cal059_string_truncation_test.go), [TestCAL059OwnTableFields](internal/rules/cal059_string_truncation_test.go), [TestCAL059CopyStr](internal/rules/cal059_string_truncation_test.go), [TestCAL059DiffModes](internal/rules/cal059_string_truncation_test.go) |
+| [CAL060](#cal060) | AL AA0211: аргументы `CALCFIELDS`/`SETAUTOCALCFIELDS` должны быть только `FlowField` или `BLOB` полями таблицы-ресивера (`Normal`, `FlowFilter` — warning); неквалифицированный вызов относится к собственному `Rec` только без выжившего `WITH`; неизвестные таблицы/поля — молча пропускаются; только warning, файл не изменяется (Pass 10) | [TestCAL060QualifiedFlowFieldAndBlobOK](internal/rules/cal060_calcfields_test.go), [TestCAL060WarnsNormalAndFlowFilter](internal/rules/cal060_calcfields_test.go), [TestCAL060DiffModes](internal/rules/cal060_calcfields_test.go) |
 
 ---
 
@@ -1729,6 +1730,47 @@ Diff-режим: неизменённые процедуры (`ModeSkip`) не �
 `TestCAL057UsedLocalProceduresSilent`, `TestCAL057SelfRecursiveWarns`,
 `TestCAL057ExclusionsSilent`, `TestCAL057CAL001Interaction`,
 `TestCAL057DiffModeScope`).
+
+<a id="cal060"></a>
+### CAL060 — `CALCFIELDS`/`SETAUTOCALCFIELDS` только по FlowField/BLOB (AL AA0211)
+
+Правило **только проверяет** (Pass 10, `Severity: warning`, `Fixed: false`,
+байты файла никогда не меняются): аргументы-идентификаторы вызовов
+`CALCFIELDS(...)` и `SETAUTOCALCFIELDS(...)` должны быть полями класса
+`FlowField` или типа `BLOB`; `Normal`-поля и `FlowFilter` молча игнорируются
+рантаймом (а `FlowFilter` — недопустимый аргумент).
+
+Ресиверы:
+- квалифицированные (`Rec.CALCFIELDS(...)`, `ItemLedgL.SETAUTOCALCFIELDS(...)`) —
+  проверяются только когда ресивер разрешается в `Record` с известным ID
+  таблицы (`directReceiverInfo`); `DotNet`/`Codeunit`/`RecordRef`/цепочки —
+  пропускаются;
+- неквалифицированные (`CALCFIELDS(...)`) — относятся к собственному `Rec`
+  объекта только при `hasOwnRec && SourceTable > 0` и отсутствии выжившего
+  блока `WITH` в теле (как в CAL052).
+
+Схема таблицы берётся из самого объекта или `--symbols-dir`; при отсутствии
+схемы или неизвестном имени поля диагностика **не выдаётся** (ложных
+срабатываний нет). Вызов без аргументов (`Rec.SETAUTOCALCFIELDS()` — сброс)
+валиден.
+
+```cal
+      Rec.CALCFIELDS("Qty. Assembled (Base)");        // НЕ трогать: FlowField
+      Rec.CALCFIELDS(Description);                    // НАРУШЕНИЕ: Normal/Text
+      Rec.CALCFIELDS(Date Filter);                    // НАРУШЕНИЕ: FlowFilter
+      Rec.SETAUTOCALCFIELDS();                        // НЕ трогать: 0 аргументов
+```
+
+**Диагностика:** `CALCFIELDS argument 'Description' on table 'Item' is neither a FlowField nor a BLOB (FieldClass=Normal, Type=Text50) (AA0211)` на строку аргумента.
+
+Diff-режим: `ModeSkip`-юниты не проверяются, в `ModePartial` — только
+изменённые строки.
+
+**Тесты:** [cal060_calcfields_test.go](internal/rules/cal060_calcfields_test.go)
+(`TestCAL060QualifiedFlowFieldAndBlobOK`, `TestCAL060WarnsNormalAndFlowFilter`,
+`TestCAL060MultiArgMixed`, `TestCAL060ZeroArgsOK`, `TestCAL060UnqualifiedTableAndEmbeddedTrigger`,
+`TestCAL060IgnoredCases`, `TestCAL060ConfigDisabled`, `TestCAL060DiffModes`,
+`TestCAL060ReadOnly`).
 
 ---
 

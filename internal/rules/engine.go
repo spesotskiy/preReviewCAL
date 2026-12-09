@@ -287,7 +287,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
 	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
 	stringTruncationCheck := cfg.IsRuleEnabled(config.RuleStringTruncation)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck {
+	calcFieldsCheck := cfg.IsRuleEnabled(config.RuleCalcFieldsTarget)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck || calcFieldsCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -324,6 +325,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if stringTruncationCheck {
 			allDiags = append(allDiags, runStringTruncationCheck(finalObj, cfg, ws, fscope)...)
+		}
+		if calcFieldsCheck {
+			allDiags = append(allDiags, runCalcFieldsCheck(finalObj, cfg, ws, fscope)...)
 		}
 	}
 
