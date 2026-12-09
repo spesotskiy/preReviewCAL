@@ -10,13 +10,16 @@ import (
 )
 
 // TableSchema holds field and public procedure metadata for a NAV object
-// (used for strict WITH resolution in CAL005, task 1.3).
+// (used for strict WITH resolution in CAL005 and schema-aware checks CAL059-CAL063).
 type TableSchema struct {
 	TableID    int // object ID of the table/codeunit/page/... the schema belongs to
 	ObjectType string
 	TableName  string
-	Fields     map[string]string // lowercased field name -> canonical field name
-	Procs      map[string]string // lowercased public procedure name -> canonical name
+	Fields     map[string]string      // lowercased field name -> canonical field name
+	FieldDefs  map[string]*TableField // lowercased field name -> full field metadata
+	FieldsByID map[int]*TableField    // field ID -> full field metadata
+	PrimaryKey []string               // primary key field names in declared order
+	Procs      map[string]string      // lowercased public procedure name -> canonical name
 }
 
 // HasField reports whether the table declares a field with the given name (case-insensitive).
@@ -26,6 +29,39 @@ func (ts *TableSchema) HasField(name string) bool {
 	}
 	_, ok := ts.Fields[strings.ToLower(name)]
 	return ok
+}
+
+// Field returns the full TableField metadata for name (case-insensitive), or nil.
+func (ts *TableSchema) Field(name string) *TableField {
+	if ts == nil {
+		return nil
+	}
+	return ts.FieldDefs[strings.ToLower(name)]
+}
+
+// FieldByID returns the full TableField metadata for a numeric field ID, or nil.
+func (ts *TableSchema) FieldByID(id int) *TableField {
+	if ts == nil {
+		return nil
+	}
+	return ts.FieldsByID[id]
+}
+
+// PrimaryKeyFields resolves PrimaryKey names to TableField pointers in PK order.
+// Returns nil if PrimaryKey is empty or any key field cannot be resolved.
+func (ts *TableSchema) PrimaryKeyFields() []*TableField {
+	if ts == nil || len(ts.PrimaryKey) == 0 {
+		return nil
+	}
+	out := make([]*TableField, 0, len(ts.PrimaryKey))
+	for _, name := range ts.PrimaryKey {
+		f := ts.Field(name)
+		if f == nil {
+			return nil
+		}
+		out = append(out, f)
+	}
+	return out
 }
 
 // HasProc reports whether the object declares a public procedure with the given name.
@@ -111,14 +147,26 @@ func (idx *WorkspaceIndex) ListObjects() []IndexedObject {
 }
 
 // SchemaFromObject builds a TableSchema directly from a parsed ObjectFile
-// (fields + public, non-local procedures). Used for the object being processed itself.
+// (fields + primary key + public, non-local procedures). Used for the object
+// being processed itself and for lazily loaded workspace objects.
 func SchemaFromObject(obj *ObjectFile) *TableSchema {
 	if obj == nil {
 		return nil
 	}
 	fields := make(map[string]string, len(obj.TableFields))
-	for _, f := range obj.TableFields {
-		fields[strings.ToLower(f.Name)] = f.Name
+	fieldDefs := make(map[string]*TableField, len(obj.TableFields))
+	fieldsByID := make(map[int]*TableField, len(obj.TableFields))
+	for i := range obj.TableFields {
+		f := obj.TableFields[i]
+		fc := f
+		lower := strings.ToLower(f.Name)
+		fields[lower] = f.Name
+		fieldDefs[lower] = &fc
+		fieldsByID[f.ID] = &fc
+	}
+	var pk []string
+	if len(obj.PrimaryKey) > 0 {
+		pk = append([]string(nil), obj.PrimaryKey...)
 	}
 	procs := make(map[string]string)
 	if obj.Code != nil {
@@ -135,6 +183,9 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 		ObjectType: obj.ObjectType,
 		TableName:  obj.ObjectName,
 		Fields:     fields,
+		FieldDefs:  fieldDefs,
+		FieldsByID: fieldsByID,
+		PrimaryKey: pk,
 		Procs:      procs,
 	}
 }

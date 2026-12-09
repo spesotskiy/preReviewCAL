@@ -599,3 +599,19 @@ func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *object
 	}
 	return osym
 }
+
+// lookupTableSchema resolves a TableSchema for tableID, checking the current
+// ObjectFile first when it is itself that Table (works even when ws == nil),
+// and otherwise falling back to ws.LookupTable(tableID).
+func lookupTableSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, tableID int) *objectfile.TableSchema {
+	if tableID <= 0 {
+		return nil
+	}
+	if obj != nil && strings.EqualFold(obj.ObjectType, "Table") && obj.ObjectID == tableID {
+		return objectfile.SchemaFromObject(obj)
+	}
+	if ws != nil {
+		return ws.LookupTable(tableID)
+	}
+	return nil
+}

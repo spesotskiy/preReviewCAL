@@ -41,9 +41,13 @@ type CodeBlock struct {
 
 // TableField holds a field parsed from a Table's FIELDS section.
 type TableField struct {
-	ID       int
-	Name     string
-	DataType string
+	ID         int
+	Name       string
+	DataType   string // raw type token from FIELDS, e.g. "Code20", "Text50", "Decimal", "BLOB"
+	BaseType   string // normalized base type, e.g. "Code", "Text", "Decimal", "BLOB"
+	Length     int    // declared max length for Text/Code fields (e.g. 20 for Code20), 0 otherwise
+	FieldClass string // "Normal" (default), "FlowField", or "FlowFilter"
+	Enabled    bool   // false when column 2 is "No", true otherwise
 }
 
 // DataItemDecl holds a Report DATASET DataItem or XMLport Table element.
@@ -78,6 +82,7 @@ type ObjectFile struct {
 	Code          *CodeBlock
 	Triggers      []TriggerBlock
 	TableFields   []TableField
+	PrimaryKey    []string // primary key field names in declared order (first entry in Table KEYS)
 	DataItems     []DataItemDecl
 	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
@@ -793,6 +798,10 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 		obj.TableFields = parseTableFields(cleaned)
 	}
 
+	if sectionName == "KEYS" && obj.ObjectType == "Table" {
+		obj.PrimaryKey = parsePrimaryKey(cleaned)
+	}
+
 	if sectionName == "DATASET" {
 		parseDatasetMetadata(obj, cleaned)
 	}
@@ -831,23 +840,304 @@ func maskTriggers(body string, triggers []TriggerBlock, bodyOffset int) string {
 	return string(buf)
 }
 
-var fieldEntryRe = regexp.MustCompile(`\{\s*(\d+)\s*;[^;]*;\s*([^;]+?)\s*;\s*([^;\}]+?)(?:\s*;|\s*\})`)
+var textCodeTypeRe = regexp.MustCompile(`(?i)^(Code|Text)(?:\s*\[\s*(\d+)\s*\]|(\d+))?$`)
+
+// ParseFieldDataType normalizes a NAV field or variable scalar type string
+// (such as "Code20", "Text100", "Code[20]", "Text[50]", "Text", "BLOB",
+// "Decimal") into its canonical BaseType and declared string Length (0 when
+// unlimited or not Text/Code).
+func ParseFieldDataType(raw string) (baseType string, length int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0
+	}
+	if m := textCodeTypeRe.FindStringSubmatch(s); m != nil {
+		if strings.EqualFold(m[1], "Code") {
+			baseType = "Code"
+		} else {
+			baseType = "Text"
+		}
+		lenStr := m[2]
+		if lenStr == "" {
+			lenStr = m[3]
+		}
+		if lenStr != "" {
+			if n, err := strconv.Atoi(lenStr); err == nil && n > 0 {
+				length = n
+			}
+		}
+		return baseType, length
+	}
+	switch strings.ToLower(s) {
+	case "integer":
+		return "Integer", 0
+	case "biginteger":
+		return "BigInteger", 0
+	case "decimal":
+		return "Decimal", 0
+	case "boolean":
+		return "Boolean", 0
+	case "option":
+		return "Option", 0
+	case "blob":
+		return "BLOB", 0
+	case "date":
+		return "Date", 0
+	case "time":
+		return "Time", 0
+	case "datetime":
+		return "DateTime", 0
+	case "dateformula":
+		return "DateFormula", 0
+	case "guid":
+		return "GUID", 0
+	case "recordid":
+		return "RecordID", 0
+	case "duration":
+		return "Duration", 0
+	case "tablefilter":
+		return "TableFilter", 0
+	case "media":
+		return "Media", 0
+	case "mediaset":
+		return "MediaSet", 0
+	default:
+		return s, 0
+	}
+}
+
+// extractTopLevelBraceEntries returns the inner slice (between '{' and '}')
+// of each top-level '{ ... }' entry inside a metadata section body whose
+// embedded triggers have already been masked.
+func extractTopLevelBraceEntries(body string) []string {
+	var entries []string
+	n := len(body)
+	i := 0
+	for i < n {
+		if body[i] != '{' {
+			i++
+			continue
+		}
+		start := i + 1
+		depth := 1
+		inSingle := false
+		inDouble := false
+		bracketDepth := 0
+		i++
+		for i < n && depth > 0 {
+			ch := body[i]
+			if inSingle {
+				if ch == '\'' {
+					if i+1 < n && body[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					inSingle = false
+				}
+				i++
+				continue
+			}
+			if inDouble {
+				if ch == '"' {
+					if i+1 < n && body[i+1] == '"' {
+						i += 2
+						continue
+					}
+					inDouble = false
+				}
+				i++
+				continue
+			}
+			switch ch {
+			case '\'':
+				inSingle = true
+			case '"':
+				inDouble = true
+			case '[':
+				bracketDepth++
+			case ']':
+				if bracketDepth > 0 {
+					bracketDepth--
+				}
+			case '{':
+				if bracketDepth == 0 {
+					depth++
+				}
+			case '}':
+				if bracketDepth == 0 {
+					depth--
+					if depth == 0 {
+						entries = append(entries, body[start:i])
+					}
+				}
+			}
+			i++
+		}
+	}
+	return entries
+}
+
+// splitEntryParts splits a NAV metadata entry body on ';' outside quotes and
+// brackets '[...]', preserving empty columns.
+func splitEntryParts(entry string) []string {
+	var parts []string
+	n := len(entry)
+	start := 0
+	inSingle := false
+	inDouble := false
+	bracketDepth := 0
+	parenDepth := 0
+	for i := 0; i < n; i++ {
+		ch := entry[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < n && entry[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '"' {
+				if i+1 < n && entry[i+1] == '"' {
+					i++
+					continue
+				}
+				inDouble = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '[':
+			bracketDepth++
+		case ']':
+			if bracketDepth > 0 {
+				bracketDepth--
+			}
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		case ';':
+			if bracketDepth == 0 && parenDepth == 0 {
+				parts = append(parts, entry[start:i])
+				start = i + 1
+			}
+		}
+	}
+	parts = append(parts, entry[start:])
+	return parts
+}
 
 func parseTableFields(body string) []TableField {
 	var fields []TableField
-	matches := fieldEntryRe.FindAllStringSubmatch(body, -1)
-	for _, m := range matches {
-		id, err := strconv.Atoi(m[1])
+	for _, entry := range extractTopLevelBraceEntries(body) {
+		parts := splitEntryParts(entry)
+		if len(parts) < 4 {
+			continue
+		}
+		id, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 		if err != nil {
 			continue
 		}
-		name := strings.TrimSpace(m[2])
-		dt := strings.TrimSpace(m[3])
-		if name != "" {
-			fields = append(fields, TableField{ID: id, Name: name, DataType: dt})
+		enabled := !strings.EqualFold(strings.TrimSpace(parts[1]), "No")
+		name := strings.TrimSpace(parts[2])
+		dt := strings.TrimSpace(parts[3])
+		if name == "" {
+			continue
 		}
+		baseType, length := ParseFieldDataType(dt)
+		fieldClass := "Normal"
+		for _, prop := range parts[4:] {
+			eq := strings.IndexByte(prop, '=')
+			if eq < 0 {
+				continue
+			}
+			key := strings.TrimSpace(prop[:eq])
+			if strings.EqualFold(key, "FieldClass") {
+				val := strings.TrimSpace(prop[eq+1:])
+				switch strings.ToLower(val) {
+				case "flowfield":
+					fieldClass = "FlowField"
+				case "flowfilter":
+					fieldClass = "FlowFilter"
+				case "normal":
+					fieldClass = "Normal"
+				default:
+					if val != "" {
+						fieldClass = val
+					}
+				}
+			}
+		}
+		fields = append(fields, TableField{
+			ID:         id,
+			Name:       name,
+			DataType:   dt,
+			BaseType:   baseType,
+			Length:     length,
+			FieldClass: fieldClass,
+			Enabled:    enabled,
+		})
 	}
 	return fields
+}
+
+func parsePrimaryKey(body string) []string {
+	entries := extractTopLevelBraceEntries(body)
+	if len(entries) == 0 {
+		return nil
+	}
+	parts := splitEntryParts(entries[0])
+	if len(parts) < 2 {
+		return nil
+	}
+	return splitCommaFieldNames(parts[1])
+}
+
+func splitCommaFieldNames(s string) []string {
+	var names []string
+	n := len(s)
+	start := 0
+	inDouble := false
+	emit := func(raw string) {
+		name := strings.TrimSpace(raw)
+		if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
+			name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
+		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	for i := 0; i < n; i++ {
+		ch := s[i]
+		if inDouble {
+			if ch == '"' {
+				if i+1 < n && s[i+1] == '"' {
+					i++
+					continue
+				}
+				inDouble = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inDouble = true
+		} else if ch == ',' {
+			emit(s[start:i])
+			start = i + 1
+		}
+	}
+	emit(s[start:])
+	return names
 }
 
 var datasetRowRe = regexp.MustCompile(`\{\s*\d+\s*;\s*\d*\s*;\s*([^;]*?)\s*;\s*(DataItem|Column)\s*;([^\}]*)\}`)
