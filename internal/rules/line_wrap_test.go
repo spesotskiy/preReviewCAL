@@ -784,6 +784,12 @@ func TestTableFieldTriggerLineLengthMeasuredFromPrimaryBeginPlusTwo(t *testing.T
 		t.Fatalf("short (from BEGIN + 2) trigger line must stay unwrapped:\n%s", out1)
 	}
 	for _, d := range res1.Diagnostics {
+		if d.Rule == config.RuleUnreachableCode {
+			// Two consecutive ERROR statements are intentional here (they keep
+			// BEGIN holding two statements so it is not unwrapped); CAL058 flagging
+			// the second as unreachable is out of scope for this line-length test.
+			continue
+		}
 		if d.Severity == SeverityWarning && !d.Fixed {
 			t.Errorf("unexpected unfixed warning: %+v", d)
 		}

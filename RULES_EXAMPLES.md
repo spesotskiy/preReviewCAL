@@ -35,6 +35,7 @@
 | [CAL055](#cal055) | Check-only (AL AA0207 + LC0073): процедуры-подписчики `[EventSubscriber]` должны быть `LOCAL`; Boolean-флаги `Handled`/`IsHandled` издателей событий (`[Integration]`/`[Business]`, `[IntegrationEvent]`/`[BusinessEvent]`) должны передаваться по `VAR`; байты файла не изменяются | [TestCAL055SubscriberMustBeLocal](internal/rules/cal055_events_test.go), [TestCAL055PublisherHandledMustBeVAR](internal/rules/cal055_events_test.go), [TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go) |
 | [CAL056](#cal056) | Только warning (read-only, AL LC0002): unqualified `COMMIT;` / `COMMIT();` без поясняющего комментария (предыдущей строкой или в конце той же строки); чистые маркеры `// LCG ... <<`/`>>` пояснением не считаются | [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056DiffModePartial](internal/rules/cal056_commit_test.go) |
 | [CAL057](#cal057) | `warning` на неиспользуемые `LOCAL PROCEDURE` (AL AA0228): только проверка (Pass 10), байты файла не изменяются; саморекурсия не считается использованием; исключения — события, атрибуты `[Test]`/`*Handler`, системные триггеры; в diff-режиме нетронутые (`ModeSkip`) процедуры не флагуются; при включенном CAL001 пустые неиспользуемые процедуры уже удалены Pass 9 — дублирующего warning нет | [TestCAL057UnusedLocalProcedureWarnsFileUnmodified](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057SelfRecursiveWarns](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057CAL001Interaction](internal/rules/cal057_unused_local_proc_test.go) |
+| [CAL058](#cal058) | AL AA0136: недостижимый код после безусловного `EXIT`/`ERROR(...)` внутри `BEGIN..END`, `REPEAT..UNTIL`, `CASE..ELSE` (только warning, без правок; встроенный `ERROR` не считается при квалифицированном доступе или затенении переменной `Error`) | [TestCal058WarnsAfterExitInBeginEnd](internal/rules/cal058_unreachable_test.go), [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) |
 
 ---
 
@@ -1309,6 +1310,51 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056TrailingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056LeadingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056MarkerSeparatedLeadingCommentOK](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056BlankLineBetweenCommentAndCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MemberAndScopedCallsIgnored](internal/rules/cal056_commit_test.go), [TestCal056DeclaredCommitIgnored](internal/rules/cal056_commit_test.go), [TestCal056TriggerAndProcedure](internal/rules/cal056_commit_test.go), [TestCal056ConfigDisabled](internal/rules/cal056_commit_test.go), [TestCal056DiffModeSkip/Full/Partial](internal/rules/cal056_commit_test.go)
+
+---
+
+<a id="cal058"></a>
+### CAL058 — недостижимый код после `EXIT` / `ERROR` (AL AA0136)
+
+Только-проверочное (read-only) правило `internal/rules/cal058_unreachable.go`, выполняемое в **Pass 10** на финальном тексте вместе с `runOverlongLineCheck` (общий перепарсинг `finalObj`, точные 1-based номера строк вывода). Файл никогда не меняется (`res.Changed == false`).
+
+Рекурсивный анализатор операторов (`cal.Lex`) вычисляет, безусловно ли оператор завершает поток (`terminates`):
+
+- `EXIT`, `EXIT(...)` и неквалифицированный встроенный `ERROR(...)` (не после `.`/`::`, не затенён переменной `Error` в области видимости юнита, за ним идёт `(`) завершают поток;
+- `BEGIN..END` завершает, если завершил любой оператор последовательности; после первого завершающего оператора следующая непустая операция — **недостижимый код**: один `warning` на первый оператор «мертвого хвоста» (`unreachable code detected after EXIT|ERROR (AA0136)`), пустые `;` и комментарии не флагуются;
+- `REPEAT <операторы> UNTIL <expr>` — та же проверка внутри тела; завершает, если тело завершает до `UNTIL`;
+- `IF..THEN..ELSE` завершает только если есть `ELSE` и завершают обе ветки (`IF Cond THEN EXIT; Next();` — `Next()` достижим!);
+- `FOR`/`WHILE ... DO` никогда не завершают (0 итераций), `WITH ... DO` наследует завершение тела, `CASE ... END` — консервативно не завершает; метки веток (`1..10:`, `Opt::A, Opt::B:`, `'A':`) не путаются с `::`;
+- в diff-режиме: `ModeSkip`-юниты не анализируются, в `ModePartial` warning только на изменённых строках тела.
+
+**Нарушение (warning на строке `Rec.TESTFIELD(Value);`):**
+
+```cal
+    PROCEDURE Check@50003(Value@1000 : Integer);
+    BEGIN
+      IF Value = 0 THEN
+        ERROR('Value must not be zero.');
+      EXIT;
+      Rec.TESTFIELD(Value);              // НЕДОСТИЖИМО: после EXIT
+    END;
+```
+
+**Не нарушение:**
+
+```cal
+      IF Value > 0 THEN
+        EXIT(TRUE);                      // нет ELSE -> продолжение достижимо
+      Rec.TESTFIELD(Value);
+
+      CASE Value OF
+        1: EXIT;                         // ветки CASE независимы
+        2: DoWork();
+      ELSE
+        DoElse();
+      END;
+```
+
+**Тест:** [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) — EXIT/ERROR-хвосты однократный warning, мёртвые ветки внутри `IF THEN BEGIN`, `IF/ELSE` с обеими терминациями, `REPEAT..UNTIL`, тишина для `CASE`, комментариев/пустых `;`, `Obj.Error`, затеняющей переменной `Error`, `ModeSkip`/`ModePartial`/отключённого правила и `res.Changed == false`.
 
 ---
 

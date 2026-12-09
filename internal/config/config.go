@@ -74,6 +74,10 @@ const (
 	// object. Check-only: it never edits the file (unlike CAL001 Pass 9, which
 	// auto-removes empty unreferenced local procedures).
 	RuleUnusedLocalProc = "CAL057"
+	// RuleUnreachableCode (CAL058, AL AA0136) reports statements that can
+	// never execute because they follow an unconditional EXIT / ERROR in a
+	// BEGIN..END, REPEAT..UNTIL or CASE ELSE statement sequence. Check-only.
+	RuleUnreachableCode = "CAL058"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -110,6 +114,7 @@ var AllRuleCodes = []string{
 	RuleEventSignature,
 	RuleCommitComment,
 	RuleUnusedLocalProc,
+	RuleUnreachableCode,
 }
 
 type FileNamingConfig struct {
