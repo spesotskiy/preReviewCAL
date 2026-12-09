@@ -39,6 +39,7 @@
 | [CAL059](#cal059) | AL AA0139: запись значения Text/Code со статически известной длиной в цель с меньшим объявленным максимумом (присваивание и `VALIDATE(Field, Value)`) — риск молчаливого усечения, предлагается `COPYSTR`; длина берется из литералов/конкатенаций, переменных/параметров/`TextConst`, полей таблиц (`--symbols-dir` желателен, но не обязателен) и `COPYSTR(..., N|MAXSTRLEN(target))`; только warning, файл не изменяется (Pass 10) | [TestCAL059VariableToVariable](internal/rules/cal059_string_truncation_test.go), [TestCAL059StringLiterals](internal/rules/cal059_string_truncation_test.go), [TestCAL059RecordFieldsWithWorkspace](internal/rules/cal059_string_truncation_test.go), [TestCAL059OwnTableFields](internal/rules/cal059_string_truncation_test.go), [TestCAL059CopyStr](internal/rules/cal059_string_truncation_test.go), [TestCAL059DiffModes](internal/rules/cal059_string_truncation_test.go) |
 | [CAL060](#cal060) | AL AA0211: аргументы `CALCFIELDS`/`SETAUTOCALCFIELDS` должны быть только `FlowField` или `BLOB` полями таблицы-ресивера (`Normal`, `FlowFilter` — warning); неквалифицированный вызов относится к собственному `Rec` только без выжившего `WITH`; неизвестные таблицы/поля — молча пропускаются; только warning, файл не изменяется (Pass 10) | [TestCAL060QualifiedFlowFieldAndBlobOK](internal/rules/cal060_calcfields_test.go), [TestCAL060WarnsNormalAndFlowFilter](internal/rules/cal060_calcfields_test.go), [TestCAL060DiffModes](internal/rules/cal060_calcfields_test.go) |
 | [CAL061](#cal061) | AL LC0044: совместимость типов и длин полей с одинаковым ID в исходной и целевой таблицах вызова `TRANSFERFIELDS` (допустимо только `Code` <-> `Text`; усечение строки — warning; disabled/FlowField/FlowFilter и отсутствие схемы пропускаются; **только warning**, файл не изменяется) | [TestCAL061TypeMismatchWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061LengthTruncationWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061DiffModes](internal/rules/cal061_transferfields_test.go) |
+| [CAL062](#cal062) | AL LC0074: прямая запись в `FlowFilter`-поле — `:=`/`+=`/`-=`/`*=`/`/=` или `VALIDATE(Field, ...)` по квалифицированному Record-ресиверу или неявному `Rec` объекта — только warning, файл не изменяется; `SETRANGE`/`SETFILTER` и чтение полей — НЕ трогать (Pass 10) | [TestCAL062QualifiedAssignAndValidate](internal/rules/cal062_flowfilter_assign_test.go), [TestCAL062UnqualifiedInTable](internal/rules/cal062_flowfilter_assign_test.go), [TestCAL062DiffModes](internal/rules/cal062_flowfilter_assign_test.go) |
 
 ---
 
@@ -1822,6 +1823,48 @@ Diff-режим: `ModeSkip`-юниты не проверяются, в `ModePart
 `TestCAL061UnresolvableFormsSkipped`, `TestCAL061MissingSchemaSkipped`,
 `TestCAL061ConfigDisabled`, `TestCAL061DefaultPipelineWired`,
 `TestCAL061DiffModes`).
+
+<a id="cal062"></a>
+### CAL062 — прямая запись в FlowFilter-поле (AL LC0074, только warning)
+
+```al
+OBJECT Codeunit 50962 CAL062 Qualified Writes
+  VAR
+    LedgerL@1000 : Record 50990;   // таблица имеет "Date Filter" / "Global Dim 1 Filter" = FlowFilter
+
+  PROCEDURE Writes@1(D1@1004 : Date; D2@1005 : Date);
+  BEGIN
+    LedgerL."Date Filter" := TODAY();              // НАРУШЕНИЕ: прямое присваивание FlowFilter
+    LedgerL."Global Dim 1 Filter" += 'A';          // НАРУШЕНИЕ: += / -= / *= /= — тоже запись
+    LedgerL.VALIDATE("Date Filter", D1);           // НАРУШЕНИЕ: VALIDATE по FlowFilter-полю
+    LedgerL.SETRANGE("Date Filter", D1, D2);       // НЕ трогать: правильный способ
+    LedgerL.SETFILTER("Date Filter", '..%1', D2);  // НЕ трогать: правильный способ
+    DateL := LedgerL."Date Filter";                // НЕ трогать: чтение фильтра
+  END;
+```
+
+Семантика и границы:
+- Диагностика: `do not assign directly to FlowFilter field 'Date Filter' on table
+  '<имя таблицы>'; use SETRANGE or SETFILTER instead (LC0074)` на строку токена
+  поля (severity `warning`, файл не изменяется, `Fixed=false`).
+- Проверяются встроенные триггеры и `CODE`-процедуры финального файла (Pass 10).
+- Квалифицированные ссылки (`Recv.Field := ...`, `[Recv.]VALIDATE(Field, ...)`)
+  разрешаются через `directReceiverInfo` + схему таблицы (`--symbols-dir` или
+  собственная Table-секция); аргумент `VALIDATE` может быть именем поля или его
+  номером (`VALIDATE(11, ...)`).
+- Неквалифицированные ссылки (`"Date Filter" := ...`) флагуются только когда
+  объект владеет неявным `Rec` (Table/Page/SourceTable), имя не затенено
+  локальной/параметром/глобальной переменной и в теле не осталось `WITH`-блоков.
+- Никогда не флагуются: `SETRANGE`/`SETFILTER`, чтение FlowFilter
+  (`D := Rec."Date Filter"`, `GETFILTER(...)`), запись в `Normal`/`FlowField`,
+  неизвестная схема таблицы, нерезолвнутые цепочки-ресиверы.
+- Diff-режим: `ModeSkip`-единицы не сканируются, `ModePartial` — только
+  изменённые строки, `ModeFull` — всё тело (как у остальных проверок Pass 10).
+
+**Тесты:** [cal062_flowfilter_assign_test.go](internal/rules/cal062_flowfilter_assign_test.go)
+(`TestCAL062QualifiedAssignAndValidate`, `TestCAL062UnqualifiedInTable`,
+`TestCAL062UnqualifiedInTableNilWorkspace`, `TestCAL062ConfigDisabled`,
+`TestCAL062DiffModes`); фикстура схемы — [t50990 - CAL062 FlowFilter Base.txt](testdata/symbols/t50990%20-%20CAL062%20FlowFilter%20Base.txt).
 
 ---
 

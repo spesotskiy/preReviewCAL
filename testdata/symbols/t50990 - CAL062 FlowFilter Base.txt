@@ -1,0 +1,31 @@
+OBJECT Table 50990 CAL062 FlowFilter Base
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer        }
+    { 2   ;   ;Item No.            ;Code20         }
+    { 3   ;   ;Posting Date        ;Date           }
+    { 11  ;   ;Date Filter         ;Date           ;FieldClass=FlowFilter }
+    { 12  ;   ;Global Dim 1 Filter ;Code20         ;FieldClass=FlowFilter }
+    { 20  ;   ;Amount              ;Decimal        ;FieldClass=FlowField;SumByField=Item No. }
+  }
+  KEYS
+  {
+    {    ;Entry No.                               ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}

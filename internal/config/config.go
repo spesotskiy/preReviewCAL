@@ -93,6 +93,11 @@ const (
 	// incompatible types, or string source values may be truncated by the
 	// destination length. Check-only: it never modifies file bytes.
 	RuleTransferFields = "CAL061"
+	// RuleFlowFilterAssign (CAL062, AL LC0074) warns (check-only) on direct
+	// writes to FlowFilter fields: assignment operators (:=, +=, -=, *=, /=)
+	// and VALIDATE(Field, ...) calls on Record variables or the implicit Rec of
+	// the object - filters must be set with SETRANGE / SETFILTER instead.
+	RuleFlowFilterAssign = "CAL062"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -133,6 +138,7 @@ var AllRuleCodes = []string{
 	RuleStringTruncation,
 	RuleCalcFieldsTarget,
 	RuleTransferFields,
+	RuleFlowFilterAssign,
 }
 
 type FileNamingConfig struct {
