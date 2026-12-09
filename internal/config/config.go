@@ -51,6 +51,11 @@ const (
 	// NEXT, and existence checks that should use ISEMPTY. Check-only: never
 	// modifies file bytes.
 	RuleRecordAccess = "CAL052"
+	// RuleSetRangeFilter (CAL053, AL LC0008) warns (check-only) when a
+	// SETRANGE FromValue/ToValue argument contains C/AL filter expression
+	// operators (.., *, |, &, <, > or a leading @): SETFILTER must be used
+	// for filter expressions instead.
+	RuleSetRangeFilter = "CAL053"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -82,6 +87,7 @@ var AllRuleCodes = []string{
 	RuleStringPlaceholders,
 	RuleCalcDateFormula,
 	RuleRecordAccess,
+	RuleSetRangeFilter,
 }
 
 type FileNamingConfig struct {

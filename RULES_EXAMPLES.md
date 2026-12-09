@@ -30,6 +30,7 @@
 | [CAL050](#cal050) | AL AA0131: число `%1..%99`-плейсхолдеров в формате `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` против числа аргументов; формат из литерала или `TextConst` (все языки); только warning, файл не изменяется (Pass 10) | [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go) |
 | [CAL051](#cal051-calcdate) | AL AA0462: строковая формула даты в `CALCDATE(...)` должна быть заключена в угловые скобки `<...>`; **только warning**, файл не изменяется | [TestCAL051StringLiterals](internal/rules/cal051_calcdate_test.go), [TestCAL051StrSubstNo](internal/rules/cal051_calcdate_test.go), [TestCAL051Variables](internal/rules/cal051_calcdate_test.go), [TestCAL051DiffModes](internal/rules/cal051_calcdate_test.go) |
 | [CAL052](#cal052) | Только проверка (без правок): паттерны доступа к Record — `FINDSET`/`FIND('-')`/`FIND('+')` без `NEXT` (AA0181), `GET`/`FINDFIRST`/`FINDLAST` вместе с `NEXT` (AA0233), проверки существования через `COUNT()` в сравнении с 0 и неиспользуемые по данным `FINDFIRST`/`FINDLAST` у локальных Record — нужен `ISEMPTY()` (LC0081) | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
+| [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `|`, `&`, `<`/`>`, ведущий `@`) в аргументах `FromValue`/`ToValue` вызова `SETRANGE` — вместо них нужен `SETFILTER`; `DotNet`/`Automation`/`OCX`-ресиверы пропускаются | [TestCAL053PositiveCases#L103](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases#L126](internal/rules/cal053_setrange_test.go#L126), [TestCAL053DiffModes#L287](internal/rules/cal053_setrange_test.go#L287) |
 
 ---
 
@@ -1430,6 +1431,60 @@ after:  t50050 - Incoming Alpha.txt (без изменений ID)
 [TestCAL040DuplicateConflict](internal/cli/cal040_test.go),
 [uniqueness_test.go](internal/uniqueness/uniqueness_test.go),
 golden-кейсы [testdata/cases/cal040_*](testdata/cases).
+
+---
+
+## 4c. Диагностические правила (только warning)
+
+<a id="cal053"></a>
+### CAL053 — фильтр-операторы внутри SETRANGE (AL LC0008)
+
+Правило **только предупреждает** (`Fixed=false`, байты файла не меняются) и
+выполняется в `Pass 10` — финальном read-only проходе по полностью
+трансформированному файлу (рядом с проверкой длинных строк `CAL030`, общий
+парсинг `finalObj`). Проверяются все встроенные триггеры и процедуры `CODE`
+с учётом diff-скоупа (`ModeSkip` — пропуск юнита, `ModePartial` — только
+изменённые строки).
+
+Ищутся вызовы `SETRANGE(Field [, FromValue [, ToValue]])` — квалифицированные
+(`Rec.SETRANGE(...)`, `ItemLedgL.SETRANGE(...)`) и неквалифицированные
+(`SETRANGE(...)`); ресиверы `DotNet`/`Automation`/`OCX` не проверяются. В
+аргументах `FromValue` (индекс 1) и `ToValue` (индекс 2) — никогда в имени
+поля (аргумент 0) — обнаруживаются операторы C/AL filter expressions в
+строковых литералах (включая литеральные операнды конкатенаций через `+`,
+например `'*' + SearchText + '*'`):
+
+| Оператор | Смысл |
+|---|---|
+| `..` | диапазон |
+| `*` | маска |
+| `\|` | OR |
+| `&` | AND |
+| `<`, `>` (в т.ч. `<>`, `<=`, `>=`) | сравнение |
+| ведущий `@` | регистронезависимый префикс ( `@` внутри значения, например в e-mail, не считается) |
+
+Диагностика на строку вызова: `filter operator '<op>' in SETRANGE argument;
+use SETFILTER instead (LC0008)`.
+
+**Исходный код:**
+
+```cal
+      ItemL.SETRANGE("No.", 'A..Z');                    // НАРУШЕНИЕ: '..'
+      ItemL.SETRANGE("Name", '*' + SearchTextP + '*');  // НАРУШЕНИЕ: '*'
+      ItemL.SETRANGE("Vendor No.", 'V1|V2');            // НАРУШЕНИЕ: '|'
+```
+
+**После проверки (код не меняется, только warning):**
+
+```cal
+      ItemL.SETRANGE("No.", 'A..Z');           // warning: use SETFILTER instead
+      ItemL.SETRANGE("Name", '*' + SearchTextP + '*');  // warning
+      ItemL.SETRANGE("Vendor No.", 'V1|V2');   // warning
+      // НЕ трогать: SETRANGE("No.", 'ITEM-001'), SETRANGE("E-Mail", 'user@company.com'),
+      // SETRANGE("Blocked") (1 аргумент), SETFILTER("No.", '<>'''''), DotNet.SetRange('*')
+```
+
+**Тест:** [TestCAL053PositiveCases](internal/rules/cal053_setrange_test.go#L103), [TestCAL053NegativeCases](internal/rules/cal053_setrange_test.go#L126), [TestCAL053EmbeddedTriggers](internal/rules/cal053_setrange_test.go#L217), [TestCAL053ConfigDisabled](internal/rules/cal053_setrange_test.go#L230), [TestCAL053DefaultPipelineCheckOnly](internal/rules/cal053_setrange_test.go#L244), [TestCAL053DiffModes](internal/rules/cal053_setrange_test.go#L287)
 
 ---
 
