@@ -29,6 +29,7 @@
 | [CAL041](#cal041) | Уникальность имен в области видимости (дубли git-мерджей): идентичные дубли удаляются, конфликты — ошибка; `renameSuffix` переименовает входящий дуп и правит ссылки только в измененном коде; только diff-режим | [TestCal041DuplicateVarIdentical#L77](internal/rules/cal041_test.go#L77), [TestCal041DuplicateFuncConflictRenameSuffix#L256](internal/rules/cal041_test.go#L256), [TestCal041BaselineNameImmutable#L374](internal/rules/cal041_test.go#L374) |
 | [CAL050](#cal050) | AL AA0131: число `%1..%99`-плейсхолдеров в формате `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` против числа аргументов; формат из литерала или `TextConst` (все языки); только warning, файл не изменяется (Pass 10) | [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go) |
 | [CAL051](#cal051-calcdate) | AL AA0462: строковая формула даты в `CALCDATE(...)` должна быть заключена в угловые скобки `<...>`; **только warning**, файл не изменяется | [TestCAL051StringLiterals](internal/rules/cal051_calcdate_test.go), [TestCAL051StrSubstNo](internal/rules/cal051_calcdate_test.go), [TestCAL051Variables](internal/rules/cal051_calcdate_test.go), [TestCAL051DiffModes](internal/rules/cal051_calcdate_test.go) |
+| [CAL052](#cal052) | Только проверка (без правок): паттерны доступа к Record — `FINDSET`/`FIND('-')`/`FIND('+')` без `NEXT` (AA0181), `GET`/`FINDFIRST`/`FINDLAST` вместе с `NEXT` (AA0233), проверки существования через `COUNT()` в сравнении с 0 и неиспользуемые по данным `FINDFIRST`/`FINDLAST` у локальных Record — нужен `ISEMPTY()` (LC0081) | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 
 ---
 
@@ -1177,6 +1178,62 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050ShadowedBuiltinsIgnored](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstQuotedAndCommentSegments](internal/rules/cal050_placeholders_test.go), [TestCAL050EmbeddedTrigger](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go), [TestCAL050ProcessReadOnly](internal/rules/cal050_placeholders_test.go), [TestCAL050ProcessAfterCAL006UsesTextConst](internal/rules/cal050_placeholders_test.go)
+
+---
+
+<a id="cal052"></a>
+### CAL052 — паттерны доступа к Record (AA0181 + AA0233 + LC0081, только warning)
+
+Правило **проверочное**: выполняется в финальном `Pass 10` на полностью преобразованном файле (рядом с проверкой длины строк CAL030, переиспользуя тот же парсинг `finalObj`) и **никогда не меняет байты файла** — все диагностики `SeverityWarning`, `Fixed: false`. Область анализа — каждый embedded-триггер и каждая `PROCEDURE` из `CODE`; в diff-режиме: `ModeSkip` — молчание, `ModePartial` — предупреждения только на изменённых строках (гейт `ChangedBodyLines`, как у CAL030).
+
+Приёмники распознаются строго как Record (через `directReceiverInfo`): локальные/параметрические/глобальные переменные `BaseType=Record`, DataItems отчётов/XMLport, неявные `Rec`/`xRec` (только когда у объекта есть собственный `Rec`) и **неквалифицированные** вызовы `FINDSET/FINDFIRST/FINDLAST/FIND/NEXT/GET/COUNT` внутри объектов с собственным `Rec` (при наличии неразрешённого `WITH`-блока неквалифицированные вызовы не приписываются `Rec`). Не-Record приёмники (`Codeunit.Count()`, `_XmlDoc.Count` у DotNet, `Page`, `Query`) не трогаются.
+
+- **AA0181** — `FINDSET()`, `FIND('-')` или `FIND('+')` без единого `NEXT()` на том же приёмнике в юните: `"%s on '%s' is called without NEXT(); consider FINDFIRST()/FINDLAST() or ISEMPTY() (AA0181)"`. Пропускается, если запись передаётся аргументом в другой вызов (итерирует callee) или является `VAR`-параметром; локальные, не-VAR параметры и глобальные без передачи — предупреждаются.
+- **AA0233** — позиционирование `GET`/`FINDFIRST`/`FINDLAST` непосредственно перед `NEXT()` (цепочки `IF r.FINDFIRST() THEN REPEAT ... UNTIL r.NEXT() = 0` и `WHILE r.NEXT() <> 0 DO` распознаются; `RESET` снимает якорь, более поздний `FINDSET`/`FIND('-')/FIND('+')` перекрывает): `"%s() on '%s' should not be used with NEXT(); use FINDSET() or FIND('-')/FIND('+') instead (AA0233)"`. Одно предупреждение на позиционирование.
+- **LC0081 (a)** — `r.COUNT() = 0`, `<> 0`, `> 0` и обратные `0 = ...`, `0 <> ...`, `0 < ...` (в т.ч. `COUNT` без скобок и неквалифицированный на `Rec`): `"use ISEMPTY() instead of COUNT() to check record existence on '%s' (LC0081)"`.
+- **LC0081 (b)** — только для **локальных не-VAR** Record-переменных: позиционирование в булевом/выраженческом контексте (`IF [NOT] r.FINDFIRST() THEN`, `EXIT(r.FINDFIRST())`, `Flag := r.FINDFIRST()`), если во всей юните запись нигде не читается (доступ к полям, `NEXT`, передача аргументом в любой вызов, присваивание туда/обратно) — `"use r.ISEMPTY() instead of r.FINDFIRST() when record fields are not used (LC0081)"`. `Rec`/`xRec`, `VAR`-параметры и глобальные никогда не предупреждаются (их состояние видны вызывающему/UI). Совместная строка `FIND('-')`/`FIND('+')` не дублируется: LC0081 сильнее AA0181.
+
+**Примеры (нарушения):**
+
+```cal
+    PROCEDURE FindSetNoNext@1();
+    VAR
+      ItemL@1000 : Record 32;
+      TotalL@1001 : Decimal;
+    BEGIN
+      IF ItemL.FINDSET() THEN          // НАРУШЕНИЕ AA0181: нет NEXT() на ItemL
+        TotalL := ItemL.Quantity;
+      IF ItemL.FINDFIRST() THEN        // НАРУШЕНИЕ AA0233: FINDFIRST + UNTIL NEXT
+        REPEAT
+          TotalL += ItemL.Quantity;
+        UNTIL ItemL.NEXT() = 0;
+      IF ItemL.COUNT() = 0 THEN        // НАРУШЕНИЕ LC0081: проверка существования
+        MESSAGE('%1', 0);
+      IF ItemL.ISEMPTY() THEN          // НЕ трогать: корректная проверка
+        MESSAGE('%1', 1);
+    END;
+```
+
+**Примеры (не трогать):**
+
+```cal
+    PROCEDURE Negatives@2(VAR RecP@1000 : Record 32);
+    VAR
+      ItemL@1001 : Record 32;
+      TotalL@1002 : Decimal;
+    BEGIN
+      IF ItemL.FINDSET() THEN          // НЕ трогать: классический цикл
+        REPEAT
+          TotalL += ItemL.Quantity;
+        UNTIL ItemL.NEXT() = 0;
+      IF ItemL.FINDFIRST() THEN
+        MESSAGE('%1', ItemL.Quantity); // НЕ трогать LC0081: поле читается
+      IF RecP.FINDSET() THEN           // НЕ трогать: VAR-параметр, итерирует callee
+        MESSAGE('%1', 2);
+    END;
+```
+
+**Тест:** [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) — `TestCAL052AA0181FINDSETWithoutNext`, `TestCAL052AA0181FINDPlusMinus`, `TestCAL052AA0181Negatives`, `TestCAL052AA0233FindFirstRepeatUntilNext`, `TestCAL052AA0233WhileNextAndGet`, `TestCAL052AA0233WarnsOncePerPositioning`, `TestCAL052AA0233ResetClearsPositioning`, `TestCAL052LC0081CountZero`, `TestCAL052LC0081CountNegatives`, `TestCAL052LC0081CountUnqualifiedRec`, `TestCAL052LC0081UnusedFindFirst`, `TestCAL052LC0081ExitContext`, `TestCAL052LC0081UnusedNegatives`, `TestCAL052NonRecordReceiversIgnored`, `TestCAL052UnqualifiedRec`, `TestCAL052WithBlockBlocksUnqualifiedAttribution`, `TestCAL052EndToEndReadOnly`, `TestCAL052DiffModeSkip`, `TestCAL052DiffModePartialAndFull`, `TestCAL052ModeFullNoScope`.
 
 ---
 

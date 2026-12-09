@@ -279,7 +279,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
 	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
 	calcDateCheck := cfg.IsRuleEnabled(config.RuleCalcDateFormula)
-	if overlongCheck || placeholderCheck || calcDateCheck {
+	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -292,6 +293,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if calcDateCheck {
 			allDiags = append(allDiags, runCalcDateFormulaCheck(finalObj, cfg, fscope)...)
+		}
+		if recordAccessCheck {
+			allDiags = append(allDiags, runRecordAccessCheck(finalObj, cfg, fscope)...)
 		}
 	}
 

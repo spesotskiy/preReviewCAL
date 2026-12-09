@@ -46,6 +46,11 @@ const (
 	// CALCDATE() call uses a string date formula whose tokens are not enclosed
 	// in angle brackets <...>. Check-only, never modifies file bytes.
 	RuleCalcDateFormula = "CAL051"
+	// RuleRecordAccess (CAL052) checks Record data-access patterns (AL AA0181 +
+	// AA0233 + LC0081): FINDSET without NEXT, GET/FINDFIRST/FINDLAST used with
+	// NEXT, and existence checks that should use ISEMPTY. Check-only: never
+	// modifies file bytes.
+	RuleRecordAccess = "CAL052"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -76,6 +81,7 @@ var AllRuleCodes = []string{
 	RuleDuplicateName,
 	RuleStringPlaceholders,
 	RuleCalcDateFormula,
+	RuleRecordAccess,
 }
 
 type FileNamingConfig struct {

@@ -63,6 +63,7 @@
     "CAL040": { "enabled": true },
     "CAL041": { "enabled": true, "renameSuffix": "" },
     "CAL050": { "enabled": true },
-    "CAL051": { "enabled": true }
+    "CAL051": { "enabled": true },
+    "CAL052": { "enabled": true }
   }
 }
