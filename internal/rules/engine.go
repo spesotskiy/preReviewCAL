@@ -273,15 +273,24 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 	}
 
-	// Pass 10 (bugs #3 task 6): final read-only overlong-line check on the fully
-	// transformed file so [CAL030] warnings report exact 1-based line numbers of
-	// the output (earlier passes may add/remove lines above the warned line).
-	if cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0 {
+	// Pass 10 (bugs #3 task 6 + CAL050): final read-only checks on the fully
+	// transformed file so warnings report exact 1-based line numbers of the
+	// output (earlier passes may add/remove lines above the warned line;
+	// WITH / CAL004 / CAL006 have already run). A single finalObj parse is
+	// reused when any Pass 10 check is enabled.
+	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
+	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
+	if overlongCheck || placeholderCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
 		}
-		allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
+		if overlongCheck {
+			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
+		}
+		if placeholderCheck {
+			allDiags = append(allDiags, runStringPlaceholderCheck(finalObj, cfg, fscope)...)
+		}
 	}
 
 	// Ensure UTF-8 without BOM and optional line ending preference.

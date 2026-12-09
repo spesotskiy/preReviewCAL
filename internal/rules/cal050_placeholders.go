@@ -1,0 +1,372 @@
+package rules
+
+import (
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"prereviewcal/internal/cal"
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/objectfile"
+)
+
+// CAL050 (AL AA0131): the number of C/AL string placeholders (%1..%99) in the
+// format expression of unqualified STRSUBSTNO / ERROR / MESSAGE / CONFIRM calls
+// must match the number of supplied value arguments. Read-only rule: it only
+// reports SeverityWarning diagnostics and never edits the file. It runs in the
+// final Pass 10 on the fully transformed output, so reported 1-based line
+// numbers match the result (CAL004/CAL006 TextConst promotions included).
+//
+// Format resolution:
+//  1. a single string literal '...' (with '' unescaped);
+//  2. a single identifier referencing a TextConst declaration (local VAR first,
+//     then global VAR); EVERY language segment of the multilingual value is
+//     checked and the language code is included in the message;
+//  3. any other expression (Text variable, function call, concatenation) is
+//     skipped silently, e.g. the outer ERROR in ERROR(STRSUBSTNO('Item %1', No))
+//     while the inner STRSUBSTNO is still checked.
+//
+// CONFIRM special case: with >= 2 arguments, argument 1 is the Default : Boolean
+// flag, so value arguments start at index 2.
+
+var (
+	cal050PlaceholderRe = regexp.MustCompile(`%([1-9][0-9]*)`)
+	cal050LangCodeRe    = regexp.MustCompile(`^[A-Za-z]{3}$`)
+)
+
+// cal050Funcs are the checked builtin names (UPPERCASE) whose argument 0 is a
+// format string.
+var cal050Funcs = map[string]bool{
+	"STRSUBSTNO": true,
+	"ERROR":      true,
+	"MESSAGE":    true,
+	"CONFIRM":    true,
+}
+
+// cal050LangText is one 'LAN=value' segment of a TextConst declaration.
+type cal050LangText struct {
+	lang  string
+	value string
+}
+
+// runStringPlaceholderCheck is the read-only Pass 10 check (like
+// runOverlongLineCheck): it walks all embedded triggers and CODE procedures of
+// the final object and reports placeholder/argument-count mismatches.
+func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	if !cfg.IsRuleEnabled(config.RuleStringPlaceholders) {
+		return nil
+	}
+	var cs *cal.CodeSection
+	if obj.Code != nil {
+		cs = cal.ParseCodeSection(obj.Code.Raw)
+	}
+	osym := buildObjectSymbols(obj, cs)
+	var diags []Diagnostic
+
+	// Embedded triggers (OnRun / OnValidate / ...).
+	for _, tr := range obj.Triggers {
+		us := fscope.TriggerScope(tr)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		td := cal.ParseTrigger(tr.Raw)
+		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+			continue
+		}
+		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		var changedLines map[int]bool
+		if us.Mode == diffscope.ModePartial {
+			changedLines = us.ChangedBodyLines(body)
+		}
+		diags = append(diags, cal050CheckBody(body, td.LocalVars, nil, nil, osym, changedLines, tr.StartOffset+td.BodyStart, obj)...)
+	}
+
+	// CODE procedures.
+	if cs != nil {
+		for _, proc := range cs.Procedures {
+			us := fscope.ProcScope(proc)
+			if us.Mode == diffscope.ModeSkip {
+				continue
+			}
+			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+				continue
+			}
+			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			var changedLines map[int]bool
+			if us.Mode == diffscope.ModePartial {
+				changedLines = us.ChangedBodyLines(body)
+			}
+			diags = append(diags, cal050CheckBody(body, proc.LocalVars, proc.Params, proc.ReturnVar, osym, changedLines, obj.Code.StartOffset+proc.BodyStart, obj)...)
+		}
+	}
+
+	return diags
+}
+
+// cal050CheckBody scans one C/AL body (lexed with offsets relative to
+// baseOffset in the file) for mismatched placeholder calls. changedLines (1-based
+// body lines, nil = all lines eligible) restricts reporting in ModePartial.
+func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDecl, retVar *cal.VarDecl, osym *objectSymbols, changedLines map[int]bool, baseOffset int, obj *objectfile.ObjectFile) []Diagnostic {
+	scope := buildLocalScope(params, retVar, localVars, osym)
+	tokens := cal.Lex(body)
+	var diags []Diagnostic
+
+	for i, tok := range tokens {
+		if tok.Kind != cal.TokIdent {
+			continue
+		}
+		fn := strings.ToUpper(tok.Text)
+		if !cal050Funcs[fn] {
+			continue
+		}
+		// Member calls (Obj.ERROR(...), Record::ERROR(...)) are user methods: ignore.
+		if isMemberAccess(tokens, i) {
+			continue
+		}
+		// A local/global variable of the same name shadows the builtin: ignore.
+		if scope.vars[strings.ToLower(tok.IdentName())] != nil {
+			continue
+		}
+		lp := cal.NextCode(tokens, i+1)
+		if lp == -1 || tokens[lp].Kind != cal.TokLParen {
+			continue
+		}
+		rp := cal050MatchParen(tokens, lp)
+		if rp == -1 {
+			continue
+		}
+		args := cal050SplitArgs(tokens, lp, rp)
+		if len(args) == 0 {
+			// ERROR() / MESSAGE() with no arguments is valid in C/AL.
+			continue
+		}
+
+		numValue := len(args) - 1
+		if fn == "CONFIRM" && len(args) >= 2 {
+			// argument 1 is the Default : Boolean flag, not a placeholder value.
+			numValue = len(args) - 2
+		}
+
+		line := obj.LineOfOffset(baseOffset + tok.Start)
+		emit := func(maxPh int, subject string) {
+			if changedLines != nil && !changedLines[tok.Line] {
+				return
+			}
+			if maxPh == numValue {
+				return
+			}
+			var msg string
+			if numValue < maxPh {
+				msg = fmt.Sprintf("%s: format text uses up to %%%d but only %d value argument(s) supplied", subject, maxPh, numValue)
+			} else if maxPh == 0 {
+				msg = fmt.Sprintf("%s: %d value argument(s) supplied but the format text has no placeholders", subject, numValue)
+			} else {
+				msg = fmt.Sprintf("%s: %d value argument(s) supplied but the format text uses up to %%%d", subject, numValue, maxPh)
+			}
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleStringPlaceholders,
+				Severity: SeverityWarning,
+				Line:     line,
+				Message:  msg,
+				Fixed:    false,
+			})
+		}
+
+		arg0 := args[0]
+		if codeIdxs := cal050CodeTokens(tokens, arg0.start, arg0.end); len(codeIdxs) == 1 {
+			t := tokens[codeIdxs[0]]
+			switch t.Kind {
+			case cal.TokString:
+				emit(cal050MaxPlaceholder(unquoteCALString(t.Text)), fn)
+			case cal.TokIdent, cal.TokQuotedIdent:
+				name := t.IdentName()
+				if tc := cal050FindTextConst(localVars, osym, name); tc != nil {
+					for _, seg := range cal050ParseTextConst(tc.TypeText) {
+						emit(cal050MaxPlaceholder(seg.value), fmt.Sprintf("%s TextConst %s (%s)", fn, name, seg.lang))
+					}
+				}
+			}
+		}
+		// Any other format expression (Text variable, call, concatenation):
+		// skipped silently.
+	}
+
+	return diags
+}
+
+// cal050MatchParen returns the index of the ')' matching the '(' at lpIdx, or -1.
+func cal050MatchParen(tokens []cal.Token, lpIdx int) int {
+	depth := 0
+	for i := lpIdx; i < len(tokens); i++ {
+		switch tokens[i].Kind {
+		case cal.TokLParen:
+			depth++
+		case cal.TokRParen:
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// cal050Arg is one top-level argument span [start, end) of token indexes.
+type cal050Arg struct {
+	start int
+	end   int
+}
+
+// cal050SplitArgs splits the argument list inside the call parens at
+// ( ) [ ] { }-depth 0 into top-level arguments. An empty list yields no args.
+func cal050SplitArgs(tokens []cal.Token, lpIdx, rpIdx int) []cal050Arg {
+	var args []cal050Arg
+	depth := 0
+	argStart := -1
+	for i := lpIdx + 1; i < rpIdx; i++ {
+		switch tokens[i].Kind {
+		case cal.TokLParen, cal.TokLBracket:
+			depth++
+		case cal.TokRParen, cal.TokRBracket:
+			depth--
+		case cal.TokComma:
+			if depth == 0 {
+				if argStart != -1 {
+					args = append(args, cal050Arg{argStart, i})
+				} else {
+					args = append(args, cal050Arg{i, i})
+				}
+				argStart = -1
+				continue
+			}
+		}
+		if depth == 0 && argStart == -1 && !tokens[i].IsTrivia() {
+			argStart = i
+		}
+	}
+	if argStart != -1 {
+		args = append(args, cal050Arg{argStart, rpIdx})
+	}
+	return args
+}
+
+// cal050CodeTokens returns the indexes of non-trivia tokens inside [start, end).
+func cal050CodeTokens(tokens []cal.Token, start, end int) []int {
+	var res []int
+	for i := start; i < end && i < len(tokens); i++ {
+		if !tokens[i].IsTrivia() {
+			res = append(res, i)
+		}
+	}
+	return res
+}
+
+// cal050FindTextConst resolves an identifier to a TextConst variable declaration:
+// procedure-local VAR first, then object-global VAR. Returns nil when the name is
+// not declared or declared with another type.
+func cal050FindTextConst(localVars *cal.VarSection, osym *objectSymbols, name string) *cal.VarDecl {
+	lower := strings.ToLower(name)
+	if localVars != nil {
+		for _, v := range localVars.Decls {
+			if strings.ToLower(v.Name) == lower {
+				if v.IsTextConst {
+					return v
+				}
+				return nil
+			}
+		}
+	}
+	if osym != nil {
+		if v := osym.globals[lower]; v != nil && v.IsTextConst {
+			return v
+		}
+	}
+	return nil
+}
+
+// cal050MaxPlaceholder returns the highest %N placeholder index in the text
+// (0 when there are none).
+func cal050MaxPlaceholder(text string) int {
+	maxPh := 0
+	for _, m := range cal050PlaceholderRe.FindAllStringSubmatch(text, -1) {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > maxPh {
+			maxPh = n
+		}
+	}
+	return maxPh
+}
+
+// cal050ParseTextConst parses the multilingual body of a TextConst declaration
+// type ('ENU=...;RUS="..."'; the outer C/AL single-quoted literal) into
+// (language, text) pairs. ';' splits outside double quotes, outer "..." is
+// unquoted with "" -> ", '@@@' comment segments and malformed segments are
+// skipped.
+func cal050ParseTextConst(typeText string) []cal050LangText {
+	first := strings.IndexByte(typeText, '\'')
+	last := strings.LastIndexByte(typeText, '\'')
+	if first < 0 || last <= first {
+		return nil
+	}
+	inner := strings.ReplaceAll(typeText[first+1:last], "''", "'")
+
+	var res []cal050LangText
+	for _, seg := range cal050SplitSegments(inner) {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || strings.HasPrefix(seg, "@@@") {
+			continue
+		}
+		eq := strings.IndexByte(seg, '=')
+		if eq <= 0 {
+			continue
+		}
+		lang := strings.TrimSpace(seg[:eq])
+		if !cal050LangCodeRe.MatchString(lang) {
+			continue
+		}
+		res = append(res, cal050LangText{
+			lang:  strings.ToUpper(lang),
+			value: cal050UnquoteDouble(strings.TrimSpace(seg[eq+1:])),
+		})
+	}
+	return res
+}
+
+// cal050SplitSegments splits on ';' outside double-quoted regions (" doubled
+// inside quotes escapes a literal quote).
+func cal050SplitSegments(s string) []string {
+	var segs []string
+	var cur strings.Builder
+	inQuotes := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '"' {
+			if inQuotes && i+1 < len(s) && s[i+1] == '"' {
+				cur.WriteString(`""`)
+				i++
+				continue
+			}
+			inQuotes = !inQuotes
+			cur.WriteByte(c)
+			continue
+		}
+		if c == ';' && !inQuotes {
+			segs = append(segs, cur.String())
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	segs = append(segs, cur.String())
+	return segs
+}
+
+// cal050UnquoteDouble removes the outer double quotes of a TextConst segment
+// value, unescaping "" to ".
+func cal050UnquoteDouble(v string) string {
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		return strings.ReplaceAll(v[1:len(v)-1], `""`, `"`)
+	}
+	return v
+}

@@ -37,6 +37,11 @@ const (
 	// procedure names within their scope, cleaning up duplicates introduced
 	// by git merges.
 	RuleDuplicateName = "CAL041"
+	// RuleStringPlaceholders (CAL050, AL AA0131) checks the number of %1..%99
+	// placeholders in the format string of unqualified STRSUBSTNO / ERROR /
+	// MESSAGE / CONFIRM calls against the number of supplied value arguments.
+	// Read-only: it only reports warnings and never modifies the file.
+	RuleStringPlaceholders = "CAL050"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -65,6 +70,7 @@ var AllRuleCodes = []string{
 	RuleCommentedCode,
 	RuleNumericIDUniqueness,
 	RuleDuplicateName,
+	RuleStringPlaceholders,
 }
 
 type FileNamingConfig struct {

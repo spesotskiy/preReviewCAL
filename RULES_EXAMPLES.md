@@ -27,6 +27,7 @@
 | [CAL035](#cal035-commented-code) | Удаляет отдельные `{...}`-блоки и закомментированный `//`-код, чистит пустые пары `<<`/`>>`, защищает `{...}` | [comments_rules_test.go](internal/rules/comments_rules_test.go), [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt) |
 | [CAL040](#cal040) | Уникальность числовых ID после git-слияний: ID из `--priority-ref` неизменяемы, дубликаты входящих объектов перенумеровываются (+переименование файла), дубликаты секций/`@anchor` — внутри объекта | [TestCAL040ObjectIDDuplicateRenumber](internal/cli/cal040_test.go), [TestBuildPlanModifiedDuplicateConflicts](internal/uniqueness/uniqueness_test.go), [cal040_section_ids](testdata/cases/cal040_section_ids/input/p50060%20-%20CAL040%20Section%20IDs.txt) |
 | [CAL041](#cal041) | Уникальность имен в области видимости (дубли git-мерджей): идентичные дубли удаляются, конфликты — ошибка; `renameSuffix` переименовает входящий дуп и правит ссылки только в измененном коде; только diff-режим | [TestCal041DuplicateVarIdentical#L77](internal/rules/cal041_test.go#L77), [TestCal041DuplicateFuncConflictRenameSuffix#L256](internal/rules/cal041_test.go#L256), [TestCal041BaselineNameImmutable#L374](internal/rules/cal041_test.go#L374) |
+| [CAL050](#cal050) | AL AA0131: число `%1..%99`-плейсхолдеров в формате `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` против числа аргументов; формат из литерала или `TextConst` (все языки); только warning, файл не изменяется (Pass 10) | [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go) |
 
 ---
 
@@ -1113,6 +1114,36 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 ```
 
 **Тест:** [TestCal041DuplicateVarIdentical](internal/rules/cal041_test.go#L77), [TestCal041DuplicateGlobalVarIdentical](internal/rules/cal041_test.go#L131), [TestCal041DuplicateVarConflict](internal/rules/cal041_test.go#L167), [TestCal041DuplicateFuncIdenticalBody](internal/rules/cal041_test.go#L206), [TestCal041DuplicateFuncConflictRenameSuffix](internal/rules/cal041_test.go#L256), [TestCal041DuplicateVarConflictRenameSuffix](internal/rules/cal041_test.go#L327), [TestCal041BaselineNameImmutable](internal/rules/cal041_test.go#L374), [TestCal041ShadowGlobalWarningOnly](internal/rules/cal041_test.go#L424), [TestCal041TriggerDuplicateVar](internal/rules/cal041_test.go#L466), [TestCal041SilentInFullFileMode](internal/rules/cal041_test.go#L533)
+
+---
+
+<a id="cal050"></a>
+### CAL050 — плейсхолдеры формата против аргументов (AL AA0131, только warning)
+
+Финальный read-only проход Pass 10: номера строк предупреждений соответствуют итоговому файлу.
+Проверяются неквалифицированные вызовы `STRSUBSTNO` / `ERROR` / `MESSAGE` / `CONFIRM`
+(не после `.`/`::`, не затененные переменной с тем же именем). `CONFIRM` с ≥2 аргументами:
+аргумент 1 — флаг `Default : Boolean`, значения начинаются с индекса 2.
+Формат разрешается из строкового литерала или из `TextConst` (локального, затем глобального;
+проверяется КАЖДЫЙ языковой вариант, сегменты `@@@`-комментариев игнорируются);
+любые другие выражения (переменная `Text`, вызов, конкатенация) пропускаются.
+
+```cal
+    VAR
+      GlobalErr@1000 : TextConst '@@@Do not translate %1 %2;ENU=Bad value %1;RUS=Bad value %1 %2';
+
+    PROCEDURE Check@1(ItemNo@1000 : Code[20]);
+    BEGIN
+      ERROR('%1 and %3', ItemNo);          // НАРУШЕНИЕ: максимум %3, один аргумент
+      ERROR();                             // НЕ трогать: ERROR() без аргументов допустим
+      MESSAGE('%1', ItemNo, ItemNo);       // НАРУШЕНИЕ: два аргумента при одном %1
+      IF CONFIRM('Proceed %1?', TRUE) THEN;// НАРУШЕНИЕ: Default не является значением
+      ERROR(STRSUBSTNO('%1 %2', ItemNo));  // warning только по вложенному STRSUBSTNO
+      ERROR(GlobalErr, ItemNo);            // НАРУШЕНИЕ только для (RUS): ENU совпал
+    END;
+```
+
+**Тест:** [TestCAL050Basics](internal/rules/cal050_placeholders_test.go), [TestCAL050ShadowedBuiltinsIgnored](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstLanguages](internal/rules/cal050_placeholders_test.go), [TestCAL050TextConstQuotedAndCommentSegments](internal/rules/cal050_placeholders_test.go), [TestCAL050EmbeddedTrigger](internal/rules/cal050_placeholders_test.go), [TestCAL050DiffModes](internal/rules/cal050_placeholders_test.go), [TestCAL050ProcessReadOnly](internal/rules/cal050_placeholders_test.go), [TestCAL050ProcessAfterCAL006UsesTextConst](internal/rules/cal050_placeholders_test.go)
 
 ---
 
