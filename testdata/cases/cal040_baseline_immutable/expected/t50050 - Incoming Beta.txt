@@ -1,0 +1,27 @@
+OBJECT Table 50050 Incoming Beta
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Code          ;Code10         }
+    { 2   ;   ;Description   ;Text80         }
+  }
+  KEYS
+  {
+    {    ;Code                                  ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}

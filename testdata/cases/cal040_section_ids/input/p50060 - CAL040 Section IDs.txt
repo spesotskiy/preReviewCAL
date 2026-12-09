@@ -1,0 +1,44 @@
+OBJECT Page 50060 CAL040 Section IDs
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    SourceTable=Table32;
+    OnOpenPage=BEGIN
+                 UsedGlobal := 1;
+                 IF CONFIRM(FirstMsg) THEN
+                   MESSAGE(SecondMsg);
+               END;
+  }
+  CONTROLS
+  {
+    { 1   ;0   ;Container ;
+                ContainerType=ContentArea }
+
+    { 1   ;1   ;Field     ;
+                SourceExpr=ItemNoG }
+
+    { 2   ;1   ;Group     ;
+                GroupType=Repeater }
+
+    { 3   ;2   ;Field     ;
+                PageField=1:Name }
+  }
+  CODE
+  {
+    VAR
+      UsedGlobal@1000 : Integer;
+      FirstMsg@1001 : TextConst 'ENU=first';
+      SecondMsg@1001 : TextConst 'ENU=second';
+      ItemNoG@1002 : Code[20];
+
+    BEGIN
+    END.
+  }
+}

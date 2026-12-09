@@ -90,6 +90,26 @@ func indexType(objectType string) string {
 	return canonicalType(objectType)
 }
 
+// IndexedObject describes one file discovered by WorkspaceIndex scanning.
+type IndexedObject struct {
+	ObjectType string
+	ID         int
+	Path       string
+}
+
+// ListObjects returns all (type, id, path) triples discovered while scanning the
+// objects directory (used by CAL040 to build the baseline ID set).
+func (idx *WorkspaceIndex) ListObjects() []IndexedObject {
+	if idx == nil {
+		return nil
+	}
+	out := make([]IndexedObject, 0, len(idx.byPath))
+	for k, path := range idx.byPath {
+		out = append(out, IndexedObject{ObjectType: k.objectType, ID: k.id, Path: path})
+	}
+	return out
+}
+
 // SchemaFromObject builds a TableSchema directly from a parsed ObjectFile
 // (fields + public, non-local procedures). Used for the object being processed itself.
 func SchemaFromObject(obj *ObjectFile) *TableSchema {

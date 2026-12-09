@@ -714,6 +714,40 @@ func scanUntilSemi(tokens []Token, startIdx int) int {
 	return len(tokens) - 1
 }
 
+// NormalizeSignature produces a comparison form of C/AL source text: comments and
+// layout are dropped, all tokens are single-spaced, "@<number>" object-ID suffixes
+// are removed and identifiers/keywords are lowercased. String literals are kept
+// case-sensitively unless lowerStrings is true (procedure body comparison per CAL041
+// normalizes casing completely, declaration comparison keeps TextConst payloads).
+func NormalizeSignature(raw string, lowerStrings bool) string {
+	var b strings.Builder
+	prevAt := false
+	for _, t := range Lex(raw) {
+		if t.IsTrivia() || t.Kind == TokEOF {
+			continue
+		}
+		if t.Kind == TokAt {
+			prevAt = true
+			continue
+		}
+		if prevAt {
+			prevAt = false
+			if t.Kind == TokNumber {
+				continue
+			}
+		}
+		text := t.Text
+		if t.Kind != TokString || lowerStrings {
+			text = strings.ToLower(text)
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(text)
+	}
+	return b.String()
+}
+
 func lineStartOf(s string, pos int) int {
 	if pos <= 0 {
 		return 0

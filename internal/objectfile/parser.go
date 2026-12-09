@@ -52,6 +52,16 @@ type DataItemDecl struct {
 	TableID int
 }
 
+// ElementID is a numeric identifier found in an object file, together with the
+// exact byte span of the digit run in ObjectFile.Raw (so CAL040 can renumber it).
+type ElementID struct {
+	Kind      string // Object, Field, Key, FieldGroup, Control, DatasetItem, XMLElement, MenuNode, Label, IDProperty, TextConst
+	OwnerPath string // owning section/scope path, e.g. "CONTROLS", "REQUESTPAGE.CONTROLS", "CODE:ShowMessage"
+	Value     int
+	Start     int // byte offset of the first digit
+	End       int // byte offset after the last digit
+}
+
 // ObjectFile is the lossless Level-1 representation of a NAV 2017 .txt object file.
 type ObjectFile struct {
 	Raw           string
@@ -59,6 +69,8 @@ type ObjectFile struct {
 	HadBOM        bool
 	ObjectType    string
 	ObjectID      int
+	ObjectIDStart int // byte offset of the OBJECT header ID digits (0 when unknown)
+	ObjectIDEnd   int
 	ObjectName    string
 	ObjectSubtype string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
 	SourceTable   int    // TableNo / SourceTable ID if present (or ObjectID for Table)
@@ -67,6 +79,7 @@ type ObjectFile struct {
 	Triggers      []TriggerBlock
 	TableFields   []TableField
 	DataItems     []DataItemDecl
+	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
 	HasRDLData    bool
 }
@@ -108,7 +121,8 @@ func Parse(data []byte) (*ObjectFile, error) {
 		lineEnd := nextLineEnd(raw, pos)
 		line := strings.TrimRight(raw[pos:lineEnd], "\r\n")
 		if strings.TrimSpace(line) != "" {
-			m := objectHeaderRe.FindStringSubmatch(strings.TrimSpace(line))
+			trimmed := strings.TrimSpace(line)
+			m := objectHeaderRe.FindStringSubmatch(trimmed)
 			if m == nil {
 				return nil, fmt.Errorf("invalid NAV object header: %q", line)
 			}
@@ -118,6 +132,15 @@ func Parse(data []byte) (*ObjectFile, error) {
 				return nil, fmt.Errorf("invalid object ID %q: %w", m[2], err)
 			}
 			obj.ObjectID = id
+			if ms := objectHeaderRe.FindStringSubmatchIndex(trimmed); ms != nil {
+				base := pos + strings.Index(line, trimmed)
+				obj.ObjectIDStart = base + ms[4]
+				obj.ObjectIDEnd = base + ms[5]
+			}
+			obj.ElementIDs = append(obj.ElementIDs, ElementID{
+				Kind: "Object", OwnerPath: "", Value: id,
+				Start: obj.ObjectIDStart, End: obj.ObjectIDEnd,
+			})
 			obj.ObjectName = strings.TrimSpace(m[3])
 			if obj.ObjectType == "Table" {
 				obj.SourceTable = obj.ObjectID
@@ -182,8 +205,10 @@ func Parse(data []byte) (*ObjectFile, error) {
 				}
 			default:
 				var triggers []TriggerBlock
-				bodyEnd, secEnd, triggers = scanStructuredSection(raw, bodyStart, secName)
+				var ids []ElementID
+				bodyEnd, secEnd, triggers, ids = scanStructuredSection(raw, bodyStart, secName)
 				obj.Triggers = append(obj.Triggers, triggers...)
+				obj.ElementIDs = append(obj.ElementIDs, ids...)
 				extractSectionMetadata(obj, secName, raw[bodyStart:bodyEnd], triggers, bodyStart)
 			}
 
@@ -200,6 +225,8 @@ func Parse(data []byte) (*ObjectFile, error) {
 
 		pos = lineEnd
 	}
+
+	collectTextConstAnchors(obj)
 
 	return obj, nil
 }
@@ -246,7 +273,7 @@ func isTopLevelSection(name string) bool {
 	switch name {
 	case "OBJECT-PROPERTIES", "PROPERTIES", "FIELDS", "KEYS", "FIELDGROUPS",
 		"CONTROLS", "DATASET", "REQUESTPAGE", "LABELS", "ELEMENTS",
-		"MENUNODES", "CODE", "RDLDATA", "WORDLAYOUT":
+		"MENUNODES", "CODE", "RDLDATA", "WORDLAYOUT", "MENUS":
 		return true
 	default:
 		return false
@@ -371,11 +398,27 @@ func scanCodeSectionEnd(raw string, bodyStart int) (bodyEnd int, secEnd int) {
 }
 
 // scanStructuredSection scans PROPERTIES, FIELDS, CONTROLS, DATASET, REQUESTPAGE, ELEMENTS, etc.
-// It finds the matching closing '}' of the section and extracts all embedded C/AL triggers.
-func scanStructuredSection(raw string, bodyStart int, sectionName string) (bodyEnd int, secEnd int, triggers []TriggerBlock) {
+// It finds the matching closing '}' of the section, extracts all embedded C/AL triggers,
+// and collects numeric element IDs (first column of "{" entry lines) with byte offsets.
+func scanStructuredSection(raw string, bodyStart int, sectionName string) (bodyEnd int, secEnd int, triggers []TriggerBlock, ids []ElementID) {
 	depth := 1
 	i := bodyStart
 	currentEntryID := ""
+	// path stack of section-name segments (e.g. REQUESTPAGE -> CONTROLS).
+	// Frames are pushed for every "{" inside the body; only identifier-like
+	// entry tokens extend the owner path.
+	var stack []bool // true = segment pushed
+	path := sectionName
+	pushPath := func(pushed bool) { stack = append(stack, pushed) }
+	popPath := func() {
+		if len(stack) == 0 {
+			return
+		}
+		if stack[len(stack)-1] {
+			path = parentPath(path)
+		}
+		stack = stack[:len(stack)-1]
+	}
 	for i < len(raw) {
 		ch := raw[i]
 
@@ -403,6 +446,22 @@ func scanStructuredSection(raw string, bodyStart int, sectionName string) (bodyE
 			if depth == 1 {
 				currentEntryID = peekEntryID(raw, i+1)
 			}
+			tok := peekEntryID(raw, i+1)
+			if val, start, end, ok := numericEntryID(raw, i, tok); ok {
+				ids = append(ids, ElementID{
+					Kind:      kindForSection(path),
+					OwnerPath: path,
+					Value:     val,
+					Start:     start,
+					End:       end,
+				})
+				pushPath(false)
+			} else if isSectionSegment(tok) {
+				path = path + "." + strings.ToUpper(tok)
+				pushPath(true)
+			} else {
+				pushPath(false)
+			}
 			depth++
 			i++
 			continue
@@ -413,14 +472,102 @@ func scanStructuredSection(raw string, bodyStart int, sectionName string) (bodyE
 				currentEntryID = ""
 			}
 			if depth == 0 {
-				return lineStartOf(raw, i), i + 1, triggers
+				return lineStartOf(raw, i), i + 1, triggers, ids
 			}
+			popPath()
 			i++
 			continue
 		}
 		i++
 	}
-	return len(raw), len(raw), triggers
+	return len(raw), len(raw), triggers, ids
+}
+
+// numericEntryID reports whether an entry token starts with a numeric ID
+// ("{ 1000 ;...") and returns its value plus exact byte span.
+func numericEntryID(raw string, bracePos int, tok string) (val int, start, end int, ok bool) {
+	if tok == "" {
+		return 0, 0, 0, false
+	}
+	j := 0
+	for j < len(tok) && tok[j] >= '0' && tok[j] <= '9' {
+		j++
+	}
+	if j == 0 {
+		return 0, 0, 0, false
+	}
+	if rest := strings.TrimSpace(tok[j:]); rest != "" {
+		return 0, 0, 0, false
+	}
+	v, err := strconv.Atoi(tok[:j])
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	// Locate the digit run right after the '{', skipping horizontal whitespace.
+	k := bracePos + 1
+	for k < len(raw) && (raw[k] == ' ' || raw[k] == '\t') {
+		k++
+	}
+	if k >= len(raw) || raw[k] < '0' || raw[k] > '9' {
+		return 0, 0, 0, false
+	}
+	e := k
+	for e < len(raw) && raw[e] >= '0' && raw[e] <= '9' {
+		e++
+	}
+	return v, k, e, true
+}
+
+// isSectionSegment reports whether an entry token is a bare section keyword
+// like "CONTROLS" or "PROPERTIES" (nested section opening).
+func isSectionSegment(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		c := tok[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') {
+			return false
+		}
+	}
+	switch strings.ToUpper(tok) {
+	case "PROPERTIES", "CONTROLS", "FIELDS", "KEYS", "FIELDGROUPS", "DATASET", "ELEMENTS", "MENUNODES", "LABELS", "REQUESTPAGE":
+		return true
+	}
+	return false
+}
+
+func parentPath(path string) string {
+	if idx := strings.LastIndexByte(path, '.'); idx > 0 {
+		return path[:idx]
+	}
+	return path
+}
+
+func kindForSection(path string) string {
+	leaf := path
+	if idx := strings.LastIndexByte(path, '.'); idx > 0 {
+		leaf = path[idx+1:]
+	}
+	switch strings.ToUpper(leaf) {
+	case "FIELDS":
+		return "Field"
+	case "KEYS":
+		return "Key"
+	case "FIELDGROUPS":
+		return "FieldGroup"
+	case "CONTROLS":
+		return "Control"
+	case "DATASET":
+		return "DatasetItem"
+	case "ELEMENTS":
+		return "XMLElement"
+	case "MENUNODES":
+		return "MenuNode"
+	case "LABELS":
+		return "Label"
+	}
+	return "Element"
 }
 
 func peekEntryID(raw string, start int) string {
@@ -653,6 +800,9 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 	if sectionName == "ELEMENTS" {
 		parseElementsMetadata(obj, cleaned)
 	}
+
+	// CAL040: explicit "ID = N;" properties inside element sections.
+	collectIDProperties(obj, sectionName, cleaned, bodyOffset)
 
 	// Extract identifiers from expression-bearing properties in PROPERTIES/CONTROLS/REQUESTPAGE/FIELDS/DATASET/ELEMENTS.
 	extractPropertyRefs(obj, cleaned)

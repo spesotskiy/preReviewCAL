@@ -1,0 +1,243 @@
+// Package uniqueness implements the shared foundation for rules that enforce
+// uniqueness of numeric IDs introduced by git merges (CAL040 and successors).
+//
+// A "priority source" is a git ref whose object tree is authoritative: numeric
+// object IDs present there are immutable. Duplicates among the diff-changed
+// (incoming) objects are auto-renumbered upward from the maximum used ID inside
+// the configured per-type range (default 50000-99999).
+//
+// When the priority ref is absent, the baseline consists of the current repo
+// files (git ls-files) excluding the diff-changed ones.
+package uniqueness
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/gitdiff"
+	"prereviewcal/internal/objectfile"
+)
+
+// BaselineObject is one (type, id) claim from the priority baseline tree.
+type BaselineObject struct {
+	ObjectType string
+	ID         int
+	Path       string // repo-relative slash path
+}
+
+// Incoming is one diff-changed object file participating in renumbering.
+type Incoming struct {
+	RelPath    string
+	ObjectType string
+	ID         int
+	ObjectName string
+	IsNew      bool // file did not exist in the git base (added by the merge)
+	HeaderLine int  // line of the OBJECT header (for diagnostics)
+}
+
+// Conflict is an unresolvable duplicate: renumbering would silently corrupt an
+// already-shipped object, so it must be resolved manually.
+type Conflict struct {
+	RelPath string
+	Line    int
+	Message string
+}
+
+// Action tells the engine to renumber one incoming object.
+type Action struct {
+	RelPath     string
+	ObjectType  string
+	OldID       int
+	NewID       int
+	ObjectName  string
+	NewFileName string // according to config.FileNaming template
+}
+
+// Plan is the result of analyzing baseline + incoming claims.
+type Plan struct {
+	Actions   map[string]*Action // by RelPath
+	Conflicts []Conflict
+}
+
+// ActionFor returns the renumber action for a path (nil if none).
+func (p *Plan) ActionFor(relPath string) *Action {
+	if p == nil {
+		return nil
+	}
+	return p.Actions[relPath]
+}
+
+type claim struct {
+	path       string
+	isBaseline bool
+	isNew      bool
+}
+
+// BaselineFromGitRef builds the baseline ID set from the tree of a git ref:
+// all .txt files matching the fileNaming template, keyed by parsed filename ID.
+func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]BaselineObject, error) {
+	paths, err := gitdiff.LsTreeTxt(repoDir, ref)
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree %s: %w", ref, err)
+	}
+	return baselineFromPaths(repoDir, ref, paths, naming, nil), nil
+}
+
+// BaselineFromWorktree builds the baseline from current repo files (git ls-files),
+// excluding the diff-changed paths (their claims come from the incoming side).
+func BaselineFromWorktree(repoDir string, naming config.FileNamingConfig, excludeRel map[string]bool) []BaselineObject {
+	paths, err := gitdiff.LsFilesTxt(repoDir)
+	if err != nil {
+		return nil
+	}
+	return baselineFromPaths(repoDir, "", paths, naming, excludeRel)
+}
+
+func baselineFromPaths(repoDir, ref string, paths []string, naming config.FileNamingConfig, exclude map[string]bool) []BaselineObject {
+	var out []BaselineObject
+	for _, p := range paths {
+		if exclude != nil && exclude[strings.ToLower(filepath.ToSlash(p))] {
+			continue
+		}
+		objType, id, _, ok := naming.ParseFilename(p)
+		if !ok || objType == "" {
+			continue
+		}
+		out = append(out, BaselineObject{ObjectType: objType, ID: id, Path: filepath.ToSlash(p)})
+	}
+	return out
+}
+
+// BaselineFromIndex converts an already scanned WorkspaceIndex (symbols dir)
+// into baseline claims, excluding paths present in excludeRel.
+func BaselineFromIndex(ws *objectfile.WorkspaceIndex, excludeRel map[string]bool) []BaselineObject {
+	var out []BaselineObject
+	for _, o := range ws.ListObjects() {
+		key := strings.ToLower(filepath.ToSlash(o.Path))
+		if excludeRel != nil && excludeRel[key] {
+			continue
+		}
+		out = append(out, BaselineObject{ObjectType: o.ObjectType, ID: o.ID, Path: o.Path})
+	}
+	return out
+}
+
+// BuildPlan computes object-ID renumbering for incoming changed files.
+//
+// Determinism: incoming files are processed in path-sorted order; the first
+// claimant of an ID keeps it. IDs claimed by the priority baseline are never
+// changed. A duplicate involving an incoming file that already existed in the
+// git base (a modified shipped object) is reported as a conflict unless
+// uniqueness.onConflict = "renumber".
+func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incoming) *Plan {
+	plan := &Plan{Actions: make(map[string]*Action)}
+
+	claims := make(map[string]map[int]claim)
+	addClaim := func(objType string, id int, c claim) {
+		t := canonical(objType)
+		if claims[t] == nil {
+			claims[t] = make(map[int]claim)
+		}
+		claims[t][id] = c
+	}
+	lookup := func(objType string, id int) (claim, bool) {
+		c, ok := claims[canonical(objType)][id]
+		return c, ok
+	}
+	maxClaimed := func(objType string) int {
+		m := 0
+		for id := range claims[canonical(objType)] {
+			if id > m {
+				m = id
+			}
+		}
+		return m
+	}
+
+	for _, b := range baseline {
+		addClaim(b.ObjectType, b.ID, claim{path: b.Path, isBaseline: true})
+	}
+
+	inc := make([]Incoming, len(incoming))
+	copy(inc, incoming)
+	sort.Slice(inc, func(i, j int) bool {
+		return strings.ToLower(inc[i].RelPath) < strings.ToLower(inc[j].RelPath)
+	})
+
+	conflictMode := cfg.Uniqueness.ConflictMode()
+
+	for _, f := range inc {
+		if other, taken := lookup(f.ObjectType, f.ID); taken {
+			if strings.EqualFold(other.path, f.RelPath) {
+				// Same file claiming the ID it already holds in the baseline:
+				// an edit of an existing object, not a duplicate. ID immutable.
+				continue
+			}
+			if !f.IsNew && conflictMode == "error" {
+				plan.Conflicts = append(plan.Conflicts, Conflict{
+					RelPath: f.RelPath,
+					Line:    f.HeaderLine,
+					Message: fmt.Sprintf("duplicate %s ID %d at %s:%d — CONFLICT, resolve manually (ID also claimed by %s; existing objects are never auto-renumbered)",
+						canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, other.path),
+				})
+				// Keep the claim registered so later files see the ID as taken.
+				continue
+			}
+			lo, hi := cfg.Uniqueness.RangeFor(f.ObjectType)
+			newID := maxClaimed(f.ObjectType) + 1
+			if newID < lo {
+				newID = lo
+			}
+			if hi > 0 && newID > hi {
+				plan.Conflicts = append(plan.Conflicts, Conflict{
+					RelPath: f.RelPath,
+					Line:    f.HeaderLine,
+					Message: fmt.Sprintf("duplicate %s ID %d at %s:%d — CONFLICT, resolve manually (no free ID in configured range %d-%d)",
+						canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, lo, hi),
+				})
+				continue
+			}
+			addClaim(f.ObjectType, newID, claim{path: f.RelPath, isNew: f.IsNew})
+			plan.Actions[f.RelPath] = &Action{
+				RelPath:     f.RelPath,
+				ObjectType:  canonical(f.ObjectType),
+				OldID:       f.ID,
+				NewID:       newID,
+				ObjectName:  f.ObjectName,
+				NewFileName: cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName),
+			}
+			continue
+		}
+		addClaim(f.ObjectType, f.ID, claim{path: f.RelPath, isNew: f.IsNew})
+	}
+
+	return plan
+}
+
+func canonical(objectType string) string {
+	// objectfile.CanonicalType equivalent kept local to avoid import cycles noise.
+	switch strings.ToLower(objectType) {
+	case "table":
+		return "Table"
+	case "page":
+		return "Page"
+	case "report":
+		return "Report"
+	case "codeunit":
+		return "Codeunit"
+	case "xmlport", "port":
+		return "XMLport"
+	case "query":
+		return "Query"
+	case "menusuite":
+		return "MenuSuite"
+	case "form":
+		return "Form"
+	case "dataport":
+		return "Dataport"
+	}
+	return objectType
+}

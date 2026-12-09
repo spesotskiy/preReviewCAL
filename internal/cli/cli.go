@@ -12,6 +12,7 @@ import (
 	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/rules"
+	"prereviewcal/internal/uniqueness"
 )
 
 // Run executes the CLI with the given arguments and returns a process exit code.
@@ -54,6 +55,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --git-diff                  Compare working tree against HEAD")
 	fmt.Fprintln(w, "  --git-base <ref>            Compare against base ref/commit (e.g. origin/main for pre-review / MR)")
 	fmt.Fprintln(w, "  --git-head <ref>            Head ref/commit for CI/CD MR 'check' (with --git-base)")
+	fmt.Fprintln(w, "  --priority-ref <ref>        CAL040: git ref with immutable numeric object IDs (e.g. origin/TEST);")
+	fmt.Fprintln(w, "                              duplicates in changed files are renumbered + files renamed")
 	fmt.Fprintln(w, "  --repo <dir>                Git repository directory (defaults to target path or CWD)")
 	fmt.Fprintln(w, "  --max-old-func-lines <N>    Max body lines of modified old function/trigger to refactor as a whole (0 = unlimited)")
 }
@@ -71,6 +74,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	gitDiffFlag := fs.Bool("git-diff", false, "compare working tree against HEAD")
 	gitBase := fs.String("git-base", "", "base git ref/commit for diff mode")
 	gitHead := fs.String("git-head", "", "head git ref/commit for CI/CD check mode")
+	priorityRef := fs.String("priority-ref", "", "git ref whose numeric object IDs are immutable (CAL040); duplicates in changed files are renumbered (default: current repo files excluding changed ones)")
 	repoDir := fs.String("repo", "", "git repository directory")
 	maxOldFuncLines := fs.Int("max-old-func-lines", -1, "max body lines of touched old function/trigger to refactor wholly (0 = unlimited)")
 
@@ -128,14 +132,15 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 
 	if isGitMode {
 		return runGitDiffMode(cmd, cfg, gitRunParams{
-			staged:     *staged,
-			gitBase:    *gitBase,
-			gitHead:    *gitHead,
-			repoDir:    *repoDir,
-			symbolsDir: symDir,
-			showDiff:   *showDiff,
-			verbose:    *verbose,
-			targets:    targets,
+			staged:      *staged,
+			gitBase:     *gitBase,
+			gitHead:     *gitHead,
+			priorityRef: *priorityRef,
+			repoDir:     *repoDir,
+			symbolsDir:  symDir,
+			showDiff:    *showDiff,
+			verbose:     *verbose,
+			targets:     targets,
 		}, stdout, stderr)
 	}
 
@@ -143,14 +148,15 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 }
 
 type gitRunParams struct {
-	staged     bool
-	gitBase    string
-	gitHead    string
-	repoDir    string
-	symbolsDir string
-	showDiff   bool
-	verbose    bool
-	targets    []string
+	staged      bool
+	gitBase     string
+	gitHead     string
+	priorityRef string
+	repoDir     string
+	symbolsDir  string
+	showDiff    bool
+	verbose     bool
+	targets     []string
 }
 
 func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stderr io.Writer) int {
@@ -176,7 +182,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	}
 
 	readStagedBlob := cmd == "check" && opts.Mode == gitdiff.ModeStaged
-	targetFiles, _, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
+	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
 	if err != nil {
 		fmt.Fprintf(stderr, "git diff error: %v\n", err)
 		return 2
@@ -187,12 +193,60 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 
 	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
 
+	// CAL040: build the cross-file object-ID uniqueness plan. The priority-ref
+	// tree (or, without it, the repo files excluding diff-changed ones) is
+	// immutable; duplicate IDs among incoming changed files are renumbered.
+	var plan *uniqueness.Plan
+	conflictCount := 0
+	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
+		priorityRef := p.priorityRef
+		if priorityRef == "" {
+			priorityRef = cfg.Uniqueness.PrioritySource
+		}
+		changedSet := make(map[string]bool, len(targetFiles))
+		for _, tf := range targetFiles {
+			changedSet[strings.ToLower(tf.RelPath)] = true
+		}
+		var baseline []uniqueness.BaselineObject
+		if priorityRef != "" {
+			bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
+			if err != nil {
+				fmt.Fprintf(stderr, "warning: uniqueness priority ref %q unavailable: %v\n", priorityRef, err)
+			} else {
+				baseline = bl
+			}
+		} else {
+			baseline = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
+		}
+		var incoming []uniqueness.Incoming
+		for _, tf := range targetFiles {
+			objType, id, name, ok := objectfile.ParseHeader(tf.Current)
+			if !ok {
+				continue
+			}
+			incoming = append(incoming, uniqueness.Incoming{
+				RelPath:    tf.RelPath,
+				ObjectType: objType,
+				ID:         id,
+				ObjectName: name,
+				IsNew:      len(tf.Base) == 0,
+				HeaderLine: 1,
+			})
+		}
+		plan = uniqueness.BuildPlan(cfg, baseline, incoming)
+		for _, c := range plan.Conflicts {
+			fmt.Fprintf(stdout, "%s: line %d: [CAL040] (error) %s\n", c.RelPath, c.Line, c.Message)
+			conflictCount++
+		}
+	}
+
 	changedCount := 0
 	warningCount := 0
 	errorCount := 0
 
 	for _, tf := range targetFiles {
-		res, err := rules.ProcessDiff(tf.Base, tf.Current, cfg, ws)
+		renum := plan.ActionFor(tf.RelPath)
+		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, err)
 			errorCount++
@@ -203,8 +257,9 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 			if !d.Fixed {
 				warningCount++
 				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.String())
-			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" {
-				// Fixed warnings stay visible without --verbose but do not affect the exit code.
+			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
+				// Fixed warnings (and CAL040 renumbers, which also rename files)
+				// stay visible without --verbose but do not affect the exit code.
 				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.String())
 			}
 		}
@@ -215,20 +270,38 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 				fmt.Fprint(stdout, UnifiedDiff(tf.RelPath, tf.Current, res.Output))
 			}
 			if cmd == "fix" && !p.showDiff {
-				if err := os.WriteFile(tf.DiskPath, res.Output, 0o644); err != nil {
+				outPath := tf.DiskPath
+				if renum != nil && renum.NewFileName != "" {
+					outPath = filepath.Join(filepath.Dir(tf.DiskPath), renum.NewFileName)
+				}
+				if err := os.WriteFile(outPath, res.Output, 0o644); err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", tf.RelPath, err)
 					errorCount++
 					continue
 				}
-				fmt.Fprintf(stdout, "fixed %s\n", tf.RelPath)
+				if outPath != tf.DiskPath {
+					if err := os.Remove(tf.DiskPath); err != nil {
+						fmt.Fprintf(stderr, "%s: remove after CAL040 rename: %v\n", tf.RelPath, err)
+					} else {
+						fmt.Fprintf(stdout, "renamed %s -> %s\n", tf.RelPath, filepath.ToSlash(filepath.Base(outPath)))
+					}
+				}
+				fmt.Fprintf(stdout, "fixed %s\n", filepath.ToSlash(outPath))
 			} else if cmd == "check" && !p.showDiff {
-				fmt.Fprintf(stdout, "needs fix: %s\n", tf.RelPath)
+				if renum != nil {
+					fmt.Fprintf(stdout, "needs fix: %s (CAL040: renumber to %d, rename to %s)\n", tf.RelPath, renum.NewID, renum.NewFileName)
+				} else {
+					fmt.Fprintf(stdout, "needs fix: %s\n", tf.RelPath)
+				}
 			}
 		}
 	}
 
 	if errorCount > 0 {
 		return 2
+	}
+	if conflictCount > 0 {
+		return 1
 	}
 	if cmd == "check" && (changedCount > 0 || warningCount > 0) {
 		return 1
@@ -272,8 +345,9 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 			if !d.Fixed {
 				warningCount++
 				fmt.Fprintf(stdout, "%s: %s\n", path, d.String())
-			} else if d.Severity == rules.SeverityWarning || verbose {
-				// Fixed warnings stay visible without --verbose but do not affect the exit code.
+			} else if d.Severity == rules.SeverityWarning || verbose || d.Rule == config.RuleNumericIDUniqueness {
+				// Fixed warnings (and CAL040 renumbers) stay visible without --verbose
+				// but do not affect the exit code.
 				fmt.Fprintf(stdout, "%s: %s\n", path, d.String())
 			}
 		}
