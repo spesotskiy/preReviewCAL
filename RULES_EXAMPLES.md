@@ -38,6 +38,7 @@
 | [CAL058](#cal058) | AL AA0136: недостижимый код после безусловного `EXIT`/`ERROR(...)` внутри `BEGIN..END`, `REPEAT..UNTIL`, `CASE..ELSE` (только warning, без правок; встроенный `ERROR` не считается при квалифицированном доступе или затенении переменной `Error`) | [TestCal058WarnsAfterExitInBeginEnd](internal/rules/cal058_unreachable_test.go), [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) |
 | [CAL059](#cal059) | AL AA0139: запись значения Text/Code со статически известной длиной в цель с меньшим объявленным максимумом (присваивание и `VALIDATE(Field, Value)`) — риск молчаливого усечения, предлагается `COPYSTR`; длина берется из литералов/конкатенаций, переменных/параметров/`TextConst`, полей таблиц (`--symbols-dir` желателен, но не обязателен) и `COPYSTR(..., N|MAXSTRLEN(target))`; только warning, файл не изменяется (Pass 10) | [TestCAL059VariableToVariable](internal/rules/cal059_string_truncation_test.go), [TestCAL059StringLiterals](internal/rules/cal059_string_truncation_test.go), [TestCAL059RecordFieldsWithWorkspace](internal/rules/cal059_string_truncation_test.go), [TestCAL059OwnTableFields](internal/rules/cal059_string_truncation_test.go), [TestCAL059CopyStr](internal/rules/cal059_string_truncation_test.go), [TestCAL059DiffModes](internal/rules/cal059_string_truncation_test.go) |
 | [CAL060](#cal060) | AL AA0211: аргументы `CALCFIELDS`/`SETAUTOCALCFIELDS` должны быть только `FlowField` или `BLOB` полями таблицы-ресивера (`Normal`, `FlowFilter` — warning); неквалифицированный вызов относится к собственному `Rec` только без выжившего `WITH`; неизвестные таблицы/поля — молча пропускаются; только warning, файл не изменяется (Pass 10) | [TestCAL060QualifiedFlowFieldAndBlobOK](internal/rules/cal060_calcfields_test.go), [TestCAL060WarnsNormalAndFlowFilter](internal/rules/cal060_calcfields_test.go), [TestCAL060DiffModes](internal/rules/cal060_calcfields_test.go) |
+| [CAL061](#cal061) | AL LC0044: совместимость типов и длин полей с одинаковым ID в исходной и целевой таблицах вызова `TRANSFERFIELDS` (допустимо только `Code` <-> `Text`; усечение строки — warning; disabled/FlowField/FlowFilter и отсутствие схемы пропускаются; **только warning**, файл не изменяется) | [TestCAL061TypeMismatchWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061LengthTruncationWarns](internal/rules/cal061_transferfields_test.go), [TestCAL061DiffModes](internal/rules/cal061_transferfields_test.go) |
 
 ---
 
@@ -1771,6 +1772,56 @@ Diff-режим: `ModeSkip`-юниты не проверяются, в `ModePart
 `TestCAL060MultiArgMixed`, `TestCAL060ZeroArgsOK`, `TestCAL060UnqualifiedTableAndEmbeddedTrigger`,
 `TestCAL060IgnoredCases`, `TestCAL060ConfigDisabled`, `TestCAL060DiffModes`,
 `TestCAL060ReadOnly`).
+
+<a id="cal061"></a>
+### CAL061 - совместимость полей в TRANSFERFIELDS (AL LC0044)
+
+Правило **только проверяет** (Pass 10, `Severity: warning`, `Fixed: false`,
+байты файла не меняются). Для каждого вызова
+`TRANSFERFIELDS(FromRec [, InitPrimaryKeyFields])` в embedded-триггерах и
+процедурах `CODE` сопоставляются поля с **одинаковым Field ID** целевой и
+исходной таблиц (в порядке возрастания ID):
+
+- **Целевая таблица**: квалифицированный вызов `DstRec.TRANSFERFIELDS(...)` —
+  ресолвер `directReceiverInfo` требует `Record <N>` (`subtypeID > 0`);
+  неквалифицированный `TRANSFERFIELDS(...)` — только в объекте с собственным
+  `Rec` (`Table`/`Page`/`SourceTable=...`) и при отсутствии уцелевшего блока
+  `WITH ... DO` в теле (иначе цель неоднозначна — пропуск).
+- **Исходная таблица**: аргумент 0 — прямое Record-выражение: идентификатор
+  (`Rec`/`xRec`, локальная/параметровая/глобальная `Record`, DataItem) или
+  элемент массива `Arr[i]`; любые цепочки/результаты вызовов пропускаются.
+- Одна и та же таблица (`dst == src`) всегда совместима — пропуск; если схема
+  одной из таблиц не найдена (`--symbols-dir`) — молчаливый пропуск.
+- Пропускаются пары, где любое поле выключено (`Enabled=No`) или имеет
+  `FieldClass` ≠ `Normal` (FlowField/FlowFilter NAV игнорирует).
+
+Нарушения (оба сообщения — на строку вызова):
+
+1. **Несовместимый тип** (кроме взаимозаменяемых `Code` <-> `Text`):
+   `TRANSFERFIELDS field ID 1 type mismatch: source 'SalesLine.No' (Integer) -> destination 'Buffer.No' (Option) (LC0044)`.
+2. **Усечение строки** (оба поля `Code`/`Text`): длина источника больше
+   целевой либо безлимитна при ограниченной цели:
+   `TRANSFERFIELDS field ID 3 length mismatch: source 'Src.Name' (Text100) is larger than destination 'Dst.Name' (Text50) (LC0044)`.
+
+Пример:
+
+```cal
+      DstL.TRANSFERFIELDS(SrcL);           // НАРУШЕНИЕ: ID 1 Integer -> Option (LC0044)
+      DstL.TRANSFERFIELDS(SrcArrL[1], TRUE); // НАРУШЕНИЕ: аргумент-массив резолвится
+      Rec.TRANSFERFIELDS(xRec);            // НЕ трогать: одна и та же таблица
+      WITH TempL DO TRANSFERFIELDS(SrcL);  // НЕ трогать: WITH — цель неоднозначна
+```
+
+Diff-режим: `ModeSkip`-юниты не проверяются, в `ModePartial` warning только на
+изменённых строках тела.
+
+**Тесты:** [cal061_transferfields_test.go](internal/rules/cal061_transferfields_test.go)
+(`TestCAL061CompatibleTablesSilent`, `TestCAL061TypeMismatchWarns`,
+`TestCAL061LengthTruncationWarns`, `TestCAL061SameTableSkipped`,
+`TestCAL061UnqualifiedInTableObject`, `TestCAL061IndexedArrayArgument`,
+`TestCAL061UnresolvableFormsSkipped`, `TestCAL061MissingSchemaSkipped`,
+`TestCAL061ConfigDisabled`, `TestCAL061DefaultPipelineWired`,
+`TestCAL061DiffModes`).
 
 ---
 

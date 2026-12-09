@@ -72,6 +72,7 @@
     "CAL057": { "enabled": true },
     "CAL058": { "enabled": true },
     "CAL059": { "enabled": true },
-    "CAL060": { "enabled": true }
+    "CAL060": { "enabled": true },
+    "CAL061": { "enabled": true }
   }
 }

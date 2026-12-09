@@ -88,6 +88,11 @@ const (
 	// single identifier that is neither a FlowField nor a BLOB field of the
 	// target table. Check-only: it never modifies file bytes.
 	RuleCalcFieldsTarget = "CAL060"
+	// RuleTransferFields (CAL061, AL LC0044) warns when fields with the same
+	// ID in the source and destination tables of a TRANSFERFIELDS call have
+	// incompatible types, or string source values may be truncated by the
+	// destination length. Check-only: it never modifies file bytes.
+	RuleTransferFields = "CAL061"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -127,6 +132,7 @@ var AllRuleCodes = []string{
 	RuleUnreachableCode,
 	RuleStringTruncation,
 	RuleCalcFieldsTarget,
+	RuleTransferFields,
 }
 
 type FileNamingConfig struct {
