@@ -19,6 +19,18 @@
   "diff": {
     "maxOldFunctionLines": 50
   },
+  "uniqueness": {
+    "prioritySource": "",
+    "objectIDRanges": {
+      "Table": "50000-59999",
+      "Page": "50000-59999",
+      "Report": "50000-59999",
+      "Codeunit": "50000-59999",
+      "XMLport": "50000-59999",
+      "Default": "50000-99999"
+    },
+    "onConflict": "error"
+  },
   "textConst": {
     "languages": ["ENU", "RUS"],
     "skipTestCodeunits": true,
@@ -47,6 +59,7 @@
     "CAL032": { "enabled": true },
     "CAL033": { "enabled": true },
     "CAL034": { "enabled": true },
-    "CAL035": { "enabled": true }
+    "CAL035": { "enabled": true },
+    "CAL040": { "enabled": true }
   }
 }

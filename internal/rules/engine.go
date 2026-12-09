@@ -10,6 +10,7 @@ import (
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/uniqueness"
 )
 
 type Severity string
@@ -67,6 +68,12 @@ func Process(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex) (*
 // ProcessDiff runs enabled rules scoped only to changes between base and input,
 // respecting cfg.Diff.MaxOldFunctionLines.
 func ProcessDiff(base, input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex) (*Result, error) {
+	return ProcessDiffWithUniqueness(base, input, cfg, ws, nil)
+}
+
+// ProcessDiffWithUniqueness runs the pipeline in diff mode; renum carries an
+// optional CAL040 object-ID renumber decision from internal/uniqueness.Plan.
+func ProcessDiffWithUniqueness(base, input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, renum *uniqueness.Action) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
@@ -74,11 +81,16 @@ func ProcessDiff(base, input []byte, cfg *config.Config, ws *objectfile.Workspac
 	if err != nil {
 		return nil, err
 	}
-	return ProcessWithScope(input, cfg, ws, fscope)
+	return ProcessWithUniqueness(input, cfg, ws, fscope, renum)
 }
 
 // ProcessWithScope runs enabled rules on input constrained by fscope (nil = full-file mode).
 func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) (*Result, error) {
+	return ProcessWithUniqueness(input, cfg, ws, fscope, nil)
+}
+
+// ProcessWithUniqueness runs the full pipeline including CAL040 Pass 0.
+func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
@@ -104,6 +116,18 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 			current = obj.ApplyEdits(edits)
 		}
 		return nil
+	}
+
+	// Pass 0: CAL040 (numeric-id-uniqueness) - renumber duplicate numeric IDs
+	// introduced by git merges before any other rule touches the file:
+	// object-level renumbering from the cross-file uniqueness plan (renum, may
+	// be nil) plus intra-object element/TextConst duplicate cleanup.
+	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runCAL040Rule(obj, cfg, fscope, renum)
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	// Pass 1: CAL005 (no-with) - eliminate WITH ... DO before variable usage & naming analysis.

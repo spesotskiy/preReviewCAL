@@ -25,6 +25,7 @@
 | [CAL033](#cal033) | Ключевые слова и встроенные функции в UPPERCASE; [защита DotNet](#cal020-cal033-dotnet) и [конфликтов builtin](#cal010-011-033-builtin-conflict) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [builtin_conflict_test.go](internal/rules/builtin_conflict_test.go) |
 | [CAL034](#cal034) | Убирает двойные `;;`, лишние пустые строки и [пустые `CASE` / `ELSE;`](#cal034-case-cleanup) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [case_cleanup_test.go](internal/rules/case_cleanup_test.go), [c50035](testdata/cases/case_empty_cleanup/input/c50035%20-%20Case%20Cleanup.txt) |
 | [CAL035](#cal035-commented-code) | Удаляет отдельные `{...}`-блоки и закомментированный `//`-код, чистит пустые пары `<<`/`>>`, защищает `{...}` | [comments_rules_test.go](internal/rules/comments_rules_test.go), [input](testdata/cases/comments_cleanup/input/c50040%20-%20Comments%20Cleanup.txt) / [expected](testdata/cases/comments_cleanup/expected/c50040%20-%20Comments%20Cleanup.txt) |
+| [CAL040](#cal040) | Уникальность числовых ID после git-слияний: ID из `--priority-ref` неизменяемы, дубликаты входящих объектов перенумеровываются (+переименование файла), дубликаты секций/`@anchor` — внутри объекта | [TestCAL040ObjectIDDuplicateRenumber](internal/cli/cal040_test.go), [TestBuildPlanModifiedDuplicateConflicts](internal/uniqueness/uniqueness_test.go), [cal040_section_ids](testdata/cases/cal040_section_ids/input/p50060%20-%20CAL040%20Section%20IDs.txt) |
 
 ---
 
@@ -1125,6 +1126,61 @@ Case с тенью: глобальная `WorkDate` **не** переимено�
 Повторный прогон по исправленному коду = 0 изменений; при всех выключенных правилах вход = выход байт в байт; CRLF сохраняется.
 
 **Тест:** [TestGoldenCases, шаги 3–5](internal/rules/rules_test.go#L84), [input](testdata/cases/all_rules_codeunit/input/c50100%20-%20All%20Rules%20Combined.txt) / [expected](testdata/cases/all_rules_codeunit/expected/c50100%20-%20All%20Rules%20Combined.txt)
+
+---
+
+## 4b. Уникальность числовых ID после слияний
+
+### CAL040 - numeric-id-uniqueness
+
+После git-merge два объекта могут получить одинаковый числовой ID (или внутри
+объекта появляются дубликаты ID секций/элементов/`@anchor` объявлений). CAL040
+работает Pass 0 (до CAL005) в режимах `fix` и `check` и опирается на
+**приоритетный источник** — git-ref, чьи ID неизменяемы:
+
+```jsonc
+"uniqueness": {
+  "prioritySource": "",                      // или --priority-ref <ref>
+  "objectIDRanges": { "Table": "50000-59999", "Default": "50000-99999" },
+  "onConflict": "error"                      // error | renumber
+}
+```
+
+Семантика:
+- При слиянии в TEST: `--priority-ref origin/TEST`; при подтягивании master:
+  `--priority-ref origin/master`. Без флага базлайном считаются файлы репозитория
+  за вычетом diff-изменённых.
+- Дубликат входящего (созданного в diff) объекта перенумеровывается в
+  `max(занятых ID диапазона)+1` и поднимается вверх; заголовок `OBJECT`
+  переписывается, файл переименовывается по шаблону `fileNaming`;
+  числовые перекрёстные ссылки (`SourceTable=TableN`, `Page=N;`,
+  `Codeunit.Run(N, ...)` и т.п.) правятся только в diff-изменённых строках,
+  иначе — warning «update manually».
+- Внутри объекта дубликаты числовых ID (FIELDS, CONTROLS «N»-колонка и
+  `ID = N;`, DATASET, ELEMENTS, MENUNODES) и объявленческих `@anchor` в одной
+  области видимости (`VAR` глобальных/процедур/триггеров) перенумеровываются в
+  `max(группы)+1`, тоже только на изменённых строках.
+- Дубликат, затрагивающий **уже существующий** (изменённый, не новый) объект,
+  при `onConflict: "error"` не перенумеровывается: `check`/`fix` завершается с
+  кодом 1 и диагностикой `CONFLICT, resolve manually`.
+
+Диагностика: `CAL040: duplicate <kind> ID <id> — renumbered to <newID>` /
+`— CONFLICT, resolve manually`.
+
+Пример (fix, два новых объекта с Table 50050):
+
+```
+before: t50050 - Incoming Alpha.txt (OBJECT Table 50050)
+        t50050 - Incoming Beta.txt  (OBJECT Table 50050)   <- дубликат merge
+after:  t50050 - Incoming Alpha.txt (без изменений ID)
+        t50051 - Incoming Beta.txt  (OBJECT Table 50051, файл переименован)
+```
+
+**Тесты:** [TestCAL040ObjectIDDuplicateRenumber](internal/cli/cal040_test.go),
+[TestCAL040PriorityBaselineImmutable](internal/cli/cal040_test.go),
+[TestCAL040DuplicateConflict](internal/cli/cal040_test.go),
+[uniqueness_test.go](internal/uniqueness/uniqueness_test.go),
+golden-кейсы [testdata/cases/cal040_*](testdata/cases).
 
 ---
 

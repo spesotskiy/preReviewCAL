@@ -2,7 +2,7 @@
 
 # PreReviewCAL
 ## Каталог правил
-Подробное описание всех правил (`CAL001`–`CAL035`) с примерами «до/после» и ссылками на тесты см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md).
+Подробное описание всех правил (`CAL001`–`CAL040`) с примерами «до/после» и ссылками на тесты см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md).
 Каждое правило можно включать/выключать и настраивать в `.prereviewcal.json`.
 
 ## Команды
@@ -38,7 +38,11 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe fix --git-base origin/main
 .\prereviewcal.exe fix --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
 ```
-3. CI/CD (Merge Request): только проверка двух коммитов без изменения файлов (exit code 1 при нарушениях)
+3. Uniqueness-ID (CAL040): приоритетный ref задаёт неизменяемые числовые ID объектов; дубликаты во входящих (изменённых merge-ом) файлах перенумеровываются и переименовываются
+```powershell
+.\prereviewcal.exe fix --git-base origin/master --priority-ref origin/TEST
+```
+4. CI/CD (Merge Request): только проверка двух коммитов без изменения файлов (exit code 1 при нарушениях)
 ```powershell
 .\prereviewcal.exe check --git-base origin/main --git-head HEAD --diff
 ```

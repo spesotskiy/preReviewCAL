@@ -1,0 +1,170 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// copyFixture copies testdata/cases/<case>/... files into dstDir.
+func copyFixture(t *testing.T, relDir, dstDir string) {
+	t.Helper()
+	src := filepath.Join(repoRootForTest(t), "testdata", "cases", relDir)
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatalf("read fixture dir %s: %v", src, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".txt") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, e.Name()), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+  "rules": { "CAL005": { "enabled": false } },
+  "uniqueness": { "objectIDRanges": { "Table": "50000-59999" }, "onConflict": "error" }
+}
+`)
+	writeFile(t, filepath.Join(repo, "README.txt"), "objects repo\n")
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+	return repo
+}
+
+// cal040_object_id_dup: two incoming NEW objects claiming Table 50050.
+// fix must renumber the second one (path order) to max+1 and rename its file.
+func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, `cal040_object_id_dup\input`, repo)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--git-base", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix exit code = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "renumbered") && !strings.Contains(out, "renamed") {
+		t.Fatalf("expected rename output, got:\n%s", out)
+	}
+
+	// Alpha (path-sorted first) keeps 50050.
+	alpha := readFile(t, filepath.Join(repo, "t50050 - Incoming Alpha.txt"))
+	if !strings.Contains(alpha, "OBJECT Table 50050 Incoming Alpha") {
+		t.Fatalf("Alpha must keep ID 50050, got header:\n%s", firstLine(alpha))
+	}
+	// Beta renumbered to 50051 + renamed.
+	if _, err := os.Stat(filepath.Join(repo, "t50050 - Incoming Beta.txt")); err == nil {
+		t.Fatalf("old Beta file must be renamed away")
+	}
+	beta := readFile(t, filepath.Join(repo, "t50051 - Incoming Beta.txt"))
+	if !strings.HasPrefix(beta, "OBJECT Table 50051 Incoming Beta") {
+		t.Fatalf("Beta must be renumbered to 50051, got header:\n%s", firstLine(beta))
+	}
+	if !strings.Contains(out, "CAL040") {
+		t.Fatalf("expected CAL040 diagnostics, got:\n%s", out)
+	}
+}
+
+// cal040_baseline_immutable: an ID present in the --priority-ref tree is never
+// changed; the incoming duplicate gets renumbered instead.
+func TestCAL040PriorityBaselineImmutable(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, `cal040_baseline_immutable\baseline`, repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "priority baseline")
+	priorityAlpha := readFile(t, filepath.Join(repo, "t50050 - Priority Alpha.txt"))
+
+	copyFixture(t, `cal040_baseline_immutable\input`, repo)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check exit code = %d, want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "renumber to 50051") {
+		t.Fatalf("expected renumber-to-50051 report, got:\n%s", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"fix", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix exit code = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+
+	// Baseline object untouched, byte-for-byte.
+	after := readFile(t, filepath.Join(repo, "t50050 - Priority Alpha.txt"))
+	if after != priorityAlpha {
+		t.Fatalf("baseline object must be immutable, changed:\n%s", after)
+	}
+	beta := readFile(t, filepath.Join(repo, "t50051 - Incoming Beta.txt"))
+	if !strings.HasPrefix(beta, "OBJECT Table 50051 Incoming Beta") {
+		t.Fatalf("incoming duplicate must be renumbered to 50051, got:\n%s", firstLine(beta))
+	}
+	if _, err := os.Stat(filepath.Join(repo, "t50050 - Incoming Beta.txt")); err == nil {
+		t.Fatalf("old Beta path must be renamed away")
+	}
+}
+
+// cal040_conflict: two incoming EDITS (modified existing objects) claiming the
+// same ID - not auto-resolvable, check must exit 1 with a CONFLICT diagnostic.
+func TestCAL040DuplicateConflict(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, `cal040_conflict\input`, repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "merge brought duplicate ids")
+
+	// Modify both files (simulating edits landing on both merged objects).
+	for _, name := range []string{"t50060 - Existing Alpha.txt", "t50060 - Existing Beta.txt"} {
+		p := filepath.Join(repo, name)
+		content := readFile(t, p)
+		writeFile(t, p, strings.Replace(content, "Version List=TEST;", "Version List=MERGE;", 1))
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--git-base", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check exit code = %d, want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "CONFLICT, resolve manually") {
+		t.Fatalf("expected CONFLICT diagnostic, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "[CAL040]") {
+		t.Fatalf("expected CAL040 rule tag, got:\n%s", stdout.String())
+	}
+
+	// fix must not renumber modified shipped objects either (onConflict=error).
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"fix", "--git-base", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("fix with unresolvable conflict exit code = %d, want 1 (stdout=%s)", code, stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, "t50061 - Existing Beta.txt")); err == nil {
+		t.Fatalf("conflicting modified object must NOT be silently renumbered")
+	}
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
