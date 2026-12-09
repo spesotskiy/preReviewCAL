@@ -171,6 +171,11 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 
 	for _, f := range inc {
 		if other, taken := lookup(f.ObjectType, f.ID); taken {
+			if strings.EqualFold(other.path, f.RelPath) {
+				// Same file claiming the ID it already holds in the baseline:
+				// an edit of an existing object, not a duplicate. ID immutable.
+				continue
+			}
 			if !f.IsNew && conflictMode == "error" {
 				plan.Conflicts = append(plan.Conflicts, Conflict{
 					RelPath: f.RelPath,

@@ -162,6 +162,29 @@ func TestCAL040DuplicateConflict(t *testing.T) {
 	}
 }
 
+// A modified existing object whose ID equals its own priority-ref ID is not a
+// duplicate: the merge-into-TEST workflow must not flag every edited file.
+func TestCAL040ModifiedSamePathNoConflict(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, `cal040_baseline_immutable\baseline`, repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "priority baseline")
+
+	// Edit the shipped object without touching its ID.
+	p := filepath.Join(repo, "t50050 - Priority Alpha.txt")
+	writeFile(t, p, strings.Replace(readFile(t, p), "Version List=TEST;", "Version List=MERGE;", 1))
+
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if strings.Contains(stdout.String(), "CONFLICT") {
+		t.Fatalf("own baseline claim must not be a conflict, got:\n%s", stdout.String())
+	}
+	if code != 0 {
+		t.Fatalf("check exit code = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+}
+
 func firstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return s[:i]
