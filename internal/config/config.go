@@ -69,6 +69,11 @@ const (
 	// without a leading or trailing explanatory comment (AL LC0002). Read-only:
 	// it never modifies the file.
 	RuleCommitComment = "CAL056"
+	// RuleUnusedLocalProc (CAL057, AL AA0228) warns on LOCAL PROCEDURE
+	// declarations in CODE that are never referenced anywhere else in the
+	// object. Check-only: it never edits the file (unlike CAL001 Pass 9, which
+	// auto-removes empty unreferenced local procedures).
+	RuleUnusedLocalProc = "CAL057"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -104,6 +109,7 @@ var AllRuleCodes = []string{
 	RuleOptionCaptionCount,
 	RuleEventSignature,
 	RuleCommitComment,
+	RuleUnusedLocalProc,
 }
 
 type FileNamingConfig struct {

@@ -34,6 +34,7 @@
 | [CAL054](#cal054) | AL AA0224: число опций в language-записи `OptionCaptionML` не совпадает с `OptionString` того же поля/control/element — только warning, файл не меняется | [TestCal054RusMismatchOnly](internal/rules/cal054_option_caption_test.go), [TestCal054PageControls](internal/rules/cal054_option_caption_test.go), [TestCal054DiffModeScopesToChangedLines](internal/rules/cal054_option_caption_test.go) |
 | [CAL055](#cal055) | Check-only (AL AA0207 + LC0073): процедуры-подписчики `[EventSubscriber]` должны быть `LOCAL`; Boolean-флаги `Handled`/`IsHandled` издателей событий (`[Integration]`/`[Business]`, `[IntegrationEvent]`/`[BusinessEvent]`) должны передаваться по `VAR`; байты файла не изменяются | [TestCAL055SubscriberMustBeLocal](internal/rules/cal055_events_test.go), [TestCAL055PublisherHandledMustBeVAR](internal/rules/cal055_events_test.go), [TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go) |
 | [CAL056](#cal056) | Только warning (read-only, AL LC0002): unqualified `COMMIT;` / `COMMIT();` без поясняющего комментария (предыдущей строкой или в конце той же строки); чистые маркеры `// LCG ... <<`/`>>` пояснением не считаются | [TestCal056BareCommitWarns](internal/rules/cal056_commit_test.go), [TestCal056MarkerOnlyWarns](internal/rules/cal056_commit_test.go), [TestCal056DiffModePartial](internal/rules/cal056_commit_test.go) |
+| [CAL057](#cal057) | `warning` на неиспользуемые `LOCAL PROCEDURE` (AL AA0228): только проверка (Pass 10), байты файла не изменяются; саморекурсия не считается использованием; исключения — события, атрибуты `[Test]`/`*Handler`, системные триггеры; в diff-режиме нетронутые (`ModeSkip`) процедуры не флагуются; при включенном CAL001 пустые неиспользуемые процедуры уже удалены Pass 9 — дублирующего warning нет | [TestCAL057UnusedLocalProcedureWarnsFileUnmodified](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057SelfRecursiveWarns](internal/rules/cal057_unused_local_proc_test.go), [TestCAL057CAL001Interaction](internal/rules/cal057_unused_local_proc_test.go) |
 
 ---
 
@@ -1593,6 +1594,48 @@ Diff-режим: неизменённые процедуры (`ModeSkip`) не �
 [TestCAL055DisabledViaConfig](internal/rules/cal055_events_test.go),
 [TestCAL055DiffModes](internal/rules/cal055_events_test.go),
 [TestCAL055ProcessReadOnlyAndWired](internal/rules/cal055_events_test.go).
+
+<a id="cal057"></a>
+### CAL057 - неиспользуемая LOCAL PROCEDURE (AL AA0228)
+
+Правило **только проверяет** (Pass 10, `Fixed: false`, байты файла не меняются):
+каждая `LOCAL PROCEDURE` секции CODE, не являющаяся событием, должна быть
+хоть раз упомянута вне своего тела — в другом `PROCEDURE`/`LOCAL PROCEDURE`
+(включая квалификация `Rec.Helper()`), в embedded-триггерах (`OnRun`,
+`OnValidate`, …) или во вне-C/AL ссылках объекта (`ExternalRefs`:
+`SourceExpr`/`Visible` полей страницы, свойства Report/XMLport).
+
+```cal
+    PROCEDURE Main@1();
+    BEGIN
+      MESSAGE('main');            // НЕ трогать: глобальная процедура — вне CAL057
+    END;
+
+    LOCAL PROCEDURE DeadHelper@2();  // НАРУШЕНИЕ: нигде не вызывается
+    BEGIN
+      MESSAGE('never invoked');
+    END;
+```
+
+Семантика и границы:
+- Диагностика: `local procedure 'DeadHelper' is declared but never used (AA0228)`
+  на строку объявления (severity `warning`, файл не изменяется).
+- **Саморекурсия не считается использованием**: процедура, вызывающая только
+  саму себя, флагуются как неиспользуемая.
+- Исключения (никогда не флагуются): `EVENT`-объявления, издатели событий
+  (`[Integration]`/`[Business]`), подписчики (`[EventSubscriber]`),
+  `[Test]`/`*Handler`-атрибуты, системные имена триггеров (`OnRun`, …).
+- Взаимодействие с CAL001: пустые неиспользуемые `LOCAL PROCEDURE` удаляются
+  CAL001 в Pass 9, поэтому CAL057 не дублирует репорт; при отключенном CAL001
+  CAL057 предупреждает и о пустых неиспользуемых процедурах.
+- Diff-режим: проверяются только `ModeFull`-процедуры — нетронутые legacy
+  `LOCAL PROCEDURE` (`ModeSkip`) не флагуются, newly added — флагуются.
+
+**Тесты:** [cal057_unused_local_proc_test.go](internal/rules/cal057_unused_local_proc_test.go)
+(`TestCAL057UnusedLocalProcedureWarnsFileUnmodified`,
+`TestCAL057UsedLocalProceduresSilent`, `TestCAL057SelfRecursiveWarns`,
+`TestCAL057ExclusionsSilent`, `TestCAL057CAL001Interaction`,
+`TestCAL057DiffModeScope`).
 
 ---
 

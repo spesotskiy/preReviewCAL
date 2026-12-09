@@ -284,7 +284,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
 	eventSignatureCheck := cfg.IsRuleEnabled(config.RuleEventSignature)
 	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck {
+	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
+	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck {
 		finalObj, err := objectfile.Parse(current)
 		if err != nil {
 			return nil, err
@@ -312,6 +313,9 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		if commitCommentCheck {
 			allDiags = append(allDiags, runCommitCommentCheck(finalObj, cfg, fscope)...)
+		}
+		if unusedLocalProcCheck {
+			allDiags = append(allDiags, runUnusedLocalProcRule(finalObj, cfg, fscope)...)
 		}
 	}
 
