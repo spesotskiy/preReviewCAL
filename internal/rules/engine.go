@@ -106,6 +106,22 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 		return nil
 	}
 
+	// Pass 0a: (reserved slot for the planned CAL040 pass - keep this marker so
+	// CAL040 and CAL041 land in a deterministic order after merge.)
+
+	// Pass 0b: CAL041 (duplicate-name-uniqueness, merge-conflict cleanup) -
+	// detect duplicate variable/parameter/procedure declarations within their
+	// scope. Pure duplicates introduced by a git merge are removed, conflicts
+	// are reported (or renamed with rules.CAL041.renameSuffix). Diff mode only:
+	// untouched baseline declarations are immutable without a base version.
+	if cfg.IsRuleEnabled(config.RuleDuplicateName) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runDuplicateNameRule(obj, cfg, fscope)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 1: CAL005 (no-with) - eliminate WITH ... DO before variable usage & naming analysis.
 	if cfg.IsRuleEnabled(config.RuleNoWith) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
