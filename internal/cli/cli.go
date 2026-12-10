@@ -6,7 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/gitdiff"
@@ -240,18 +243,42 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		}
 	}
 
+	type diffOutcome struct {
+		renum    *uniqueness.Action
+		res      *rules.Result
+		diffText string
+		err      error
+	}
+	outcomes := make([]diffOutcome, len(targetFiles))
+	processParallel(len(targetFiles), func(i int) {
+		tf := targetFiles[i]
+		renum := plan.ActionFor(tf.RelPath)
+		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
+		var diffText string
+		if err == nil && res.Changed {
+			if p.showDiff {
+				diffText = UnifiedDiff(tf.RelPath, tf.Current, res.Output)
+			}
+			if cmd != "fix" || p.showDiff {
+				res.Output = nil
+			}
+		}
+		outcomes[i] = diffOutcome{renum: renum, res: res, diffText: diffText, err: err}
+	})
+
 	changedCount := 0
 	warningCount := 0
 	errorCount := 0
 
-	for _, tf := range targetFiles {
-		renum := plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, err)
+	for i, tf := range targetFiles {
+		o := outcomes[i]
+		renum := o.renum
+		if o.err != nil {
+			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, o.err)
 			errorCount++
 			continue
 		}
+		res := o.res
 
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
@@ -267,7 +294,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		if res.Changed {
 			changedCount++
 			if p.showDiff {
-				fmt.Fprint(stdout, UnifiedDiff(tf.RelPath, tf.Current, res.Output))
+				fmt.Fprint(stdout, o.diffText)
 			}
 			if cmd == "fix" && !p.showDiff {
 				outPath := tf.DiskPath
@@ -322,24 +349,56 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 
 	ws := objectfile.NewWorkspaceIndex(symbolsDir, cfg.FileNaming)
 
+	type fileOutcome struct {
+		res      *rules.Result
+		diffText string
+		readErr  error
+		parseErr error
+	}
+	outcomes := make([]fileOutcome, len(files))
+	processParallel(len(files), func(i int) {
+		path := files[i]
+		data, err := os.ReadFile(path)
+		if err != nil {
+			outcomes[i] = fileOutcome{readErr: err}
+			return
+		}
+		res, err := rules.Process(data, cfg, ws)
+		if err != nil {
+			outcomes[i] = fileOutcome{parseErr: err}
+			return
+		}
+		var diffText string
+		if res.Changed {
+			if showDiff {
+				diffText = UnifiedDiff(path, data, res.Output)
+			}
+			if cmd != "fix" || showDiff {
+				res.Output = nil
+			}
+		} else {
+			res.Output = nil
+		}
+		outcomes[i] = fileOutcome{res: res, diffText: diffText}
+	})
+
 	changedCount := 0
 	warningCount := 0
 	errorCount := 0
 
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: read error: %v\n", path, err)
+	for i, path := range files {
+		o := outcomes[i]
+		if o.readErr != nil {
+			fmt.Fprintf(stderr, "%s: read error: %v\n", path, o.readErr)
 			errorCount++
 			continue
 		}
-
-		res, err := rules.Process(data, cfg, ws)
-		if err != nil {
-			fmt.Fprintf(stderr, "%s: parse error: %v\n", path, err)
+		if o.parseErr != nil {
+			fmt.Fprintf(stderr, "%s: parse error: %v\n", path, o.parseErr)
 			errorCount++
 			continue
 		}
+		res := o.res
 
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
@@ -355,7 +414,7 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 		if res.Changed {
 			changedCount++
 			if showDiff {
-				fmt.Fprint(stdout, UnifiedDiff(path, data, res.Output))
+				fmt.Fprint(stdout, o.diffText)
 			}
 			if cmd == "fix" && !showDiff {
 				if err := os.WriteFile(path, res.Output, 0o644); err != nil {
@@ -377,6 +436,38 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 		return 1
 	}
 	return 0
+}
+
+func processParallel(n int, fn func(i int)) {
+	if n <= 1 {
+		for i := 0; i < n; i++ {
+			fn(i)
+		}
+		return
+	}
+	workers := runtime.NumCPU()
+	if workers > n {
+		workers = n
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				idx := int(next.Add(1) - 1)
+				if idx >= n {
+					return
+				}
+				fn(idx)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func loadConfig(explicit string, firstTarget string) (*config.Config, error) {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"prereviewcal/internal/config"
 )
@@ -82,6 +83,7 @@ type schemaKey struct {
 // provide their public procedure lists (task 1.3).
 type WorkspaceIndex struct {
 	naming config.FileNamingConfig
+	mu     sync.RWMutex
 	byKey  map[schemaKey]*TableSchema
 	byPath map[schemaKey]string
 	loaded map[schemaKey]bool
@@ -138,6 +140,8 @@ func (idx *WorkspaceIndex) ListObjects() []IndexedObject {
 	if idx == nil {
 		return nil
 	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
 	out := make([]IndexedObject, 0, len(idx.byPath))
 	for k, path := range idx.byPath {
 		out = append(out, IndexedObject{ObjectType: k.objectType, ID: k.id, Path: path})
@@ -201,8 +205,11 @@ func (idx *WorkspaceIndex) RegisterObject(obj *ObjectFile) {
 		return
 	}
 	key := schemaKey{indexType(obj.ObjectType), obj.ObjectID}
-	idx.byKey[key] = SchemaFromObject(obj)
+	ts := SchemaFromObject(obj)
+	idx.mu.Lock()
+	idx.byKey[key] = ts
 	idx.loaded[key] = true
+	idx.mu.Unlock()
 }
 
 // RegisterTable registers a parsed Table ObjectFile directly into the index.
@@ -226,22 +233,47 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 		return nil
 	}
 	key := schemaKey{indexType(objectType), id}
+
+	idx.mu.RLock()
 	if idx.loaded[key] {
-		return idx.byKey[key]
+		ts := idx.byKey[key]
+		idx.mu.RUnlock()
+		return ts
 	}
-	idx.loaded[key] = true
 	path, ok := idx.byPath[key]
+	idx.mu.RUnlock()
+
 	if !ok {
+		idx.mu.Lock()
+		idx.loaded[key] = true
+		idx.mu.Unlock()
 		return nil
 	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
+		idx.mu.Lock()
+		idx.loaded[key] = true
+		idx.mu.Unlock()
 		return nil
 	}
-	obj, err := Parse(data)
+	head, _ := SplitRawLayoutTail(data)
+	obj, err := Parse(head)
 	if err != nil {
+		idx.mu.Lock()
+		idx.loaded[key] = true
+		idx.mu.Unlock()
 		return nil
 	}
-	idx.RegisterObject(obj)
-	return idx.byKey[key]
+	ts := SchemaFromObject(obj)
+
+	idx.mu.Lock()
+	if !idx.loaded[key] {
+		idx.byKey[key] = ts
+		idx.loaded[key] = true
+	} else {
+		ts = idx.byKey[key]
+	}
+	idx.mu.Unlock()
+	return ts
 }
