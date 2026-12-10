@@ -82,3 +82,89 @@ func TestOriginalLineMappingAfterEarlierPassesRemoveLines(t *testing.T) {
 		t.Fatalf("SourceLine() = %d, want original input line %d (post-fix Line=%d)", found.SourceLine(), wantOrigLine, found.Line)
 	}
 }
+
+func TestOriginalLineMappingMultipleReformattedLinesDoNotClump(t *testing.T) {
+	src := strings.Join([]string{
+		"OBJECT Codeunit 50998 MultiLineMap Test",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=01.01.26;",
+		"    Time=12:00:00;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE CheckCustomers@1(CustFilter@1000 : Text[30]) : Integer;",
+		"    VAR",
+		"      UnusedVar@1001 : Integer;",
+		"      Customer@1002 : Record 18;",
+		"      DueDate@1003 : Date;",
+		"      MsgTxt@1004 : TextConst 'ENU=Found %1 for %2;RUS=Найдено %1 для %2';",
+		"      Count@1005 : Integer;",
+		"    BEGIN",
+		"      // OldCount := 0;",
+		"      Customer.SETRANGE(\"No.\",'A..Z');",
+		"      DueDate := CALCDATE('1M',WORKDATE);",
+		"      IF Customer.FINDFIRST THEN",
+		"        REPEAT",
+		"          Count += 1;",
+		"        UNTIL Customer.NEXT = 0;",
+		"      MESSAGE(MsgTxt,Count);",
+		"      EXIT(Count);",
+		"      Count := 0;",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	origLines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	lineOf := func(sub string) int {
+		for i, l := range origLines {
+			if strings.Contains(l, sub) {
+				return i + 1
+			}
+		}
+		t.Fatalf("substring %q not found in source", sub)
+		return 0
+	}
+
+	cfg := config.Default()
+	cfg.SetRuleEnabled(config.RuleNoWith, false)
+
+	res, err := Process([]byte(src), cfg, nil)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	wantByRule := map[string]int{
+		config.RuleSetRangeFilter:     lineOf("SETRANGE"),
+		config.RuleCalcDateFormula:    lineOf("CALCDATE"),
+		config.RuleRecordAccess:       lineOf("FINDFIRST"),
+		config.RuleStringPlaceholders: lineOf("MESSAGE(MsgTxt"),
+		config.RuleUnreachableCode:    lineOf("      Count := 0;"),
+	}
+
+	seen := make(map[string]bool)
+	for _, d := range res.Diagnostics {
+		want, ok := wantByRule[d.Rule]
+		if !ok {
+			continue
+		}
+		seen[d.Rule] = true
+		if d.SourceLine() != want {
+			t.Errorf("rule %s SourceLine() = %d, want exact original line %d (post-fix Line=%d, msg=%q)",
+				d.Rule, d.SourceLine(), want, d.Line, d.Message)
+		}
+	}
+	for rule := range wantByRule {
+		if !seen[rule] {
+			t.Errorf("expected diagnostic for rule %s", rule)
+		}
+	}
+}
