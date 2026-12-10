@@ -164,6 +164,84 @@ var AllRuleCodes = []string{
 	RuleRecordGetArgs,
 }
 
+// Review placement tiers control where each rule's findings appear in MR review.
+const (
+	PlacementInline  = "inline"
+	PlacementSummary = "summary"
+	PlacementIgnore  = "ignore"
+)
+
+// Review resolved policies control what happens to bot inline threads once the
+// underlying issue is fixed in a newer push.
+const (
+	ResolvedPolicyAutoResolve = "auto-resolve"
+	ResolvedPolicyDeleteEmpty = "delete-empty"
+	ResolvedPolicyKeep        = "keep"
+)
+
+// Review fail-on policies control the exit code of review commands.
+const (
+	FailOnError  = "error"
+	FailOnInline = "inline"
+	FailOnAny    = "any"
+	FailOnNever  = "never"
+)
+
+// DefaultMaxInlineComments is the default cap on inline MR diff discussions.
+const DefaultMaxInlineComments = 20
+
+// ReviewConfig configures MR review gradation and GitLab comment synchronization.
+type ReviewConfig struct {
+	// DefaultPlacement is the fallback placement ("inline", "summary", or "ignore")
+	// for rules that do not specify an explicit placement. Defaults to "summary".
+	DefaultPlacement string `json:"defaultPlacement"`
+	// MaxInlineComments caps the number of active inline MR diff threads.
+	// Findings beyond the cap automatically spill into the summary comment.
+	// 0 means unlimited. Default: 20.
+	MaxInlineComments int `json:"maxInlineComments"`
+	// ResolvedPolicy defines how fixed bot inline discussions are handled:
+	// "auto-resolve" (default), "delete-empty", or "keep".
+	ResolvedPolicy string `json:"resolvedPolicy"`
+	// PostSummaryWhenClean controls whether a sticky summary comment is created
+	// when no issues are found (existing summary notes are always updated).
+	// Default: true.
+	PostSummaryWhenClean *bool `json:"postSummaryWhenClean,omitempty"`
+	// FailOn determines the CI exit code policy for gitlab-review:
+	// "error" (default), "inline", "any", or "never".
+	FailOn string `json:"failOn"`
+}
+
+// ShouldPostSummaryWhenClean reports whether a summary comment should be created
+// when a review finds zero issues (default true).
+func (r ReviewConfig) ShouldPostSummaryWhenClean() bool {
+	return r.PostSummaryWhenClean == nil || *r.PostSummaryWhenClean
+}
+
+// DefaultRulePlacement returns the built-in default review placement for a rule code.
+// High-signal bug and merge-conflict rules default to "inline"; formatting, style,
+// naming, and auto-fixable rules default to "summary".
+func DefaultRulePlacement(code string) string {
+	switch strings.ToUpper(strings.TrimSpace(code)) {
+	case RuleNumericIDUniqueness,
+		RuleDuplicateName,
+		RuleStringPlaceholders,
+		RuleCalcDateFormula,
+		RuleRecordAccess,
+		RuleSetRangeFilter,
+		RuleOptionCaptionCount,
+		RuleEventSignature,
+		RuleUnreachableCode,
+		RuleStringTruncation,
+		RuleCalcFieldsTarget,
+		RuleTransferFields,
+		RuleFlowFilterAssign,
+		RuleRecordGetArgs:
+		return PlacementInline
+	default:
+		return PlacementSummary
+	}
+}
+
 type FileNamingConfig struct {
 	Template     string            `json:"template"`
 	TypePrefixes map[string]string `json:"typePrefixes"`
@@ -177,6 +255,9 @@ type RuleConfig struct {
 	// (non-identical) merge duplicates are renamed with this suffix instead of
 	// only being reported; references are updated within diff-changed code.
 	RenameSuffix string `json:"renameSuffix,omitempty"`
+	// Placement controls MR review gradation for this rule:
+	// "inline" (attach to diff line), "summary" (grouped list), or "ignore".
+	Placement string `json:"placement,omitempty"`
 }
 
 type DiffConfig struct {
@@ -330,6 +411,7 @@ type Config struct {
 	FileNaming    FileNamingConfig      `json:"fileNaming"`
 	Diff          DiffConfig            `json:"diff"`
 	Uniqueness    UniquenessConfig      `json:"uniqueness"`
+	Review        ReviewConfig          `json:"review"`
 	Rules         map[string]RuleConfig `json:"rules"`
 }
 
@@ -339,7 +421,10 @@ func boolPtr(v bool) *bool { return &v }
 func Default() *Config {
 	rules := make(map[string]RuleConfig, len(AllRuleCodes))
 	for _, code := range AllRuleCodes {
-		rc := RuleConfig{Enabled: boolPtr(true)}
+		rc := RuleConfig{
+			Enabled:   boolPtr(true),
+			Placement: DefaultRulePlacement(code),
+		}
 		switch code {
 		case RuleLocalVarSuffix:
 			rc.Suffix = "L"
@@ -387,6 +472,13 @@ func Default() *Config {
 			ObjectIDRanges: map[string]string{"Default": DefaultObjectIDRange},
 			OnConflict:     DefaultOnConflict,
 		},
+		Review: ReviewConfig{
+			DefaultPlacement:     PlacementSummary,
+			MaxInlineComments:    DefaultMaxInlineComments,
+			ResolvedPolicy:       ResolvedPolicyAutoResolve,
+			PostSummaryWhenClean: boolPtr(true),
+			FailOn:               FailOnError,
+		},
 		Rules: rules,
 	}
 }
@@ -426,8 +518,15 @@ func Parse(data []byte) (*Config, error) {
 		Diff          *struct {
 			MaxOldFunctionLines *int `json:"maxOldFunctionLines"`
 		} `json:"diff"`
-		Uniqueness    *UniquenessConfig   `json:"uniqueness"`
-		Rules         map[string]RuleConfig `json:"rules"`
+		Uniqueness *UniquenessConfig `json:"uniqueness"`
+		Review     *struct {
+			DefaultPlacement     string `json:"defaultPlacement"`
+			MaxInlineComments    *int   `json:"maxInlineComments"`
+			ResolvedPolicy       string `json:"resolvedPolicy"`
+			PostSummaryWhenClean *bool  `json:"postSummaryWhenClean"`
+			FailOn               string `json:"failOn"`
+		} `json:"review"`
+		Rules map[string]RuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -519,6 +618,42 @@ func Parse(data []byte) (*Config, error) {
 			}
 		}
 	}
+	if raw.Review != nil {
+		if raw.Review.DefaultPlacement != "" {
+			p, ok := normalizePlacement(raw.Review.DefaultPlacement)
+			if !ok {
+				return nil, fmt.Errorf("review.defaultPlacement must be \"inline\", \"summary\", or \"ignore\", got %q", raw.Review.DefaultPlacement)
+			}
+			cfg.Review.DefaultPlacement = p
+		}
+		if raw.Review.MaxInlineComments != nil {
+			if *raw.Review.MaxInlineComments < 0 {
+				return nil, fmt.Errorf("review.maxInlineComments must be >= 0, got %d", *raw.Review.MaxInlineComments)
+			}
+			cfg.Review.MaxInlineComments = *raw.Review.MaxInlineComments
+		}
+		if raw.Review.ResolvedPolicy != "" {
+			switch strings.ToLower(strings.TrimSpace(raw.Review.ResolvedPolicy)) {
+			case ResolvedPolicyAutoResolve, ResolvedPolicyDeleteEmpty, ResolvedPolicyKeep:
+				cfg.Review.ResolvedPolicy = strings.ToLower(strings.TrimSpace(raw.Review.ResolvedPolicy))
+			default:
+				return nil, fmt.Errorf("review.resolvedPolicy must be %q, %q, or %q, got %q",
+					ResolvedPolicyAutoResolve, ResolvedPolicyDeleteEmpty, ResolvedPolicyKeep, raw.Review.ResolvedPolicy)
+			}
+		}
+		if raw.Review.PostSummaryWhenClean != nil {
+			cfg.Review.PostSummaryWhenClean = boolPtr(*raw.Review.PostSummaryWhenClean)
+		}
+		if raw.Review.FailOn != "" {
+			switch strings.ToLower(strings.TrimSpace(raw.Review.FailOn)) {
+			case FailOnError, FailOnInline, FailOnAny, FailOnNever:
+				cfg.Review.FailOn = strings.ToLower(strings.TrimSpace(raw.Review.FailOn))
+			default:
+				return nil, fmt.Errorf("review.failOn must be %q, %q, %q, or %q, got %q",
+					FailOnError, FailOnInline, FailOnAny, FailOnNever, raw.Review.FailOn)
+			}
+		}
+	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
 		existing := cfg.Rules[upper]
@@ -534,10 +669,42 @@ func Parse(data []byte) (*Config, error) {
 		if rc.IndentSize > 0 {
 			existing.IndentSize = rc.IndentSize
 		}
+		if rc.Placement != "" {
+			p, ok := normalizePlacement(rc.Placement)
+			if !ok {
+				return nil, fmt.Errorf("rules.%s.placement must be \"inline\", \"summary\", or \"ignore\", got %q", upper, rc.Placement)
+			}
+			existing.Placement = p
+		}
 		cfg.Rules[upper] = existing
 	}
 
 	return cfg, nil
+}
+
+func normalizePlacement(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case PlacementInline, PlacementSummary, PlacementIgnore:
+		return strings.ToLower(strings.TrimSpace(v)), true
+	default:
+		return "", false
+	}
+}
+
+// RulePlacement returns the configured review placement ("inline", "summary",
+// or "ignore") for a rule code, falling back to Review.DefaultPlacement.
+func (c *Config) RulePlacement(code string) string {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	if c == nil {
+		return DefaultRulePlacement(upper)
+	}
+	if rc, ok := c.Rules[upper]; ok && rc.Placement != "" {
+		return rc.Placement
+	}
+	if c.Review.DefaultPlacement != "" {
+		return c.Review.DefaultPlacement
+	}
+	return DefaultRulePlacement(upper)
 }
 
 // IsRuleEnabled reports whether a rule code is enabled.

@@ -1,0 +1,294 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/gitlab"
+	"prereviewcal/internal/report"
+)
+
+func runGitLabReview(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("gitlab-review", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		printGitLabReviewUsage(stderr)
+	}
+
+	configPath := fs.String("config", "", "path to .prereviewcal.json configuration file")
+	reportPath := fs.String("report", "", "use pre-generated JSON report from 'check --format json' instead of running analysis")
+
+	gitBase := fs.String("git-base", "", "base git ref/commit (default: $CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
+	gitHead := fs.String("git-head", "", "head git ref/commit (default: $CI_COMMIT_SHA or HEAD)")
+	symbolsDir := fs.String("symbols-dir", "", "directory with NAV object .txt files (required when CAL005 is enabled)")
+	priorityRef := fs.String("priority-ref", "", "CAL040 priority git ref with immutable object IDs")
+	repoDir := fs.String("repo", "", "git repository directory")
+	maxOldFuncLines := fs.Int("max-old-func-lines", -1, "override diff.maxOldFunctionLines (0 = unlimited)")
+
+	gitlabURL := fs.String("gitlab-url", "", "GitLab server or API v4 URL (default: $CI_API_V4_URL or $CI_SERVER_URL)")
+	token := fs.String("token", "", "GitLab Project/Personal Access Token with 'api' scope (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
+	projectID := fs.String("project-id", "", "GitLab project ID or URL path (default: $CI_PROJECT_ID)")
+	mrIID := fs.Int("mr-iid", 0, "GitLab Merge Request IID (default: $CI_MERGE_REQUEST_IID)")
+
+	failOn := fs.String("fail-on", "", "exit code 1 policy: error, inline, any, never (overrides config review.failOn)")
+	maxInline := fs.Int("max-inline", -1, "override review.maxInlineComments (0 = unlimited)")
+	resolvedPolicy := fs.String("resolved-policy", "", "override review.resolvedPolicy: auto-resolve, delete-empty, keep")
+
+	jsonOut := fs.String("json-out", "", "also save structured JSON report to this file")
+	codeQualityOut := fs.String("codequality-out", "", "also save GitLab Code Quality JSON report to this file")
+	dryRun := fs.Bool("dry-run", false, "fetch MR state and print planned sync without posting/modifying comments")
+	insecure := fs.Bool("insecure", false, "skip TLS certificate verification for self-signed GitLab instances")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	targets := fs.Args()
+
+	if *maxOldFuncLines < -1 {
+		fmt.Fprintf(stderr, "error: --max-old-func-lines must be >= 0, got %d\n", *maxOldFuncLines)
+		return 2
+	}
+	if *maxInline < -1 {
+		fmt.Fprintf(stderr, "error: --max-inline must be >= 0, got %d\n", *maxInline)
+		return 2
+	}
+
+	configSearchDir := "."
+	if *repoDir != "" {
+		configSearchDir = *repoDir
+	} else if len(targets) > 0 {
+		configSearchDir = targets[0]
+	}
+	cfg, err := loadConfig(*configPath, configSearchDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "error loading config: %v\n", err)
+		return 2
+	}
+	if *maxOldFuncLines >= 0 {
+		cfg.Diff.MaxOldFunctionLines = *maxOldFuncLines
+	}
+
+	reviewCfg := cfg.Review
+	if *maxInline >= 0 {
+		reviewCfg.MaxInlineComments = *maxInline
+	}
+	if *resolvedPolicy != "" {
+		switch strings.ToLower(strings.TrimSpace(*resolvedPolicy)) {
+		case config.ResolvedPolicyAutoResolve, config.ResolvedPolicyDeleteEmpty, config.ResolvedPolicyKeep:
+			reviewCfg.ResolvedPolicy = strings.ToLower(strings.TrimSpace(*resolvedPolicy))
+		default:
+			fmt.Fprintf(stderr, "error: --resolved-policy must be auto-resolve, delete-empty, or keep, got %q\n", *resolvedPolicy)
+			return 2
+		}
+	}
+	if *failOn != "" {
+		switch strings.ToLower(strings.TrimSpace(*failOn)) {
+		case config.FailOnError, config.FailOnInline, config.FailOnAny, config.FailOnNever:
+			reviewCfg.FailOn = strings.ToLower(strings.TrimSpace(*failOn))
+		default:
+			fmt.Fprintf(stderr, "error: --fail-on must be error, inline, any, or never, got %q\n", *failOn)
+			return 2
+		}
+	}
+
+	// Resolve GitLab connection settings from flags or standard GitLab CI variables.
+	resolvedURL := firstNonEmpty(*gitlabURL, os.Getenv("CI_API_V4_URL"), os.Getenv("CI_SERVER_URL"))
+	resolvedToken := firstNonEmpty(*token, os.Getenv("PREREVIEWCAL_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN"))
+	resolvedProject := firstNonEmpty(*projectID, os.Getenv("CI_PROJECT_ID"))
+	resolvedMRIID := *mrIID
+	if resolvedMRIID == 0 {
+		if envIID := strings.TrimSpace(os.Getenv("CI_MERGE_REQUEST_IID")); envIID != "" {
+			n, convErr := strconv.Atoi(envIID)
+			if convErr != nil || n <= 0 {
+				fmt.Fprintf(stderr, "error: invalid CI_MERGE_REQUEST_IID %q\n", envIID)
+				return 2
+			}
+			resolvedMRIID = n
+		}
+	}
+	if resolvedProject == "" {
+		fmt.Fprintln(stderr, "error: --project-id (or $CI_PROJECT_ID) is required")
+		return 2
+	}
+	if resolvedMRIID <= 0 {
+		fmt.Fprintln(stderr, "error: --mr-iid (or $CI_MERGE_REQUEST_IID) is required")
+		return 2
+	}
+
+	client, err := gitlab.NewClient(gitlab.ClientOptions{
+		BaseURL:            resolvedURL,
+		Token:              resolvedToken,
+		InsecureSkipVerify: *insecure,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+
+	// 1. Obtain the structured report (either from --report file or live git diff analysis).
+	var rep *report.Report
+	if *reportPath != "" {
+		raw, readErr := os.ReadFile(*reportPath)
+		if readErr != nil {
+			fmt.Fprintf(stderr, "error reading report %q: %v\n", *reportPath, readErr)
+			return 2
+		}
+		rep, err = report.ParseJSON(raw)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 2
+		}
+	} else {
+		symDir := *symbolsDir
+		if symDir == "" {
+			symDir = cfg.SymbolsDir
+		}
+		if cfg.IsRuleEnabled(config.RuleNoWith) && symDir == "" {
+			fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled (or disable CAL005 / pass --report)")
+			return 2
+		}
+		if info, statErr := os.Stat(symDir); symDir != "" && (statErr != nil || !info.IsDir()) {
+			fmt.Fprintf(stderr, "error: --symbols-dir %q is not a directory\n", symDir)
+			return 2
+		}
+
+		baseRef := *gitBase
+		if baseRef == "" {
+			baseRef = firstNonEmpty(os.Getenv("CI_MERGE_REQUEST_DIFF_BASE_SHA"))
+			if baseRef == "" {
+				if targetBranch := strings.TrimSpace(os.Getenv("CI_MERGE_REQUEST_TARGET_BRANCH_NAME")); targetBranch != "" {
+					baseRef = "origin/" + targetBranch
+				}
+			}
+		}
+		if baseRef == "" {
+			fmt.Fprintln(stderr, "error: --git-base is required (or run in a GitLab MR pipeline with $CI_MERGE_REQUEST_DIFF_BASE_SHA / $CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
+			return 2
+		}
+		headRef := firstNonEmpty(*gitHead, os.Getenv("CI_COMMIT_SHA"), "HEAD")
+
+		var errCount int
+		rep, errCount, _, _, _ = collectGitDiffReport(cfg, gitRunParams{
+			gitBase:     baseRef,
+			gitHead:     headRef,
+			priorityRef: *priorityRef,
+			repoDir:     *repoDir,
+			symbolsDir:  symDir,
+			format:      "json",
+			targets:     targets,
+		}, stderr)
+		if errCount > 0 {
+			return 2
+		}
+	}
+
+	// 2. Optionally save JSON / Code Quality artifacts before syncing.
+	if *jsonOut != "" {
+		if err := writeReportFile(*jsonOut, "json", rep); err != nil {
+			fmt.Fprintf(stderr, "error writing --json-out %q: %v\n", *jsonOut, err)
+			return 2
+		}
+	}
+	if *codeQualityOut != "" {
+		if err := writeReportFile(*codeQualityOut, "codequality", rep); err != nil {
+			fmt.Fprintf(stderr, "error writing --codequality-out %q: %v\n", *codeQualityOut, err)
+			return 2
+		}
+	}
+
+	// 3. Synchronize findings with GitLab MR.
+	syncRes, err := gitlab.SyncMR(context.Background(), client, rep, gitlab.SyncOptions{
+		ProjectID: resolvedProject,
+		MRIID:     resolvedMRIID,
+		Review:    reviewCfg,
+		DryRun:    *dryRun,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "gitlab sync error: %v\n", err)
+		return 2
+	}
+
+	modeLabel := "synced"
+	if *dryRun {
+		modeLabel = "dry-run"
+	}
+	fmt.Fprintf(stdout, "gitlab-review (%s): MR !%d — findings=%d (inline created=%d kept=%d resolved=%d deleted=%d suppressed=%d demoted=%d, summary=%s)\n",
+		modeLabel, resolvedMRIID, rep.Summary.Total-rep.Summary.Ignored,
+		syncRes.InlineCreated, syncRes.InlineKept, syncRes.InlineResolved, syncRes.InlineDeleted,
+		syncRes.InlineSuppressed, syncRes.DemotedOutside+syncRes.DemotedOverflow+syncRes.DemotedFallback,
+		syncRes.SummaryAction)
+
+	if *dryRun && syncRes.SummaryBody != "" {
+		fmt.Fprintln(stdout, "")
+		fmt.Fprintln(stdout, syncRes.SummaryBody)
+	}
+
+	if report.ShouldFail(rep, reviewCfg.FailOn) {
+		return 1
+	}
+	return 0
+}
+
+func writeReportFile(path, format string, rep *report.Report) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return emitStructuredReport(f, format, rep)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func printGitLabReviewUsage(w io.Writer) {
+	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Runs C/AL diff review (or reads --report JSON) and idempotently syncs")
+	fmt.Fprintln(w, "inline diff discussions + a single sticky summary note to a GitLab MR.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "GitLab API Flags:")
+	fmt.Fprintln(w, "  --gitlab-url <url>          GitLab server or API v4 URL (env: CI_API_V4_URL, CI_SERVER_URL)")
+	fmt.Fprintln(w, "  --token <token>             Project/Personal Access Token with 'api' scope (env: PREREVIEWCAL_GITLAB_TOKEN, GITLAB_TOKEN)")
+	fmt.Fprintln(w, "  --project-id <id>           GitLab project ID or namespace/path (env: CI_PROJECT_ID)")
+	fmt.Fprintln(w, "  --mr-iid <iid>              Merge Request IID (env: CI_MERGE_REQUEST_IID)")
+	fmt.Fprintln(w, "  --insecure                  Skip TLS certificate verification")
+	fmt.Fprintln(w, "  --dry-run                   Fetch MR state and preview actions without posting comments")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Review & Analysis Flags:")
+	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json")
+	fmt.Fprintln(w, "  --report <path>             Use existing JSON report from 'check --format json'")
+	fmt.Fprintln(w, "  --git-base <ref>            Base git ref/commit (env: CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
+	fmt.Fprintln(w, "  --git-head <ref>            Head git ref/commit (env: CI_COMMIT_SHA or HEAD)")
+	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt files (for CAL005)")
+	fmt.Fprintln(w, "  --priority-ref <ref>        CAL040 immutable baseline git ref")
+	fmt.Fprintln(w, "  --repo <dir>                Git repository directory")
+	fmt.Fprintln(w, "  --max-old-func-lines <N>    Override diff.maxOldFunctionLines")
+	fmt.Fprintln(w, "  --max-inline <N>            Override review.maxInlineComments (0 = unlimited)")
+	fmt.Fprintln(w, "  --resolved-policy <mode>    Override review.resolvedPolicy: auto-resolve, delete-empty, keep")
+	fmt.Fprintln(w, "  --fail-on <policy>          Exit code 1 policy: error (default), inline, any, never")
+	fmt.Fprintln(w, "  --json-out <path>           Also write JSON report to file")
+	fmt.Fprintln(w, "  --codequality-out <path>    Also write GitLab Code Quality JSON report to file")
+}

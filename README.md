@@ -47,6 +47,53 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 4. CI/CD (Merge Request): только проверка двух коммитов без изменения файлов (exit code 1 при нарушениях)
 ```powershell
 .\prereviewcal.exe check --git-base origin/main --git-head HEAD --diff
+.\prereviewcal.exe check --git-base origin/main --git-head HEAD --format json --output review.json
+.\prereviewcal.exe check --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
 ```
+
+### Интеграция с GitLab (CE v19.5+)
+Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4:
+- **Важные правила (`placement: "inline"`)** публикуются как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
+- **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в один обновляемый («липкий») сводный комментарий со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix`.
+- При новых пушах в MR старые открытые треды не дублируются, вручную закрытые разработчиком (*Resolved*) не переоткрываются, а исправленные автоматически закрываются (`review.resolvedPolicy`: `"auto-resolve"` | `"delete-empty"` | `"keep"`).
+
+Настройка градации в `.prereviewcal.json`:
+```json
+{
+  "review": {
+    "defaultPlacement": "summary",
+    "maxInlineComments": 20,
+    "resolvedPolicy": "auto-resolve",
+    "postSummaryWhenClean": true,
+    "failOn": "error"
+  },
+  "rules": {
+    "CAL030": { "enabled": true, "placement": "summary" },
+    "CAL053": { "enabled": true, "placement": "inline" },
+    "CAL056": { "enabled": true, "placement": "ignore" }
+  }
+}
+```
+
+Пример `.gitlab-ci.yml` (токен `PREREVIEWCAL_GITLAB_TOKEN` — Project/Personal Access Token со scope `api` в *Settings → CI/CD → Variables*):
+```yaml
+prereviewcal:
+  stage: test
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - prereviewcal gitlab-review
+        --symbols-dir ./objects
+        --codequality-out gl-code-quality-report.json
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+Для локальной проверки без изменения MR используйте `--dry-run`.
 
 Created in [T3 Code](https://t3.codes).

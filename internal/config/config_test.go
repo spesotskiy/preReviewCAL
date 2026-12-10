@@ -100,3 +100,97 @@ func TestConfigMaxLineLength(t *testing.T) {
 		t.Fatalf("negative maxLineLength must fail validation")
 	}
 }
+
+func TestReviewConfigDefaultsAndOverrides(t *testing.T) {
+	def := Default()
+	if def.Review.DefaultPlacement != PlacementSummary {
+		t.Fatalf("default placement = %q, want %q", def.Review.DefaultPlacement, PlacementSummary)
+	}
+	if def.Review.MaxInlineComments != DefaultMaxInlineComments {
+		t.Fatalf("default maxInlineComments = %d, want %d", def.Review.MaxInlineComments, DefaultMaxInlineComments)
+	}
+	if def.Review.ResolvedPolicy != ResolvedPolicyAutoResolve {
+		t.Fatalf("default resolvedPolicy = %q, want %q", def.Review.ResolvedPolicy, ResolvedPolicyAutoResolve)
+	}
+	if !def.Review.ShouldPostSummaryWhenClean() {
+		t.Fatalf("default postSummaryWhenClean must be true")
+	}
+	if def.Review.FailOn != FailOnError {
+		t.Fatalf("default failOn = %q, want %q", def.Review.FailOn, FailOnError)
+	}
+	if def.RulePlacement(RuleSetRangeFilter) != PlacementInline {
+		t.Fatalf("CAL053 default placement = %q, want inline", def.RulePlacement(RuleSetRangeFilter))
+	}
+	if def.RulePlacement(RuleIndentation) != PlacementSummary {
+		t.Fatalf("CAL030 default placement = %q, want summary", def.RulePlacement(RuleIndentation))
+	}
+
+	raw := []byte(`{
+		"review": {
+			"defaultPlacement": "ignore",
+			"maxInlineComments": 0,
+			"resolvedPolicy": "delete-empty",
+			"postSummaryWhenClean": false,
+			"failOn": "inline"
+		},
+		"rules": {
+			"CAL030": { "placement": "inline" },
+			"CAL053": { "placement": "summary" },
+			"CAL056": { "placement": "ignore" }
+		}
+	}`)
+	cfg, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if cfg.Review.MaxInlineComments != 0 {
+		t.Fatalf("explicit 0 maxInlineComments = %d, want 0", cfg.Review.MaxInlineComments)
+	}
+	if cfg.Review.ResolvedPolicy != ResolvedPolicyDeleteEmpty {
+		t.Fatalf("resolvedPolicy = %q, want delete-empty", cfg.Review.ResolvedPolicy)
+	}
+	if cfg.Review.ShouldPostSummaryWhenClean() {
+		t.Fatalf("postSummaryWhenClean = true, want false")
+	}
+	if cfg.Review.FailOn != FailOnInline {
+		t.Fatalf("failOn = %q, want inline", cfg.Review.FailOn)
+	}
+	if cfg.RulePlacement(RuleIndentation) != PlacementInline {
+		t.Fatalf("CAL030 override placement = %q, want inline", cfg.RulePlacement(RuleIndentation))
+	}
+	if cfg.RulePlacement(RuleSetRangeFilter) != PlacementSummary {
+		t.Fatalf("CAL053 override placement = %q, want summary", cfg.RulePlacement(RuleSetRangeFilter))
+	}
+	if cfg.RulePlacement(RuleCommitComment) != PlacementIgnore {
+		t.Fatalf("CAL056 override placement = %q, want ignore", cfg.RulePlacement(RuleCommitComment))
+	}
+	if cfg.RulePlacement("CAL999") != PlacementIgnore {
+		t.Fatalf("unknown rule should inherit defaultPlacement=ignore, got %q", cfg.RulePlacement("CAL999"))
+	}
+
+	invalidCases := []string{
+		`{ "review": { "defaultPlacement": "bogus" } }`,
+		`{ "review": { "maxInlineComments": -5 } }`,
+		`{ "review": { "resolvedPolicy": "nuke" } }`,
+		`{ "review": { "failOn": "warn" } }`,
+		`{ "rules": { "CAL001": { "placement": "top" } } }`,
+	}
+	for _, tc := range invalidCases {
+		if _, err := Parse([]byte(tc)); err == nil {
+			t.Errorf("expected validation error for %s", tc)
+		}
+	}
+}
+
+func TestRepoConfigFileParsesCleanly(t *testing.T) {
+	cfg, err := Load("../../.prereviewcal.json")
+	if err != nil {
+		t.Fatalf("Load(.prereviewcal.json) failed: %v", err)
+	}
+	if cfg.Review.MaxInlineComments != 20 {
+		t.Fatalf("repo config maxInlineComments = %d, want 20", cfg.Review.MaxInlineComments)
+	}
+	if cfg.RulePlacement(RuleNumericIDUniqueness) != PlacementInline {
+		t.Fatalf("CAL040 must be inline in repo config")
+	}
+}

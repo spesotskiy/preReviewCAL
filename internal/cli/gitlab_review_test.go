@@ -1,0 +1,383 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/gitlab"
+	"prereviewcal/internal/report"
+)
+
+func TestCLICheckFormatJSONAndCodeQuality(t *testing.T) {
+	tmp := t.TempDir()
+	src := strings.Join([]string{
+		"OBJECT Codeunit 50910 JSON Format Test",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=01.01.26;",
+		"    Time=12:00:00;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE RunTest@1();",
+		"    VAR",
+		"      UnusedL@1000 : Integer;",
+		"      ItemL@1001 : Record 27;",
+		"    BEGIN",
+		"      ItemL.SETRANGE(\"No.\", 'A..Z');",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	cfgPath := filepath.Join(tmp, ".prereviewcal.json")
+	if err := os.WriteFile(cfgPath, []byte(`{
+		"rules": {
+			"CAL005": { "enabled": false },
+			"CAL053": { "enabled": true, "placement": "inline" },
+			"CAL001": { "enabled": true, "placement": "summary" }
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(tmp, "c50910 - JSON Format Test.txt")
+	if err := os.WriteFile(target, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --format json to stdout
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--config", cfgPath, "--format", "json", target}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check --format json exit=%d, want 1 (stderr=%s)", code, stderr.String())
+	}
+	rep, err := report.ParseJSON(stdout.Bytes())
+	if err != nil {
+		t.Fatalf("invalid JSON output: %v\nstdout=%s", err, stdout.String())
+	}
+	if rep.Version != report.SchemaVersion {
+		t.Fatalf("version = %q, want %q", rep.Version, report.SchemaVersion)
+	}
+	if rep.Summary.FilesChecked != 1 || rep.Summary.Inline == 0 || rep.Summary.Summary == 0 {
+		t.Fatalf("unexpected report summary: %+v", rep.Summary)
+	}
+
+	var cal053 *report.Finding
+	for i := range rep.Findings {
+		if rep.Findings[i].Rule == config.RuleSetRangeFilter {
+			cal053 = &rep.Findings[i]
+		}
+	}
+	if cal053 == nil {
+		t.Fatalf("expected CAL053 finding in JSON report, got %+v", rep.Findings)
+	}
+	if cal053.Line != 19 {
+		t.Fatalf("CAL053 original Line = %d, want 19 (even though CAL001 deleted line 16)", cal053.Line)
+	}
+	if cal053.Placement != config.PlacementInline || cal053.Fingerprint == "" {
+		t.Fatalf("unexpected CAL053 finding metadata: %+v", cal053)
+	}
+
+	// 2. --format codequality to --output file
+	cqPath := filepath.Join(tmp, "out", "gl-code-quality-report.json")
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"check", "--config", cfgPath, "--format", "codequality", "--output", cqPath, target}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check --format codequality exit=%d, want 1 (stderr=%s)", code, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("expected empty stdout when --output is set, got %q", stdout.String())
+	}
+	cqBytes, err := os.ReadFile(cqPath)
+	if err != nil {
+		t.Fatalf("read codequality output: %v", err)
+	}
+	var cq []report.CodeQualityIssue
+	if err := json.Unmarshal(cqBytes, &cq); err != nil {
+		t.Fatalf("invalid codequality JSON: %v", err)
+	}
+	if len(cq) == 0 {
+		t.Fatal("expected non-empty codequality JSON array")
+	}
+
+	// 3. Reject --format json on 'fix'
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"fix", "--config", cfgPath, "--format", "json", target}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("fix --format json exit=%d, want 2", code)
+	}
+}
+
+func TestCLIGitLabReviewFromReport(t *testing.T) {
+	tmp := t.TempDir()
+
+	// Write a pre-generated JSON report.
+	rep := &report.Report{
+		Version: report.SchemaVersion,
+		Summary: report.ReportSummary{FilesChecked: 1, Total: 2, Warnings: 1, Info: 1, Inline: 1, Summary: 1, Fixable: 1},
+		Findings: []report.Finding{
+			{
+				File:        "objects/c50910.txt",
+				Line:        19,
+				Rule:        config.RuleSetRangeFilter,
+				Severity:    "warning",
+				Placement:   config.PlacementInline,
+				Message:     "use SETFILTER",
+				Fingerprint: "abcdef0123456789",
+			},
+			{
+				File:        "objects/c50910.txt",
+				Line:        16,
+				Rule:        config.RuleUnusedLocalVar,
+				Severity:    "info",
+				Placement:   config.PlacementSummary,
+				Message:     "unused var",
+				Fixable:     true,
+				Fingerprint: "1111222233334444",
+			},
+		},
+	}
+	repFile := filepath.Join(tmp, "review.json")
+	var buf bytes.Buffer
+	if err := report.WriteJSON(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(repFile, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inlinePosts := 0
+	notePosts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "tok-123" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/7/merge_requests/15":
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID:          15,
+				TargetBranch: "main",
+				DiffRefs:     gitlab.DiffRefs{BaseSHA: "b1", StartSHA: "s1", HeadSHA: "h1"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/7/merge_requests/15/diffs":
+			_ = json.NewEncoder(w).Encode([]gitlab.MRDiff{
+				{OldPath: "objects/c50910.txt", NewPath: "objects/c50910.txt", Diff: "@@ -18,1 +18,2 @@\n line18\n+line19\n"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/7/merge_requests/15/discussions":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/7/merge_requests/15/notes":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/7/merge_requests/15/discussions":
+			inlinePosts++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"d1","notes":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/7/merge_requests/15/notes":
+			notePosts++
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":99,"body":"ok"}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cqOut := filepath.Join(tmp, "gl-code-quality-report.json")
+	var stdout, stderr bytes.Buffer
+
+	// Default fail-on is "error": only warnings exist -> exit code 0!
+	code := Run([]string{
+		"gitlab-review",
+		"--report", repFile,
+		"--gitlab-url", srv.URL,
+		"--token", "tok-123",
+		"--project-id", "7",
+		"--mr-iid", "15",
+		"--codequality-out", cqOut,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("gitlab-review (fail-on=error) exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if inlinePosts != 1 || notePosts != 1 {
+		t.Fatalf("inlinePosts=%d notePosts=%d, want 1 and 1", inlinePosts, notePosts)
+	}
+	if _, err := os.Stat(cqOut); err != nil {
+		t.Fatalf("expected codequality-out file to be created: %v", err)
+	}
+
+	// With --fail-on inline -> exit code 1 because CAL053 is inline!
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--report", repFile,
+		"--gitlab-url", srv.URL,
+		"--token", "tok-123",
+		"--project-id", "7",
+		"--mr-iid", "15",
+		"--fail-on", "inline",
+		"--dry-run",
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("gitlab-review (--fail-on inline --dry-run) exit=%d, want 1 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "dry-run") {
+		t.Fatalf("expected dry-run summary in stdout, got: %s", stdout.String())
+	}
+}
+
+func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+		"rules": {
+			"CAL005": { "enabled": false }
+		}
+	}`)
+	baseObj := strings.Join([]string{
+		"OBJECT Codeunit 50920 Live Review",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=01.01.26;",
+		"    Time=12:00:00;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE RunTest@1();",
+		"    VAR",
+		"      ItemL@1001 : Record 27;",
+		"    BEGIN",
+		"      ItemL.SETRANGE(\"No.\", '1000');",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+	writeFile(t, filepath.Join(repo, "c50920 - Live Review.txt"), baseObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+	baseSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+
+	// Clean diff with --format json must still output valid JSON with 0 findings.
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--repo", repo, "--git-base", baseSHA, "--git-head", baseSHA, "--format", "json"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("clean git check --format json exit=%d, want 0 (stderr=%s)", code, stderr.String())
+	}
+	emptyRep, err := report.ParseJSON(stdout.Bytes())
+	if err != nil {
+		t.Fatalf("empty git diff produced invalid JSON: %v\nstdout=%s", err, stdout.String())
+	}
+	if emptyRep.Summary.Total != 0 || emptyRep.Summary.FilesChecked != 0 {
+		t.Fatalf("expected empty summary, got %+v", emptyRep.Summary)
+	}
+
+	// Commit 2 on feature branch: add unused var (summary) + bad SETRANGE (inline).
+	runGitCmd(t, repo, "checkout", "-b", "feature/mr")
+	headObj := strings.Replace(baseObj,
+		"      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", '1000');",
+		"      UnusedL@1000 : Integer;\r\n      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", 'A..Z');",
+		1)
+	writeFile(t, filepath.Join(repo, "c50920 - Live Review.txt"), headObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "mr change")
+	headSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+
+	// Mock GitLab server with diff matching the commit change.
+	diffOut := runGitCmd(t, repo, "diff", "-U3", baseSHA, headSHA, "--", "c50920 - Live Review.txt")
+	var createdInline []struct {
+		Body     string              `json:"body"`
+		Position gitlab.NotePosition `json:"position"`
+	}
+	var createdNote string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/12/merge_requests/3":
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID:          3,
+				TargetBranch: "main",
+				DiffRefs:     gitlab.DiffRefs{BaseSHA: baseSHA, StartSHA: baseSHA, HeadSHA: headSHA},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/12/merge_requests/3/diffs":
+			_ = json.NewEncoder(w).Encode([]gitlab.MRDiff{
+				{OldPath: "c50920 - Live Review.txt", NewPath: "c50920 - Live Review.txt", Diff: diffOut},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/12/merge_requests/3/discussions":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/12/merge_requests/3/notes":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/12/merge_requests/3/discussions":
+			var req struct {
+				Body     string              `json:"body"`
+				Position gitlab.NotePosition `json:"position"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createdInline = append(createdInline, req)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"d1","notes":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/12/merge_requests/3/notes":
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createdNote = req.Body
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":55,"body":"ok"}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--repo", repo,
+		"--git-base", baseSHA,
+		"--git-head", headSHA,
+		"--gitlab-url", srv.URL,
+		"--token", "tok",
+		"--project-id", "12",
+		"--mr-iid", "3",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("live gitlab-review exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if len(createdInline) != 1 {
+		t.Fatalf("expected 1 inline discussion (CAL053), got %d: %+v", len(createdInline), createdInline)
+	}
+	if createdInline[0].Position.NewLine != 19 {
+		t.Fatalf("inline discussion NewLine = %d, want 19 (exact committed line in MR diff)", createdInline[0].Position.NewLine)
+	}
+	if !strings.Contains(createdNote, "CAL001") || !strings.Contains(createdNote, gitlab.SummaryMarker) {
+		t.Fatalf("expected CAL001 in sticky summary note, got:\n%s", createdNote)
+	}
+}

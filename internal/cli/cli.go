@@ -14,6 +14,7 @@ import (
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/report"
 	"prereviewcal/internal/rules"
 	"prereviewcal/internal/uniqueness"
 )
@@ -29,6 +30,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "fix", "check":
 		return runCommand(cmd, args[1:], stdout, stderr)
+	case "gitlab-review":
+		return runGitLabReview(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -45,10 +48,13 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  prereviewcal fix [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal check [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json configuration file")
 	fmt.Fprintln(w, "  --diff                      Print unified diff (with 'fix', dry-run without writing files)")
+	fmt.Fprintln(w, "  --format <fmt>              Output format for 'check': text (default), json, codequality")
+	fmt.Fprintln(w, "  --output <path>             Write 'check' output to file instead of stdout")
 	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt files (schemas for WITH/CAL005);")
 	fmt.Fprintln(w, "                              REQUIRED when rule CAL005 is enabled (or set \"symbolsDir\" in config)")
 	fmt.Fprintln(w, "  --verbose                   Print all applied fixes in addition to warnings")
@@ -62,6 +68,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                              duplicates in changed files are renumbered + files renamed")
 	fmt.Fprintln(w, "  --repo <dir>                Git repository directory (defaults to target path or CWD)")
 	fmt.Fprintln(w, "  --max-old-func-lines <N>    Max body lines of modified old function/trigger to refactor as a whole (0 = unlimited)")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "GitLab Review:")
+	fmt.Fprintln(w, "  Run 'prereviewcal gitlab-review --help' for GitLab MR review & sync options.")
 }
 
 func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
@@ -70,6 +79,8 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 
 	configPath := fs.String("config", "", "path to config JSON")
 	showDiff := fs.Bool("diff", false, "print unified diff")
+	formatFlag := fs.String("format", "text", "output format for 'check': text, json, codequality")
+	outputPath := fs.String("output", "", "write 'check' output to file instead of stdout")
 	symbolsDir := fs.String("symbols-dir", "", "directory containing NAV table .txt files")
 	verbose := fs.Bool("verbose", false, "print all fixed diagnostics")
 
@@ -85,6 +96,20 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	targets := fs.Args()
+
+	outFormat := strings.ToLower(strings.TrimSpace(*formatFlag))
+	switch outFormat {
+	case "", "text":
+		outFormat = "text"
+	case "json", "codequality":
+		if cmd != "check" {
+			fmt.Fprintf(stderr, "error: --format %s is only supported with 'check'\n", outFormat)
+			return 2
+		}
+	default:
+		fmt.Fprintf(stderr, "error: unknown --format %q (expected text, json, or codequality)\n", *formatFlag)
+		return 2
+	}
 
 	isGitMode := *staged || *gitDiffFlag || *gitBase != "" || *gitHead != ""
 
@@ -133,6 +158,27 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	outWriter := stdout
+	if *outputPath != "" {
+		if cmd != "check" {
+			fmt.Fprintln(stderr, "error: --output is only supported with 'check'")
+			return 2
+		}
+		if dir := filepath.Dir(*outputPath); dir != "" && dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				fmt.Fprintf(stderr, "error creating output directory: %v\n", err)
+				return 2
+			}
+		}
+		f, err := os.Create(*outputPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "error creating output file %q: %v\n", *outputPath, err)
+			return 2
+		}
+		defer f.Close()
+		outWriter = f
+	}
+
 	if isGitMode {
 		return runGitDiffMode(cmd, cfg, gitRunParams{
 			staged:      *staged,
@@ -143,11 +189,12 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 			symbolsDir:  symDir,
 			showDiff:    *showDiff,
 			verbose:     *verbose,
+			format:      outFormat,
 			targets:     targets,
-		}, stdout, stderr)
+		}, outWriter, stderr)
 	}
 
-	return runFullFileMode(cmd, cfg, symDir, *showDiff, *verbose, targets, stdout, stderr)
+	return runFullFileMode(cmd, cfg, symDir, *showDiff, *verbose, outFormat, targets, outWriter, stderr)
 }
 
 type gitRunParams struct {
@@ -159,30 +206,39 @@ type gitRunParams struct {
 	symbolsDir  string
 	showDiff    bool
 	verbose     bool
+	format      string
 	targets     []string
 }
 
-func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stderr io.Writer) int {
-	opts := gitdiff.Options{
-		RepoDir: p.repoDir,
-		BaseRef: p.gitBase,
-		HeadRef: p.gitHead,
-	}
-	switch {
-	case p.gitHead != "":
-		opts.Mode = gitdiff.ModeCommitRange
-		if opts.BaseRef == "" {
-			opts.BaseRef = "HEAD~1"
-		}
-	case p.staged:
-		opts.Mode = gitdiff.ModeStaged
-		opts.BaseRef = "HEAD"
+func emitStructuredReport(w io.Writer, format string, rep *report.Report) error {
+	switch format {
+	case "json":
+		return report.WriteJSON(w, rep)
+	case "codequality":
+		return report.WriteCodeQualityJSON(w, rep)
 	default:
-		opts.Mode = gitdiff.ModeWorktree
-		if opts.BaseRef == "" {
-			opts.BaseRef = "HEAD"
-		}
+		return fmt.Errorf("unsupported report format %q", format)
 	}
+}
+
+func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stderr io.Writer) int {
+	structured := p.format != "" && p.format != "text"
+	if structured {
+		rep, errCount, conflictCount, changedCount, warningCount := collectGitDiffReport(cfg, p, stderr)
+		if errCount > 0 {
+			return 2
+		}
+		if err := emitStructuredReport(stdout, p.format, rep); err != nil {
+			fmt.Fprintf(stderr, "error writing %s report: %v\n", p.format, err)
+			return 2
+		}
+		if conflictCount > 0 || changedCount > 0 || warningCount > 0 {
+			return 1
+		}
+		return 0
+	}
+
+	opts := resolveGitDiffOptions(p)
 
 	readStagedBlob := cmd == "check" && opts.Mode == gitdiff.ModeStaged
 	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
@@ -202,41 +258,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	var plan *uniqueness.Plan
 	conflictCount := 0
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		priorityRef := p.priorityRef
-		if priorityRef == "" {
-			priorityRef = cfg.Uniqueness.PrioritySource
-		}
-		changedSet := make(map[string]bool, len(targetFiles))
-		for _, tf := range targetFiles {
-			changedSet[strings.ToLower(tf.RelPath)] = true
-		}
-		var baseline []uniqueness.BaselineObject
-		if priorityRef != "" {
-			bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
-			if err != nil {
-				fmt.Fprintf(stderr, "warning: uniqueness priority ref %q unavailable: %v\n", priorityRef, err)
-			} else {
-				baseline = bl
-			}
-		} else {
-			baseline = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
-		}
-		var incoming []uniqueness.Incoming
-		for _, tf := range targetFiles {
-			objType, id, name, ok := objectfile.ParseHeader(tf.Current)
-			if !ok {
-				continue
-			}
-			incoming = append(incoming, uniqueness.Incoming{
-				RelPath:    tf.RelPath,
-				ObjectType: objType,
-				ID:         id,
-				ObjectName: name,
-				IsNew:      len(tf.Base) == 0,
-				HeaderLine: 1,
-			})
-		}
-		plan = uniqueness.BuildPlan(cfg, baseline, incoming)
+		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
 		for _, c := range plan.Conflicts {
 			fmt.Fprintf(stdout, "%s: line %d: [CAL040] (error) %s\n", c.RelPath, c.Line, c.Message)
 			conflictCount++
@@ -336,13 +358,152 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	return 0
 }
 
-func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff, verbose bool, targets []string, stdout, stderr io.Writer) int {
+func resolveGitDiffOptions(p gitRunParams) gitdiff.Options {
+	opts := gitdiff.Options{
+		RepoDir: p.repoDir,
+		BaseRef: p.gitBase,
+		HeadRef: p.gitHead,
+	}
+	switch {
+	case p.gitHead != "":
+		opts.Mode = gitdiff.ModeCommitRange
+		if opts.BaseRef == "" {
+			opts.BaseRef = "HEAD~1"
+		}
+	case p.staged:
+		opts.Mode = gitdiff.ModeStaged
+		opts.BaseRef = "HEAD"
+	default:
+		opts.Mode = gitdiff.ModeWorktree
+		if opts.BaseRef == "" {
+			opts.BaseRef = "HEAD"
+		}
+	}
+	return opts
+}
+
+func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targetFiles []gitdiff.TargetFile, stderr io.Writer) *uniqueness.Plan {
+	priorityRef := priorityOverride
+	if priorityRef == "" {
+		priorityRef = cfg.Uniqueness.PrioritySource
+	}
+	changedSet := make(map[string]bool, len(targetFiles))
+	for _, tf := range targetFiles {
+		changedSet[strings.ToLower(tf.RelPath)] = true
+	}
+	var baseline []uniqueness.BaselineObject
+	if priorityRef != "" {
+		bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
+		if err != nil {
+			fmt.Fprintf(stderr, "warning: uniqueness priority ref %q unavailable: %v\n", priorityRef, err)
+		} else {
+			baseline = bl
+		}
+	} else {
+		baseline = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
+	}
+	var incoming []uniqueness.Incoming
+	for _, tf := range targetFiles {
+		objType, id, name, ok := objectfile.ParseHeader(tf.Current)
+		if !ok {
+			continue
+		}
+		incoming = append(incoming, uniqueness.Incoming{
+			RelPath:    tf.RelPath,
+			ObjectType: objType,
+			ID:         id,
+			ObjectName: name,
+			IsNew:      len(tf.Base) == 0,
+			HeaderLine: 1,
+		})
+	}
+	return uniqueness.BuildPlan(cfg, baseline, incoming)
+}
+
+func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) (rep *report.Report, errorCount, conflictCount, changedCount, warningCount int) {
+	opts := resolveGitDiffOptions(p)
+	readStagedBlob := opts.Mode == gitdiff.ModeStaged
+	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
+	if err != nil {
+		fmt.Fprintf(stderr, "git diff error: %v\n", err)
+		return nil, 1, 0, 0, 0
+	}
+
+	rb := report.NewBuilder(cfg, opts.BaseRef, opts.HeadRef)
+	if len(targetFiles) == 0 {
+		return rb.Build(), 0, 0, 0, 0
+	}
+
+	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
+
+	byRelPath := make(map[string][]byte, len(targetFiles))
+	for _, tf := range targetFiles {
+		byRelPath[strings.ToLower(filepath.ToSlash(tf.RelPath))] = tf.Current
+	}
+
+	var plan *uniqueness.Plan
+	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
+		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
+		for _, c := range plan.Conflicts {
+			src := byRelPath[strings.ToLower(filepath.ToSlash(c.RelPath))]
+			rb.AddConflict(c, src)
+			conflictCount++
+		}
+	}
+
+	type diffOutcome struct {
+		renum *uniqueness.Action
+		res   *rules.Result
+		err   error
+	}
+	outcomes := make([]diffOutcome, len(targetFiles))
+	processParallel(len(targetFiles), func(i int) {
+		tf := targetFiles[i]
+		renum := plan.ActionFor(tf.RelPath)
+		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
+		if err == nil && res != nil {
+			res.Output = nil
+		}
+		outcomes[i] = diffOutcome{renum: renum, res: res, err: err}
+	})
+
+	for i, tf := range targetFiles {
+		o := outcomes[i]
+		if o.err != nil {
+			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, o.err)
+			errorCount++
+			continue
+		}
+		for _, d := range o.res.Diagnostics {
+			if !d.Fixed {
+				warningCount++
+			}
+		}
+		if o.res.Changed {
+			changedCount++
+		}
+		rb.AddFile(tf.RelPath, tf.Current, o.res, o.renum)
+	}
+
+	return rb.Build(), errorCount, conflictCount, changedCount, warningCount
+}
+
+func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer) int {
+	structured := outFormat != "" && outFormat != "text"
 	files, err := collectTxtFiles(targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "error scanning targets: %v\n", err)
 		return 2
 	}
 	if len(files) == 0 {
+		if structured {
+			rb := report.NewBuilder(cfg, "", "")
+			if err := emitStructuredReport(stdout, outFormat, rb.Build()); err != nil {
+				fmt.Fprintf(stderr, "error writing %s report: %v\n", outFormat, err)
+				return 2
+			}
+			return 0
+		}
 		fmt.Fprintln(stderr, "no .txt files found")
 		return 0
 	}
@@ -350,6 +511,7 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 	ws := objectfile.NewWorkspaceIndex(symbolsDir, cfg.FileNaming)
 
 	type fileOutcome struct {
+		source   []byte
 		res      *rules.Result
 		diffText string
 		readErr  error
@@ -370,21 +532,30 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 		}
 		var diffText string
 		if res.Changed {
-			if showDiff {
+			if showDiff && !structured {
 				diffText = UnifiedDiff(path, data, res.Output)
 			}
-			if cmd != "fix" || showDiff {
+			if cmd != "fix" || showDiff || structured {
 				res.Output = nil
 			}
 		} else {
 			res.Output = nil
 		}
-		outcomes[i] = fileOutcome{res: res, diffText: diffText}
+		var src []byte
+		if structured {
+			src = data
+		}
+		outcomes[i] = fileOutcome{source: src, res: res, diffText: diffText}
 	})
 
 	changedCount := 0
 	warningCount := 0
 	errorCount := 0
+
+	var rb *report.Builder
+	if structured {
+		rb = report.NewBuilder(cfg, "", "")
+	}
 
 	for i, path := range files {
 		o := outcomes[i]
@@ -399,6 +570,19 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 			continue
 		}
 		res := o.res
+
+		if structured {
+			for _, d := range res.Diagnostics {
+				if !d.Fixed {
+					warningCount++
+				}
+			}
+			if res.Changed {
+				changedCount++
+			}
+			rb.AddFile(path, o.source, res, nil)
+			continue
+		}
 
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
@@ -431,6 +615,12 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 
 	if errorCount > 0 {
 		return 2
+	}
+	if structured {
+		if err := emitStructuredReport(stdout, outFormat, rb.Build()); err != nil {
+			fmt.Fprintf(stderr, "error writing %s report: %v\n", outFormat, err)
+			return 2
+		}
 	}
 	if cmd == "check" && (changedCount > 0 || warningCount > 0) {
 		return 1

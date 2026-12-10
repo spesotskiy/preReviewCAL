@@ -1,0 +1,465 @@
+package gitlab
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/report"
+)
+
+type mockGitLabServer struct {
+	mu               sync.Mutex
+	mr               MergeRequest
+	diffs            []MRDiff
+	discussions      []Discussion
+	notes            []Note
+	rejectInlineLine map[int]bool // simulate GitLab HTTP 400 on specific new_line
+	nextNoteID       int
+	nextDiscID       int
+
+	createdDiscussions []createdDiscReq
+	resolvedDiscIDs    []string
+	deletedNotes       []string
+	createdNotes       []string
+	updatedNotes       map[int]string
+}
+
+type createdDiscReq struct {
+	Body     string       `json:"body"`
+	Position NotePosition `json:"position"`
+}
+
+func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
+	t.Helper()
+	m := &mockGitLabServer{
+		mr: MergeRequest{
+			IID:          42,
+			Title:        "Test MR",
+			TargetBranch: "main",
+			SourceBranch: "feature/test",
+			SHA:          "head111122223333",
+			WebURL:       "https://gitlab.local/team/nav/-/merge_requests/42",
+			DiffRefs: DiffRefs{
+				BaseSHA:  "base0000",
+				StartSHA: "start000",
+				HeadSHA:  "head111122223333",
+			},
+		},
+		nextNoteID:       100,
+		nextDiscID:       1,
+		rejectInlineLine: make(map[int]bool),
+		updatedNotes:     make(map[int]string),
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "test-secret-token" {
+			http.Error(w, `{"message":"401 Unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+
+		path := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && path == "/api/v4/projects/99/merge_requests/42":
+			_ = json.NewEncoder(w).Encode(m.mr)
+			return
+		case r.Method == http.MethodGet && path == "/api/v4/projects/99/merge_requests/42/diffs":
+			_ = json.NewEncoder(w).Encode(m.diffs)
+			return
+		case r.Method == http.MethodGet && path == "/api/v4/projects/99/merge_requests/42/discussions":
+			_ = json.NewEncoder(w).Encode(m.discussions)
+			return
+		case r.Method == http.MethodPost && path == "/api/v4/projects/99/merge_requests/42/discussions":
+			var req createdDiscReq
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if m.rejectInlineLine[req.Position.NewLine] {
+				http.Error(w, `{"message":"400 Bad request - line_code can't be blank"}`, http.StatusBadRequest)
+				return
+			}
+			m.createdDiscussions = append(m.createdDiscussions, req)
+			m.nextNoteID++
+			m.nextDiscID++
+			disc := Discussion{
+				ID: fmt.Sprintf("disc-%d", m.nextDiscID),
+				Notes: []Note{
+					{
+						ID:         m.nextNoteID,
+						Body:       req.Body,
+						Resolvable: true,
+						Position:   &req.Position,
+					},
+				},
+			}
+			m.discussions = append(m.discussions, disc)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(disc)
+			return
+		case r.Method == http.MethodPut && strings.HasPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/"):
+			discID := strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/")
+			m.resolvedDiscIDs = append(m.resolvedDiscIDs, discID)
+			for i := range m.discussions {
+				if m.discussions[i].ID == discID {
+					for j := range m.discussions[i].Notes {
+						m.discussions[i].Notes[j].Resolved = true
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		case r.Method == http.MethodDelete && strings.Contains(path, "/discussions/") && strings.Contains(path, "/notes/"):
+			m.deletedNotes = append(m.deletedNotes, path)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case r.Method == http.MethodGet && path == "/api/v4/projects/99/merge_requests/42/notes":
+			_ = json.NewEncoder(w).Encode(m.notes)
+			return
+		case r.Method == http.MethodPost && path == "/api/v4/projects/99/merge_requests/42/notes":
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			m.nextNoteID++
+			n := Note{ID: m.nextNoteID, Body: req.Body}
+			m.notes = append(m.notes, n)
+			m.createdNotes = append(m.createdNotes, req.Body)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(n)
+			return
+		case r.Method == http.MethodPut && strings.HasPrefix(path, "/api/v4/projects/99/merge_requests/42/notes/"):
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			var noteID int
+			_, _ = fmt.Sscanf(strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/notes/"), "%d", &noteID)
+			m.updatedNotes[noteID] = req.Body
+			for i := range m.notes {
+				if m.notes[i].ID == noteID {
+					m.notes[i].Body = req.Body
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(Note{ID: noteID, Body: req.Body})
+			return
+		default:
+			http.Error(w, "not found: "+r.Method+" "+path, http.StatusNotFound)
+		}
+	})
+
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return m, srv
+}
+
+func TestDiffMapParsesAddedAndContextLines(t *testing.T) {
+	diffs := []MRDiff{
+		{
+			OldPath: "objects/c50001.txt",
+			NewPath: "objects/c50001.txt",
+			Diff: strings.Join([]string{
+				"@@ -10,4 +10,5 @@",
+				" context line 10",
+				"-deleted old 11",
+				"+added new 11",
+				"+added new 12",
+				" context line 13",
+			}, "\n"),
+		},
+	}
+	dm := BuildDiffMap(diffs)
+
+	pos10, ok := dm.Lookup("objects/c50001.txt", 10)
+	if !ok || pos10.Added || pos10.OldLine != 10 || pos10.NewLine != 10 {
+		t.Fatalf("line 10 context = (%+v, %v), want old=10 new=10 added=false", pos10, ok)
+	}
+	pos11, ok := dm.Lookup("objects/c50001.txt", 11)
+	if !ok || !pos11.Added || pos11.OldLine != 0 || pos11.NewLine != 11 {
+		t.Fatalf("line 11 added = (%+v, %v), want old=0 new=11 added=true", pos11, ok)
+	}
+	pos13, ok := dm.Lookup("objects/c50001.txt", 13)
+	if !ok || pos13.Added || pos13.OldLine != 12 || pos13.NewLine != 13 {
+		t.Fatalf("line 13 context = (%+v, %v), want old=12 new=13 added=false", pos13, ok)
+	}
+	if _, ok := dm.Lookup("objects/c50001.txt", 99); ok {
+		t.Fatal("line 99 should not be in diff map")
+	}
+}
+
+func TestSyncMRFirstRunCapDemotionAndFallback(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = []MRDiff{
+		{
+			OldPath: "objects/c50001.txt",
+			NewPath: "objects/c50001.txt",
+			Diff: strings.Join([]string{
+				"@@ -10,4 +10,6 @@",
+				" context 10",
+				"+added 11",
+				"+added 12",
+				" context 13",
+				"+added 14",
+				" context 15",
+			}, "\n"),
+		},
+	}
+	// Simulate GitLab rejecting line 12 with HTTP 400.
+	mock.rejectInlineLine[12] = true
+
+	client, err := NewClient(ClientOptions{
+		BaseURL: srv.URL,
+		Token:   "test-secret-token",
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	rep := &report.Report{
+		Version: report.SchemaVersion,
+		Summary: report.ReportSummary{FilesChecked: 1},
+		Findings: []report.Finding{
+			// Error on added line 11 -> inline #1
+			{File: "objects/c50001.txt", Line: 11, Rule: "CAL040", Severity: "error", Placement: config.PlacementInline, Message: "dup ID", Fingerprint: "aaaa000000000001"},
+			// Warning on line 12 -> rejected by GitLab 400 -> demoted fallback (does not consume cap)
+			{File: "objects/c50001.txt", Line: 12, Rule: "CAL053", Severity: "warning", Placement: config.PlacementInline, Message: "bad SETRANGE", Fingerprint: "aaaa000000000002"},
+			// Warning on context line 13 -> inline #2 (cap=2, OldLine=11)
+			{File: "objects/c50001.txt", Line: 13, Rule: "CAL058", Severity: "warning", Placement: config.PlacementInline, Message: "unreachable", Fingerprint: "aaaa000000000003"},
+			// Warning on added line 14 -> overflow beyond maxInlineComments=2 -> demoted overflow
+			{File: "objects/c50001.txt", Line: 14, Rule: "CAL060", Severity: "warning", Placement: config.PlacementInline, Message: "bad CALCFIELDS", Fingerprint: "aaaa000000000004"},
+			// Warning outside diff (line 99) -> demoted outside-diff
+			{File: "objects/c50001.txt", Line: 99, Rule: "CAL052", Severity: "warning", Placement: config.PlacementInline, Message: "use ISEMPTY", Fingerprint: "aaaa000000000005"},
+			// Summary formatting issue (fixable)
+			{File: "objects/c50001.txt", Line: 13, Rule: "CAL030", Severity: "info", Placement: config.PlacementSummary, Message: "bad indent", Fixable: true, Fingerprint: "aaaa000000000006"},
+			// Ignored issue -> excluded everywhere
+			{File: "objects/c50001.txt", Line: 13, Rule: "CAL056", Severity: "warning", Placement: config.PlacementIgnore, Message: "commit comment", Fingerprint: "aaaa000000000007"},
+		},
+	}
+
+	reviewCfg := config.Default().Review
+	reviewCfg.MaxInlineComments = 2
+
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99",
+		MRIID:     42,
+		Review:    reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+
+	if res.InlineCreated != 2 {
+		t.Fatalf("InlineCreated = %d, want 2", res.InlineCreated)
+	}
+	if res.DemotedFallback != 1 || res.DemotedOverflow != 1 || res.DemotedOutside != 1 {
+		t.Fatalf("unexpected demotions: fallback=%d overflow=%d outside=%d", res.DemotedFallback, res.DemotedOverflow, res.DemotedOutside)
+	}
+	if res.SummaryAction != "created" {
+		t.Fatalf("SummaryAction = %q, want created", res.SummaryAction)
+	}
+
+	// Verify context line 13 included OldLine=11 (10 -> 10, 11..12 added, 13 -> old 11).
+	var foundContext bool
+	for _, cd := range mock.createdDiscussions {
+		if cd.Position.NewLine == 13 {
+			foundContext = true
+			if cd.Position.OldLine != 11 {
+				t.Fatalf("context line 13 OldLine = %d, want 11", cd.Position.OldLine)
+			}
+		}
+		if cd.Position.NewLine == 11 && cd.Position.OldLine != 0 {
+			t.Fatalf("added line 11 should omit OldLine, got %d", cd.Position.OldLine)
+		}
+	}
+	if !foundContext {
+		t.Fatal("expected inline discussion on context line 13")
+	}
+
+	// Verify summary body includes sticky marker, fix hint, demoted table, and collapsed style list.
+	if !strings.Contains(res.SummaryBody, SummaryMarker) {
+		t.Fatal("summary missing sticky marker")
+	}
+	if !strings.Contains(res.SummaryBody, "prereviewcal fix --git-base origin/main") {
+		t.Fatal("summary missing auto-fix command")
+	}
+	if !strings.Contains(res.SummaryBody, "CAL053") || !strings.Contains(res.SummaryBody, "CAL060") || !strings.Contains(res.SummaryBody, "CAL052") {
+		t.Fatal("summary missing demoted inline findings")
+	}
+	if !strings.Contains(res.SummaryBody, "<details>") || !strings.Contains(res.SummaryBody, "CAL030") {
+		t.Fatal("summary missing collapsible style section")
+	}
+	if strings.Contains(res.SummaryBody, "CAL056") {
+		t.Fatal("ignored rule CAL056 must not appear in summary")
+	}
+}
+
+func TestSyncMRIdempotentUpdateResolveAndHumanSuppression(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = []MRDiff{
+		{
+			OldPath: "objects/c50001.txt",
+			NewPath: "objects/c50001.txt",
+			Diff:    "@@ -1,1 +1,4 @@\n line1\n+line2\n+line3\n+line4\n",
+		},
+	}
+	// Pre-populate MR with existing bot threads and an existing sticky summary note.
+	mock.discussions = []Discussion{
+		{
+			// Still active & open -> must be kept untouched (no duplicate)
+			ID: "disc-keep",
+			Notes: []Note{
+				{ID: 10, Body: "issue A\n<!-- prereviewcal:inline fp=1111111111111111 -->", Resolvable: true, Resolved: false},
+			},
+		},
+		{
+			// Still active in code, but manually resolved by developer -> must NOT reopen
+			ID: "disc-suppressed",
+			Notes: []Note{
+				{ID: 20, Body: "issue B\n<!-- prereviewcal:inline fp=2222222222222222 -->", Resolvable: true, Resolved: true},
+				{ID: 21, Body: "Intentional here, safe.", Resolved: true},
+			},
+		},
+		{
+			// Fixed in code, no human replies -> auto-resolved (or deleted in delete-empty)
+			ID: "disc-fixed-empty",
+			Notes: []Note{
+				{ID: 30, Body: "issue C\n<!-- prereviewcal:inline fp=3333333333333333 -->", Resolvable: true, Resolved: false},
+			},
+		},
+		{
+			// Fixed in code, has human reply -> always resolved (never deleted!)
+			ID: "disc-fixed-with-reply",
+			Notes: []Note{
+				{ID: 40, Body: "issue D\n<!-- prereviewcal:inline fp=4444444444444444 -->", Resolvable: true, Resolved: false},
+				{ID: 41, Body: "Good catch, fixing now!"},
+			},
+		},
+		{
+			// Non-bot human discussion -> must never be touched
+			ID: "disc-human",
+			Notes: []Note{
+				{ID: 50, Body: "Can we rename this procedure?", Resolvable: true, Resolved: false},
+			},
+		},
+	}
+	mock.notes = []Note{
+		{ID: 77, Body: "old summary\n" + SummaryMarker},
+	}
+
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	rep := &report.Report{
+		Version: report.SchemaVersion,
+		Summary: report.ReportSummary{FilesChecked: 1},
+		Findings: []report.Finding{
+			// Kept open
+			{File: "objects/c50001.txt", Line: 2, Rule: "CAL053", Severity: "warning", Placement: config.PlacementInline, Message: "issue A", Fingerprint: "1111111111111111"},
+			// Human-resolved (suppressed)
+			{File: "objects/c50001.txt", Line: 3, Rule: "CAL058", Severity: "warning", Placement: config.PlacementInline, Message: "issue B", Fingerprint: "2222222222222222"},
+			// Brand new issue -> created
+			{File: "objects/c50001.txt", Line: 4, Rule: "CAL062", Severity: "warning", Placement: config.PlacementInline, Message: "issue E", Fingerprint: "5555555555555555"},
+		},
+	}
+
+	reviewCfg := config.Default().Review
+	reviewCfg.ResolvedPolicy = config.ResolvedPolicyDeleteEmpty
+
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99",
+		MRIID:     42,
+		Review:    reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+
+	if res.InlineKept != 1 || res.InlineSuppressed != 1 || res.InlineCreated != 1 {
+		t.Fatalf("unexpected sync counts: kept=%d suppressed=%d created=%d", res.InlineKept, res.InlineSuppressed, res.InlineCreated)
+	}
+	if res.InlineDeleted != 1 || res.InlineResolved != 1 {
+		t.Fatalf("expected 1 deleted (empty fixed) and 1 resolved (human-replied fixed), got deleted=%d resolved=%d", res.InlineDeleted, res.InlineResolved)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-fixed-empty/notes/30") {
+		t.Fatalf("unexpected deletedNotes: %+v", mock.deletedNotes)
+	}
+	if len(mock.resolvedDiscIDs) != 1 || mock.resolvedDiscIDs[0] != "disc-fixed-with-reply" {
+		t.Fatalf("unexpected resolvedDiscIDs: %+v", mock.resolvedDiscIDs)
+	}
+	if res.SummaryAction != "updated" {
+		t.Fatalf("SummaryAction = %q, want updated", res.SummaryAction)
+	}
+	if _, ok := mock.updatedNotes[77]; !ok {
+		t.Fatal("expected existing sticky note #77 to be updated in place")
+	}
+	if len(mock.createdNotes) != 0 {
+		t.Fatalf("must not create a second summary note, got %d", len(mock.createdNotes))
+	}
+}
+
+func TestSyncMRDryRunAndCleanSkip(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = []MRDiff{
+		{OldPath: "a.txt", NewPath: "a.txt", Diff: "@@ -1,1 +1,2 @@\n line1\n+line2\n"},
+	}
+
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+
+	// 1. Clean MR with postSummaryWhenClean=false and no existing summary -> skipped.
+	postClean := false
+	reviewCfg := config.Default().Review
+	reviewCfg.PostSummaryWhenClean = &postClean
+
+	cleanRep := &report.Report{Version: report.SchemaVersion, Summary: report.ReportSummary{FilesChecked: 1}}
+	res, err := SyncMR(context.Background(), client, cleanRep, SyncOptions{
+		ProjectID: "99",
+		MRIID:     42,
+		Review:    reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR clean failed: %v", err)
+	}
+	if res.SummaryAction != "skipped" || len(mock.createdNotes) != 0 {
+		t.Fatalf("expected skipped clean summary, got action=%q createdNotes=%d", res.SummaryAction, len(mock.createdNotes))
+	}
+
+	// 2. DryRun with an inline issue -> zero mutating API calls.
+	repWithIssue := &report.Report{
+		Version: report.SchemaVersion,
+		Summary: report.ReportSummary{FilesChecked: 1},
+		Findings: []report.Finding{
+			{File: "a.txt", Line: 2, Rule: "CAL053", Severity: "warning", Placement: config.PlacementInline, Message: "bad", Fingerprint: "9999999999999999"},
+		},
+	}
+	dryRes, err := SyncMR(context.Background(), client, repWithIssue, SyncOptions{
+		ProjectID: "99",
+		MRIID:     42,
+		Review:    config.Default().Review,
+		DryRun:    true,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR dry-run failed: %v", err)
+	}
+	if dryRes.InlineCreated != 1 || dryRes.SummaryAction != "dry-run" {
+		t.Fatalf("unexpected dry-run result: %+v", dryRes)
+	}
+	if len(mock.createdDiscussions) != 0 || len(mock.createdNotes) != 0 {
+		t.Fatal("dry-run must not perform any mutating HTTP requests")
+	}
+}
