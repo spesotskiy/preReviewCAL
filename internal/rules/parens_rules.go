@@ -168,7 +168,7 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 				if rt.Kind == cal.TokIdent || rt.Kind == cal.TokQuotedIdent {
 					recvName = rt.IdentName()
 					if scope != nil {
-						recvVar = scope.vars[strings.ToLower(recvName)]
+						recvVar, _ = scope.lookupVar(strings.ToLower(recvName))
 					}
 				}
 			}
@@ -191,7 +191,7 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 		} else {
 			// Unqualified identifier.
 			// Must NOT be a variable, param, return var, global var, or DataItem.
-			if _, isVar := scope.vars[lower]; isVar {
+			if _, isVar := scope.lookupVar(lower); isVar {
 				continue
 			}
 			if _, isDI := osym.dataItems[lower]; isDI {

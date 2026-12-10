@@ -126,7 +126,7 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 			continue
 		}
 		// A local/global variable of the same name shadows the builtin: ignore.
-		if scope.vars[strings.ToLower(tok.IdentName())] != nil {
+		if vd, _ := scope.lookupVar(strings.ToLower(tok.IdentName())); vd != nil {
 			continue
 		}
 		lp := cal.NextCode(tokens, i+1)

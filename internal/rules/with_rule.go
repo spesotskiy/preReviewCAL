@@ -81,10 +81,24 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 }
 
 type localScope struct {
-	vars map[string]*cal.VarDecl
-	// reserved: object procedures, DataItems and own-table field names (lowercased).
-	// CAL033 must never UPPERCASE these either (review fix item 7).
-	reserved map[string]bool
+	vars map[string]*cal.VarDecl // local variables, parameters, return value (or test fixtures)
+	osym *objectSymbols          // parent object-level symbols (globals, procs, dataItems, ownFields)
+}
+
+// lookupVar resolves a lowercased variable name in local scope first, falling back to object globals.
+func (s *localScope) lookupVar(lower string) (*cal.VarDecl, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if vd, ok := s.vars[lower]; ok {
+		return vd, true
+	}
+	if s.osym != nil {
+		if vd, ok := s.osym.globals[lower]; ok {
+			return vd, true
+		}
+	}
+	return nil, false
 }
 
 // knownName reports whether the lowercased identifier is a declared variable,
@@ -96,36 +110,47 @@ func (s *localScope) knownName(lower string) bool {
 	if _, ok := s.vars[lower]; ok {
 		return true
 	}
-	return s.reserved[lower]
+	if s.osym != nil {
+		if _, ok := s.osym.globals[lower]; ok {
+			return true
+		}
+		if _, ok := s.osym.procs[lower]; ok {
+			return true
+		}
+		if _, ok := s.osym.dataItems[lower]; ok {
+			return true
+		}
+		if _, ok := s.osym.ownFields[lower]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func buildLocalScope(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) *localScope {
-	s := &localScope{vars: make(map[string]*cal.VarDecl), reserved: make(map[string]bool)}
-	for k, v := range osym.globals {
-		s.vars[k] = v
-		s.reserved[k] = true
-	}
-	for k := range osym.procs {
-		s.reserved[k] = true
-	}
-	for k := range osym.dataItems {
-		s.reserved[k] = true
-	}
-	for k := range osym.ownFields {
-		s.reserved[k] = true
-	}
-	for _, p := range params {
-		s.vars[strings.ToLower(p.Name)] = p
-	}
+	n := len(params)
 	if retVar != nil {
-		s.vars[strings.ToLower(retVar.Name)] = retVar
+		n++
 	}
 	if localVars != nil {
-		for _, v := range localVars.Decls {
-			s.vars[strings.ToLower(v.Name)] = v
+		n += len(localVars.Decls)
+	}
+	var vars map[string]*cal.VarDecl
+	if n > 0 {
+		vars = make(map[string]*cal.VarDecl, n)
+		for _, p := range params {
+			vars[strings.ToLower(p.Name)] = p
+		}
+		if retVar != nil {
+			vars[strings.ToLower(retVar.Name)] = retVar
+		}
+		if localVars != nil {
+			for _, v := range localVars.Decls {
+				vars[strings.ToLower(v.Name)] = v
+			}
 		}
 	}
-	return s
+	return &localScope{vars: vars, osym: osym}
 }
 
 func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, baseFileOffset int, eol string, indentSize int) (string, []Diagnostic) {
@@ -321,13 +346,13 @@ func resolveWithSchema(recExpr string, scope *localScope, osym *objectSymbols, o
 		}
 		return nil
 	}
-	if vd, ok := scope.vars[recKey]; ok && vd.SubtypeID > 0 && strings.EqualFold(vd.BaseType, "Record") {
+	if vd, ok := scope.lookupVar(recKey); ok && vd.SubtypeID > 0 && strings.EqualFold(vd.BaseType, "Record") {
 		if ws != nil {
 			return ws.LookupObject("Table", vd.SubtypeID)
 		}
 		return nil
 	}
-	if vd, ok := scope.vars[recKey]; ok && vd.SubtypeID > 0 {
+	if vd, ok := scope.lookupVar(recKey); ok && vd.SubtypeID > 0 {
 		switch strings.ToLower(vd.BaseType) {
 		case "codeunit", "page", "report", "query", "xmlport", "port":
 			if ws != nil {
@@ -589,7 +614,7 @@ func prefixWithIdentifiers(fragment string, recExpr string, scope *localScope, o
 		// Record methods only make sense for a Record (Table) target; other objects
 		// expose their own zero-arg methods instead.
 		isTableTarget := tableSchema == nil || strings.EqualFold(tableSchema.ObjectType, "Table")
-		_, shadowedByVar := scope.vars[lower]
+		_, shadowedByVar := scope.lookupVar(lower)
 
 		if isSchemaField {
 			shouldPrefix = true
@@ -602,7 +627,7 @@ func prefixWithIdentifiers(fragment string, recExpr string, scope *localScope, o
 			shouldPrefix = true
 		} else {
 			// Known variable, own-object procedure, own-table field, DataItem or global builtin: never prefix.
-			_, isVar := scope.vars[lower]
+			_, isVar := scope.lookupVar(lower)
 			_, isProc := osym.procs[lower]
 			_, isDataItem := osym.dataItems[lower]
 			_, isOwnField := osym.ownFields[lower]

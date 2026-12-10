@@ -372,7 +372,7 @@ func cal063ClassifyNumeric(text string) (string, int, bool) {
 // the implicit record.
 func cal063IdentType(name string, obj *objectfile.ObjectFile, scope *localScope, osym *objectSymbols) (string, int, bool) {
 	lower := strings.ToLower(name)
-	if vd, ok := scope.vars[lower]; ok && vd != nil {
+	if vd, ok := scope.lookupVar(lower); ok && vd != nil {
 		bt, ln := objectfile.ParseFieldDataType(vd.TypeText)
 		if cal063ScalarTypes[strings.ToLower(bt)] {
 			return bt, ln, true

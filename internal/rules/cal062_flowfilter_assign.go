@@ -236,7 +236,7 @@ func cal062ReferenceTable(tokens []cal.Token, fIdx int, withPresent bool, scope 
 		if withPresent || !osym.hasOwnRec || osym.sourceTable <= 0 {
 			return 0, false
 		}
-		if _, shadowed := scope.vars[strings.ToLower(tokens[fIdx].IdentName())]; shadowed {
+		if _, shadowed := scope.lookupVar(strings.ToLower(tokens[fIdx].IdentName())); shadowed {
 			return 0, false
 		}
 		return osym.sourceTable, true

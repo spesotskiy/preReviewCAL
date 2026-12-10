@@ -215,7 +215,7 @@ func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) 
 		return ""
 
 	case (tok.Kind == cal.TokIdent || tok.Kind == cal.TokQuotedIdent) && count == 1:
-		if vd, ok := scope.vars[strings.ToLower(tok.IdentName())]; ok && vd != nil && vd.IsTextConst {
+		if vd, ok := scope.lookupVar(strings.ToLower(tok.IdentName())); ok && vd != nil && vd.IsTextConst {
 			for _, value := range textConstLanguageValues(vd.TypeText) {
 				if value != "" && calcDateFormulaViolates(value, true) {
 					return fmt.Sprintf("CALCDATE date formula TextConst '%s' language value %q must be enclosed in angle brackets: CALCDATE('<...>', ...) (AA0462)", vd.Name, value)

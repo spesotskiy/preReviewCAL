@@ -531,7 +531,8 @@ func chainRootVar(tokens []cal.Token, recvIdx int, scope *localScope) *cal.VarDe
 	if t.Kind != cal.TokIdent && t.Kind != cal.TokQuotedIdent {
 		return nil
 	}
-	return scope.vars[strings.ToLower(t.IdentName())]
+	vd, _ := scope.lookupVar(strings.ToLower(t.IdentName()))
+	return vd
 }
 
 // directReceiverInfo resolves the immediate receiver of a member access (the token
@@ -564,7 +565,7 @@ func directReceiverInfo(tokens []cal.Token, recvIdx int, scope *localScope, osym
 	}
 	lower := strings.ToLower(t.IdentName())
 	if scope != nil {
-		if vd, isVar := scope.vars[lower]; isVar && vd != nil {
+		if vd, isVar := scope.lookupVar(lower); isVar && vd != nil {
 			return vd.BaseType, vd.SubtypeID, true
 		}
 	}

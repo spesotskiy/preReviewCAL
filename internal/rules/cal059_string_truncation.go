@@ -201,7 +201,7 @@ func cal059AssignTarget(tokens []cal.Token, assignIdx int, obj *objectfile.Objec
 
 	name := ft.IdentName()
 	// Local VAR / Params / ReturnVar / global VAR declarations.
-	if vd, ok := scope.vars[strings.ToLower(name)]; ok && vd != nil {
+	if vd, ok := scope.lookupVar(strings.ToLower(name)); ok && vd != nil {
 		if cal059IsArray(vd.TypeText) {
 			return -1, 0, ""
 		}
@@ -289,7 +289,7 @@ func cal059ResolveSrc(tokens []cal.Token, start, end int, obj *objectfile.Object
 	// 4. Single identifier: variable / param / TextConst / own table field.
 	if len(code) == 1 && (tokens[code[0]].Kind == cal.TokIdent || tokens[code[0]].Kind == cal.TokQuotedIdent) {
 		name := tokens[code[0]].IdentName()
-		if vd, ok := scope.vars[strings.ToLower(name)]; ok && vd != nil {
+		if vd, ok := scope.lookupVar(strings.ToLower(name)); ok && vd != nil {
 			if cal059IsArray(vd.TypeText) {
 				return 0, false, false
 			}

@@ -197,7 +197,7 @@ func cal052RecordReceiver(tokens []cal.Token, i int, scope *localScope, osym *ob
 		case "REC", "XREC":
 			// A same-named declared variable/DataItem resolves via scope; the
 			// implicit Rec/xRec only exists when the object owns a record.
-			_, isVar := scope.vars[lower]
+			_, isVar := scope.lookupVar(lower)
 			_, isDataItem := osym.dataItems[lower]
 			if !isVar && !isDataItem && !osym.hasOwnRec {
 				return "", false
@@ -458,7 +458,7 @@ func checkRecordAccessUnit(
 				// Unqualified record methods act on the implicit Rec.
 				if !withPresent && osym.hasOwnRec && cal052UnqualifiedMethods[strings.ToUpper(tok.Text)] && tok.Kind == cal.TokIdent {
 					shadowed := false
-					if vd, isVar := scope.vars[lower]; isVar && !strings.EqualFold(vd.BaseType, "Record") {
+					if vd, isVar := scope.lookupVar(lower); isVar && !strings.EqualFold(vd.BaseType, "Record") {
 						shadowed = true
 					}
 					if !shadowed {
@@ -500,7 +500,7 @@ func checkRecordAccessUnit(
 			if withPresent || !osym.hasOwnRec {
 				continue
 			}
-			if vd, isVar := scope.vars["count"]; isVar && !strings.EqualFold(vd.BaseType, "Record") {
+			if vd, isVar := scope.lookupVar("count"); isVar && !strings.EqualFold(vd.BaseType, "Record") {
 				continue
 			}
 			display = "Rec"
