@@ -60,7 +60,8 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 		t.Fatalf("fix exit code = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "renumbered") && !strings.Contains(out, "renamed") {
+	// Default output language is rus: renumber/rename status lines are Russian.
+	if !strings.Contains(out, "перенумерован") && !strings.Contains(out, "переименован") {
 		t.Fatalf("expected rename output, got:\n%s", out)
 	}
 
@@ -98,7 +99,7 @@ func TestCAL040PriorityBaselineImmutable(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("check exit code = %d, want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "renumber to 50051") {
+	if !strings.Contains(stdout.String(), "перенумеровать в 50051") {
 		t.Fatalf("expected renumber-to-50051 report, got:\n%s", stdout.String())
 	}
 
@@ -143,7 +144,7 @@ func TestCAL040DuplicateConflict(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("check exit code = %d, want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "CONFLICT, resolve manually") {
+	if !strings.Contains(stdout.String(), "КОНФЛИКТ, разрешите вручную") {
 		t.Fatalf("expected CONFLICT diagnostic, got:\n%s", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "[CAL040]") {
@@ -177,7 +178,7 @@ func TestCAL040ModifiedSamePathNoConflict(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
-	if strings.Contains(stdout.String(), "CONFLICT") {
+	if strings.Contains(stdout.String(), "КОНФЛИКТ") {
 		t.Fatalf("own baseline claim must not be a conflict, got:\n%s", stdout.String())
 	}
 	if code != 0 {
