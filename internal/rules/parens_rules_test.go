@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"prereviewcal/internal/cal"
@@ -116,5 +118,39 @@ func TestFixRedundantParensOutputLexesSeparately(t *testing.T) {
 				t.Fatalf("glued tokens %q + %q in output %q", toks[i-1].Text, toks[i].Text, out)
 			}
 		}
+	}
+}
+
+// CAL021 must remove all redundant parenthesis pairs in a body even when there
+// are more than 10 pairs (including nested pairs and trailing IF (... IN [...]) THEN).
+func TestFixRedundantParensMoreThanTenPairs(t *testing.T) {
+	var inLines, wantLines []string
+	inLines = append(inLines, "BEGIN")
+	wantLines = append(wantLines, "BEGIN")
+	for i := 1; i <= 15; i++ {
+		inLines = append(inLines, fmt.Sprintf("  IF (Flag%dL = %d) THEN TotalL := ((QtyL)) + (%d);", i, i, i))
+		wantLines = append(wantLines, fmt.Sprintf("  IF Flag%dL = %d THEN TotalL := QtyL + %d;", i, i, i))
+	}
+	inLines = append(inLines,
+		"  IF (JobRouteLineL.Status IN [JobRouteLineL.Status::Planning,JobRouteLineL.Status::Quote,JobRouteLineL.Status::Preplanned,JobRouteLineL.Status::Completed]) THEN BEGIN",
+		"    DoWork();",
+		"  END;",
+		"END;",
+	)
+	wantLines = append(wantLines,
+		"  IF JobRouteLineL.Status IN [JobRouteLineL.Status::Planning,JobRouteLineL.Status::Quote,JobRouteLineL.Status::Preplanned,JobRouteLineL.Status::Completed] THEN BEGIN",
+		"    DoWork();",
+		"  END;",
+		"END;",
+	)
+
+	in := strings.Join(inLines, "\r\n")
+	want := strings.Join(wantLines, "\r\n")
+	got := runRedundantParens(t, in)
+	if got != want {
+		t.Fatalf("fixRedundantParensInBody(>10 pairs):\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if got2 := runRedundantParens(t, got); got2 != got {
+		t.Fatalf("fixRedundantParensInBody(>10 pairs) not idempotent:\n%s", got2)
 	}
 }

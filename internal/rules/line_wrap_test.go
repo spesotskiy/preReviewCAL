@@ -39,6 +39,9 @@ func formatWithWrapAt(body string, maxLen, baseIndent int) (string, []Diagnostic
 		wrapped = true
 	}
 	if wrapped {
+		if next, changed := applyBeginPlacement(cur, "\r\n", nil, maxLen, baseIndent, 2); changed {
+			cur = next
+		}
 		if next, changed := applySpacing(cur, nil); changed {
 			cur = next
 		}
@@ -1310,5 +1313,153 @@ func TestOverlongLineFinalPassDiffModeExactLineNumbers(t *testing.T) {
 	}
 	if n := codeBlockRuneLen(target, 6); n != charsP {
 		t.Fatalf("message chars=%d but codeBlockRuneLen(target, 6)=%d for %q", charsP, n, target)
+	}
+}
+
+// Regression test: IF (JobRouteLineL.Status IN [...]) THEN BEGIN after >10 earlier
+// redundant paren pairs in the same procedure must strip the redundant outer parens,
+// wrap the IN list one element per line, and place THEN BEGIN on its own line under IF.
+func TestParenthesizedLongIfInListEndToEnd(t *testing.T) {
+	var bodyLines []string
+	for i := 1; i <= 12; i++ {
+		bodyLines = append(bodyLines, fmt.Sprintf("      IF (CountL = %d) THEN", i))
+		bodyLines = append(bodyLines, fmt.Sprintf("        CountL += %d;", i))
+	}
+	bodyLines = append(bodyLines,
+		"      IF (JobRouteLineL.Status IN [JobRouteLineL.Status::Planning,JobRouteLineL.Status::Quote,JobRouteLineL.Status::Preplanned,JobRouteLineL.Status::Completed]) THEN BEGIN",
+		"        CountL += 1;",
+		"        CountL += 2;",
+		"      END;",
+	)
+
+	src := "OBJECT Codeunit 50908 Parenthesized IN List\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=10.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE CheckStatus@1();\r\n" +
+		"    VAR\r\n" +
+		"      JobRouteLineL@1000 : Record 36;\r\n" +
+		"      CountL@1001 : Integer;\r\n" +
+		"    BEGIN\r\n" +
+		strings.Join(bodyLines, "\r\n") + "\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	cfg := config.Default()
+	ws := testWorkspace(t)
+	res1, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+
+	wantBlock := strings.Join([]string{
+		"      IF JobRouteLineL.Status IN",
+		"        [JobRouteLineL.Status::Planning,",
+		"         JobRouteLineL.Status::Quote,",
+		"         JobRouteLineL.Status::Preplanned,",
+		"         JobRouteLineL.Status::Completed]",
+		"      THEN BEGIN",
+		"        CountL += 1;",
+		"        CountL += 2;",
+		"      END;",
+	}, "\r\n")
+	if !strings.Contains(out1, wantBlock) {
+		t.Fatalf("parenthesized long IF IN [...] mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", wantBlock, out1)
+	}
+	if strings.Contains(out1, "IF (CountL = 12)") {
+		t.Fatalf("earlier redundant parens past the 10th pair were not removed:\n%s", out1)
+	}
+
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("output not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
+	}
+}
+
+// When parentheses around an overlong IN [...] list must stay (e.g. NOT (... IN [...]),
+// (...) AND (... IN [...]), or CAL021 disabled), formatInLists + applyBeginPlacement must
+// still move THEN BEGIN / DO BEGIN onto its own line directly under IF / WHILE in one pass.
+func TestFormatInListsWithSurroundingParensMovesThenBeginToOwnLine(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF NOT (JobRouteLineL.Status IN [JobRouteLineL.Status::Planning, JobRouteLineL.Status::Quote, JobRouteLineL.Status::Preplanned, JobRouteLineL.Status::Completed]) THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"",
+		"      IF (FlagL) AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Planning, JobRouteLineL.Status::Quote, JobRouteLineL.Status::Preplanned, JobRouteLineL.Status::Completed]) THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"",
+		"      IF (JobRouteLineL.Status IN [JobRouteLineL.Status::Planning, JobRouteLineL.Status::Quote, JobRouteLineL.Status::Preplanned, JobRouteLineL.Status::Completed]) AND (FlagL) THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF NOT (JobRouteLineL.Status IN",
+		"        [JobRouteLineL.Status::Planning,",
+		"         JobRouteLineL.Status::Quote,",
+		"         JobRouteLineL.Status::Preplanned,",
+		"         JobRouteLineL.Status::Completed])",
+		"      THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"",
+		"      IF (FlagL) AND (JobRouteLineL.Status IN",
+		"        [JobRouteLineL.Status::Planning,",
+		"         JobRouteLineL.Status::Quote,",
+		"         JobRouteLineL.Status::Preplanned,",
+		"         JobRouteLineL.Status::Completed])",
+		"      THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"",
+		"      IF (JobRouteLineL.Status IN",
+		"        [JobRouteLineL.Status::Planning,",
+		"         JobRouteLineL.Status::Quote,",
+		"         JobRouteLineL.Status::Preplanned,",
+		"         JobRouteLineL.Status::Completed]) AND (FlagL)",
+		"      THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("parenthesized IN [...] formatting mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("parenthesized IN [...] formatting not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
 	}
 }

@@ -100,12 +100,19 @@ func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSi
 			})
 		}
 
-		// If THEN or DO follows ']' on the same line, move it onto its own line under IF/WHILE.
+		// If THEN or DO follows ']' on the same line (directly or after closing ')'),
+		// move it onto its own line under IF/WHILE.
+		lastCond := rbIdx
 		afterRB := cal.NextCode(tokens, rbIdx+1)
+		for afterRB != -1 && tokens[afterRB].Kind == cal.TokRParen &&
+			!hasNewlineBetween(tokens, lastCond, afterRB) && !hasCommentBetween(tokens, lastCond, afterRB) {
+			lastCond = afterRB
+			afterRB = cal.NextCode(tokens, afterRB+1)
+		}
 		if afterRB != -1 && (tokens[afterRB].IsWord("THEN") || tokens[afterRB].IsWord("DO")) &&
-			!hasNewlineBetween(tokens, rbIdx, afterRB) && !hasCommentBetween(tokens, rbIdx, afterRB) {
+			!hasNewlineBetween(tokens, lastCond, afterRB) && !hasCommentBetween(tokens, lastCond, afterRB) {
 			edits = append(edits, textEdit{
-				start:   tokens[rbIdx].End,
+				start:   tokens[lastCond].End,
 				end:     tokens[afterRB].Start,
 				newText: eol + baseIndent,
 			})

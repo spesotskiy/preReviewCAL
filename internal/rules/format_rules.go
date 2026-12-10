@@ -418,6 +418,11 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 	}
 	if wrappedOrFormatted {
+		if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
+			if next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize()); changed {
+				cur = next
+			}
+		}
 		if cfg.IsRuleEnabled(config.RuleSpacing) {
 			if next, changed := applySpacing(cur, getChanged(cur)); changed {
 				cur = next
