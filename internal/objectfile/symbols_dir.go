@@ -153,6 +153,9 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 	if obj == nil {
 		return nil
 	}
+	if obj.schema != nil {
+		return obj.schema
+	}
 	fields := make(map[string]string, len(obj.TableFields))
 	fieldDefs := make(map[string]*TableField, len(obj.TableFields))
 	fieldsByID := make(map[int]*TableField, len(obj.TableFields))
@@ -178,7 +181,7 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 			procs[strings.ToLower(p.Name)] = p.Name
 		}
 	}
-	return &TableSchema{
+	ts := &TableSchema{
 		TableID:    obj.ObjectID,
 		ObjectType: obj.ObjectType,
 		TableName:  obj.ObjectName,
@@ -188,6 +191,8 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 		PrimaryKey: pk,
 		Procs:      procs,
 	}
+	obj.schema = ts
+	return ts
 }
 
 // RegisterObject registers a parsed ObjectFile directly into the index

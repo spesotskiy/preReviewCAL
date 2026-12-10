@@ -87,6 +87,7 @@ type ObjectFile struct {
 	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
 	HasRDLData    bool
+	schema        *TableSchema // lazily built and cached by SchemaFromObject
 }
 
 // SpanEdit represents a replacement for a byte range [Start, End) in ObjectFile.Raw.

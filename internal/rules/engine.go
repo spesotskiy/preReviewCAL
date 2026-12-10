@@ -103,13 +103,15 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	var allDiags []Diagnostic
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
+	registeredTableID := 0
 	runPass := func(fn func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic)) error {
 		obj, err := objectfile.Parse(current)
 		if err != nil {
 			return err
 		}
-		if ws != nil && obj.ObjectType == "Table" {
+		if ws != nil && obj.ObjectType == "Table" && obj.ObjectID != registeredTableID {
 			ws.RegisterTable(obj)
+			registeredTableID = obj.ObjectID
 		}
 		edits, diags := fn(obj)
 		allDiags = append(allDiags, diags...)
