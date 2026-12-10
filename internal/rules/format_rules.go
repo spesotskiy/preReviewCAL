@@ -1,13 +1,13 @@
 package rules
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -110,13 +110,9 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 		newVar := formatVarSection(varRaw, 4, false, cfg, eol)
 		if newVar != varRaw {
 			edits = append(edits, textEdit{start: cs.GlobalVars.StartOffset, end: cs.GlobalVars.EndOffset, newText: newVar})
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleIndentation,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(cb.StartOffset + cs.GlobalVars.StartOffset),
-				Message:  "formatted global VAR section",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
+				obj.LineOfOffset(cb.StartOffset+cs.GlobalVars.StartOffset), true,
+				i18n.MsgCAL030FormattedGlobalVar))
 		}
 	}
 
@@ -132,13 +128,9 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 			newHdr := uppercaseDeclKeywords(hdr)
 			if newHdr != hdr {
 				edits = append(edits, textEdit{start: proc.HeaderStart, end: proc.HeaderEnd, newText: newHdr})
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleKeywordCasing,
-					Severity: SeverityInfo,
-					Line:     obj.LineOfOffset(cb.StartOffset + proc.HeaderStart),
-					Message:  "uppercased C/AL keywords in procedure header",
-					Fixed:    true,
-				})
+				diags = append(diags, newDiag(config.RuleKeywordCasing, SeverityInfo,
+					obj.LineOfOffset(cb.StartOffset+proc.HeaderStart), true,
+					i18n.MsgCAL033UppercasedHeaderKeyword))
 			}
 		}
 
@@ -309,13 +301,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		next, changed := applyKeywordCasing(cur, getChanged(cur), scope, osym, ws)
 		if changed {
 			cur = next
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleKeywordCasing,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "uppercased C/AL keywords",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleKeywordCasing, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL033UppercasedKeywords))
 		}
 	}
 
@@ -324,13 +312,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		next, changed := applyBlankLinesAndSemicolons(cur, getChanged(cur))
 		if changed {
 			cur = next
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleBlankLinesAndSemicols,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "cleaned duplicate semicolons / extra blank lines",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL034CleanedSemicolonsBlanks))
 		}
 	}
 
@@ -340,13 +324,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
 		if changed {
 			cur = next
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleBeginPlacement,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "adjusted BEGIN placement",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL031AdjustedBeginPlacement))
 		}
 	}
 
@@ -355,13 +335,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		next, changed := applySpacing(cur, getChanged(cur))
 		if changed {
 			cur = next
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleSpacing,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "normalized spacing",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleSpacing, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL032NormalizedSpacing))
 		}
 	}
 
@@ -375,13 +351,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE)
 		if changed {
 			cur = next
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleIndentation,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "fixed code indentation",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL030FixedCodeIndent))
 		}
 	}
 
@@ -394,13 +366,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		if changed {
 			cur = next
 			wrappedOrFormatted = true
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleBeginPlacement,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  "formatted multiline/long IN list",
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL031FormattedInList))
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
@@ -408,13 +376,9 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		if changed {
 			cur = next
 			wrappedOrFormatted = true
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleIndentation,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset),
-				Message:  fmt.Sprintf("wrapped lines exceeding %d characters", maxLen),
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL030WrappedLines, maxLen))
 		}
 	}
 	if wrappedOrFormatted {

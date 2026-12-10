@@ -1,13 +1,13 @@
 package rules
 
 import (
-	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/uniqueness"
 )
@@ -42,14 +42,9 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 	if renum != nil && renum.NewID > 0 && obj.ObjectID == renum.OldID && obj.ObjectIDStart > 0 {
 		newText := strconv.Itoa(renum.NewID)
 		edits = append(edits, objectfile.SpanEdit{Start: obj.ObjectIDStart, End: obj.ObjectIDEnd, NewText: newText})
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleNumericIDUniqueness,
-			Severity: SeverityInfo,
-			Line:     obj.LineOfOffset(obj.ObjectIDStart),
-			Message: fmt.Sprintf("duplicate %s ID %d — renumbered to %d (file rename: %s)",
-				renum.ObjectType, renum.OldID, renum.NewID, renum.NewFileName),
-			Fixed: true,
-		})
+		diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityInfo,
+			obj.LineOfOffset(obj.ObjectIDStart), true,
+			i18n.MsgCAL040RenumberedFileRename, renum.ObjectType, renum.OldID, renum.NewID, renum.NewFileName))
 		for _, re := range []*regexp.Regexp{objRefTableRe, objRefPropRe, objRefCallRe} {
 			e, d := renumberReferences(obj, re, renum.OldID, renum.NewID, fscope, "Object")
 			edits = append(edits, e...)
@@ -104,14 +99,8 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 			newID := next
 			next++
 			edits = append(edits, objectfile.SpanEdit{Start: e.Start, End: e.End, NewText: strconv.Itoa(newID)})
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleNumericIDUniqueness,
-				Severity: SeverityInfo,
-				Line:     line,
-				Message: fmt.Sprintf("duplicate %s ID %d — renumbered to %d",
-					kind, e.Value, newID),
-				Fixed: true,
-			})
+			diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityInfo,
+				line, true, i18n.MsgCAL040Renumbered, kind, e.Value, newID))
 			// Element ID references are ambiguous after a duplicate split:
 			// references to the retained copy must NOT be rewritten blindly.
 			if kind == "Control" {
@@ -120,13 +109,9 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 					if m[2] < 0 || obj.Raw[m[2]:m[3]] != old || inRawLayoutSection(obj, m[2]) {
 						continue
 					}
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleNumericIDUniqueness,
-						Severity: SeverityWarning,
-						Line:     obj.LineOfOffset(m[2]),
-						Message: fmt.Sprintf("reference to %s ID %d is ambiguous after renumbering to %d — verify manually",
-							kind, e.Value, newID),
-					})
+					diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityWarning,
+						obj.LineOfOffset(m[2]), false,
+						i18n.MsgCAL040AmbiguousRef, kind, e.Value, newID))
 				}
 			}
 		}
@@ -154,13 +139,8 @@ func renumberReferences(obj *objectfile.ObjectFile, re *regexp.Regexp, oldID, ne
 			edits = append(edits, objectfile.SpanEdit{Start: m[2], End: m[3], NewText: strconv.Itoa(newID)})
 			continue
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleNumericIDUniqueness,
-			Severity: SeverityWarning,
-			Line:     line,
-			Message: fmt.Sprintf("reference to %s ID %d — outside changed code, update manually (object renumbered to %d)",
-				kind, oldID, newID),
-		})
+		diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityWarning,
+			line, false, i18n.MsgCAL040OutsideChangedRef, kind, oldID, newID))
 	}
 	return edits, diags
 }

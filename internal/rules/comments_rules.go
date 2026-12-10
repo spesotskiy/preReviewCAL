@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -191,22 +191,14 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 		}
 		out = applyTextEdits(body, edits)
 		if nBlock > 0 {
-			diags = append(diags, Diagnostic{
-				Rule:    config.RuleCommentedCode,
-				Severity: SeverityInfo,
-				Line:    obj.LineOfOffset(fileBaseOffset),
-				Message: fmt.Sprintf("removed %d standalone block comment(s) { ... }", nBlock),
-				Fixed:   true,
-			})
+			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL035RemovedBlockComments, nBlock))
 		}
 		if nCode > 0 {
-			diags = append(diags, Diagnostic{
-				Rule:    config.RuleCommentedCode,
-				Severity: SeverityInfo,
-				Line:    obj.LineOfOffset(fileBaseOffset),
-				Message: fmt.Sprintf("removed %d commented-out code line(s)", nCode),
-				Fixed:   true,
-			})
+			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset), true,
+				i18n.MsgCAL035RemovedCommentedCode, nCode))
 		}
 	}
 
@@ -338,12 +330,9 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		edits = append(edits, textEdit{start: r.start, end: r.end, newText: ""})
 	}
 	out := applyTextEdits(body, edits)
-	diags := []Diagnostic{{
-		Rule: config.RuleCommentedCode, Severity: SeverityInfo,
-		Line: obj.LineOfOffset(fileBaseOffset),
-		Message: fmt.Sprintf("removed %d empty code-marker pair(s) << / >>", nPairs),
-		Fixed:   true,
-	}}
+	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
+		obj.LineOfOffset(fileBaseOffset), true,
+		i18n.MsgCAL035RemovedMarkerPairs, nPairs)}
 	return out, diags
 }
 

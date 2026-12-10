@@ -1,13 +1,13 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -310,13 +310,9 @@ func checkOverlongLines(body string, maxLen int, baseIndent int, indentSize int,
 		text, _ := splitLineEOL(rawLine)
 		if !protected[idx] && (changedLines == nil || changedLines[idx+1]) {
 			if n := codeBlockRuneLen(text, codeOrigin); n > maxLen {
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleIndentation,
-					Severity: SeverityWarning,
-					Line:     obj.LineOfOffset(fileBaseOffset + byteOff),
-					Message:  fmt.Sprintf("line exceeds %d-character limit (%d chars) and could not be wrapped automatically", maxLen, n),
-					Fixed:    false,
-				})
+				diags = append(diags, newDiag(config.RuleIndentation, SeverityWarning,
+					obj.LineOfOffset(fileBaseOffset+byteOff), false,
+					i18n.MsgCAL030LineExceedsLimit, maxLen, n))
 			}
 		}
 		byteOff += len(rawLine)
