@@ -9,6 +9,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -377,13 +378,9 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		})
 	}
 
-	diags := []Diagnostic{{
-		Rule:     config.RuleHardcodedTextConst,
-		Severity: SeverityInfo,
-		Line:     obj.LineOfOffset(obj.Code.StartOffset),
-		Message:  fmt.Sprintf("moved %d hardcoded string literal(s) to global TextConst (%d new declaration(s))", nReplaced, len(declLines)),
-		Fixed:    true,
-	}}
+	diags := []Diagnostic{newDiag(config.RuleHardcodedTextConst, SeverityInfo,
+		obj.LineOfOffset(obj.Code.StartOffset), true,
+		i18n.MsgCAL006LiteralsLifted, nReplaced, len(declLines))}
 	return spanEdits, diags
 }
 

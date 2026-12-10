@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -224,25 +224,15 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 			// A still-unresolved inner WITH inside this block (e.g. skipped because its
 			// schema is unknown) makes prefixing unsafe -> skip this block too.
 			if containsWithKeyword(tokens, doIdx, endIdx) {
-				skipDiags = append(skipDiags, Diagnostic{
-					Rule:     config.RuleNoWith,
-					Severity: SeverityWarning,
-					Line:     lineNum,
-					Message:  fmt.Sprintf("WITH %s DO not expanded: it contains an inner WITH block that could not be eliminated", recExpr),
-					Fixed:    false,
-				})
+				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
+					i18n.MsgCAL005InnerWith, recExpr))
 				continue
 			}
 
 			schema := resolveWithSchema(recExpr, scope, osym, obj, ws)
 			if schema == nil {
-				skipDiags = append(skipDiags, Diagnostic{
-					Rule:     config.RuleNoWith,
-					Severity: SeverityWarning,
-					Line:     lineNum,
-					Message:  fmt.Sprintf("WITH %s DO not expanded: schema of the target object was not found in --symbols-dir", recExpr),
-					Fixed:    false,
-				})
+				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
+					i18n.MsgCAL005NoSchema, recExpr))
 				continue
 			}
 
@@ -252,14 +242,8 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 				for k, u := range unknowns {
 					quoted[k] = "'" + u + "'"
 				}
-				skipDiags = append(skipDiags, Diagnostic{
-					Rule:     config.RuleNoWith,
-					Severity: SeverityWarning,
-					Line:     lineNum,
-					Message: fmt.Sprintf("WITH %s DO not expanded: %s not found in schema of %s %d (--symbols-dir)",
-						recExpr, strings.Join(quoted, ", "), schema.ObjectType, schema.TableID),
-					Fixed: false,
-				})
+				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
+					i18n.MsgCAL005UnknownIdent, recExpr, strings.Join(quoted, ", "), schema.ObjectType, schema.TableID))
 				continue
 			}
 
@@ -307,13 +291,8 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 				}
 			}
 
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleNoWith,
-				Severity: SeverityInfo,
-				Line:     lineNum,
-				Message:  fmt.Sprintf("replaced WITH %s DO with explicit %s. qualifiers", recExpr, recExpr),
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleNoWith, SeverityInfo, lineNum, true,
+				i18n.MsgCAL005Replaced, recExpr, recExpr))
 			progress = true
 			break // restart: offsets changed
 		}

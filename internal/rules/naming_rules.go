@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -75,25 +75,19 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 			lowerOld := strings.ToLower(gv.Name)
 			lowerNew := strings.ToLower(newName)
 			lineNum := obj.LineOfOffset(obj.Code.StartOffset + gv.NameStart)
-			msgSkip := func(why string) {
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleLocalVarSuffix,
-					Severity: SeverityWarning,
-					Line:     lineNum,
-					Message:  fmt.Sprintf("global variable '%s' collides with system function '%s', but %s; not renamed automatically", gv.Name, strings.ToUpper(gv.Name), why),
-					Fixed:    false,
-				})
+			msgSkip := func(key string, args ...any) {
+				diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false, key, args...))
 			}
 			if _, isProc := osym.procs[lowerOld]; isProc || shadowed[lowerOld] {
-				msgSkip("the name is shadowed by a procedure or a local/parameter declaration")
+				msgSkip(i18n.MsgCAL012GlobalBuiltinShadowed, gv.Name, strings.ToUpper(gv.Name))
 				continue
 			}
 			if obj.ExternalRefs[lowerOld] {
-				msgSkip("the name is referenced from non-code sections (SourceExpr, controls, elements)")
+				msgSkip(i18n.MsgCAL012GlobalBuiltinNonCode, gv.Name, strings.ToUpper(gv.Name))
 				continue
 			}
 			if len([]rune(newName)) > navMaxIdentLen {
-				msgSkip(fmt.Sprintf("'%s' exceeds NAV 30-char limit", newName))
+				msgSkip(i18n.MsgCAL012GlobalBuiltinTooLong, gv.Name, strings.ToUpper(gv.Name), newName)
 				continue
 			}
 			_, isNewOwnField := osym.ownFields[lowerNew]
@@ -108,7 +102,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				}
 			}
 			if collides {
-				msgSkip(fmt.Sprintf("'%s' collides with an existing name", newName))
+				msgSkip(i18n.MsgCAL012GlobalBuiltinCollision, gv.Name, strings.ToUpper(gv.Name), newName)
 				continue
 			}
 			globalRenames[lowerOld] = newName
@@ -117,13 +111,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				end:     gv.NameEnd,
 				newText: cal.FormatIdent(newName, gv.IsQuoted),
 			})
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleLocalVarSuffix,
-				Severity: SeverityWarning,
-				Line:     lineNum,
-				Message:  fmt.Sprintf("renamed global variable '%s' to '%s': name collided with system function '%s'", gv.Name, newName, strings.ToUpper(gv.Name)),
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
+				i18n.MsgCAL012GlobalBuiltinRenamed, gv.Name, newName, strings.ToUpper(gv.Name)))
 		}
 	}
 
@@ -155,23 +144,13 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				newName := lv.Name + localSuffix
 				lineNum := obj.LineOfOffset(tr.StartOffset + lv.NameStart)
 				if len([]rune(newName)) > navMaxIdentLen {
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("local variable '%s' missing '%s' suffix, but '%s' exceeds NAV 30-char limit", lv.Name, localSuffix, newName),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+						i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName))
 					continue
 				}
 				if occupied[strings.ToLower(newName)] {
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("local variable '%s' cannot be renamed to '%s' due to name collision", lv.Name, newName),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+						i18n.MsgCAL010Collision, lv.Name, newName))
 					continue
 				}
 				occupied[strings.ToLower(newName)] = true
@@ -182,21 +161,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					newText: cal.FormatIdent(newName, lv.IsQuoted),
 				})
 				if conflictsGlobalBuiltin(lv.Name) {
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("renamed local variable '%s' to '%s': name collided with system function '%s'", lv.Name, newName, strings.ToUpper(lv.Name)),
-						Fixed:    true,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
+						i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
 				} else {
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityInfo,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("renamed local variable '%s' to '%s'", lv.Name, newName),
-						Fixed:    true,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
+						i18n.MsgCAL010Renamed, lv.Name, newName))
 				}
 			}
 
@@ -250,13 +219,9 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					// User rule 4: warn on EventSubscriber, NEVER auto-fix!
 					for _, param := range proc.Params {
 						if !strings.HasSuffix(param.Name, paramSuffix) {
-							diags = append(diags, Diagnostic{
-								Rule:     config.RuleParamSuffix,
-								Severity: SeverityWarning,
-								Line:     obj.LineOfOffset(obj.Code.StartOffset + param.NameStart),
-								Message:  fmt.Sprintf("EventSubscriber '%s' parameter '%s' does not end with '%s' (not auto-fixed to preserve event binding)", proc.Name, param.Name, paramSuffix),
-								Fixed:    false,
-							})
+							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning,
+								obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
+								i18n.MsgCAL011EventSubSuffix, proc.Name, param.Name, paramSuffix))
 						}
 					}
 				} else if !isEventPub && !isSysTrig {
@@ -267,23 +232,13 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						newName := param.Name + paramSuffix
 						lineNum := obj.LineOfOffset(obj.Code.StartOffset + param.NameStart)
 						if len([]rune(newName)) > navMaxIdentLen {
-							diags = append(diags, Diagnostic{
-								Rule:     config.RuleParamSuffix,
-								Severity: SeverityWarning,
-								Line:     lineNum,
-								Message:  fmt.Sprintf("parameter '%s' missing '%s' suffix, but '%s' exceeds NAV 30-char limit", param.Name, paramSuffix, newName),
-								Fixed:    false,
-							})
+							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, false,
+								i18n.MsgCAL011TooLong, param.Name, paramSuffix, newName))
 							continue
 						}
 						if occupied[strings.ToLower(newName)] {
-							diags = append(diags, Diagnostic{
-								Rule:     config.RuleParamSuffix,
-								Severity: SeverityWarning,
-								Line:     lineNum,
-								Message:  fmt.Sprintf("parameter '%s' cannot be renamed to '%s' due to name collision", param.Name, newName),
-								Fixed:    false,
-							})
+							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, false,
+								i18n.MsgCAL011Collision, param.Name, newName))
 							continue
 						}
 						occupied[strings.ToLower(newName)] = true
@@ -294,21 +249,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 							newText: cal.FormatIdent(newName, param.IsQuoted),
 						})
 						if conflictsGlobalBuiltin(param.Name) {
-							diags = append(diags, Diagnostic{
-								Rule:     config.RuleParamSuffix,
-								Severity: SeverityWarning,
-								Line:     lineNum,
-								Message:  fmt.Sprintf("renamed parameter '%s' to '%s': name collided with system function '%s'", param.Name, newName, strings.ToUpper(param.Name)),
-								Fixed:    true,
-							})
+							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, true,
+								i18n.MsgCAL011BuiltinRename, param.Name, newName, strings.ToUpper(param.Name)))
 						} else {
-							diags = append(diags, Diagnostic{
-								Rule:     config.RuleParamSuffix,
-								Severity: SeverityInfo,
-								Line:     lineNum,
-								Message:  fmt.Sprintf("renamed parameter '%s' to '%s'", param.Name, newName),
-								Fixed:    true,
-							})
+							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityInfo, lineNum, true,
+								i18n.MsgCAL011Renamed, param.Name, newName))
 						}
 					}
 				}
@@ -329,23 +274,13 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					newName := lv.Name + localSuffix
 					lineNum := obj.LineOfOffset(obj.Code.StartOffset + lv.NameStart)
 					if len([]rune(newName)) > navMaxIdentLen {
-						diags = append(diags, Diagnostic{
-							Rule:     config.RuleLocalVarSuffix,
-							Severity: SeverityWarning,
-							Line:     lineNum,
-							Message:  fmt.Sprintf("local variable '%s' missing '%s' suffix, but '%s' exceeds NAV 30-char limit", lv.Name, localSuffix, newName),
-							Fixed:    false,
-						})
+						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+							i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName))
 						continue
 					}
 					if occupied[strings.ToLower(newName)] {
-						diags = append(diags, Diagnostic{
-							Rule:     config.RuleLocalVarSuffix,
-							Severity: SeverityWarning,
-							Line:     lineNum,
-							Message:  fmt.Sprintf("local variable '%s' cannot be renamed to '%s' due to name collision", lv.Name, newName),
-							Fixed:    false,
-						})
+						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+							i18n.MsgCAL010Collision, lv.Name, newName))
 						continue
 					}
 					occupied[strings.ToLower(newName)] = true
@@ -356,21 +291,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						newText: cal.FormatIdent(newName, lv.IsQuoted),
 					})
 					if conflictsGlobalBuiltin(lv.Name) {
-						diags = append(diags, Diagnostic{
-							Rule:     config.RuleLocalVarSuffix,
-							Severity: SeverityWarning,
-							Line:     lineNum,
-							Message:  fmt.Sprintf("renamed local variable '%s' to '%s': name collided with system function '%s'", lv.Name, newName, strings.ToUpper(lv.Name)),
-							Fixed:    true,
-						})
+						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
+							i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
 					} else {
-						diags = append(diags, Diagnostic{
-							Rule:     config.RuleLocalVarSuffix,
-							Severity: SeverityInfo,
-							Line:     lineNum,
-							Message:  fmt.Sprintf("renamed local variable '%s' to '%s'", lv.Name, newName),
-							Fixed:    true,
-						})
+						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
+							i18n.MsgCAL010Renamed, lv.Name, newName))
 					}
 				}
 			}
@@ -390,21 +315,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				_, newIsDataItem := osym.dataItems[lowerNew]
 				switch {
 				case len([]rune(newName)) > navMaxIdentLen:
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("Return Value '%s' collides with system function '%s', but '%s' exceeds NAV 30-char limit; not renamed", oldName, strings.ToUpper(oldName), newName),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+						i18n.MsgCAL010RetTooLong, oldName, strings.ToUpper(oldName), newName))
 				case occupied[lowerNew] || newIsOwnField || newIsDataItem:
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("Return Value '%s' collides with system function '%s', but '%s' is already in use; not renamed", oldName, strings.ToUpper(oldName), newName),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
+						i18n.MsgCAL010RetCollision, oldName, strings.ToUpper(oldName), newName))
 				default:
 					occupied[strings.ToLower(newName)] = true
 					renames[strings.ToLower(oldName)] = newName
@@ -413,13 +328,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						end:     proc.ReturnVar.NameEnd,
 						newText: cal.FormatIdent(newName, proc.ReturnVar.IsQuoted),
 					})
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalVarSuffix,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("renamed Return Value '%s' to '%s': name collided with system function '%s'", oldName, newName, strings.ToUpper(oldName)),
-						Fixed:    true,
-					})
+					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
+						i18n.MsgCAL010RetRenamed, oldName, newName, strings.ToUpper(oldName)))
 				}
 			}
 
@@ -647,13 +557,9 @@ func fixIdentifierCasing(body string, canon map[string]string, changedLines map[
 				end:     tok.End,
 				newText: cal.FormatIdent(expected, tok.Kind == cal.TokQuotedIdent),
 			})
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleIdentifierCasing,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-				Message:  fmt.Sprintf("adjusted identifier casing '%s' -> '%s'", curName, expected),
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(config.RuleIdentifierCasing, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
+				i18n.MsgCAL012CasingAdjusted, curName, expected))
 		}
 	}
 
