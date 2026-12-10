@@ -135,6 +135,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 	var removals []span
 	removedLines := map[int]bool{}
 	nBlock, nCode := 0, 0
+	firstBlockLine, firstCodeLine := 0, 0
 
 	for _, tok := range cal.Lex(body) {
 		switch tok.Kind {
@@ -154,6 +155,9 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			removals = append(removals, span{lineStart[first-1], lineStart[last]})
 			for ln := first; ln <= last; ln++ {
 				removedLines[ln] = true
+			}
+			if firstBlockLine == 0 || first < firstBlockLine {
+				firstBlockLine = first
 			}
 			nBlock++
 		case cal.TokLineComment:
@@ -177,6 +181,9 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
 				removals = append(removals, span{lineStart[ln-1], lineStart[ln]})
 				removedLines[ln] = true
+				if firstCodeLine == 0 || ln < firstCodeLine {
+					firstCodeLine = ln
+				}
 				nCode++
 			}
 		}
@@ -190,14 +197,23 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			edits = append(edits, textEdit{start: r.start, end: r.end, newText: ""})
 		}
 		out = applyTextEdits(body, edits)
+		baseLine := obj.LineOfOffset(fileBaseOffset)
 		if nBlock > 0 {
+			ln := baseLine
+			if firstBlockLine > 0 {
+				ln = baseLine + firstBlockLine - 1
+			}
 			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL035RemovedBlockComments, nBlock))
 		}
 		if nCode > 0 {
+			ln := baseLine
+			if firstCodeLine > 0 {
+				ln = baseLine + firstCodeLine - 1
+			}
 			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL035RemovedCommentedCode, nCode))
 		}
 	}
@@ -290,6 +306,7 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 	type removal struct{ start, end int }
 	var removals []removal
 	nPairs := 0
+	firstPairLine := 0
 	var stack []markerLine
 	for _, m := range markers {
 		if m.open {
@@ -318,6 +335,9 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 			removals = append(removals,
 				removal{lineStart[open.line-1], lineStart[open.line]},
 				removal{lineStart[m.line-1], lineStart[m.line]})
+			if firstPairLine == 0 || open.line < firstPairLine {
+				firstPairLine = open.line
+			}
 			nPairs++
 			break
 		}
@@ -330,8 +350,12 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		edits = append(edits, textEdit{start: r.start, end: r.end, newText: ""})
 	}
 	out := applyTextEdits(body, edits)
+	ln := obj.LineOfOffset(fileBaseOffset)
+	if firstPairLine > 0 {
+		ln += firstPairLine - 1
+	}
 	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
-		obj.LineOfOffset(fileBaseOffset), true,
+		ln, true,
 		i18n.MsgCAL035RemovedMarkerPairs, nPairs)}
 	return out, diags
 }

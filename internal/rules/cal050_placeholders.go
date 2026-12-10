@@ -180,8 +180,25 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 			case cal.TokIdent, cal.TokQuotedIdent:
 				name := t.IdentName()
 				if tc := cal050FindTextConst(localVars, osym, name); tc != nil {
+					// Group language segments that have the exact same placeholder
+					// mismatch (e.g. ENU and RUS both expecting %2 with 1 arg) into
+					// a single diagnostic "(ENU, RUS)" to avoid duplicate MR comments
+					// and Code Quality entries on the same line.
+					var order []int
+					langsByMaxPh := make(map[int][]string)
 					for _, seg := range cal050ParseTextConst(tc.TypeText) {
-						emit(cal050MaxPlaceholder(seg.value), fmt.Sprintf("%s TextConst %s (%s)", fn, name, seg.lang))
+						maxPh := cal050MaxPlaceholder(seg.value)
+						if maxPh == numValue {
+							continue
+						}
+						if _, seen := langsByMaxPh[maxPh]; !seen {
+							order = append(order, maxPh)
+						}
+						langsByMaxPh[maxPh] = append(langsByMaxPh[maxPh], seg.lang)
+					}
+					for _, maxPh := range order {
+						langs := strings.Join(langsByMaxPh[maxPh], ", ")
+						emit(maxPh, fmt.Sprintf("%s TextConst %s (%s)", fn, name, langs))
 					}
 				}
 			}

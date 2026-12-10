@@ -129,6 +129,58 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 	return newMap
 }
 
+// initBodyLineMap builds a 1-based line map for a procedure/trigger body starting
+// at 1-based file line bodyStartLine.
+func initBodyLineMap(body string, bodyStartLine int) []int {
+	n := countNewlinesStr(body) + 1
+	m := make([]int, n+1)
+	for i := 1; i <= n; i++ {
+		m[i] = bodyStartLine + i - 1
+	}
+	return m
+}
+
+// remapBodyLines maps 1-based lines of next back to the file lines represented
+// by prevMap (which tracks lines of prev).
+func remapBodyLines(prev, next string, prevMap []int) []int {
+	oldLines := splitRawLines(prev)
+	newLines := splitRawLines(next)
+	if len(oldLines) == len(newLines) {
+		return prevMap
+	}
+	newMap := make([]int, len(newLines))
+	alignSpanLines(oldLines, newLines, 1, len(oldLines)-1, 1, len(newLines)-1, prevMap, newMap)
+	last := lookupOrigLine(prevMap, 1)
+	for i := 1; i < len(newMap); i++ {
+		if newMap[i] == 0 {
+			newMap[i] = last
+		} else {
+			last = newMap[i]
+		}
+	}
+	return newMap
+}
+
+// firstChangedBodyFileLine finds the first 1-based line in prev that changed in
+// next and returns its mapped file line via prevMap (falling back to fallbackLine).
+func firstChangedBodyFileLine(prev, next string, prevMap []int, fallbackLine int) int {
+	oldLines := splitRawLines(prev)
+	newLines := splitRawLines(next)
+	maxCommon := len(oldLines) - 1
+	if len(newLines)-1 < maxCommon {
+		maxCommon = len(newLines) - 1
+	}
+	for i := 1; i <= maxCommon; i++ {
+		if oldLines[i] != newLines[i] {
+			return lookupOrigLine(prevMap, i)
+		}
+	}
+	if len(oldLines) != len(newLines) {
+		return lookupOrigLine(prevMap, maxCommon+1)
+	}
+	return fallbackLine
+}
+
 func splitRawLines(s string) []string {
 	// Returns 1-based slice (index 0 unused).
 	parts := strings.Split(s, "\n")

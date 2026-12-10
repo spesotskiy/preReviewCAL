@@ -247,6 +247,25 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	var diags []Diagnostic
 	eol := obj.LineEnding
 	isPartial := us != nil && us.Mode == diffscope.ModePartial
+	bodyStartLine := obj.LineOfOffset(fileBaseOffset)
+	bodyLineMap := initBodyLineMap(body, bodyStartLine)
+
+	mapBodyDiags := func(ds []Diagnostic) []Diagnostic {
+		for i := range ds {
+			rel := ds[i].Line - bodyStartLine + 1
+			if rel >= 1 {
+				ds[i].Line = lookupOrigLine(bodyLineMap, rel)
+			}
+		}
+		return ds
+	}
+	advanceBody := func(next string) {
+		if next == cur {
+			return
+		}
+		bodyLineMap = remapBodyLines(cur, next, bodyLineMap)
+		cur = next
+	}
 
 	getChanged := func(text string) map[int]bool {
 		if !isPartial {
@@ -259,30 +278,24 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// commented-out "//" code lines BEFORE empty-CASE cleanup.
 	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
 		next, _, d := removeCommentedCode(cur, getChanged(cur), cfg, obj, fileBaseOffset)
-		diags = append(diags, d...)
-		if next != cur {
-			cur = next
-		}
+		diags = append(diags, mapBodyDiags(d)...)
+		advanceBody(next)
 	}
 
 	// 0b. Task 6.1 (under CAL034): remove empty CASE arms/ELSE sections and fully
 	// empty CASE ... END; constructs BEFORE the formatting passes.
 	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
 		next, d := applyCaseCleanup(cur, getChanged(cur), obj, fileBaseOffset)
-		diags = append(diags, d...)
-		if next != cur {
-			cur = next
-		}
+		diags = append(diags, mapBodyDiags(d)...)
+		advanceBody(next)
 	}
 
 	// 0c. CAL035 (task 6.3, step 3): remove now-empty << / >> code-marker pairs
 	// AFTER both commented-code and empty-CASE cleanup, using fresh changedLines.
 	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
 		next, d := removeEmptyMarkerPairs(cur, getChanged(cur), cfg, obj, fileBaseOffset)
-		diags = append(diags, d...)
-		if next != cur {
-			cur = next
-		}
+		diags = append(diags, mapBodyDiags(d)...)
+		advanceBody(next)
 	}
 
 	// 0d. CAL031 (task 5C): unwrap BEGIN ... END blocks that contain exactly one
@@ -290,19 +303,18 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// keyword-casing, blank-line, placement and indentation passes run.
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
 		next, d := removeUnnecessaryBeginEnd(cur, getChanged(cur), obj, fileBaseOffset)
-		diags = append(diags, d...)
-		if next != cur {
-			cur = next
-		}
+		diags = append(diags, mapBodyDiags(d)...)
+		advanceBody(next)
 	}
 
 	// 1. CAL033: Keyword casing (UPPERCASE).
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
 		next, changed := applyKeywordCasing(cur, getChanged(cur), scope, osym, ws)
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			diags = append(diags, newDiag(config.RuleKeywordCasing, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL033UppercasedKeywords))
 		}
 	}
@@ -311,9 +323,10 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
 		next, changed := applyBlankLinesAndSemicolons(cur, getChanged(cur))
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			diags = append(diags, newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL034CleanedSemicolonsBlanks))
 		}
 	}
@@ -323,9 +336,10 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
 		next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL031AdjustedBeginPlacement))
 		}
 	}
@@ -334,9 +348,10 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	if cfg.IsRuleEnabled(config.RuleSpacing) {
 		next, changed := applySpacing(cur, getChanged(cur))
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			diags = append(diags, newDiag(config.RuleSpacing, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL032NormalizedSpacing))
 		}
 	}
@@ -350,9 +365,10 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 		next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE)
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL030FixedCodeIndent))
 		}
 	}
@@ -364,20 +380,22 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) || cfg.IsRuleEnabled(config.RuleIndentation) {
 		next, changed := formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			wrappedOrFormatted = true
 			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL031FormattedInList))
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
 		next, changed := wrapLongLines(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
 		if changed {
-			cur = next
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
 			wrappedOrFormatted = true
 			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset), true,
+				ln, true,
 				i18n.MsgCAL030WrappedLines, maxLen))
 		}
 	}

@@ -168,3 +168,70 @@ func TestOriginalLineMappingMultipleReformattedLinesDoNotClump(t *testing.T) {
 		}
 	}
 }
+
+func TestFormattingPassDiagnosticsPointToActualChangedLines(t *testing.T) {
+	src := strings.Join([]string{
+		"OBJECT Codeunit 50997 FormatLineNumbers",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=01.01.26;",
+		"    Time=12:00:00;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE Demo@1();",
+		"    VAR",
+		"      UnusedL@1000 : Integer;",
+		"      CountL@1001 : Integer;",
+		"    BEGIN",
+		"      // OldCountL := 0;",
+		"      CountL := 1;",
+		"      MESSAGE('%1',CountL);",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+
+	origLines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	lineOf := func(sub string) int {
+		for i, l := range origLines {
+			if strings.Contains(l, sub) {
+				return i + 1
+			}
+		}
+		t.Fatalf("substring %q not found", sub)
+		return 0
+	}
+
+	cfg := config.Default()
+	cfg.SetRuleEnabled(config.RuleNoWith, false)
+	res, err := Process([]byte(src), cfg, nil)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	wantCommentLine := lineOf("// OldCountL := 0;")
+	wantSpacingLine := lineOf("MESSAGE('%1',CountL);")
+	gotComment, gotSpacing := 0, 0
+	for _, d := range res.Diagnostics {
+		switch d.Rule {
+		case config.RuleCommentedCode:
+			gotComment = d.SourceLine()
+		case config.RuleSpacing:
+			gotSpacing = d.SourceLine()
+		}
+	}
+	if gotComment != wantCommentLine {
+		t.Errorf("CAL035 SourceLine() = %d, want %d (not BEGIN line %d)", gotComment, wantCommentLine, lineOf("    BEGIN"))
+	}
+	if gotSpacing != wantSpacingLine {
+		t.Errorf("CAL032 SourceLine() = %d, want %d (not BEGIN line %d)", gotSpacing, wantSpacingLine, lineOf("    BEGIN"))
+	}
+}
