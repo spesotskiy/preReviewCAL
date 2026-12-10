@@ -166,12 +166,15 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 		return &FileScope{NoBaseline: true}, nil
 	}
 
-	baseObj, err := objectfile.Parse(baseBytes)
+	baseHead, _ := objectfile.SplitRawLayoutTail(baseBytes)
+	currHead, _ := objectfile.SplitRawLayoutTail(currBytes)
+
+	baseObj, err := objectfile.Parse(baseHead)
 	if err != nil {
 		// If base file cannot be parsed (e.g. non-NAV or empty stub), treat current file as new.
 		return &FileScope{NoBaseline: true}, nil
 	}
-	currObj, err := objectfile.Parse(currBytes)
+	currObj, err := objectfile.Parse(currHead)
 	if err != nil {
 		return nil, err
 	}

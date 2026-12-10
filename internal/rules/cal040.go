@@ -117,7 +117,7 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 			if kind == "Control" {
 				old := strconv.Itoa(e.Value)
 				for _, m := range elemRefRe.FindAllStringSubmatchIndex(obj.Raw, -1) {
-					if m[2] < 0 || obj.Raw[m[2]:m[3]] != old {
+					if m[2] < 0 || obj.Raw[m[2]:m[3]] != old || inRawLayoutSection(obj, m[2]) {
 						continue
 					}
 					diags = append(diags, Diagnostic{
@@ -143,7 +143,7 @@ func renumberReferences(obj *objectfile.ObjectFile, re *regexp.Regexp, oldID, ne
 	var diags []Diagnostic
 	old := strconv.Itoa(oldID)
 	for _, m := range re.FindAllStringSubmatchIndex(obj.Raw, -1) {
-		if m[2] < 0 || m[3] > len(obj.Raw) {
+		if m[2] < 0 || m[3] > len(obj.Raw) || inRawLayoutSection(obj, m[2]) {
 			continue
 		}
 		if obj.Raw[m[2]:m[3]] != old {
@@ -163,4 +163,13 @@ func renumberReferences(obj *objectfile.ObjectFile, re *regexp.Regexp, oldID, ne
 		})
 	}
 	return edits, diags
+}
+
+func inRawLayoutSection(obj *objectfile.ObjectFile, offset int) bool {
+	for _, s := range obj.Sections {
+		if (s.Name == "RDLDATA" || s.Name == "WORDLAYOUT") && offset >= s.StartOffset && offset < s.EndOffset {
+			return true
+		}
+	}
+	return false
 }

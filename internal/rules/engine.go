@@ -98,7 +98,8 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		fscope = diffscope.FullFileScope()
 	}
 
-	current := input
+	head, rdlTail := objectfile.SplitRawLayoutTail(input)
+	current := head
 	var allDiags []Diagnostic
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
@@ -343,8 +344,20 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 	}
 
-	// Ensure UTF-8 without BOM and optional line ending preference.
+	// Reattach excluded RDLDATA / WORDLAYOUT tail untouched.
 	out := current
+	if len(rdlTail) > 0 {
+		if bytes.Equal(current, head) {
+			out = input
+		} else {
+			combined := make([]byte, len(current)+len(rdlTail))
+			copy(combined, current)
+			copy(combined[len(current):], rdlTail)
+			out = combined
+		}
+	}
+
+	// Ensure UTF-8 without BOM and optional line ending preference.
 	if bytes.HasPrefix(out, []byte{0xEF, 0xBB, 0xBF}) {
 		out = out[3:]
 	}

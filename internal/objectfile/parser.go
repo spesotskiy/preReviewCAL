@@ -334,24 +334,193 @@ func lineStartOf(s string, pos int) int {
 
 func scanRawTerminatedSection(raw string, bodyStart int, sentinel string) (bodyEnd int, secEnd int) {
 	pos := bodyStart
-	foundSentinel := false
 	for pos < len(raw) {
-		lineEnd := nextLineEnd(raw, pos)
-		trimmed := strings.TrimSpace(raw[pos:lineEnd])
-		if !foundSentinel {
-			if trimmed == sentinel {
-				foundSentinel = true
-			}
-			pos = lineEnd
-			continue
+		idx := strings.Index(raw[pos:], sentinel)
+		if idx < 0 {
+			return len(raw), len(raw)
 		}
-		if trimmed == "}" {
-			closeIdx := strings.IndexByte(raw[pos:lineEnd], '}')
-			return pos, pos + closeIdx + 1
+		cand := pos + idx
+		lineStart := lineStartOf(raw, cand)
+		lineEnd := nextLineEnd(raw, cand)
+		if strings.TrimSpace(raw[lineStart:lineEnd]) == sentinel {
+			p := lineEnd
+			for p < len(raw) {
+				le := nextLineEnd(raw, p)
+				if strings.TrimSpace(raw[p:le]) == "}" {
+					closeIdx := strings.IndexByte(raw[p:le], '}')
+					return p, p + closeIdx + 1
+				}
+				p = le
+			}
+			return len(raw), len(raw)
 		}
 		pos = lineEnd
 	}
 	return len(raw), len(raw)
+}
+
+// SplitRawLayoutTail splits trailing RDLDATA / WORDLAYOUT sections (plus the
+// closing object brace) off a NAV Report file so analysis and edit passes never
+// scan, parse, or copy large embedded RDLC/Word layout XML payloads.
+// Returns (data, nil) when no trailing raw layout sections are present.
+func SplitRawLayoutTail(data []byte) (head, tail []byte) {
+	p := 0
+	if bytes.HasPrefix(data, []byte{0xEF, 0xBB, 0xBF}) {
+		p = 3
+	}
+	// Fast-path reject: only NAV Report objects contain RDLDATA / WORDLAYOUT.
+	for p < len(data) {
+		le := nextLineEndBytes(data, p)
+		line := bytes.TrimSpace(data[p:le])
+		if len(line) > 0 {
+			if !isReportObjectHeader(line) {
+				return data, nil
+			}
+			p = le
+			break
+		}
+		p = le
+	}
+
+	rdlKey := []byte("RDLDATA")
+	wordKey := []byte("WORDLAYOUT")
+	for p < len(data) {
+		i1 := bytes.Index(data[p:], rdlKey)
+		i2 := bytes.Index(data[p:], wordKey)
+		idx := -1
+		switch {
+		case i1 >= 0 && i2 >= 0:
+			if i1 < i2 {
+				idx = i1
+			} else {
+				idx = i2
+			}
+		case i1 >= 0:
+			idx = i1
+		case i2 >= 0:
+			idx = i2
+		default:
+			return data, nil
+		}
+
+		cand := p + idx
+		secStart := lineStartBytes(data, cand)
+		lineEnd := nextLineEndBytes(data, cand)
+		trimmed := bytes.TrimSpace(data[secStart:lineEnd])
+		if !bytes.Equal(trimmed, rdlKey) && !bytes.Equal(trimmed, wordKey) {
+			p = lineEnd
+			continue
+		}
+		if endPos, ok := matchTrailingRawLayoutSections(data, secStart); ok && endPos == len(data) {
+			return data[:secStart], data[secStart:]
+		}
+		p = lineEnd
+	}
+	return data, nil
+}
+
+func isReportObjectHeader(line []byte) bool {
+	if len(line) < 13 || !bytes.Equal(line[:6], []byte("OBJECT")) {
+		return false
+	}
+	rest := bytes.TrimLeft(line[6:], " \t")
+	if len(rest) < 7 {
+		return false
+	}
+	return bytes.EqualFold(rest[:6], []byte("Report")) && (rest[6] == ' ' || rest[6] == '\t')
+}
+
+func matchTrailingRawLayoutSections(data []byte, pos int) (int, bool) {
+	rdlKey := []byte("RDLDATA")
+	wordKey := []byte("WORDLAYOUT")
+	rdlEnd := []byte("END_OF_RDLDATA")
+	wordEnd := []byte("END_OF_WORDLAYOUT")
+
+	matchedAny := false
+	for pos < len(data) {
+		le := nextLineEndBytes(data, pos)
+		trimmed := bytes.TrimSpace(data[pos:le])
+		if len(trimmed) == 0 {
+			pos = le
+			continue
+		}
+		var sentinel []byte
+		switch {
+		case bytes.Equal(trimmed, rdlKey):
+			sentinel = rdlEnd
+		case bytes.Equal(trimmed, wordKey):
+			sentinel = wordEnd
+		case bytes.Equal(trimmed, []byte("}")):
+			if !matchedAny {
+				return 0, false
+			}
+			if len(bytes.TrimSpace(data[le:])) == 0 {
+				return len(data), true
+			}
+			return 0, false
+		default:
+			return 0, false
+		}
+
+		openEnd := nextLineEndBytes(data, le)
+		if !bytes.Equal(bytes.TrimSpace(data[le:openEnd]), []byte("{")) {
+			return 0, false
+		}
+		afterSec, ok := skipRawSectionBytes(data, openEnd, sentinel)
+		if !ok {
+			return 0, false
+		}
+		matchedAny = true
+		pos = afterSec
+	}
+	return 0, false
+}
+
+func skipRawSectionBytes(data []byte, pos int, sentinel []byte) (int, bool) {
+	for pos < len(data) {
+		idx := bytes.Index(data[pos:], sentinel)
+		if idx < 0 {
+			return 0, false
+		}
+		cand := pos + idx
+		ls := lineStartBytes(data, cand)
+		le := nextLineEndBytes(data, cand)
+		if bytes.Equal(bytes.TrimSpace(data[ls:le]), sentinel) {
+			p := le
+			for p < len(data) {
+				nle := nextLineEndBytes(data, p)
+				if bytes.Equal(bytes.TrimSpace(data[p:nle]), []byte("}")) {
+					return nle, true
+				}
+				p = nle
+			}
+			return 0, false
+		}
+		pos = le
+	}
+	return 0, false
+}
+
+func nextLineEndBytes(b []byte, pos int) int {
+	if pos >= len(b) {
+		return len(b)
+	}
+	idx := bytes.IndexByte(b[pos:], '\n')
+	if idx < 0 {
+		return len(b)
+	}
+	return pos + idx + 1
+}
+
+func lineStartBytes(b []byte, pos int) int {
+	if pos <= 0 {
+		return 0
+	}
+	idx := bytes.LastIndexByte(b[:pos], '\n')
+	if idx < 0 {
+		return 0
+	}
+	return idx + 1
 }
 
 // scanCodeSectionEnd scans a CODE section while respecting C/AL strings, // comments, and { } comments.

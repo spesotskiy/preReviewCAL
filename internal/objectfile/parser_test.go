@@ -156,3 +156,48 @@ func TestWorkspaceIndexFindsConfiguredTableFilename(t *testing.T) {
 		t.Fatalf("missing fields in schema: %+v", schema.Fields)
 	}
 }
+
+func TestSplitRawLayoutTail(t *testing.T) {
+	report := "OBJECT Report 50102 Test\r\n" +
+		"{\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    BEGIN\r\n" +
+		"      // RDLDATA mentioned in comment\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"  RDLDATA\r\n" +
+		"  {\r\n" +
+		"    <Report>XML</Report>\r\n" +
+		"    END_OF_RDLDATA\r\n" +
+		"  }\r\n" +
+		"  WORDLAYOUT\r\n" +
+		"  {\r\n" +
+		"    base64data\r\n" +
+		"    END_OF_WORDLAYOUT\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	head, tail := SplitRawLayoutTail([]byte(report))
+	if len(tail) == 0 {
+		t.Fatalf("expected non-empty RDLDATA/WORDLAYOUT tail")
+	}
+	if string(head)+string(tail) != report {
+		t.Fatalf("head+tail mismatch")
+	}
+	if bytes.Contains(head, []byte("<Report>XML</Report>")) {
+		t.Fatalf("head still contains RDLDATA payload")
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(tail), []byte("RDLDATA")) {
+		t.Fatalf("unexpected tail prefix: %q", string(tail[:30]))
+	}
+	if _, err := Parse(head); err != nil {
+		t.Fatalf("Parse(head) failed: %v", err)
+	}
+
+	cu := "OBJECT Codeunit 50000 CU\r\n{\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+	h2, t2 := SplitRawLayoutTail([]byte(cu))
+	if len(t2) != 0 || string(h2) != cu {
+		t.Fatalf("non-report should not split")
+	}
+}
