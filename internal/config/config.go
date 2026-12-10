@@ -6,9 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var regexCache sync.Map // map[string]*regexp.Regexp
+
+func compileRegexpCached(pattern string) (*regexp.Regexp, error) {
+	if v, ok := regexCache.Load(pattern); ok {
+		return v.(*regexp.Regexp), nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := regexCache.LoadOrStore(pattern, re)
+	return actual.(*regexp.Regexp), nil
+}
 
 const (
 	RuleUnusedLocalVar        = "CAL001"
@@ -193,8 +209,8 @@ type CommentsConfig struct {
 }
 
 func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
-	marker, _ = regexp.Compile(cc.CodeMarkerPattern)
-	commented, _ = regexp.Compile(cc.CommentedCodePattern)
+	marker, _ = compileRegexpCached(cc.CodeMarkerPattern)
+	commented, _ = compileRegexpCached(cc.CommentedCodePattern)
 	return
 }
 
@@ -232,7 +248,7 @@ func DefaultTextConst() TextConstConfig {
 func (tc TextConstConfig) CompiledExcludes() []*regexp.Regexp {
 	var res []*regexp.Regexp
 	for _, p := range tc.ExcludePatterns {
-		if re, err := regexp.Compile(p); err == nil {
+		if re, err := compileRegexpCached(p); err == nil {
 			res = append(res, re)
 		}
 	}
@@ -683,6 +699,7 @@ func (f FileNamingConfig) buildTemplateRegex(tmpl string) (*regexp.Regexp, error
 			prefixes = append(prefixes, regexp.QuoteMeta(p))
 		}
 	}
+	sort.Strings(prefixes)
 	prefixPattern := `[A-Za-z]+`
 	if len(prefixes) > 0 {
 		prefixPattern = `(?:` + strings.Join(prefixes, `|`) + `)`
@@ -714,7 +731,7 @@ func (f FileNamingConfig) buildTemplateRegex(tmpl string) (*regexp.Regexp, error
 		}
 	}
 	b.WriteString(`$`)
-	return regexp.Compile(b.String())
+	return compileRegexpCached(b.String())
 }
 
 func sanitizeFilenamePart(name string) string {

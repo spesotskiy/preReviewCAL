@@ -2,7 +2,6 @@ package rules
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -86,7 +85,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		}
 		return false
 	}
-	exclRes := compileExcludePatterns(cfg.TextConst.ExcludePatterns)
+	exclRes := cfg.TextConst.CompiledExcludes()
 
 	occupied := map[string]bool{}
 	for k := range osym.globals {
@@ -444,14 +443,4 @@ func formatTextConstValue(v string) string {
 		return v
 	}
 	return `"` + strings.ReplaceAll(v, `"`, `""`) + `"`
-}
-
-func compileExcludePatterns(pats []string) []*regexp.Regexp {
-	var res []*regexp.Regexp
-	for _, p := range pats {
-		if re, err := regexp.Compile(p); err == nil {
-			res = append(res, re)
-		}
-	}
-	return res
 }
