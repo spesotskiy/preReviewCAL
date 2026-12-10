@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 )
 
@@ -173,7 +172,7 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 	}
 	procs := make(map[string]string)
 	if obj.Code != nil {
-		cs := cal.ParseCodeSection(obj.Code.Raw)
+		cs := obj.CodeSection()
 		for _, p := range cs.Procedures {
 			if p.IsLocal || p.IsEvent || p.Name == "" {
 				continue

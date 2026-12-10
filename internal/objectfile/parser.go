@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"prereviewcal/internal/cal"
 )
 
 // Section represents a top-level section inside a NAV 2017 .txt object.
@@ -87,7 +89,38 @@ type ObjectFile struct {
 	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
 	HasRDLData    bool
-	schema        *TableSchema // lazily built and cached by SchemaFromObject
+	schema        *TableSchema             // lazily built and cached by SchemaFromObject
+	codeSection   *cal.CodeSection         // lazily parsed and cached by CodeSection
+	triggerDecls  map[int]*cal.TriggerDecl // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
+}
+
+// CodeSection returns the parsed CODE section for this ObjectFile, caching the
+// result so multiple rules/passes sharing the same ObjectFile parse CODE once.
+func (o *ObjectFile) CodeSection() *cal.CodeSection {
+	if o == nil || o.Code == nil {
+		return nil
+	}
+	if o.codeSection == nil {
+		o.codeSection = cal.ParseCodeSection(o.Code.Raw)
+	}
+	return o.codeSection
+}
+
+// ParseTrigger returns the parsed TriggerDecl for tr, caching the result on
+// this ObjectFile keyed by tr.StartOffset.
+func (o *ObjectFile) ParseTrigger(tr TriggerBlock) *cal.TriggerDecl {
+	if o == nil {
+		return cal.ParseTrigger(tr.Raw)
+	}
+	if o.triggerDecls == nil {
+		o.triggerDecls = make(map[int]*cal.TriggerDecl, len(o.Triggers))
+	}
+	if td, ok := o.triggerDecls[tr.StartOffset]; ok {
+		return td
+	}
+	td := cal.ParseTrigger(tr.Raw)
+	o.triggerDecls[tr.StartOffset] = td
+	return td
 }
 
 // SpanEdit represents a replacement for a byte range [Start, End) in ObjectFile.Raw.

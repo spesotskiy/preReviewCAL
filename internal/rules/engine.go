@@ -103,20 +103,34 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	var allDiags []Diagnostic
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
+	// Reuses the parsed ObjectFile across consecutive no-op passes.
+	var cachedObj *objectfile.ObjectFile
 	registeredTableID := 0
-	runPass := func(fn func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic)) error {
+	getObj := func() (*objectfile.ObjectFile, error) {
+		if cachedObj != nil {
+			return cachedObj, nil
+		}
 		obj, err := objectfile.Parse(current)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		cachedObj = obj
 		if ws != nil && obj.ObjectType == "Table" && obj.ObjectID != registeredTableID {
 			ws.RegisterTable(obj)
 			registeredTableID = obj.ObjectID
+		}
+		return obj, nil
+	}
+	runPass := func(fn func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic)) error {
+		obj, err := getObj()
+		if err != nil {
+			return err
 		}
 		edits, diags := fn(obj)
 		allDiags = append(allDiags, diags...)
 		if len(edits) > 0 {
 			current = obj.ApplyEdits(edits)
+			cachedObj = nil
 		}
 		return nil
 	}
@@ -295,7 +309,7 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
 	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck {
-		finalObj, err := objectfile.Parse(current)
+		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
 		}

@@ -43,7 +43,7 @@ func collectIDProperties(obj *ObjectFile, sectionName string, cleaned string, bo
 // global VAR, each procedure's local VAR, and each embedded trigger's VAR.
 func collectTextConstAnchors(obj *ObjectFile) {
 	if obj.Code != nil {
-		cs := cal.ParseCodeSection(obj.Code.Raw)
+		cs := obj.CodeSection()
 		base := obj.Code.StartOffset
 		if cs.GlobalVars != nil {
 			obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, cs.GlobalVars, base, "CODE")
@@ -57,7 +57,7 @@ func collectTextConstAnchors(obj *ObjectFile) {
 		}
 	}
 	for _, tr := range obj.Triggers {
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.LocalVars == nil {
 			continue
 		}
