@@ -125,6 +125,28 @@ const (
 // DefaultObjectIDRange is used for object types without a configured range.
 const DefaultObjectIDRange = "50000-99999"
 
+// Output language codes (locale-neutral identifiers, not C/AL TextConst
+// language codes): "rus" = Russian, "enu" = English.
+const (
+	LanguageRUS     = "rus"
+	LanguageENU     = "enu"
+	DefaultLanguage = LanguageRUS
+)
+
+// NormalizeLanguage maps a user-supplied language value to a canonical code.
+// Leading/trailing spaces are trimmed and casing is ignored. It returns
+// ok = false for any value other than "rus"/"enu".
+func NormalizeLanguage(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case LanguageRUS:
+		return LanguageRUS, true
+	case LanguageENU:
+		return LanguageENU, true
+	default:
+		return "", false
+	}
+}
+
 // DefaultOnConflict is the default conflict policy.
 const DefaultOnConflict = "error"
 
@@ -404,6 +426,7 @@ func (u UniquenessConfig) ConflictMode() string {
 type Config struct {
 	Encoding      string                `json:"encoding"`
 	LineEnding    string                `json:"lineEnding"`
+	Language      string                `json:"language"`
 	SymbolsDir    string                `json:"symbolsDir"`
 	MaxLineLength int                   `json:"maxLineLength"`
 	Comments      CommentsConfig        `json:"comments"`
@@ -438,6 +461,7 @@ func Default() *Config {
 	return &Config{
 		Encoding:      "utf-8-nobom",
 		LineEnding:    "preserve",
+		Language:      DefaultLanguage,
 		MaxLineLength: DefaultMaxLineLength,
 		Comments: CommentsConfig{
 			CodeMarkerPattern:    DefaultCodeMarkerPattern,
@@ -510,6 +534,7 @@ func Parse(data []byte) (*Config, error) {
 	var raw struct {
 		Encoding      string            `json:"encoding"`
 		LineEnding    string            `json:"lineEnding"`
+		Language      string            `json:"language"`
 		SymbolsDir    string            `json:"symbolsDir"`
 		MaxLineLength *int              `json:"maxLineLength"`
 		Comments      *CommentsConfig   `json:"comments"`
@@ -537,6 +562,13 @@ func Parse(data []byte) (*Config, error) {
 	}
 	if raw.LineEnding != "" {
 		cfg.LineEnding = raw.LineEnding
+	}
+	if raw.Language != "" {
+		norm, ok := NormalizeLanguage(raw.Language)
+		if !ok {
+			return nil, fmt.Errorf("language must be %q or %q, got %q", LanguageRUS, LanguageENU, raw.Language)
+		}
+		cfg.Language = norm
 	}
 	if raw.SymbolsDir != "" {
 		cfg.SymbolsDir = raw.SymbolsDir
@@ -768,6 +800,18 @@ func (c *Config) MaxLineLengthValue() int {
 		return DefaultMaxLineLength
 	}
 	return c.MaxLineLength
+}
+
+// LanguageValue returns the configured output language ("rus" or "enu"),
+// falling back to DefaultLanguage for unset, invalid or nil configs.
+func (c *Config) LanguageValue() string {
+	if c == nil || c.Language == "" {
+		return DefaultLanguage
+	}
+	if norm, ok := NormalizeLanguage(c.Language); ok {
+		return norm
+	}
+	return DefaultLanguage
 }
 
 // PrefixForType returns the configured filename prefix for a NAV object type (case-insensitive).

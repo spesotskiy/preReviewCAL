@@ -18,6 +18,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/gitdiff"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -44,6 +45,18 @@ type Conflict struct {
 	RelPath string
 	Line    int
 	Message string
+	// MessageKey / MessageArgs carry the internal/i18n catalog key and format
+	// arguments; Message remains the canonical English rendering (asserted by
+	// tests and report output).
+	MessageKey  string
+	MessageArgs []any
+}
+
+// LocalizedMessage returns the conflict text in the requested language
+// ("rus" or "enu"), falling back to the canonical English Message when no
+// catalog key is attached.
+func (c Conflict) LocalizedMessage(lang string) string {
+	return i18n.Message(lang, c.MessageKey, c.MessageArgs, c.Message)
 }
 
 // Action tells the engine to renumber one incoming object.
@@ -177,11 +190,13 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 				continue
 			}
 			if !f.IsNew && conflictMode == "error" {
+				args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, other.path}
 				plan.Conflicts = append(plan.Conflicts, Conflict{
-					RelPath: f.RelPath,
-					Line:    f.HeaderLine,
-					Message: fmt.Sprintf("duplicate %s ID %d at %s:%d — CONFLICT, resolve manually (ID also claimed by %s; existing objects are never auto-renumbered)",
-						canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, other.path),
+					RelPath:     f.RelPath,
+					Line:        f.HeaderLine,
+					Message:     i18n.FormatENU(i18n.MsgCAL040ConflictClaimed, args...),
+					MessageKey:  i18n.MsgCAL040ConflictClaimed,
+					MessageArgs: args,
 				})
 				// Keep the claim registered so later files see the ID as taken.
 				continue
@@ -192,11 +207,13 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 				newID = lo
 			}
 			if hi > 0 && newID > hi {
+				args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, lo, hi}
 				plan.Conflicts = append(plan.Conflicts, Conflict{
-					RelPath: f.RelPath,
-					Line:    f.HeaderLine,
-					Message: fmt.Sprintf("duplicate %s ID %d at %s:%d — CONFLICT, resolve manually (no free ID in configured range %d-%d)",
-						canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, lo, hi),
+					RelPath:     f.RelPath,
+					Line:        f.HeaderLine,
+					Message:     i18n.FormatENU(i18n.MsgCAL040ConflictNoFreeID, args...),
+					MessageKey:  i18n.MsgCAL040ConflictNoFreeID,
+					MessageArgs: args,
 				})
 				continue
 			}

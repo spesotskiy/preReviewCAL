@@ -2,13 +2,13 @@ package rules
 
 import (
 	"bytes"
-	"fmt"
 	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/uniqueness"
 )
@@ -29,6 +29,54 @@ type Diagnostic struct {
 	OriginalLine int // 1-based line in the original input before earlier fix passes shifted lines
 	Message      string
 	Fixed        bool
+	// MessageKey / MessageArgs carry the internal/i18n catalog key and format
+	// arguments so findings can be rendered in the configured language.
+	// Message stays the canonical English rendering (asserted by tests and
+	// stored artifacts); an empty MessageKey means the message was composed
+	// dynamically and LocalizedMessage falls back to it verbatim.
+	MessageKey  string
+	MessageArgs []any
+}
+
+// newDiag builds a Diagnostic whose Message is the canonical English rendering
+// of the i18n catalog template registered under key, keeping the key and
+// args for localized output via Diagnostic.Format / LocalizedMessage.
+func newDiag(rule string, sev Severity, line int, fixed bool, key string, args ...any) Diagnostic {
+	return Diagnostic{
+		Rule:        rule,
+		Severity:    sev,
+		Line:        line,
+		Fixed:       fixed,
+		Message:     i18n.FormatENU(key, args...),
+		MessageKey:  key,
+		MessageArgs: args,
+	}
+}
+
+// LocalizedMessage returns the diagnostic message in the requested language
+// ("rus" or "enu"), falling back to the canonical English Message when no
+// catalog key is attached.
+func (d Diagnostic) LocalizedMessage(lang string) string {
+	return i18n.Message(lang, d.MessageKey, d.MessageArgs, d.Message)
+}
+
+// Format renders the full CLI diagnostic line ("line %d: [%s] (%s) %s" in
+// English) in the requested language.
+func (d Diagnostic) Format(lang string) string {
+	statusKey := i18n.UICLIStatusWarn
+	switch {
+	case d.Fixed && d.Severity == SeverityWarning:
+		statusKey = i18n.UICLIStatusFixedWarn
+	case d.Fixed:
+		statusKey = i18n.UICLIStatusFixed
+	case d.Severity == SeverityError:
+		statusKey = i18n.UICLIStatusError
+	}
+	return i18n.Format(lang, i18n.UICLIDiagLine, d.Line, d.Rule, i18n.Format(lang, statusKey), d.LocalizedMessage(lang))
+}
+
+func (d Diagnostic) String() string {
+	return d.Format(i18n.LangENU)
 }
 
 // SourceLine returns the 1-based line number in the original input file,
@@ -38,19 +86,6 @@ func (d Diagnostic) SourceLine() int {
 		return d.OriginalLine
 	}
 	return d.Line
-}
-
-func (d Diagnostic) String() string {
-	status := "warn"
-	switch {
-	case d.Fixed && d.Severity == SeverityWarning:
-		status = "fixed, warn"
-	case d.Fixed:
-		status = "fixed"
-	case d.Severity == SeverityError:
-		status = "error"
-	}
-	return fmt.Sprintf("line %d: [%s] (%s) %s", d.Line, d.Rule, status, d.Message)
 }
 
 // Result holds the transformed file bytes and all diagnostics produced.
