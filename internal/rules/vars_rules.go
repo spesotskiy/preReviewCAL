@@ -10,6 +10,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -172,13 +173,9 @@ func runUnusedParamRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *di
 		refs := collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd])
 		for _, param := range proc.Params {
 			if !refs[strings.ToLower(param.Name)] {
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleUnusedParam,
-					Severity: SeverityWarning,
-					Line:     obj.LineOfOffset(obj.Code.StartOffset + param.NameStart),
-					Message:  fmt.Sprintf("unused parameter '%s' in procedure '%s'", param.Name, proc.Name),
-					Fixed:    false,
-				})
+				diags = append(diags, newDiag(config.RuleUnusedParam, SeverityWarning,
+					obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
+					i18n.MsgCAL003UnusedParam, param.Name, proc.Name))
 			}
 		}
 	}
@@ -245,35 +242,20 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 						// drop the local one and repoint references.
 						toRemove = append(toRemove, vd)
 						renames[lower] = g.Name
-						diags = append(diags, Diagnostic{
-							Rule:     config.RuleLocalTextConst,
-							Severity: SeverityInfo,
-							Line:     lineNum,
-							Message:  fmt.Sprintf("removed local TextConst '%s'; references point to global '%s'", vd.Name, g.Name),
-							Fixed:    true,
-						})
+						diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
+							i18n.MsgCAL004TextConstReused, vd.Name, g.Name))
 						continue
 					}
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalTextConst,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("local TextConst '%s' conflicts with global '%s' after stripping suffix '%s'; not moved automatically", vd.Name, g.Name, localSuffix),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
+						i18n.MsgCAL004SuffixConflict, vd.Name, g.Name, localSuffix))
 					continue
 				}
 				_, procConflict := osym.procs[newLower]
 				_, fieldConflict := osym.ownFields[newLower]
 				_, diConflict := osym.dataItems[newLower]
 				if procConflict || fieldConflict || diConflict || obj.ExternalRefs[newLower] || localNames[newLower] {
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalTextConst,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("local TextConst '%s' name '%s' (suffix '%s' stripped) conflicts with an existing symbol; not moved automatically", vd.Name, stripped, localSuffix),
-						Fixed:    false,
-					})
+					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
+						i18n.MsgCAL004SymbolConflict, vd.Name, stripped, localSuffix))
 					continue
 				}
 				newName = stripped
@@ -283,22 +265,12 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 			if g := existingGlobals[lower]; g != nil && !renamed {
 				if g.IsTextConst && g.TypeText == vd.TypeText {
 					toRemove = append(toRemove, vd)
-					diags = append(diags, Diagnostic{
-						Rule:     config.RuleLocalTextConst,
-						Severity: SeverityInfo,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("removed local TextConst '%s'; references point to global '%s'", vd.Name, g.Name),
-						Fixed:    true,
-					})
+					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
+						i18n.MsgCAL004TextConstReused, vd.Name, g.Name))
 					continue
 				}
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleLocalTextConst,
-					Severity: SeverityWarning,
-					Line:     lineNum,
-					Message:  fmt.Sprintf("local TextConst '%s' conflicts with existing global variable; not moved automatically", vd.Name),
-					Fixed:    false,
-				})
+				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
+					i18n.MsgCAL004GlobalConflict, vd.Name))
 				continue
 			}
 
@@ -311,17 +283,13 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 				renames[lower] = newName
 			}
 
-			msg := fmt.Sprintf("moved local TextConst '%s' to global VAR", vd.Name)
 			if renamed {
-				msg = fmt.Sprintf("moved local TextConst '%s' to global VAR as '%s'", vd.Name, newName)
+				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
+					i18n.MsgCAL004MovedRenamed, vd.Name, newName))
+			} else {
+				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
+					i18n.MsgCAL004Moved, vd.Name))
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleLocalTextConst,
-				Severity: SeverityInfo,
-				Line:     lineNum,
-				Message:  msg,
-				Fixed:    true,
-			})
 		}
 
 		if len(toRemove) == 0 {
@@ -446,13 +414,9 @@ func removeUnusedVars(raw string, vs *cal.VarSection, used map[string]bool, elig
 		}
 		if !used[strings.ToLower(vd.Name)] {
 			toRemove = append(toRemove, vd)
-			diags = append(diags, Diagnostic{
-				Rule:     ruleCode,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset + vd.NameStart),
-				Message:  fmt.Sprintf("removed unused variable '%s'", vd.Name),
-				Fixed:    true,
-			})
+			diags = append(diags, newDiag(ruleCode, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset+vd.NameStart), true,
+				i18n.MsgCAL001UnusedVarRemoved, vd.Name))
 		}
 	}
 
@@ -547,13 +511,9 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 			continue
 		}
 		if hasComments {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleUnusedLocalVar,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(tr.StartOffset),
-				Message:  fmt.Sprintf("trigger '%s' in %s section contains only comments and no executable code", tr.Name, tr.SectionName),
-				Fixed:    false,
-			})
+			diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning,
+				obj.LineOfOffset(tr.StartOffset), false,
+				i18n.MsgCAL001TriggerCommentOnly, tr.Name, tr.SectionName))
 			continue
 		}
 		if td.LocalVars != nil && len(td.LocalVars.Decls) > 0 {
@@ -564,13 +524,9 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 			continue
 		}
 		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: start, End: end, NewText: repl})
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleUnusedLocalVar,
-			Severity: SeverityInfo,
-			Line:     obj.LineOfOffset(start),
-			Message:  fmt.Sprintf("removed empty trigger '%s' from %s section", tr.Name, tr.SectionName),
-			Fixed:    true,
-		})
+		diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo,
+			obj.LineOfOffset(start), true,
+			i18n.MsgCAL001TriggerRemoved, tr.Name, tr.SectionName))
 	}
 
 	if obj.Code != nil {
@@ -740,17 +696,13 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 			}
 			line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
 			dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
-			msg := fmt.Sprintf("removed unreferenced empty local procedure '%s'", proc.Name)
 			if hasComments {
-				msg = fmt.Sprintf("removed unreferenced comment-only local procedure '%s'", proc.Name)
+				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
+					i18n.MsgCAL001LocalProcCommentOnlyRmvd, proc.Name))
+			} else {
+				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
+					i18n.MsgCAL001LocalProcRemoved, proc.Name))
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleUnusedLocalVar,
-				Severity: SeverityInfo,
-				Line:     line,
-				Message:  msg,
-				Fixed:    true,
-			})
 		}
 		if len(dels) == 0 {
 			break
@@ -785,25 +737,16 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 		}
 		line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
 		if !proc.IsLocal {
-			msg := fmt.Sprintf("global procedure '%s' contains no executable code", proc.Name)
 			if hasComments {
-				msg = fmt.Sprintf("global procedure '%s' contains only comments and no executable code", proc.Name)
+				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
+					i18n.MsgCAL001GlobalProcCommentOnly, proc.Name))
+			} else {
+				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
+					i18n.MsgCAL001GlobalProcEmpty, proc.Name))
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleUnusedLocalVar,
-				Severity: SeverityWarning,
-				Line:     line,
-				Message:  msg,
-				Fixed:    false,
-			})
 		} else {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleUnusedLocalVar,
-				Severity: SeverityWarning,
-				Line:     line,
-				Message:  fmt.Sprintf("local procedure '%s' contains no executable code but is still referenced", proc.Name),
-				Fixed:    false,
-			})
+			diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
+				i18n.MsgCAL001LocalProcReferenced, proc.Name))
 		}
 	}
 

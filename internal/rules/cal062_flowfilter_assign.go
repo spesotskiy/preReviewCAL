@@ -1,13 +1,13 @@
 package rules
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -117,14 +117,9 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 		if tableName == "" {
 			tableName = "Table " + strconv.Itoa(tableID)
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleFlowFilterAssign,
-			Severity: SeverityWarning,
-			Line:     obj.LineOfOffset(fileBaseOffset + t.Start),
-			Message: fmt.Sprintf("do not assign directly to FlowFilter field '%s' on table '%s'; use SETRANGE or SETFILTER instead (LC0074)",
-				tf.Name, tableName),
-			Fixed: false,
-		})
+		diags = append(diags, newDiag(config.RuleFlowFilterAssign, SeverityWarning,
+			obj.LineOfOffset(fileBaseOffset+t.Start), false,
+			i18n.MsgCAL062DirectAssign, tf.Name, tableName))
 	}
 
 	// resolveField maps a (possibly qualified) field-reference token to its

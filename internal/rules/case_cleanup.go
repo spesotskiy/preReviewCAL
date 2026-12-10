@@ -1,11 +1,11 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -378,14 +378,9 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 			if allEmpty {
 				if selectorHasCall(tokens, p) {
 					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.caseIdx].Line - 1
-					passWarnings = append(passWarnings, Diagnostic{
-						Rule:     config.RuleBlankLinesAndSemicols,
-						Severity: SeverityWarning,
-						Line:     lineNum,
-						Message: fmt.Sprintf("empty CASE at line %d was NOT removed: its selector '%s' may contain a call with side effects",
-							lineNum, strings.TrimSpace(cur[tokens[p.caseIdx].End:tokens[p.ofIdx].Start])),
-						Fixed: false,
-					})
+					passWarnings = append(passWarnings, newDiag(config.RuleBlankLinesAndSemicols, SeverityWarning,
+						lineNum, false, i18n.MsgCAL034EmptyCaseKept, lineNum,
+						strings.TrimSpace(cur[tokens[p.caseIdx].End:tokens[p.ofIdx].Start])))
 					continue
 				}
 				// Do not remove a CASE that occupies the only statement slot of IF/WHILE/FOR/ELSE.
@@ -411,13 +406,8 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 						start:   tokens[p.caseIdx].Start,
 						end:     tokens[p.endIdx].End,
 						newText: repl,
-						diag: Diagnostic{
-							Rule:     config.RuleBlankLinesAndSemicols,
-							Severity: SeverityInfo,
-							Line:     lineNum,
-							Message:  "removed empty CASE ... END construct",
-							Fixed:    true,
-						},
+						diag: newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
+							lineNum, true, i18n.MsgCAL034RemovedEmptyCase),
 					})
 					changed = true
 					continue
@@ -431,13 +421,8 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 				}
 				st, en := deletionRange(cur, tokens, p.caseIdx, endTok)
 				lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.caseIdx].Line - 1
-				spans = append(spans, span{start: st, end: en, diag: Diagnostic{
-					Rule:     config.RuleBlankLinesAndSemicols,
-					Severity: SeverityInfo,
-					Line:     lineNum,
-					Message:  "removed empty CASE ... END construct",
-					Fixed:    true,
-				}})
+				spans = append(spans, span{start: st, end: en, diag: newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
+					lineNum, true, i18n.MsgCAL034RemovedEmptyCase)})
 				changed = true
 				continue
 			}
@@ -451,13 +436,8 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 				if tokensChangedOK(tokens, p.elseIdx, endTok, changedLines) {
 					st, en := deletionRange(cur, tokens, p.elseIdx, endTok)
 					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[p.elseIdx].Line - 1
-					spans = append(spans, span{start: st, end: en, diag: Diagnostic{
-						Rule:     config.RuleBlankLinesAndSemicols,
-						Severity: SeverityInfo,
-						Line:     lineNum,
-						Message:  "removed empty ELSE section in CASE",
-						Fixed:    true,
-					}})
+					spans = append(spans, span{start: st, end: en, diag: newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
+						lineNum, true, i18n.MsgCAL034RemovedEmptyCaseElse)})
 					changed = true
 				}
 			}
@@ -473,13 +453,9 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 					}
 					st, en := deletionRange(cur, tokens, a.labelStart, a.semiIdx)
 					lineNum := obj.LineOfOffset(fileBaseOffset) + tokens[a.labelStart].Line - 1
-					spans = append(spans, span{start: st, end: en, diag: Diagnostic{
-						Rule:     config.RuleBlankLinesAndSemicols,
-						Severity: SeverityInfo,
-						Line:     lineNum,
-						Message:  fmt.Sprintf("removed empty CASE branch '%s'", strings.TrimSpace(cur[tokens[a.labelStart].Start:tokens[a.colonIdx].End])),
-						Fixed:    true,
-					}})
+					spans = append(spans, span{start: st, end: en, diag: newDiag(config.RuleBlankLinesAndSemicols, SeverityInfo,
+						lineNum, true, i18n.MsgCAL034RemovedEmptyCaseBranch,
+						strings.TrimSpace(cur[tokens[a.labelStart].Start:tokens[a.colonIdx].End]))})
 					changed = true
 				}
 			}

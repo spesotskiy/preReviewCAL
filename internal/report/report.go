@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/rules"
 	"prereviewcal/internal/uniqueness"
 )
@@ -21,16 +22,32 @@ const SchemaVersion = "1"
 // Finding is a single normalized diagnostic ready for JSON output, Code Quality
 // reporting, or GitLab MR review synchronization.
 type Finding struct {
-	File        string `json:"file"`
-	Line        int    `json:"line"`
-	OutputLine  int    `json:"outputLine,omitempty"`
-	Rule        string `json:"rule"`
-	Severity    string `json:"severity"`
-	Placement   string `json:"placement"`
-	Message     string `json:"message"`
-	Fixable     bool   `json:"fixable"`
-	CodeSnippet string `json:"codeSnippet,omitempty"`
-	Fingerprint string `json:"fingerprint"`
+	File       string `json:"file"`
+	Line       int    `json:"line"`
+	OutputLine int    `json:"outputLine,omitempty"`
+	Rule       string `json:"rule"`
+	Severity   string `json:"severity"`
+	Placement  string `json:"placement"`
+	Message    string `json:"message"`
+	// Messages carries the localized renderings ("rus"/"enu") of the
+	// catalog-keyed message; it is only set when the underlying diagnostic or
+	// conflict had a registered i18n key. Message stays the canonical English
+	// string for manually constructed findings.
+	Messages    map[string]string `json:"messages,omitempty"`
+	Fixable     bool              `json:"fixable"`
+	CodeSnippet string            `json:"codeSnippet,omitempty"`
+	Fingerprint string            `json:"fingerprint"`
+}
+
+// MessageFor returns the finding message localized to lang ("rus" or "enu",
+// anything unknown normalizes to the default language). It falls back to the
+// canonical Message when no localized variant is stored.
+func (f Finding) MessageFor(lang string) string {
+	norm := i18n.Normalize(lang)
+	if msg, ok := f.Messages[norm]; ok && msg != "" {
+		return msg
+	}
+	return f.Message
 }
 
 // RenumberInfo records a CAL040 object-ID renumber action proposed for a file.
@@ -66,6 +83,7 @@ type ReportSummary struct {
 // Report is the top-level structured output for `prereviewcal check --format json`.
 type Report struct {
 	Version  string        `json:"version"`
+	Language string        `json:"language,omitempty"`
 	BaseRef  string        `json:"baseRef,omitempty"`
 	HeadRef  string        `json:"headRef,omitempty"`
 	Summary  ReportSummary `json:"summary"`
@@ -89,6 +107,7 @@ func NewBuilder(cfg *config.Config, baseRef, headRef string) *Builder {
 		cfg: cfg,
 		report: Report{
 			Version:  SchemaVersion,
+			Language: cfg.LanguageValue(),
 			BaseRef:  baseRef,
 			HeadRef:  headRef,
 			Files:    []FileSummary{},
@@ -107,7 +126,11 @@ func (b *Builder) AddConflict(c uniqueness.Conflict, sourceBytes []byte) {
 	}
 	snippet := extractSnippet(sourceBytes, line)
 	placement := b.cfg.RulePlacement(config.RuleNumericIDUniqueness)
+	// CRITICAL: fingerprints are keyed on the CANONICAL English message so they
+	// stay stable across languages and re-renders (the localized Message is a
+	// display-only field).
 	fp := b.nextFingerprint(file, config.RuleNumericIDUniqueness, snippet, c.Message)
+	lang := b.cfg.LanguageValue()
 
 	b.appendFinding(Finding{
 		File:        file,
@@ -115,7 +138,8 @@ func (b *Builder) AddConflict(c uniqueness.Conflict, sourceBytes []byte) {
 		Rule:        config.RuleNumericIDUniqueness,
 		Severity:    string(rules.SeverityError),
 		Placement:   placement,
-		Message:     c.Message,
+		Message:     c.LocalizedMessage(lang),
+		Messages:    localizedMessages(c.MessageKey, c.LocalizedMessage),
 		Fixable:     false,
 		CodeSnippet: snippet,
 		Fingerprint: fp,
@@ -166,7 +190,10 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 				fs.WarnCount++
 			}
 
+			// CRITICAL: fingerprint on the canonical English d.Message so it
+			// stays identical across output languages.
 			fp := b.nextFingerprint(file, d.Rule, snippet, d.Message)
+			lang := b.cfg.LanguageValue()
 			b.appendFinding(Finding{
 				File:        file,
 				Line:        srcLine,
@@ -174,7 +201,8 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 				Rule:        d.Rule,
 				Severity:    sev,
 				Placement:   placement,
-				Message:     d.Message,
+				Message:     d.LocalizedMessage(lang),
+				Messages:    localizedMessages(d.MessageKey, d.LocalizedMessage),
 				Fixable:     d.Fixed,
 				CodeSnippet: snippet,
 				Fingerprint: fp,
@@ -186,6 +214,19 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 	b.report.Summary.FilesChecked++
 	if fs.NeedsFix {
 		b.report.Summary.FilesNeedFix++
+	}
+}
+
+// localizedMessages builds the per-language rendering map for a catalog-keyed
+// message. It returns nil for dynamically composed (keyless) messages, which
+// carry only the canonical Message.
+func localizedMessages(key string, localize func(lang string) string) map[string]string {
+	if key == "" {
+		return nil
+	}
+	return map[string]string{
+		i18n.LangENU: localize(i18n.LangENU),
+		i18n.LangRUS: localize(i18n.LangRUS),
 	}
 }
 
@@ -310,8 +351,17 @@ type CodeQualityLines struct {
 	Begin int `json:"begin"`
 }
 
-// ToCodeQuality converts all non-ignored findings into GitLab Code Quality JSON entries.
+// ToCodeQuality converts all non-ignored findings into GitLab Code Quality JSON
+// entries, using each report's configured Language for descriptions (empty
+// Language falls back to the default language).
 func ToCodeQuality(r *Report) []CodeQualityIssue {
+	return ToCodeQualityForLanguage(r, r.Language)
+}
+
+// ToCodeQualityForLanguage converts all non-ignored findings into GitLab Code
+// Quality JSON entries with descriptions localized to lang. Findings without a
+// stored localized variant fall back to their canonical Message.
+func ToCodeQualityForLanguage(r *Report, lang string) []CodeQualityIssue {
 	issues := make([]CodeQualityIssue, 0, len(r.Findings))
 	for _, f := range r.Findings {
 		if f.Placement == config.PlacementIgnore {
@@ -322,7 +372,7 @@ func ToCodeQuality(r *Report) []CodeQualityIssue {
 			line = 1
 		}
 		issues = append(issues, CodeQualityIssue{
-			Description: fmt.Sprintf("[%s] %s", f.Rule, f.Message),
+			Description: fmt.Sprintf("[%s] %s", f.Rule, f.MessageFor(lang)),
 			CheckName:   f.Rule,
 			Fingerprint: f.Fingerprint,
 			Severity:    codeQualitySeverity(f),
@@ -335,12 +385,23 @@ func ToCodeQuality(r *Report) []CodeQualityIssue {
 	return issues
 }
 
-// WriteCodeQualityJSON writes r in GitLab Code Quality JSON format to w.
+// WriteCodeQualityJSON writes r in GitLab Code Quality JSON format to w, using
+// the report's configured Language for descriptions.
 func WriteCodeQualityJSON(w io.Writer, r *Report) error {
+	return writeCodeQuality(w, ToCodeQuality(r))
+}
+
+// WriteCodeQualityJSONForLanguage writes r in GitLab Code Quality JSON format
+// to w with descriptions localized to lang.
+func WriteCodeQualityJSONForLanguage(w io.Writer, r *Report, lang string) error {
+	return writeCodeQuality(w, ToCodeQualityForLanguage(r, lang))
+}
+
+func writeCodeQuality(w io.Writer, issues []CodeQualityIssue) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
-	return enc.Encode(ToCodeQuality(r))
+	return enc.Encode(issues)
 }
 
 func codeQualitySeverity(f Finding) string {

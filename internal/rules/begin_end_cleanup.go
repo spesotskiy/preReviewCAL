@@ -5,6 +5,7 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -629,13 +630,9 @@ func removeUnnecessaryBeginEnd(body string, changedLines map[int]bool, obj *obje
 			}
 			edits = append(edits, groupRemovalEdit(cur, tokens, c.beginIdx, c.beginIdx, removed, -1, true, false, 0))
 
-			passDiags = append(passDiags, Diagnostic{
-				Rule:     config.RuleBeginPlacement,
-				Severity: SeverityInfo,
-				Line:     obj.LineOfOffset(fileBaseOffset) + tokens[c.beginIdx].Line - 1,
-				Message:  "removed unnecessary BEGIN ... END around a single statement",
-				Fixed:    true,
-			})
+			passDiags = append(passDiags, newDiag(config.RuleBeginPlacement, SeverityInfo,
+				obj.LineOfOffset(fileBaseOffset)+tokens[c.beginIdx].Line-1, true,
+				i18n.MsgCAL031RemovedBeginEnd))
 		}
 
 		next := applyTextEdits(cur, edits)

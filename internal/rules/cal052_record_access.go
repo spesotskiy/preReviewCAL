@@ -8,6 +8,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -317,18 +318,13 @@ func checkRecordAccessUnit(
 	}
 
 	var diags []Diagnostic
-	emit := func(ruleTag, msg string, tokIdx int) bool {
+	emit := func(key string, tokIdx int, args ...any) bool {
 		t := tokens[tokIdx]
 		if changedLines != nil && !changedLines[t.Line] {
 			return false
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleRecordAccess,
-			Severity: SeverityWarning,
-			Line:     obj.LineOfOffset(baseOff + t.Start),
-			Message:  fmt.Sprintf("%s (%s)", msg, ruleTag),
-			Fixed:    false,
-		})
+		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning,
+			obj.LineOfOffset(baseOff+t.Start), false, key, args...))
 		return true
 	}
 
@@ -365,9 +361,7 @@ func checkRecordAccessUnit(
 			if st.lastPos != nil && !st.lastPos.warned {
 				switch st.lastPos.method {
 				case "GET", "FINDFIRST", "FINDLAST":
-					msg := fmt.Sprintf("%s() on '%s' should not be used with NEXT(); use FINDSET() or FIND('-')/FIND('+') instead",
-						st.lastPos.method, st.display)
-					if emit("AA0233", msg, st.lastPos.tokIdx) {
+					if emit(i18n.MsgCAL052PositioningWithNext, st.lastPos.tokIdx, st.lastPos.method, st.display) {
 						st.lastPos.warned = true
 					}
 				}
@@ -513,12 +507,11 @@ func checkRecordAccessUnit(
 			}
 			end = cp
 		}
-		warnMsg := fmt.Sprintf("use ISEMPTY() instead of COUNT() to check record existence on '%s'", display)
 		if cmp := cal.NextCode(tokens, end+1); cmp != -1 {
 			switch tokens[cmp].Kind {
 			case cal.TokEQ, cal.TokNE, cal.TokGT:
 				if nv := cal.NextCode(tokens, cmp+1); cal052IsZero(tokens, nv) {
-					emit("LC0081", warnMsg, i)
+					emit(i18n.MsgCAL052CountIsEmpty, i, display)
 					continue
 				}
 			}
@@ -527,7 +520,7 @@ func checkRecordAccessUnit(
 			switch tokens[cmp].Kind {
 			case cal.TokEQ, cal.TokNE, cal.TokLT:
 				if nv := cal.PrevCode(tokens, cmp-1); cal052IsZero(tokens, nv) {
-					emit("LC0081", warnMsg, i)
+					emit(i18n.MsgCAL052CountIsEmpty, i, display)
 				}
 			}
 		}
@@ -546,9 +539,7 @@ func checkRecordAccessUnit(
 		if localNames[k] && !isRecKey {
 			if !st.dataUsed && !st.passed && !st.hasNext {
 				for _, ev := range st.existEvents {
-					msg := fmt.Sprintf("use %s.ISEMPTY() instead of %s.%s() when record fields are not used",
-						st.display, st.display, ev.method)
-					if emit("LC0081", msg, ev.tokIdx) {
+					if emit(i18n.MsgCAL052FieldsIsEmpty, ev.tokIdx, st.display, st.display, ev.method) {
 						lc0081Idx[ev.tokIdx] = true
 					}
 				}
@@ -559,9 +550,7 @@ func checkRecordAccessUnit(
 				if lc0081Idx[ev.tokIdx] {
 					continue // avoid double-warning the same FIND('-')/FIND('+') line
 				}
-				msg := fmt.Sprintf("%s on '%s' is called without NEXT(); consider FINDFIRST()/FINDLAST() or ISEMPTY()",
-					ev.desc, st.display)
-				emit("AA0181", msg, ev.tokIdx)
+				emit(i18n.MsgCAL052FindWithoutNext, ev.tokIdx, ev.desc, st.display)
 			}
 		}
 	}

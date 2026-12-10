@@ -182,6 +182,52 @@ func TestReviewConfigDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestConfigLanguage(t *testing.T) {
+	if got := Default().LanguageValue(); got != LanguageRUS {
+		t.Fatalf("default LanguageValue() = %q, want %q", got, LanguageRUS)
+	}
+	var nilCfg *Config
+	if got := nilCfg.LanguageValue(); got != LanguageRUS {
+		t.Fatalf("nil config LanguageValue() = %q, want %q", got, LanguageRUS)
+	}
+
+	validCases := []struct {
+		raw  string
+		want string
+	}{
+		{`{ "language": "enu" }`, LanguageENU},
+		{`{ "language": "ENU" }`, LanguageENU},
+		{`{ "language": "  rus " }`, LanguageRUS},
+		{`{ "language": "Rus" }`, LanguageRUS},
+		{`{}`, DefaultLanguage},
+	}
+	for _, tc := range validCases {
+		cfg, err := Parse([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("Parse(%s) failed: %v", tc.raw, err)
+		}
+		if got := cfg.LanguageValue(); got != tc.want {
+			t.Fatalf("Parse(%s).LanguageValue() = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"ru", "en", "deu"} {
+		if _, err := Parse([]byte(`{ "language": "` + bad + `" }`)); err == nil {
+			t.Errorf("language %q must fail validation", bad)
+		}
+	}
+
+	if got, ok := NormalizeLanguage(" enu "); !ok || got != LanguageENU {
+		t.Fatalf("NormalizeLanguage(\" enu \") = (%q, %v), want (\"enu\", true)", got, ok)
+	}
+	if got, ok := NormalizeLanguage("rus"); !ok || got != LanguageRUS {
+		t.Fatalf("NormalizeLanguage(\"rus\") = (%q, %v), want (\"rus\", true)", got, ok)
+	}
+	if got, ok := NormalizeLanguage("deu"); ok || got != "" {
+		t.Fatalf("NormalizeLanguage(\"deu\") = (%q, %v), want (\"\", false)", got, ok)
+	}
+}
+
 func TestRepoConfigFileParsesCleanly(t *testing.T) {
 	cfg, err := Load("../../.prereviewcal.json")
 	if err != nil {
@@ -192,5 +238,8 @@ func TestRepoConfigFileParsesCleanly(t *testing.T) {
 	}
 	if cfg.RulePlacement(RuleNumericIDUniqueness) != PlacementInline {
 		t.Fatalf("CAL040 must be inline in repo config")
+	}
+	if cfg.LanguageValue() != LanguageRUS {
+		t.Fatalf("repo config LanguageValue() = %q, want %q", cfg.LanguageValue(), LanguageRUS)
 	}
 }

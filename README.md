@@ -29,6 +29,18 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ```powershell
 .\prereviewcal.exe fix --config .prereviewcal.json "./objects/"
 ```
+### Язык вывода
+Терминальные отчёты (check/fix) и комментарии GitLab локализованы. Язык задаётся топовым параметром `language` в `.prereviewcal.json` (`"rus"` по умолчанию, `"enu"` для английского) или флагом `--language <rus|enu>` для `check`, `fix` и `gitlab-review` (флаг имеет приоритет над конфигом):
+```json
+{
+  "language": "rus"
+}
+```
+```powershell
+.\prereviewcal.exe check --language enu "./objects/"
+.\prereviewcal.exe fix --language rus ./objects/
+.\prereviewcal.exe gitlab-review --language enu --codequality-out gl-code-quality-report.json
+```
 ### Режимы
 1. Внутри разработки (до коммита): staged против HEAD
 ```powershell
@@ -57,9 +69,10 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 - **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в один обновляемый («липкий») сводный комментарий со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix`.
 - При новых пушах в MR старые открытые треды не дублируются, вручную закрытые разработчиком (*Resolved*) не переоткрываются, а исправленные автоматически закрываются (`review.resolvedPolicy`: `"auto-resolve"` | `"delete-empty"` | `"keep"`).
 
-Настройка градации в `.prereviewcal.json`:
+Настройка градации и языка в `.prereviewcal.json`:
 ```json
 {
+  "language": "rus",
   "review": {
     "defaultPlacement": "summary",
     "maxInlineComments": 20,

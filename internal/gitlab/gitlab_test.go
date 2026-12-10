@@ -463,3 +463,165 @@ func TestSyncMRDryRunAndCleanSkip(t *testing.T) {
 		t.Fatal("dry-run must not perform any mutating HTTP requests")
 	}
 }
+
+func TestSyncMRLanguageRUSAndENU(t *testing.T) {
+	// Distinct localized texts for the same findings so body language can be asserted.
+	const (
+		inlineRUS = "дубликат ID уже занят"
+		inlineENU = "duplicate ID already claimed"
+		styleRUS  = "некорректный отступ"
+		styleENU  = "bad indentation"
+	)
+	messages := func(r, e string) map[string]string { return map[string]string{"rus": r, "enu": e} }
+
+	// run performs one full SyncMR against a fresh mock for the given language.
+	run := func(lang string) (*SyncResult, []string) {
+		t.Helper()
+		mock, srv := newMockGitLabServer(t)
+		mock.diffs = []MRDiff{
+			{OldPath: "objects/c50001.txt", NewPath: "objects/c50001.txt",
+				Diff: "@@ -1,1 +1,4 @@\n line1\n+line2\n+line3\n+line4\n"},
+		}
+		client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		rep := &report.Report{
+			Version:  report.SchemaVersion,
+			Language: lang,
+			Summary:  report.ReportSummary{FilesChecked: 1},
+			Findings: []report.Finding{
+				// Error on added line 2 -> inline created (cap=1), fixable.
+				{File: "objects/c50001.txt", Line: 2, Rule: "CAL040", Severity: "error", Placement: config.PlacementInline,
+					Message: inlineRUS, Messages: messages(inlineRUS, inlineENU), Fixable: true, Fingerprint: "cccc000000000001"},
+				// Warning on added line 3 -> exceeds cap -> demoted overflow.
+				{File: "objects/c50001.txt", Line: 3, Rule: "CAL053", Severity: "warning", Placement: config.PlacementInline,
+					Message: inlineRUS, Messages: messages(inlineRUS, inlineENU), Fingerprint: "cccc000000000002"},
+				// Warning outside the diff (line 99) -> demoted outside-diff.
+				{File: "objects/c50001.txt", Line: 99, Rule: "CAL058", Severity: "warning", Placement: config.PlacementInline,
+					Message: inlineRUS, Messages: messages(inlineRUS, inlineENU), Fingerprint: "cccc000000000003"},
+				// Fixable summary-tier finding.
+				{File: "objects/c50001.txt", Line: 4, Rule: "CAL030", Severity: "info", Placement: config.PlacementSummary,
+					Message: styleRUS, Messages: messages(styleRUS, styleENU), Fixable: true, Fingerprint: "cccc000000000004"},
+			},
+		}
+		reviewCfg := config.Default().Review
+		reviewCfg.MaxInlineComments = 1
+
+		res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+			ProjectID: "99",
+			MRIID:     42,
+			Review:    reviewCfg,
+			Language:  lang,
+		})
+		if err != nil {
+			t.Fatalf("SyncMR(language=%q) failed: %v", lang, err)
+		}
+		if res.InlineCreated != 1 || res.DemotedOverflow != 1 || res.DemotedOutside != 1 {
+			t.Fatalf("language=%q unexpected counts: created=%d overflow=%d outside=%d",
+				lang, res.InlineCreated, res.DemotedOverflow, res.DemotedOutside)
+		}
+		var inlineBodies []string
+		for _, cd := range mock.createdDiscussions {
+			inlineBodies = append(inlineBodies, cd.Body)
+		}
+		return res, inlineBodies
+	}
+
+	// inlineFPs extracts the hidden fingerprint markers (must stay stable).
+	inlineFPs := func(bodies []string) []string {
+		var fps []string
+		for _, body := range bodies {
+			m := inlineMarkerRE.FindStringSubmatch(body)
+			if m == nil {
+				t.Fatalf("inline body lost the fingerprint marker: %q", body)
+			}
+			fps = append(fps, m[0])
+		}
+		return fps
+	}
+
+	rusRes, rusInline := run("rus")
+	emptyRes, _ := run("")
+	enuRes, enuInline := run("enu")
+
+	// Empty language defaults to Russian output.
+	if rusRes.SummaryBody != emptyRes.SummaryBody {
+		t.Fatal("Language=\"\" must render the same summary as Language=\"rus\"")
+	}
+
+	// Hidden markers must be identical across languages.
+	if rusRes.SummaryBody == enuRes.SummaryBody {
+		t.Fatal("rus and enu summary bodies must differ")
+	}
+	if !strings.Contains(rusRes.SummaryBody, SummaryMarker) || !strings.Contains(enuRes.SummaryBody, SummaryMarker) {
+		t.Fatal("summary marker missing in localized output")
+	}
+	rusFPs, enuFPs := inlineFPs(rusInline), inlineFPs(enuInline)
+	if len(rusFPs) != 1 || len(enuFPs) != 1 || rusFPs[0] != enuFPs[0] {
+		t.Fatalf("inline fp markers differ across languages: %v vs %v", rusFPs, enuFPs)
+	}
+
+	// Russian output.
+	for _, want := range []string{
+		"### ❌ PreReviewCAL — найдены критические замечания",
+		"#### Важные замечания (не привязаны к строкам diff: 2)",
+		"| Файл | Строка | Правило | Уровень | Причина | Описание |",
+		"| Строка | Правило | Уровень | Автофикс | Описание |",
+		"вне diff", "лимит inline", "да",
+		"предупреждение",
+		inlineRUS, styleRUS,
+		"проверено файлов: **1**",
+		"prereviewcal fix --git-base origin/main",
+	} {
+		if !strings.Contains(rusRes.SummaryBody, want) {
+			t.Fatalf("rus summary missing %q:\n%s", want, rusRes.SummaryBody)
+		}
+	}
+	if !strings.Contains(rusInline[0], inlineRUS) ||
+		!strings.Contains(rusInline[0], "_Может быть исправлено автоматически через `prereviewcal fix`._") ||
+		!strings.Contains(rusInline[0], "ошибка") {
+		t.Fatalf("rus inline body not localized: %q", rusInline[0])
+	}
+
+	// English output.
+	for _, want := range []string{
+		"### ❌ PreReviewCAL — critical issues found",
+		"#### Important findings (not attached to diff lines: 2)",
+		"| File | Line | Rule | Severity | Reason | Description |",
+		"| Line | Rule | Severity | Auto-fix | Description |",
+		"outside diff", "inline limit", "yes",
+		"warning",
+		inlineENU, styleENU,
+		"files checked: **1**",
+		"prereviewcal fix --git-base origin/main",
+	} {
+		if !strings.Contains(enuRes.SummaryBody, want) {
+			t.Fatalf("enu summary missing %q:\n%s", want, enuRes.SummaryBody)
+		}
+	}
+	if !strings.Contains(enuInline[0], inlineENU) ||
+		!strings.Contains(enuInline[0], "_Can be fixed automatically with `prereviewcal fix`._") ||
+		!strings.Contains(enuInline[0], "error") {
+		t.Fatalf("enu inline body not localized: %q", enuInline[0])
+	}
+
+	// Cross-language leakage checks.
+	for _, forbidden := range []string{inlineRUS, styleRUS, "вне diff", "лимит inline", "да", "предупреждение"} {
+		if strings.Contains(enuRes.SummaryBody, forbidden) || strings.Contains(enuInline[0], forbidden) {
+			t.Fatalf("english output must not contain russian fragment %q", forbidden)
+		}
+	}
+	for _, forbidden := range []string{inlineENU, styleENU, "outside diff", "inline limit", "yes", "warning"} {
+		if strings.Contains(rusRes.SummaryBody, forbidden) || strings.Contains(rusInline[0], forbidden) {
+			t.Fatalf("russian output must not contain english fragment %q", forbidden)
+		}
+	}
+	// The fixable style row shows "да"/"yes" only in its own language.
+	if strings.Contains(rusRes.SummaryBody, "| yes |") || !strings.Contains(rusRes.SummaryBody, "| да |") {
+		t.Fatalf("rus auto-fix column not localized:\n%s", rusRes.SummaryBody)
+	}
+	if !strings.Contains(enuRes.SummaryBody, "| yes |") {
+		t.Fatalf("enu auto-fix column missing:\n%s", enuRes.SummaryBody)
+	}
+}

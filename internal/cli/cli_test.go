@@ -163,11 +163,26 @@ func TestCLIFixedWarningVisible(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("fix exit=%d want 0 (stderr=%s)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "(fixed, warn)") {
-		t.Fatalf("expected visible fixed-warning, got stdout=%q", stdout.String())
+	// Default output language is rus now: fixed-warning status is localized.
+	if !strings.Contains(stdout.String(), "(исправлено, предупреждение)") {
+		t.Fatalf("expected visible fixed-warning (rus default), got stdout=%q", stdout.String())
 	}
 	if !strings.Contains(stdout.String(), "WorkDateG") {
 		t.Fatalf("expected rename report, got stdout=%q", stdout.String())
+	}
+
+	// --language enu restores the English "(fixed, warn)" rendering.
+	if err := os.WriteFile(target, []byte(cliConflictObject), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"fix", "--language", "enu", "--symbols-dir", tmp, target}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix --language enu exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "(fixed, warn)") {
+		t.Fatalf("expected visible fixed-warning (enu), got stdout=%q", stdout.String())
 	}
 }
 
@@ -211,5 +226,127 @@ func TestCLIRelativeConfigSymbolsDir(t *testing.T) {
 	}
 	if !strings.Contains(string(got), `ItemLedgEntryL.SETRANGE("Item No.", ItemNoP);`) {
 		t.Fatalf("WITH must be expanded using schemas from the relative config dir, got:\n%s", string(got))
+	}
+}
+
+const langFlagObject = `OBJECT Codeunit 50930 Language Flag Test
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.26;
+    Time=12:00:00;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE RunTest@1();
+    VAR
+      UnusedL@1000 : Integer;
+      ItemL@1001 : Record 27;
+    BEGIN
+      ItemL.SETRANGE("No.", 'A..Z');
+    END;
+    BEGIN
+    END.
+  }
+}
+`
+
+// Wave 3: --language flag + top-level "language" config drive terminal report
+// localization (rus is the default now), with the CLI flag overriding config.
+func TestCLILanguageFlagAndConfig(t *testing.T) {
+	tmp := t.TempDir()
+	root := repoRootForTest(t)
+
+	objects := filepath.Join(tmp, "objects")
+	if err := os.MkdirAll(objects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tabBytes, err := os.ReadFile(filepath.Join(root, "testdata", "symbols", "t32 - Item Ledger Entry.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(objects, "t32 - Item Ledger Entry.txt"), tabBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(tmp, "c50930 - Language Flag Test.txt")
+	writeDirty := func() {
+		src := strings.ReplaceAll(langFlagObject, "\n", "\r\n")
+		if err := os.WriteFile(target, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	scenarios := []struct {
+		name     string
+		cfgLang  string // "" -> no "language" key in config at all
+		cliArgs  []string
+		wantRUS  bool
+	}{
+		{"default_no_config_language", "", nil, true},
+		{"config_enu", "enu", nil, false},
+		{"cli_enu_overrides_config_rus", "rus", []string{"--language", "enu"}, false},
+		{"cli_rus_overrides_config_enu", "enu", []string{"--language", "rus"}, true},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			langJSON := ""
+			if sc.cfgLang != "" {
+				langJSON = `"language": "` + sc.cfgLang + `", `
+			}
+			cfgPath := filepath.Join(tmp, ".prereviewcal.json")
+			if err := os.WriteFile(cfgPath, []byte(`{`+langJSON+`"symbolsDir": "objects"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rusEnu := func(rus, enu string) string {
+				if sc.wantRUS {
+					return rus
+				}
+				return enu
+			}
+
+			// check: localized diagnostic line + "needs fix" status line.
+			writeDirty()
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"check", "--config", cfgPath}, sc.cliArgs...)
+			code := Run(append(args, target), &stdout, &stderr)
+			if code != 1 {
+				t.Fatalf("check exit=%d want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+			}
+			out := stdout.String()
+			if !strings.Contains(out, rusEnu("строка ", "line ")) {
+				t.Fatalf("check diagnostics must be %q, got:\n%s", rusEnu("rus", "enu"), out)
+			}
+			if !strings.Contains(out, rusEnu("требует исправления:", "needs fix:")) {
+				t.Fatalf("check needs-fix status must be %q, got:\n%s", rusEnu("rus", "enu"), out)
+			}
+
+			// fix: localized "fixed" status line.
+			writeDirty()
+			stdout.Reset()
+			stderr.Reset()
+			args = append([]string{"fix", "--config", cfgPath}, sc.cliArgs...)
+			code = Run(append(args, target), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("fix exit=%d want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stdout.String(), rusEnu("исправлен:", "fixed ")) {
+				t.Fatalf("fix status must be %q, got:\n%s", rusEnu("rus", "enu"), stdout.String())
+			}
+		})
+	}
+
+	// Invalid --language value aborts with exit code 2.
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--language", "fr", target}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("check --language fr exit=%d want 2 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `--language must be "rus" or "enu"`) {
+		t.Fatalf("expected --language error, got stderr=%s", stderr.String())
 	}
 }

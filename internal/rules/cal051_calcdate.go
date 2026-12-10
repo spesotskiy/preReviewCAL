@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -113,20 +113,15 @@ func checkCalcDateFormulaBody(body string, scope *localScope, obj *objectfile.Ob
 			continue
 		}
 		argStart, argEnd := firstArgBounds(tokens, lpIdx, rpIdx)
-		msg := calcDateArg0Problem(tokens, argStart, argEnd, scope)
-		if msg == "" {
+		key, args := calcDateArg0Problem(tokens, argStart, argEnd, scope)
+		if key == "" {
 			continue
 		}
 		if changedLines != nil && !changedLines[tok.Line] {
 			continue
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleCalcDateFormula,
-			Severity: SeverityWarning,
-			Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-			Message:  msg,
-			Fixed:    false,
-		})
+		diags = append(diags, newDiag(config.RuleCalcDateFormula, SeverityWarning,
+			obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...))
 	}
 	return diags
 }
@@ -169,11 +164,11 @@ func firstArgBounds(tokens []cal.Token, lpIdx, rpIdx int) (int, int) {
 }
 
 // calcDateArg0Problem inspects CALCDATE argument 0 tokens [start, end) and
-// returns the warning message when the date formula is invalid ("" = OK):
-// a plain string literal, a STRSUBSTNO(literal, ...) call or a TextConst
-// variable are checked; DateFormula / other variables and expressions are
-// always considered valid.
-func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) string {
+// returns the i18n catalog key and format arguments of the warning for an
+// invalid date formula ("" key = OK): a plain string literal, a
+// STRSUBSTNO(literal, ...) call or a TextConst variable are checked;
+// DateFormula / other variables and expressions are always considered valid.
+func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) (string, []any) {
 	first := -1
 	count := 0
 	for i := start; i < end; i++ {
@@ -186,7 +181,7 @@ func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) 
 		count++
 	}
 	if first == -1 {
-		return ""
+		return "", nil
 	}
 	tok := tokens[first]
 
@@ -194,9 +189,9 @@ func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) 
 	case tok.Kind == cal.TokString && count == 1:
 		value := unquoteCALString(tok.Text)
 		if calcDateFormulaViolates(value, false) {
-			return fmt.Sprintf("CALCDATE date formula %s must be enclosed in angle brackets: CALCDATE('<%s>', ...) (AA0462)", tok.Text, value)
+			return i18n.MsgCAL051FormulaLiteral, []any{tok.Text, value}
 		}
-		return ""
+		return "", nil
 
 	case tok.Kind == cal.TokIdent && strings.EqualFold(tok.Text, "STRSUBSTNO") && count >= 1:
 		// Only an unqualified STRSUBSTNO builtin with a string-literal format.
@@ -207,27 +202,27 @@ func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) 
 					tokens[fIdx].Kind == cal.TokString && lastCodeIdx(tokens, fIdx, fEnd) == fIdx {
 					value := unquoteCALString(tokens[fIdx].Text)
 					if calcDateFormulaViolates(value, true) {
-						return fmt.Sprintf("CALCDATE(STRSUBSTNO(%s, ...)) date formula format must be enclosed in angle brackets: STRSUBSTNO('<...>', ...) (AA0462)", tokens[fIdx].Text)
+						return i18n.MsgCAL051FormulaStrSubstNo, []any{tokens[fIdx].Text}
 					}
 				}
 			}
 		}
-		return ""
+		return "", nil
 
 	case (tok.Kind == cal.TokIdent || tok.Kind == cal.TokQuotedIdent) && count == 1:
 		if vd, ok := scope.lookupVar(strings.ToLower(tok.IdentName())); ok && vd != nil && vd.IsTextConst {
 			for _, value := range textConstLanguageValues(vd.TypeText) {
 				if value != "" && calcDateFormulaViolates(value, true) {
-					return fmt.Sprintf("CALCDATE date formula TextConst '%s' language value %q must be enclosed in angle brackets: CALCDATE('<...>', ...) (AA0462)", vd.Name, value)
+					return i18n.MsgCAL051FormulaTextConst, []any{vd.Name, value}
 				}
 			}
 		}
-		return ""
+		return "", nil
 
 	default:
 		// Any other expression (DateFormula / Text variable, concatenation,
 		// function call, ...): never warn.
-		return ""
+		return "", nil
 	}
 }
 

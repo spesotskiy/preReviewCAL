@@ -9,6 +9,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -157,21 +158,17 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 			if maxPh == numValue {
 				return
 			}
-			var msg string
-			if numValue < maxPh {
-				msg = fmt.Sprintf("%s: format text uses up to %%%d but only %d value argument(s) supplied", subject, maxPh, numValue)
-			} else if maxPh == 0 {
-				msg = fmt.Sprintf("%s: %d value argument(s) supplied but the format text has no placeholders", subject, numValue)
-			} else {
-				msg = fmt.Sprintf("%s: %d value argument(s) supplied but the format text uses up to %%%d", subject, numValue, maxPh)
+			switch {
+			case numValue < maxPh:
+				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
+					i18n.MsgCAL050TooFewArgs, subject, maxPh, numValue))
+			case maxPh == 0:
+				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
+					i18n.MsgCAL050NoPlaceholders, subject, numValue))
+			default:
+				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
+					i18n.MsgCAL050TooManyArgs, subject, numValue, maxPh))
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleStringPlaceholders,
-				Severity: SeverityWarning,
-				Line:     line,
-				Message:  msg,
-				Fixed:    false,
-			})
 		}
 
 		arg0 := args[0]

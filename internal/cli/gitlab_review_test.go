@@ -381,3 +381,224 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 		t.Fatalf("expected CAL001 in sticky summary note, got:\n%s", createdNote)
 	}
 }
+
+// Wave 3: gitlab-review --language / config "language" localize posted inline
+// discussions, the sticky summary note, the terminal stdout summary, and
+// --codequality-out descriptions — including when --report was pre-generated
+// with the OTHER language.
+func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+		"rules": {
+			"CAL005": { "enabled": false }
+		}
+	}`)
+	objName := "c50925 - Lang Review.txt"
+	baseObj := strings.Join([]string{
+		"OBJECT Codeunit 50925 Lang Review",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=01.01.26;",
+		"    Time=12:00:00;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE RunTest@1();",
+		"    VAR",
+		"      ItemL@1001 : Record 27;",
+		"    BEGIN",
+		"      ItemL.SETRANGE(\"No.\", '1000');",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+	writeFile(t, filepath.Join(repo, objName), baseObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+	baseSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+
+	runGitCmd(t, repo, "checkout", "-b", "feature/lang")
+	headObj := strings.Replace(baseObj,
+		"      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", '1000');",
+		"      UnusedL@1000 : Integer;\r\n      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", 'A..Z');",
+		1)
+	writeFile(t, filepath.Join(repo, objName), headObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "mr change")
+	headSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+	diffOut := runGitCmd(t, repo, "diff", "-U3", baseSHA, headSHA, "--", objName)
+
+	// Mock GitLab server; `cur` captures POSTed bodies for the phase in flight.
+	type capture struct {
+		inlineBodies []string
+		noteBody     string
+	}
+	var cur *capture
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/21/merge_requests/5":
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID:          5,
+				TargetBranch: "main",
+				DiffRefs:     gitlab.DiffRefs{BaseSHA: baseSHA, StartSHA: baseSHA, HeadSHA: headSHA},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/21/merge_requests/5/diffs":
+			_ = json.NewEncoder(w).Encode([]gitlab.MRDiff{
+				{OldPath: objName, NewPath: objName, Diff: diffOut},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/21/merge_requests/5/discussions":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/21/merge_requests/5/notes":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/21/merge_requests/5/discussions":
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			cur.inlineBodies = append(cur.inlineBodies, req.Body)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"d1","notes":[]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v4/projects/21/merge_requests/5/notes":
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			cur.noteBody = req.Body
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":7,"body":"ok"}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	baseArgs := []string{
+		"--gitlab-url", srv.URL,
+		"--token", "tok",
+		"--project-id", "21",
+		"--mr-iid", "5",
+	}
+	liveArgs := []string{"gitlab-review", "--repo", repo, "--git-base", baseSHA, "--git-head", headSHA}
+	liveArgs = append(liveArgs, baseArgs...)
+
+	assertLang := func(phase, stdoutStr, wantInline, wantNote, wantStdout string) {
+		t.Helper()
+		if len(cur.inlineBodies) != 1 {
+			t.Fatalf("%s: expected 1 inline discussion, got %d: %+v", phase, len(cur.inlineBodies), cur.inlineBodies)
+		}
+		if !strings.Contains(cur.inlineBodies[0], wantInline) {
+			t.Fatalf("%s: inline body must contain %q, got:\n%s", phase, wantInline, cur.inlineBodies[0])
+		}
+		if !strings.Contains(cur.noteBody, wantNote) {
+			t.Fatalf("%s: sticky note must contain %q, got:\n%s", phase, wantNote, cur.noteBody)
+		}
+		if !strings.Contains(stdoutStr, wantStdout) {
+			t.Fatalf("%s: stdout summary must contain %q, got:\n%s", phase, wantStdout, stdoutStr)
+		}
+	}
+
+	// 1. Live run with no flags: defaults to Russian everywhere.
+	cur = &capture{}
+	var stdout, stderr bytes.Buffer
+	code := Run(liveArgs, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("live rus gitlab-review exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	assertLang("live-rus", stdout.String(),
+		"оператор фильтра", "найдено замечаний",
+		"gitlab-review (синхронизировано): MR !5")
+	if !strings.Contains(stdout.String(), "замечаний:") || !strings.Contains(stdout.String(), "сводка=создана") {
+		t.Fatalf("expected Russian stdout summary, got:\n%s", stdout.String())
+	}
+
+	// 2. Live run with --language enu: English comments + English stdout.
+	cur = &capture{}
+	stdout.Reset()
+	stderr.Reset()
+	enuArgs := append(append([]string{}, liveArgs...), "--language", "enu")
+	code = Run(enuArgs, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("live enu gitlab-review exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	assertLang("live-enu", stdout.String(),
+		"filter operator", "issues found",
+		"gitlab-review (synced): MR !5")
+	if !strings.Contains(stdout.String(), "findings=") || !strings.Contains(stdout.String(), "summary=created") {
+		t.Fatalf("expected English stdout summary, got:\n%s", stdout.String())
+	}
+
+	// 3. Pre-generated rus review.json + --language enu: English GitLab
+	//    comments AND English Code Quality descriptions despite the report.
+	outDir := t.TempDir()
+	repFile := filepath.Join(outDir, "review.json")
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"check", "--repo", repo,
+		"--git-base", baseSHA, "--git-head", headSHA,
+		"--format", "json", "--output", repFile,
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check --format json exit=%d, want 1 (stderr=%s)", code, stderr.String())
+	}
+	repBytes, err := os.ReadFile(repFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(repBytes), "оператор фильтра") {
+		t.Fatalf("review.json must carry Russian messages by default, got:\n%s", string(repBytes))
+	}
+
+	reportArgs := []string{"gitlab-review", "--report", repFile}
+	reportArgs = append(reportArgs, baseArgs...)
+
+	cqFile := filepath.Join(outDir, "gl-code-quality-report.json")
+	cur = &capture{}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(append(append([]string{}, reportArgs...), "--language", "enu", "--codequality-out", cqFile), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("report enu gitlab-review exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	assertLang("report-enu", stdout.String(),
+		"filter operator", "issues found",
+		"gitlab-review (synced): MR !5")
+	cqBytes, err := os.ReadFile(cqFile)
+	if err != nil {
+		t.Fatalf("read codequality-out: %v", err)
+	}
+	var cq []report.CodeQualityIssue
+	if err := json.Unmarshal(cqBytes, &cq); err != nil {
+		t.Fatalf("invalid codequality JSON: %v\n%s", err, string(cqBytes))
+	}
+	if len(cq) == 0 {
+		t.Fatal("expected non-empty codequality JSON")
+	}
+	cqStr := string(cqBytes)
+	if !strings.Contains(cqStr, "filter operator") || strings.Contains(cqStr, "оператор фильтра") {
+		t.Fatalf("codequality descriptions must be English, got:\n%s", cqStr)
+	}
+
+	// 4. Invalid --language aborts with exit code 2 before touching GitLab.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run(append(append([]string{}, reportArgs...), "--language", "bogus"), &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("gitlab-review --language bogus exit=%d, want 2 (stderr=%s)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), `--language must be "rus" or "enu"`) {
+		t.Fatalf("expected --language error, got stderr=%s", stderr.String())
+	}
+}

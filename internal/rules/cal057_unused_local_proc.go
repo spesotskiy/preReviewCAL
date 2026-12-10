@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -79,13 +79,8 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			continue
 		}
 		line := obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart)
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleUnusedLocalProc,
-			Severity: SeverityWarning,
-			Line:     line,
-			Message:  fmt.Sprintf("local procedure '%s' is declared but never used (AA0228)", proc.Name),
-			Fixed:    false,
-		})
+		diags = append(diags, newDiag(config.RuleUnusedLocalProc, SeverityWarning, line, false,
+			i18n.MsgCAL057UnusedLocalProc, proc.Name))
 	}
 	return diags
 }

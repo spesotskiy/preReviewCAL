@@ -7,6 +7,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -161,13 +162,8 @@ func checkCommitCommentsInBody(body string, fileBaseOffset int, obj *objectfile.
 		if commitJustified(tokens, lineComments, blockCover, codeLine, lines, tok.Line, markerRE) {
 			continue
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleCommitComment,
-			Severity: SeverityWarning,
-			Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-			Message:  "COMMIT() must have a leading or trailing explanatory comment (LC0002)",
-			Fixed:    false,
-		})
+		diags = append(diags, newDiag(config.RuleCommitComment, SeverityWarning,
+			obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL056CommitNoComment))
 	}
 	return diags
 }

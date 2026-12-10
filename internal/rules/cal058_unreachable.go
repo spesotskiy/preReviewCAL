@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -354,13 +354,8 @@ func (a *cal058Analyzer) cal058Report(idx int, termWord string) {
 	if a.changedLines != nil && !a.changedLines[tok.Line] {
 		return
 	}
-	a.diags = append(a.diags, Diagnostic{
-		Rule:     config.RuleUnreachableCode,
-		Severity: SeverityWarning,
-		Line:     a.obj.LineOfOffset(a.fileBase + tok.Start),
-		Message:  fmt.Sprintf("unreachable code detected after %s (AA0136)", termWord),
-		Fixed:    false,
-	})
+	a.diags = append(a.diags, newDiag(config.RuleUnreachableCode, SeverityWarning,
+		a.obj.LineOfOffset(a.fileBase+tok.Start), false, i18n.MsgCAL058UnreachableAfter, termWord))
 }
 
 // cal058AnalyzeBody parses the outer BEGIN...END of one body and reports dead

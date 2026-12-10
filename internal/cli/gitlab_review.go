@@ -12,6 +12,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/gitlab"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/report"
 )
 
@@ -31,6 +32,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	priorityRef := fs.String("priority-ref", "", "CAL040 priority git ref with immutable object IDs")
 	repoDir := fs.String("repo", "", "git repository directory")
 	maxOldFuncLines := fs.Int("max-old-func-lines", -1, "override diff.maxOldFunctionLines (0 = unlimited)")
+	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 
 	gitlabURL := fs.String("gitlab-url", "", "GitLab server or API v4 URL (default: $CI_API_V4_URL or $CI_SERVER_URL)")
 	token := fs.String("token", "", "GitLab Project/Personal Access Token with 'api' scope (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
@@ -74,6 +76,15 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2
 	}
+	if *langFlag != "" {
+		norm, ok := config.NormalizeLanguage(*langFlag)
+		if !ok {
+			fmt.Fprintf(stderr, "error: --language must be %q or %q, got %q\n", config.LanguageRUS, config.LanguageENU, *langFlag)
+			return 2
+		}
+		cfg.Language = norm
+	}
+	lang := cfg.LanguageValue()
 	if *maxOldFuncLines >= 0 {
 		cfg.Diff.MaxOldFunctionLines = *maxOldFuncLines
 	}
@@ -194,13 +205,13 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 
 	// 2. Optionally save JSON / Code Quality artifacts before syncing.
 	if *jsonOut != "" {
-		if err := writeReportFile(*jsonOut, "json", rep); err != nil {
+		if err := writeReportFile(*jsonOut, "json", lang, rep); err != nil {
 			fmt.Fprintf(stderr, "error writing --json-out %q: %v\n", *jsonOut, err)
 			return 2
 		}
 	}
 	if *codeQualityOut != "" {
-		if err := writeReportFile(*codeQualityOut, "codequality", rep); err != nil {
+		if err := writeReportFile(*codeQualityOut, "codequality", lang, rep); err != nil {
 			fmt.Fprintf(stderr, "error writing --codequality-out %q: %v\n", *codeQualityOut, err)
 			return 2
 		}
@@ -211,6 +222,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		ProjectID: resolvedProject,
 		MRIID:     resolvedMRIID,
 		Review:    reviewCfg,
+		Language:  lang,
 		DryRun:    *dryRun,
 	})
 	if err != nil {
@@ -218,15 +230,26 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	modeLabel := "synced"
+	modeLabel := i18n.Format(lang, i18n.UICLIGitLabReviewModeSynced)
 	if *dryRun {
-		modeLabel = "dry-run"
+		modeLabel = i18n.Format(lang, i18n.UICLIGitLabReviewModeDryRun)
 	}
-	fmt.Fprintf(stdout, "gitlab-review (%s): MR !%d — findings=%d (inline created=%d kept=%d resolved=%d deleted=%d suppressed=%d demoted=%d, summary=%s)\n",
+	summaryActionLabel := syncRes.SummaryAction
+	switch syncRes.SummaryAction {
+	case "created":
+		summaryActionLabel = i18n.Format(lang, i18n.UICLIGitLabSummaryActionCreated)
+	case "updated":
+		summaryActionLabel = i18n.Format(lang, i18n.UICLIGitLabSummaryActionUpdated)
+	case "skipped":
+		summaryActionLabel = i18n.Format(lang, i18n.UICLIGitLabSummaryActionSkipped)
+	case "dry-run":
+		summaryActionLabel = i18n.Format(lang, i18n.UICLIGitLabSummaryActionDryRun)
+	}
+	fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIGitLabReviewSummary,
 		modeLabel, resolvedMRIID, rep.Summary.Total-rep.Summary.Ignored,
 		syncRes.InlineCreated, syncRes.InlineKept, syncRes.InlineResolved, syncRes.InlineDeleted,
 		syncRes.InlineSuppressed, syncRes.DemotedOutside+syncRes.DemotedOverflow+syncRes.DemotedFallback,
-		syncRes.SummaryAction)
+		summaryActionLabel))
 
 	if *dryRun && syncRes.SummaryBody != "" {
 		fmt.Fprintln(stdout, "")
@@ -239,7 +262,10 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func writeReportFile(path, format string, rep *report.Report) error {
+// writeReportFile saves rep to path in "json" or "codequality" format. Code
+// Quality descriptions are rendered in lang even when the report was generated
+// with a different Language (e.g. --report review.json + --language enu).
+func writeReportFile(path, format, lang string, rep *report.Report) error {
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
@@ -250,6 +276,9 @@ func writeReportFile(path, format string, rep *report.Report) error {
 		return err
 	}
 	defer f.Close()
+	if format == "codequality" {
+		return report.WriteCodeQualityJSONForLanguage(f, rep, lang)
+	}
 	return emitStructuredReport(f, format, rep)
 }
 
@@ -279,6 +308,7 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Review & Analysis Flags:")
 	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json")
+	fmt.Fprintln(w, "  --language <lang>           Output language for GitLab comments and terminal summary: rus (default), enu")
 	fmt.Fprintln(w, "  --report <path>             Use existing JSON report from 'check --format json'")
 	fmt.Fprintln(w, "  --git-base <ref>            Base git ref/commit (env: CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
 	fmt.Fprintln(w, "  --git-head <ref>            Head git ref/commit (env: CI_COMMIT_SHA or HEAD)")

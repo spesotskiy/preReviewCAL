@@ -1,11 +1,11 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -142,15 +142,9 @@ func cal054CheckEntry(obj *objectfile.ObjectFile, bodyBase int, body string, pai
 		if lang.count == optionCount {
 			continue
 		}
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleOptionCaptionCount,
-			Severity: SeverityWarning,
-			Line:     obj.LineOfOffset(bodyBase + caption.pStart),
-			Message: fmt.Sprintf(
-				"OptionCaptionML language '%s' has %d option(s), expected %d to match OptionString (AA0224)",
-				lang.name, lang.count, optionCount),
-			Fixed: false,
-		})
+		diags = append(diags, newDiag(config.RuleOptionCaptionCount, SeverityWarning,
+			obj.LineOfOffset(bodyBase+caption.pStart), false,
+			i18n.MsgCAL054OptionCountMismatch, lang.name, lang.count, optionCount))
 	}
 	return diags
 }

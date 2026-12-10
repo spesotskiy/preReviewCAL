@@ -13,6 +13,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/gitdiff"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/report"
 	"prereviewcal/internal/rules"
@@ -58,6 +59,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt files (schemas for WITH/CAL005);")
 	fmt.Fprintln(w, "                              REQUIRED when rule CAL005 is enabled (or set \"symbolsDir\" in config)")
 	fmt.Fprintln(w, "  --verbose                   Print all applied fixes in addition to warnings")
+	fmt.Fprintln(w, "  --language <lang>           Output language for terminal reports and GitLab comments: rus (default), enu")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Git Diff Scope Flags:")
 	fmt.Fprintln(w, "  --staged                    Compare staged changes against HEAD (pre-commit dev mode)")
@@ -83,6 +85,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	outputPath := fs.String("output", "", "write 'check' output to file instead of stdout")
 	symbolsDir := fs.String("symbols-dir", "", "directory containing NAV table .txt files")
 	verbose := fs.Bool("verbose", false, "print all fixed diagnostics")
+	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 
 	staged := fs.Bool("staged", false, "compare staged changes against HEAD")
 	gitDiffFlag := fs.Bool("git-diff", false, "compare working tree against HEAD")
@@ -139,6 +142,14 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2
+	}
+	if *langFlag != "" {
+		norm, ok := config.NormalizeLanguage(*langFlag)
+		if !ok {
+			fmt.Fprintf(stderr, "error: --language must be %q or %q, got %q\n", config.LanguageRUS, config.LanguageENU, *langFlag)
+			return 2
+		}
+		cfg.Language = norm
 	}
 	if *maxOldFuncLines >= 0 {
 		cfg.Diff.MaxOldFunctionLines = *maxOldFuncLines
@@ -239,6 +250,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	}
 
 	opts := resolveGitDiffOptions(p)
+	lang := cfg.LanguageValue()
 
 	readStagedBlob := cmd == "check" && opts.Mode == gitdiff.ModeStaged
 	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
@@ -260,7 +272,9 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
 		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
 		for _, c := range plan.Conflicts {
-			fmt.Fprintf(stdout, "%s: line %d: [CAL040] (error) %s\n", c.RelPath, c.Line, c.Message)
+			fmt.Fprintf(stdout, "%s: %s\n", c.RelPath,
+				i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
+					i18n.Format(lang, i18n.UICLIStatusError), c.LocalizedMessage(lang)))
 			conflictCount++
 		}
 	}
@@ -305,11 +319,11 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.String())
+				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.Format(lang))
 			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers, which also rename files)
 				// stay visible without --verbose but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.String())
+				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.Format(lang))
 			}
 		}
 
@@ -332,15 +346,15 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 					if err := os.Remove(tf.DiskPath); err != nil {
 						fmt.Fprintf(stderr, "%s: remove after CAL040 rename: %v\n", tf.RelPath, err)
 					} else {
-						fmt.Fprintf(stdout, "renamed %s -> %s\n", tf.RelPath, filepath.ToSlash(filepath.Base(outPath)))
+						fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIRenamed, tf.RelPath, filepath.ToSlash(filepath.Base(outPath))))
 					}
 				}
-				fmt.Fprintf(stdout, "fixed %s\n", filepath.ToSlash(outPath))
+				fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIFixed, filepath.ToSlash(outPath)))
 			} else if cmd == "check" && !p.showDiff {
 				if renum != nil {
-					fmt.Fprintf(stdout, "needs fix: %s (CAL040: renumber to %d, rename to %s)\n", tf.RelPath, renum.NewID, renum.NewFileName)
+					fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLINeedsFixCAL040, tf.RelPath, renum.NewID, renum.NewFileName))
 				} else {
-					fmt.Fprintf(stdout, "needs fix: %s\n", tf.RelPath)
+					fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLINeedsFix, tf.RelPath))
 				}
 			}
 		}
@@ -490,6 +504,7 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 
 func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer) int {
 	structured := outFormat != "" && outFormat != "text"
+	lang := cfg.LanguageValue()
 	files, err := collectTxtFiles(targets)
 	if err != nil {
 		fmt.Fprintf(stderr, "error scanning targets: %v\n", err)
@@ -504,7 +519,7 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 			}
 			return 0
 		}
-		fmt.Fprintln(stderr, "no .txt files found")
+		fmt.Fprintln(stderr, i18n.Format(lang, i18n.UICLINoTxtFiles))
 		return 0
 	}
 
@@ -587,11 +602,11 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", path, d.String())
+				fmt.Fprintf(stdout, "%s: %s\n", path, d.Format(lang))
 			} else if d.Severity == rules.SeverityWarning || verbose || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers) stay visible without --verbose
 				// but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", path, d.String())
+				fmt.Fprintf(stdout, "%s: %s\n", path, d.Format(lang))
 			}
 		}
 
@@ -606,9 +621,9 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 					errorCount++
 					continue
 				}
-				fmt.Fprintf(stdout, "fixed %s\n", path)
+				fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIFixed, path))
 			} else if cmd == "check" && !showDiff {
-				fmt.Fprintf(stdout, "needs fix: %s\n", path)
+				fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLINeedsFix, path))
 			}
 		}
 	}
