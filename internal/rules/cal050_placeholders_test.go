@@ -208,25 +208,14 @@ func TestCAL050TextConstLanguages(t *testing.T) {
 		t.Errorf("matching TextConst must not warn: %+v", got)
 	}
 
-	// GlobalMsg with 0 value args: ENU and RUS both mismatch -> 2 warnings with lang codes.
+	// GlobalMsg with 0 value args: ENU and RUS both expect %1 -> grouped into 1 warning "(ENU, RUS)".
 	line = cal050LineOf(t, cal050Fixture, "ERROR(GlobalMsg);")
 	got := cal050At(diags, line)
-	if len(got) != 2 {
-		t.Fatalf("expected ENU+RUS warnings for ERROR(GlobalMsg), got %+v", got)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 grouped (ENU, RUS) warning for ERROR(GlobalMsg), got %+v", got)
 	}
-	langs := map[string]bool{}
-	for _, d := range got {
-		if !strings.Contains(d.Message, "TextConst GlobalMsg") {
-			t.Errorf("message must name the TextConst variable: %q", d.Message)
-		}
-		for _, l := range []string{"(ENU)", "(RUS)"} {
-			if strings.Contains(d.Message, l) {
-				langs[l] = true
-			}
-		}
-	}
-	if !langs["(ENU)"] || !langs["(RUS)"] {
-		t.Errorf("expected one ENU and one RUS warning, got %+v", got)
+	if !strings.Contains(got[0].Message, "TextConst GlobalMsg (ENU, RUS)") {
+		t.Errorf("expected grouped TextConst GlobalMsg (ENU, RUS) message, got %q", got[0].Message)
 	}
 
 	// GlobalErr: ENU=%1 matches 1 arg, RUS=%1 %2 mismatches -> only RUS warns.
