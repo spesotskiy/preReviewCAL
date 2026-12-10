@@ -228,6 +228,9 @@ func TestCommentsIdempotent(t *testing.T) {
 		"  Keep();\r\n" +
 		"END;\r\n"
 	first, _ := runCommentRules(in, nil)
+	if first == in {
+		t.Fatalf("first run must remove dead comments/markers, got unchanged input:\n%q", first)
+	}
 	second, diags2 := runCommentRules(first, nil)
 	if second != first {
 		t.Fatalf("not idempotent:\nfirst:  %q\nsecond: %q", first, second)

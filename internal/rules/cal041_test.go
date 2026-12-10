@@ -549,3 +549,121 @@ func TestCal041SilentInFullFileMode(t *testing.T) {
 		t.Fatalf("CAL041 must be a no-op without diff scope, changed=%v diags=%+v", res.Changed, res.Diagnostics)
 	}
 }
+
+// Pure duplicate parameter removal: incoming duplicate parameters identical to a
+// surviving parameter are removed (covering both trailing-';' and leading-';' cases).
+func TestCal041PureDuplicateParamRemoved(t *testing.T) {
+	base := cal041Header + `    PROCEDURE Run@1(First@1000 : Integer; Second@1001 : Code[20]);
+    BEGIN
+      First := 1;
+    END;
+` + cal041Footer
+
+	// Incoming merge duplicates First (middle, trailing ';') and Second (last, preceding ';').
+	merged := cal041Header + `    PROCEDURE Run@1(First@1000 : Integer; First@1002 : Integer; Second@1001 : Code[20]; Second@1003 : Code[20]);
+    BEGIN
+      First := 1;
+    END;
+` + cal041Footer
+
+	res, err := ProcessDiff([]byte(base), []byte(merged), cal041Config(t, ""), nil)
+	if err != nil {
+		t.Fatalf("ProcessDiff: %v", err)
+	}
+	out := string(res.Output)
+	if !strings.Contains(out, "First@1000 : Integer") || strings.Contains(out, "First@1002") {
+		t.Fatalf("expected duplicate middle parameter First@1002 removed, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Second@1001 : Code[20]") || strings.Contains(out, "Second@1003") {
+		t.Fatalf("expected duplicate trailing parameter Second@1003 removed, got:\n%s", out)
+	}
+	if n := countDiag(res.Diagnostics, config.RuleDuplicateName); n != 2 {
+		t.Fatalf("expected 2 CAL041 removal diagnostics for duplicate params, got %d: %+v", n, res.Diagnostics)
+	}
+	if findDiag(res.Diagnostics, config.RuleDuplicateName, "removed (parameters of procedure 'Run')") == nil {
+		t.Fatalf("expected parameter removal diagnostic, got %+v", res.Diagnostics)
+	}
+}
+
+// Global variable conflict rename updates references inside changed embedded triggers
+// and warns without rewriting untouched triggers (exercises triggerRegion).
+func TestCal041GlobalRenameUpdatesTriggerRefs(t *testing.T) {
+	base := `OBJECT Table 50412 Cal041 Global Trigger Ref
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Code          ;Code[20]        ;OnValidate=BEGIN
+                                                            Shared := 'A';
+                                                          END;
+    }
+    { 2   ;   ;Amount        ;Integer         ;OnValidate=BEGIN
+                                                            Amount := 1;
+                                                          END;
+    }
+  }
+  CODE
+  {
+    VAR
+      Shared@1000 : Text[50];
+
+    BEGIN
+    END.
+  }
+}
+`
+	merged := `OBJECT Table 50412 Cal041 Global Trigger Ref
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Code          ;Code[20]        ;OnValidate=BEGIN
+                                                            Shared := 'A';
+                                                          END;
+    }
+    { 2   ;   ;Amount        ;Integer         ;OnValidate=BEGIN
+                                                            Shared := 5;
+                                                          END;
+    }
+  }
+  CODE
+  {
+    VAR
+      Shared@1000 : Text[50];
+      Shared@1001 : Integer;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res, err := ProcessDiff([]byte(base), []byte(merged), cal041Config(t, "P"), nil)
+	if err != nil {
+		t.Fatalf("ProcessDiff: %v", err)
+	}
+	out := string(res.Output)
+	if !strings.Contains(out, "SharedP@1001 : Integer;") {
+		t.Fatalf("expected incoming global renamed to SharedP, got:\n%s", out)
+	}
+	if !strings.Contains(out, "SharedP := 5;") {
+		t.Fatalf("expected changed trigger reference updated to SharedP, got:\n%s", out)
+	}
+	if !strings.Contains(out, "Shared := 'A';") || strings.Contains(out, "SharedP := 'A';") {
+		t.Fatalf("untouched baseline trigger reference must not be rewritten, got:\n%s", out)
+	}
+	if findDiag(res.Diagnostics, config.RuleDuplicateName, "outside diff-changed code") == nil {
+		t.Fatalf("expected out-of-scope reference warning for untouched trigger, got %+v", res.Diagnostics)
+	}
+}

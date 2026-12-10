@@ -242,10 +242,20 @@ func TestCal056EmptyAndCodeCommentsWarn(t *testing.T) {
       {}
       COMMIT();
     END;
+
+    PROCEDURE DoC@3();
+    BEGIN
+      COMMIT(); //
+    END;
+
+    PROCEDURE DoD@4();
+    BEGIN
+      COMMIT(); {}
+    END;
 `
 	res := runCal056(t, content)
-	if n := countDiag(res.Diagnostics, config.RuleCommitComment); n != 2 {
-		t.Fatalf("empty comments must not justify COMMIT, got %+v", res.Diagnostics)
+	if n := countDiag(res.Diagnostics, config.RuleCommitComment); n != 4 {
+		t.Fatalf("empty leading and trailing comments must not justify COMMIT, got %+v", res.Diagnostics)
 	}
 }
 

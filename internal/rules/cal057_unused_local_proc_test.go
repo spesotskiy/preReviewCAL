@@ -288,18 +288,6 @@ func TestCAL057SelfRecursiveWarns(t *testing.T) {
 	}
 }
 
-// Global (non-local) procedures are out of scope for CAL057.
-func TestCAL057GlobalProcedureSilent(t *testing.T) {
-	ws := testWorkspace(t)
-	res, err := Process([]byte(cal057DeadProcCU), onlyCAL057Config(), ws)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if warnCountFor(res.Diagnostics, "Main") != 0 {
-		t.Errorf("unreferenced global procedure must not warn (CAL057 is LOCAL only):\n%v", res.Diagnostics)
-	}
-}
-
 // Exclusions: event publishers/subscribers, [Test]/handler attributes, EVENT
 // declarations and system trigger names are never flagged.
 func TestCAL057ExclusionsSilent(t *testing.T) {

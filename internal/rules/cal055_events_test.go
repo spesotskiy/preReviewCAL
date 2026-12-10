@@ -117,7 +117,7 @@ func TestCAL055PublisherHandledMustBeVAR(t *testing.T) {
 			"    END;\n" +
 			"\n" +
 			"    [Integration]\n" +
-			"    LOCAL PROCEDURE OnTypedEvents@14(IsHandledP@1000 : Boolean; VAR HandledL@1001 : Boolean; HandledBy@1002 : Code[50]; HandledDate@1003 : Date);\n" +
+			"    LOCAL PROCEDURE OnTypedEvents@14(IsHandledP@1000 : Boolean; VAR HandledL@1001 : Boolean; HandledBy@1002 : Code[50]; HandledDate@1003 : Date; SkipCheck@1004 : Boolean);\n" +
 			"    BEGIN\n" +
 			"    END;\n" +
 			"\n" +
@@ -138,8 +138,8 @@ func TestCAL055PublisherHandledMustBeVAR(t *testing.T) {
 		if strings.Contains(d.Message, "OtherHandled") {
 			t.Errorf("non-publisher procedure parameter must not warn (LC0073): %v", d)
 		}
-		if strings.Contains(d.Message, "HandledBy") || strings.Contains(d.Message, "HandledDate") {
-			t.Errorf("non-Boolean handled-like parameter must not warn (LC0073): %v", d)
+		if strings.Contains(d.Message, "HandledBy") || strings.Contains(d.Message, "HandledDate") || strings.Contains(d.Message, "SkipCheck") {
+			t.Errorf("non-handled or non-Boolean parameter must not warn (LC0073): %v", d)
 		}
 		if strings.Contains(d.Message, "'IsHandled' in event publisher 'OnIntegrationEvent'") ||
 			strings.Contains(d.Message, "'Handled' in event publisher 'OnAlIntegration'") ||

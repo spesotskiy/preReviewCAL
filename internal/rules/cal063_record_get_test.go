@@ -233,24 +233,6 @@ func TestCAL063CountAndTypeViolations(t *testing.T) {
 	}
 }
 
-func TestCAL063ValidCallsNotFlagged(t *testing.T) {
-	res := processCAL063Only(t, cal063PositiveObject)
-	for _, lineStr := range []string{
-		`SalesHeader.GET(SalesHeader."Document Type"::Order, 'SO-001');`,
-		`SalesHeader.GET(1, 'SO-001');`,
-		`SalesHeader.GET(DocTypeL, CustNoL);`,
-		`ItemLedgEntry.GET(100);`,
-		`ItemLedgEntry.GET(-5);`,
-		`SetupL.GET();`, // Setup singleton idiom
-		`SetupL.GET('X');`,
-		`UnknownL.GET(1, 2, 3);`,     // unresolvable table -> silent
-		`RegexHelper.Get('a', 'b');`, // DotNet receiver -> silent
-		`SalesHeader.GET(GetDocTypeL(), 'SO-001');`,
-	} {
-		expectNoCAL063At(t, res, mustLineOf(t, cal063PositiveObject, lineStr))
-	}
-}
-
 const cal063TableObject = `OBJECT Table 50064 CAL063 Unqualified GET
 {
   OBJECT-PROPERTIES

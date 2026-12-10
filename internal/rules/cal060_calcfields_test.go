@@ -237,10 +237,54 @@ func TestCAL060IgnoredReceivers(t *testing.T) {
 	}
 }
 
-func TestCAL060ZeroArgsOK(t *testing.T) {
-	res := processCAL060(t, cal060TableObject, true)
-	if containsLine(cal060Diags(res.Diagnostics), mustLineOf(t, cal060TableObject, `Rec.SETAUTOCALCFIELDS();`)) {
-		t.Errorf("Rec.SETAUTOCALCFIELDS() with 0 arguments must be valid")
+func TestCAL060NonIdentArgScopeAndShadowed(t *testing.T) {
+	// Exercise non-identifier expressions starting with a real table field name
+	// (e.g. Quantity + 1), scope-qualified calls (SomeObj::CALCFIELDS), and
+	// locally shadowed CALCFIELDS names inside a Table object.
+	src := `OBJECT Table 50064 CAL060 Edge Cases
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.               ;Code20         }
+    { 10  ;   ;Quantity          ;Decimal        }
+  }
+  KEYS
+  {
+    {    ;No.                                   ;Clustered=Yes }
+  }
+  CODE
+  {
+    PROCEDURE ExprAndScope@1;
+    BEGIN
+      Rec.CALCFIELDS(Quantity + 1);
+      SomeCU::CALCFIELDS(Quantity);
+    END;
+
+    PROCEDURE Shadowed@2;
+    VAR
+      CALCFIELDS@1000 : Boolean;
+    BEGIN
+      CALCFIELDS(Quantity);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res := processCAL060(t, src, false)
+	if diags := cal060Diags(res.Diagnostics); len(diags) != 0 {
+		t.Errorf("non-identifier field expressions, scope-qualified calls, and shadowed CALCFIELDS must not warn, got %+v", diags)
 	}
 }
 

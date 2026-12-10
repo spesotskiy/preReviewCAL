@@ -204,13 +204,14 @@ func TestCal058LoopsAndWith(t *testing.T) {
 	}
 	// WITH DO executes its body exactly once -> inherits termination.
 	body = "      WITH Rec DO\r\n        EXIT;\r\n      SomeVar := 1;\r\n"
-	if got := cal058Unreachable(cal058Diags(t, cal058Codeunit("DoT", body), nil)); len(got) != 0 {
-		// Rec not resolvable is fine either way; but if analyzed, WITH body must
-		// not warn inside (single statement) and tail after WITH in a fixture
-		// with real Rec... keep tolerant: assert no crash and at most one diag.
-		if len(got) > 1 {
-			t.Fatalf("at most one warning expected, got %+v", got)
-		}
+	withSrc := cal058Codeunit("DoT", body)
+	got = cal058Unreachable(cal058Diags(t, withSrc, nil))
+	if len(got) != 1 {
+		t.Fatalf("WITH DO with terminating body must warn once on dead tail, got %+v", got)
+	}
+	withLines := strings.Split(withSrc, "\n")
+	if target := strings.TrimRight(withLines[got[0].Line-1], "\r"); !strings.Contains(target, "SomeVar := 1") {
+		t.Fatalf("WITH DO dead tail line mismatch: got line %d (%q)", got[0].Line, target)
 	}
 }
 
@@ -297,18 +298,17 @@ func TestCal058DiffModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := cal058Unreachable(runUnreachableCodeCheck(obj, config.Default(), fs))
-	if len(got) > 1 {
-		t.Fatalf("partial mode must cap warnings at changed lines, got %+v", got)
+	if len(got) != 1 {
+		t.Fatalf("partial mode must report exactly 1 warning on changed dead line, got %+v", got)
 	}
-	if len(got) == 1 {
-		d := got[0]
-		lineText := ""
-		if d.Line >= 1 && d.Line <= len(strings.Split(modified, "\n")) {
-			lineText = strings.TrimRight(strings.Split(modified, "\n")[d.Line-1], "\r")
-		}
-		if !strings.Contains(lineText, "J := 2") {
-			t.Fatalf("partial-mode warning must be on a changed line, got line %d: %q", d.Line, lineText)
-		}
+	d := got[0]
+	modLines := strings.Split(modified, "\n")
+	if d.Line < 1 || d.Line > len(modLines) {
+		t.Fatalf("warning line %d out of bounds (1..%d)", d.Line, len(modLines))
+	}
+	lineText := strings.TrimRight(modLines[d.Line-1], "\r")
+	if !strings.Contains(lineText, "J := 2") {
+		t.Fatalf("partial-mode warning must be on the changed dead line 'J := 2', got line %d: %q", d.Line, lineText)
 	}
 
 	// ModeFull (default full-file scope) reports (covered above) and Process
