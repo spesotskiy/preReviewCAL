@@ -140,7 +140,21 @@ func splitRawLines(s string) []string {
 }
 
 func normLineForAlign(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+	// Strip whitespace, empty call parentheses "()", and lowercase so formatting
+	// passes (CAL020/CAL030/CAL032/CAL033) still align 1-to-1 with original lines.
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return strings.ReplaceAll(b.String(), "()", "")
 }
 
 func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, newEnd int, oldMap, newMap []int) {
@@ -192,30 +206,53 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 		}
 	}
 
-	// Reconstruct alignment; unmatched output lines inherit the nearest old line.
+	// Extract exact LCS anchor pairs, then interpolate any unmatched gaps
+	// proportionally so rewritten lines (e.g. WITH expansion or parens cleanup)
+	// never clump onto a single line number.
+	type anchorPair struct{ oi, nj int }
+	anchors := make([]anchorPair, 0, n+2)
+	anchors = append(anchors, anchorPair{oi: -1, nj: -1})
 	i, j := 0, 0
-	lastOld := oldStart
-	for j < n {
-		if i < m && a[i] == b[j] {
-			lastOld = oldStart + i
-			if newStart+j < len(newMap) {
-				newMap[newStart+j] = lookupOrigLine(oldMap, lastOld)
-			}
+	for i < m && j < n {
+		if a[i] == b[j] {
+			anchors = append(anchors, anchorPair{oi: i, nj: j})
 			i++
 			j++
-		} else if i < m && dp[i+1][j] >= dp[i][j+1] {
-			lastOld = oldStart + i
+		} else if dp[i+1][j] >= dp[i][j+1] {
 			i++
 		} else {
-			// Output line was modified or inserted; prefer current old cursor if in range.
-			anchor := lastOld
-			if i < m {
-				anchor = oldStart + i
-			}
-			if newStart+j < len(newMap) {
-				newMap[newStart+j] = lookupOrigLine(oldMap, anchor)
-			}
 			j++
+		}
+	}
+	anchors = append(anchors, anchorPair{oi: m, nj: n})
+
+	for k := 0; k+1 < len(anchors); k++ {
+		p := anchors[k]
+		q := anchors[k+1]
+		if p.oi >= 0 && p.nj >= 0 && newStart+p.nj < len(newMap) {
+			newMap[newStart+p.nj] = lookupOrigLine(oldMap, oldStart+p.oi)
+		}
+		gapNew := q.nj - p.nj - 1
+		if gapNew <= 0 {
+			continue
+		}
+		gapOld := q.oi - p.oi - 1
+		for step := 0; step < gapNew; step++ {
+			nj := p.nj + 1 + step
+			var oi int
+			if gapOld > 0 {
+				oi = p.oi + 1 + (step*gapOld)/gapNew
+			} else if p.oi >= 0 {
+				oi = p.oi
+			} else {
+				oi = 0
+			}
+			if oi >= m {
+				oi = m - 1
+			}
+			if newStart+nj < len(newMap) {
+				newMap[newStart+nj] = lookupOrigLine(oldMap, oldStart+oi)
+			}
 		}
 	}
 }
