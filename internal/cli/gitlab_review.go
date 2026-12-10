@@ -247,7 +247,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIGitLabReviewSummary,
 		modeLabel, resolvedMRIID, rep.Summary.Total-rep.Summary.Ignored,
-		syncRes.InlineCreated, syncRes.InlineKept, syncRes.InlineResolved, syncRes.InlineDeleted,
+		syncRes.InlineCreated, syncRes.InlineRelocated, syncRes.InlineKept, syncRes.InlineResolved, syncRes.InlineDeleted,
 		syncRes.InlineSuppressed, syncRes.DemotedOutside+syncRes.DemotedOverflow+syncRes.DemotedFallback,
 		summaryActionLabel))
 

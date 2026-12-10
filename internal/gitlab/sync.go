@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -40,6 +41,7 @@ type SyncResult struct {
 	HeadSHA          string
 	InlineCreated    int
 	InlineKept       int
+	InlineRelocated  int // stale/drifted open thread recreated at the current (file, line) on head SHA
 	InlineSuppressed int // still present in code, but manually resolved by a human
 	InlineResolved   int // fixed in code -> auto-resolved
 	InlineDeleted    int // fixed in code -> deleted (under delete-empty policy)
@@ -57,6 +59,14 @@ type botThread struct {
 	fingerprint     string
 	resolved        bool
 	hasHumanReplies bool
+
+	// Diff position metadata of the thread root note (when GitLab reports one).
+	// A thread whose position drifted from the finding's current (file, line)
+	// or head SHA shows an outdated diff snapshot and must be relocated.
+	hasPosition bool
+	newPath     string
+	newLine     int
+	headSHA     string
 }
 
 type demotedFinding struct {
@@ -203,8 +213,19 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		}
 	}
 
-	// 4. Count kept open threads and suppressed (human-resolved) threads first
-	// so the MaxInlineComments cap accounts for already-open inline threads.
+	// 4. Reconcile existing bot threads matched to current inline findings:
+	//    - a fresh open thread is kept untouched,
+	//    - a stale/drifted open thread (moved line or outdated diff snapshot)
+	//      is relocated to the current (file, line) on head SHA and the old
+	//      ghost thread is retired,
+	//    - a finding whose bot threads are ALL human-resolved stays suppressed
+	//      and is never reopened or recreated.
+	//    This runs before new-thread creation so the MaxInlineComments cap
+	//    accounts for already-open inline threads (stale ones excluded).
+	hasDiffRefs := mr.DiffRefs.BaseSHA != "" && mr.DiffRefs.StartSHA != "" && mr.DiffRefs.HeadSHA != ""
+	maxInline := opts.Review.MaxInlineComments
+	var demoted []demotedFinding
+
 	handledFP := make(map[string]bool)
 	activeOpenCount := 0
 	for _, f := range inlineCandidates {
@@ -213,21 +234,76 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			continue
 		}
 		handledFP[f.Fingerprint] = true
-		primary := threads[0]
-		if primary.resolved {
+
+		active, open := pickActiveBotThread(threads, headSHA)
+		if !open {
 			res.InlineSuppressed++
-		} else {
+			continue
+		}
+		if !isThreadPositionStale(active, f, headSHA) {
 			res.InlineKept++
 			activeOpenCount++
+			continue
+		}
+
+		// The open thread is anchored to an outdated diff position. Relocate it
+		// by creating a fresh thread at the current position FIRST (so no gap
+		// appears on API errors), then retiring the stale one. The stale thread
+		// deliberately does not count against the cap.
+		kind, reason := 0, "" // 1 = outside-diff, 2 = overflow, 3 = GitLab 400
+		switch {
+		case !hasDiffRefs:
+			kind, reason = 1, i18n.Format(lang, i18n.UIGitLabReasonOutsideDiff)
+		default:
+			diffPos, inDiff := diffMap.Lookup(f.File, f.Line)
+			switch {
+			case !inDiff:
+				kind, reason = 1, i18n.Format(lang, i18n.UIGitLabReasonOutsideDiff)
+			case maxInline > 0 && activeOpenCount >= maxInline:
+				kind, reason = 2, i18n.Format(lang, i18n.UIGitLabReasonInlineLimit)
+			default:
+				pos := buildInlinePosition(mr, diffPos)
+				body := renderInlineBody(f, lang)
+				if !opts.DryRun {
+					if _, err := client.CreateInlineDiscussion(ctx, opts.ProjectID, opts.MRIID, body, pos); err != nil {
+						var apiErr *APIError
+						if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+							// GitLab rejected the fresh position too: demote to summary.
+							kind, reason = 3, i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)
+						} else {
+							return nil, fmt.Errorf("relocate inline discussion to %s:%d: %w", f.File, f.Line, err)
+						}
+					}
+				}
+			}
+		}
+
+		if kind == 0 {
+			res.InlineRelocated++
+			activeOpenCount++
+		} else {
+			demoted = append(demoted, demotedFinding{finding: f, reason: reason})
+			switch kind {
+			case 1:
+				res.DemotedOutside++
+			case 2:
+				res.DemotedOverflow++
+			case 3:
+				res.DemotedFallback++
+			}
+		}
+
+		// Retire the outdated ghost thread (bot-only threads are deleted,
+		// threads with human conversation are only resolved; "keep" leaves it).
+		if !opts.DryRun {
+			if err := retireStaleBotThread(ctx, client, opts, resolvedPolicy, active); err != nil {
+				return nil, err
+			}
 		}
 	}
 
 	// 5. Create new inline discussions up to MaxInlineComments, demoting
 	// outside-diff / overflow / HTTP-400 findings cleanly to the summary note.
-	hasDiffRefs := mr.DiffRefs.BaseSHA != "" && mr.DiffRefs.StartSHA != "" && mr.DiffRefs.HeadSHA != ""
-	maxInline := opts.Review.MaxInlineComments
-	var demoted []demotedFinding
-
 	for _, f := range inlineCandidates {
 		if handledFP[f.Fingerprint] {
 			continue
@@ -253,18 +329,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			continue
 		}
 
-		pos := NotePosition{
-			BaseSHA:      mr.DiffRefs.BaseSHA,
-			StartSHA:     mr.DiffRefs.StartSHA,
-			HeadSHA:      mr.DiffRefs.HeadSHA,
-			PositionType: "text",
-			OldPath:      diffPos.OldPath,
-			NewPath:      diffPos.NewPath,
-			NewLine:      diffPos.NewLine,
-		}
-		if !diffPos.Added && diffPos.OldLine > 0 {
-			pos.OldLine = diffPos.OldLine
-		}
+		pos := buildInlinePosition(mr, diffPos)
 
 		body := renderInlineBody(f, lang)
 		if !opts.DryRun {
@@ -339,13 +404,106 @@ func parseBotThread(d Discussion) (botThread, bool) {
 			nonSystem++
 		}
 	}
-	return botThread{
+	bt := botThread{
 		discussionID:    d.ID,
 		rootNoteID:      root.ID,
 		fingerprint:     strings.ToLower(m[1]),
 		resolved:        root.Resolved,
 		hasHumanReplies: nonSystem > 1,
-	}, true
+	}
+	if root.Position != nil {
+		bt.hasPosition = true
+		bt.newPath = filepath.ToSlash(root.Position.NewPath)
+		bt.newLine = root.Position.NewLine
+		bt.headSHA = root.Position.HeadSHA
+	}
+	return bt, true
+}
+
+// pickActiveBotThread selects the thread that represents the fingerprint today:
+// the most recent OPEN bot thread for it, preferring one already anchored to
+// the current head SHA. ok is false only when every thread was resolved by a
+// human, in which case the finding must stay suppressed.
+func pickActiveBotThread(threads []botThread, headSHA string) (best botThread, ok bool) {
+	for _, t := range threads {
+		if t.resolved {
+			continue
+		}
+		if !ok {
+			best, ok = t, true
+			continue
+		}
+		bestFresh := headSHA != "" && best.headSHA == headSHA
+		candFresh := headSHA != "" && t.headSHA == headSHA
+		switch {
+		case candFresh && !bestFresh:
+			best = t
+		case bestFresh && !candFresh:
+			// Keep the thread already sitting on the current head SHA.
+		case t.rootNoteID > best.rootNoteID:
+			best = t
+		}
+	}
+	return best, ok
+}
+
+// isThreadPositionStale reports whether an open bot thread drifted away from
+// the finding's current diff position: when a developer moves a line or edits
+// surrounding context, GitLab cannot rebase the discussion and leaves it
+// anchored to the old position.head_sha / position.new_line, showing an
+// outdated code snapshot in the MR UI. Threads without position metadata are
+// trusted (backwards compatibility with notes lacking position).
+func isThreadPositionStale(bt botThread, f report.Finding, headSHA string) bool {
+	if !bt.hasPosition {
+		return false
+	}
+	if !strings.EqualFold(bt.newPath, filepath.ToSlash(f.File)) {
+		return true
+	}
+	if bt.newLine != f.Line {
+		return true
+	}
+	return headSHA != "" && bt.headSHA != "" && bt.headSHA != headSHA
+}
+
+// retireStaleBotThread removes the outdated diff snapshot of a relocated
+// thread from the MR UI: empty bot-only threads are deleted outright under
+// every policy except "keep"; threads that carry a human conversation are
+// only resolved so the discussion stays visible in collapsed history.
+func retireStaleBotThread(ctx context.Context, client *Client, opts SyncOptions, resolvedPolicy string, bt botThread) error {
+	if resolvedPolicy == config.ResolvedPolicyKeep {
+		return nil // Leave the old thread untouched.
+	}
+	if bt.hasHumanReplies {
+		if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, bt.discussionID, true); err != nil {
+			return fmt.Errorf("resolve stale discussion %s: %w", bt.discussionID, err)
+		}
+		return nil
+	}
+	if bt.rootNoteID > 0 {
+		if err := client.DeleteDiscussionNote(ctx, opts.ProjectID, opts.MRIID, bt.discussionID, bt.rootNoteID); err != nil {
+			return fmt.Errorf("delete stale discussion %s: %w", bt.discussionID, err)
+		}
+	}
+	return nil
+}
+
+// buildInlinePosition maps a diff-map hit onto the GitLab note position for the
+// current MR diff refs (added lines omit old_line, context lines keep it).
+func buildInlinePosition(mr *MergeRequest, diffPos DiffLinePos) NotePosition {
+	pos := NotePosition{
+		BaseSHA:      mr.DiffRefs.BaseSHA,
+		StartSHA:     mr.DiffRefs.StartSHA,
+		HeadSHA:      mr.DiffRefs.HeadSHA,
+		PositionType: "text",
+		OldPath:      diffPos.OldPath,
+		NewPath:      diffPos.NewPath,
+		NewLine:      diffPos.NewLine,
+	}
+	if !diffPos.Added && diffPos.OldLine > 0 {
+		pos.OldLine = diffPos.OldLine
+	}
+	return pos
 }
 
 // severityLabel renders a finding severity ("error"/"warning"/"info") as a
@@ -410,7 +568,7 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaCommit, shortSHA))
 	}
 	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaFiles, rep.Summary.FilesChecked))
-	openInline := res.InlineCreated + res.InlineKept
+	openInline := res.InlineCreated + res.InlineKept + res.InlineRelocated
 	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInline, openInline))
 	if res.InlineResolved+res.InlineDeleted > 0 {
 		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaResolved, res.InlineResolved+res.InlineDeleted))

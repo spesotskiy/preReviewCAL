@@ -519,7 +519,7 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 	assertLang("live-rus", stdout.String(),
 		"оператор фильтра", "найдено замечаний",
 		"gitlab-review (синхронизировано): MR !5")
-	if !strings.Contains(stdout.String(), "замечаний:") || !strings.Contains(stdout.String(), "сводка=создана") {
+	if !strings.Contains(stdout.String(), "замечаний:") || !strings.Contains(stdout.String(), "перемещено=0") || !strings.Contains(stdout.String(), "сводка=создана") {
 		t.Fatalf("expected Russian stdout summary, got:\n%s", stdout.String())
 	}
 
@@ -535,7 +535,7 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 	assertLang("live-enu", stdout.String(),
 		"filter operator", "issues found",
 		"gitlab-review (synced): MR !5")
-	if !strings.Contains(stdout.String(), "findings=") || !strings.Contains(stdout.String(), "summary=created") {
+	if !strings.Contains(stdout.String(), "findings=") || !strings.Contains(stdout.String(), "relocated=0") || !strings.Contains(stdout.String(), "summary=created") {
 		t.Fatalf("expected English stdout summary, got:\n%s", stdout.String())
 	}
 
