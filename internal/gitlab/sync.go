@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/report"
 	"prereviewcal/internal/rules"
 )
@@ -27,24 +28,27 @@ type SyncOptions struct {
 	MRIID     int
 	Review    config.ReviewConfig
 	DryRun    bool
+	// Language is the output language for MR comment bodies ("rus"/"enu");
+	// empty or unknown values fall back to the default language (rus).
+	Language string
 }
 
 // SyncResult summarizes every action performed (or planned in DryRun) on the MR.
 type SyncResult struct {
-	MRWebURL          string
-	TargetBranch      string
-	HeadSHA           string
-	InlineCreated     int
-	InlineKept        int
-	InlineSuppressed  int // still present in code, but manually resolved by a human
-	InlineResolved    int // fixed in code -> auto-resolved
-	InlineDeleted     int // fixed in code -> deleted (under delete-empty policy)
-	DemotedOutside    int // inline finding whose line is not in MR diff
-	DemotedOverflow   int // inline finding exceeding maxInlineComments cap
-	DemotedFallback   int // inline finding rejected by GitLab with HTTP 400
-	SummaryFindings   int
-	SummaryAction     string // "created" | "updated" | "skipped" | "dry-run"
-	SummaryBody       string
+	MRWebURL         string
+	TargetBranch     string
+	HeadSHA          string
+	InlineCreated    int
+	InlineKept       int
+	InlineSuppressed int // still present in code, but manually resolved by a human
+	InlineResolved   int // fixed in code -> auto-resolved
+	InlineDeleted    int // fixed in code -> deleted (under delete-empty policy)
+	DemotedOutside   int // inline finding whose line is not in MR diff
+	DemotedOverflow  int // inline finding exceeding maxInlineComments cap
+	DemotedFallback  int // inline finding rejected by GitLab with HTTP 400
+	SummaryFindings  int
+	SummaryAction    string // "created" | "updated" | "skipped" | "dry-run"
+	SummaryBody      string
 }
 
 type botThread struct {
@@ -77,6 +81,9 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	if opts.MRIID <= 0 {
 		return nil, fmt.Errorf("gitlab merge request IID must be > 0, got %d", opts.MRIID)
 	}
+
+	// Output language for MR comment bodies (empty / unknown -> default rus).
+	lang := i18n.Normalize(opts.Language)
 
 	mr, err := client.GetMergeRequest(ctx, opts.ProjectID, opts.MRIID)
 	if err != nil {
@@ -228,20 +235,20 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		handledFP[f.Fingerprint] = true
 
 		if !hasDiffRefs {
-			demoted = append(demoted, demotedFinding{finding: f, reason: "вне diff"})
+			demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonOutsideDiff)})
 			res.DemotedOutside++
 			continue
 		}
 
 		diffPos, inDiff := diffMap.Lookup(f.File, f.Line)
 		if !inDiff {
-			demoted = append(demoted, demotedFinding{finding: f, reason: "вне diff"})
+			demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonOutsideDiff)})
 			res.DemotedOutside++
 			continue
 		}
 
 		if maxInline > 0 && activeOpenCount >= maxInline {
-			demoted = append(demoted, demotedFinding{finding: f, reason: "лимит inline"})
+			demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonInlineLimit)})
 			res.DemotedOverflow++
 			continue
 		}
@@ -259,14 +266,14 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			pos.OldLine = diffPos.OldLine
 		}
 
-		body := renderInlineBody(f)
+		body := renderInlineBody(f, lang)
 		if !opts.DryRun {
 			if _, err := client.CreateInlineDiscussion(ctx, opts.ProjectID, opts.MRIID, body, pos); err != nil {
 				var apiErr *APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 					// GitLab rejected the diff position (e.g. truncated diff / moved context).
 					// Fall back gracefully to the summary note rather than aborting review.
-					demoted = append(demoted, demotedFinding{finding: f, reason: "позиция diff"})
+					demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)})
 					res.DemotedFallback++
 					continue
 				}
@@ -288,7 +295,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		}
 	}
 
-	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings)
+	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings, lang)
 	res.SummaryBody = summaryBody
 
 	nonIgnoredCount := len(inlineCandidates) + len(summaryFindings)
@@ -341,18 +348,31 @@ func parseBotThread(d Discussion) (botThread, bool) {
 	}, true
 }
 
-func renderInlineBody(f report.Finding) string {
+// severityLabel renders a finding severity ("error"/"warning"/"info") as a
+// localized display label in the given language.
+func severityLabel(sev, lang string) string {
+	switch strings.ToLower(sev) {
+	case string(rules.SeverityError):
+		return i18n.Format(lang, i18n.UISevError)
+	case string(rules.SeverityWarning):
+		return i18n.Format(lang, i18n.UISevWarning)
+	default:
+		return i18n.Format(lang, i18n.UISevInfo)
+	}
+}
+
+func renderInlineBody(f report.Finding, lang string) string {
 	icon := severityIcon(f.Severity)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s **[%s]** `%s` — %s\n", icon, f.Rule, f.Severity, f.Message)
+	fmt.Fprintf(&b, "%s **[%s]** `%s` — %s\n", icon, f.Rule, severityLabel(f.Severity, lang), f.MessageFor(lang))
 	if f.Fixable {
-		b.WriteString("\n_Может быть исправлено автоматически через `prereviewcal fix`._\n")
+		fmt.Fprintf(&b, "\n%s\n", i18n.Format(lang, i18n.UIGitLabInlineFixHint))
 	}
 	fmt.Fprintf(&b, "\n<!-- prereviewcal:inline fp=%s -->", f.Fingerprint)
 	return b.String()
 }
 
-func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding) string {
+func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding, lang string) string {
 	var b strings.Builder
 
 	totalActive := 0
@@ -373,11 +393,11 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 
 	switch {
 	case totalActive == 0:
-		b.WriteString("### ✅ PreReviewCAL — замечаний не найдено\n\n")
+		b.WriteString(i18n.Format(lang, i18n.UIGitLabSummaryClean) + "\n\n")
 	case errCount > 0:
-		fmt.Fprintf(&b, "### ❌ PreReviewCAL — найдены критические замечания (%d)\n\n", totalActive)
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryErrors, totalActive))
 	default:
-		fmt.Fprintf(&b, "### ⚠️ PreReviewCAL — найдено замечаний: %d\n\n", totalActive)
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryWarnings, totalActive))
 	}
 
 	// Metadata line.
@@ -387,18 +407,18 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 	}
 	var meta []string
 	if shortSHA != "" {
-		meta = append(meta, fmt.Sprintf("коммит `%s`", shortSHA))
+		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaCommit, shortSHA))
 	}
-	meta = append(meta, fmt.Sprintf("проверено файлов: **%d**", rep.Summary.FilesChecked))
+	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaFiles, rep.Summary.FilesChecked))
 	openInline := res.InlineCreated + res.InlineKept
-	meta = append(meta, fmt.Sprintf("inline-тредов: **%d**", openInline))
+	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInline, openInline))
 	if res.InlineResolved+res.InlineDeleted > 0 {
-		meta = append(meta, fmt.Sprintf("закрыто как исправленные: **%d**", res.InlineResolved+res.InlineDeleted))
+		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaResolved, res.InlineResolved+res.InlineDeleted))
 	}
 	if res.InlineSuppressed > 0 {
-		meta = append(meta, fmt.Sprintf("подавлено вручную (resolved): **%d**", res.InlineSuppressed))
+		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaSuppressed, res.InlineSuppressed))
 	}
-	meta = append(meta, fmt.Sprintf("в сводке: **%d**", len(summaryFindings)+len(demoted)))
+	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInSummary, len(summaryFindings)+len(demoted)))
 	b.WriteString(strings.Join(meta, " · ") + "\n\n")
 
 	if fixableCount > 0 {
@@ -406,26 +426,27 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		if mr != nil && mr.TargetBranch != "" {
 			target = mr.TargetBranch
 		}
-		fmt.Fprintf(&b, "> 💡 **%d** из замечаний можно исправить автоматически локально:\n> ```bash\n> prereviewcal fix --git-base origin/%s\n> ```\n\n", fixableCount, target)
+		fmt.Fprintf(&b, "%s\n> ```bash\n> prereviewcal fix --git-base origin/%s\n> ```\n\n",
+			i18n.Format(lang, i18n.UIGitLabFixCallout, fixableCount), target)
 	}
 
 	// Demoted high-priority findings stay visible (not collapsed).
 	if len(demoted) > 0 {
-		fmt.Fprintf(&b, "#### Важные замечания (не привязаны к строкам diff: %d)\n\n", len(demoted))
-		b.WriteString("| Файл | Строка | Правило | Уровень | Причина | Описание |\n")
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabDemotedHeader, len(demoted)))
+		b.WriteString(i18n.Format(lang, i18n.UIGitLabDemotedTableHeader) + "\n")
 		b.WriteString("| --- | ---: | --- | --- | --- | --- |\n")
 		for _, df := range demoted {
 			f := df.finding
 			fmt.Fprintf(&b, "| `%s` | %d | `%s` | %s %s | %s | %s |\n",
-				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), f.Severity,
-				escapeMDCell(df.reason), escapeMDCell(f.Message))
+				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang),
+				escapeMDCell(df.reason), escapeMDCell(f.MessageFor(lang)))
 		}
 		b.WriteString("\n")
 	}
 
 	// Summary-tier findings grouped by file in collapsible <details> blocks.
 	if len(summaryFindings) > 0 {
-		fmt.Fprintf(&b, "#### Замечания по стилю и оформлению (%d)\n\n", len(summaryFindings))
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabStyleHeader, len(summaryFindings)))
 
 		byFile := make(map[string][]report.Finding)
 		var fileOrder []string
@@ -440,15 +461,15 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		for _, file := range fileOrder {
 			items := byFile[file]
 			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%d)</summary>\n\n", escapeHTML(file), len(items))
-			b.WriteString("| Строка | Правило | Уровень | Автофикс | Описание |\n")
+			b.WriteString(i18n.Format(lang, i18n.UIGitLabStyleTableHeader) + "\n")
 			b.WriteString("| ---: | --- | --- | :---: | --- |\n")
 			for _, f := range items {
 				fixMark := ""
 				if f.Fixable {
-					fixMark = "yes"
+					fixMark = i18n.Format(lang, i18n.UIGitLabFixYes)
 				}
 				fmt.Fprintf(&b, "| %d | `%s` | %s %s | %s | %s |\n",
-					f.Line, f.Rule, severityIcon(f.Severity), f.Severity, fixMark, escapeMDCell(f.Message))
+					f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang), fixMark, escapeMDCell(f.MessageFor(lang)))
 			}
 			b.WriteString("\n</details>\n\n")
 		}

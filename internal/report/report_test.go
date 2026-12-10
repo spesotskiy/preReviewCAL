@@ -3,9 +3,11 @@ package report
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/rules"
 	"prereviewcal/internal/uniqueness"
 )
@@ -162,5 +164,164 @@ func TestShouldFailPolicies(t *testing.T) {
 	}
 	if ShouldFail(repIgnoredErr, config.FailOnError) || ShouldFail(repIgnoredErr, config.FailOnAny) {
 		t.Fatal("ignored findings must not trigger failure")
+	}
+}
+
+func TestReportLanguageAndFingerprintStability(t *testing.T) {
+	args := []any{"codeunit", 50002, "objects/c50002 - Dup.txt", 1, "objects/c50001 - Demo.txt"}
+	enuMsg := i18n.FormatENU(i18n.MsgCAL040ConflictClaimed, args...)
+	rusMsg := i18n.FormatRUS(i18n.MsgCAL040ConflictClaimed, args...)
+	if rusMsg == enuMsg {
+		t.Fatal("localized RUS rendering must differ from ENU")
+	}
+	src := []byte("OBJECT Codeunit 50002 Dup\r\nCODEUNIT 50002 Dup\r\n  x := 1;\r\n")
+
+	build := func(lang string) *Report {
+		cfg := config.Default()
+		cfg.Language = lang
+		b := NewBuilder(cfg, "origin/main", "HEAD")
+		res := &rules.Result{Diagnostics: []rules.Diagnostic{{
+			Rule:        config.RuleNumericIDUniqueness,
+			Severity:    rules.SeverityError,
+			Line:        1,
+			Message:     enuMsg, // canonical English
+			MessageKey:  i18n.MsgCAL040ConflictClaimed,
+			MessageArgs: args,
+		}}}
+		b.AddFile("objects/c50002 - Dup.txt", src, res, nil)
+		b.AddConflict(uniqueness.Conflict{
+			RelPath:     "objects/c50002 - Dup.txt",
+			Line:        1,
+			Message:     enuMsg,
+			MessageKey:  i18n.MsgCAL040ConflictClaimed,
+			MessageArgs: args,
+		}, src)
+		return b.Build()
+	}
+
+	rus := build("rus")
+	enu := build("enu")
+	if len(rus.Findings) != 2 || len(enu.Findings) != 2 {
+		t.Fatalf("findings = %d/%d, want 2/2", len(rus.Findings), len(enu.Findings))
+	}
+
+	// CRITICAL invariant: fingerprints are language-independent, while the
+	// displayed Message and Report.Language follow the configured language.
+	for i := range rus.Findings {
+		if rus.Findings[i].Fingerprint != enu.Findings[i].Fingerprint {
+			t.Fatalf("fingerprint[%d] differs across languages: %q vs %q",
+				i, rus.Findings[i].Fingerprint, enu.Findings[i].Fingerprint)
+		}
+		if got := rus.Findings[i].Message; got != rusMsg {
+			t.Fatalf("rus finding[%d].Message = %q, want Russian %q", i, got, rusMsg)
+		}
+		if got := enu.Findings[i].Message; got != enuMsg {
+			t.Fatalf("enu finding[%d].Message = %q, want English %q", i, got, enuMsg)
+		}
+		if len(rus.Findings[i].Messages) != 2 {
+			t.Fatalf("rus finding[%d].Messages = %+v, want 2 localized variants", i, rus.Findings[i].Messages)
+		}
+	}
+	if rus.Language != i18n.LangRUS || enu.Language != i18n.LangENU {
+		t.Fatalf("Report.Language = %q/%q, want rus/enu", rus.Language, enu.Language)
+	}
+
+	// JSON round-trip: Language and MessageFor(lang) survive encode/decode,
+	// and the messages map contains only plain strings (never []any args).
+	for _, tc := range []struct {
+		rep      *Report
+		wantLang string
+	}{
+		{rus, i18n.LangRUS},
+		{enu, i18n.LangENU},
+	} {
+		var buf bytes.Buffer
+		if err := WriteJSON(&buf, tc.rep); err != nil {
+			t.Fatalf("WriteJSON(%s): %v", tc.wantLang, err)
+		}
+		if raw := buf.String(); !strings.Contains(raw, `"language": "`+tc.wantLang+`"`) || !strings.Contains(raw, `"messages"`) {
+			t.Fatalf("JSON must carry language and messages fields, got: %s", raw)
+		}
+		parsed, err := ParseJSON(buf.Bytes())
+		if err != nil {
+			t.Fatalf("ParseJSON(%s): %v", tc.wantLang, err)
+		}
+		if parsed.Language != tc.wantLang {
+			t.Fatalf("round-tripped Language = %q, want %q", parsed.Language, tc.wantLang)
+		}
+		for i, f := range parsed.Findings {
+			if got := f.MessageFor("enu"); got != enuMsg {
+				t.Fatalf("finding[%d].MessageFor(enu) = %q, want %q", i, got, enuMsg)
+			}
+			if got := f.MessageFor("RUS"); got != rusMsg {
+				t.Fatalf("finding[%d].MessageFor(RUS) = %q, want %q", i, got, rusMsg)
+			}
+			if got := f.MessageFor("deu"); got != rusMsg {
+				t.Fatalf("unknown language must fall back to default rus, got %q", got)
+			}
+		}
+		var generic map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &generic); err != nil {
+			t.Fatalf("unmarshal generic: %v", err)
+		}
+		findings, _ := generic["findings"].([]any)
+		for _, fd := range findings {
+			msgs, _ := fd.(map[string]any)["messages"].(map[string]any)
+			if len(msgs) != 2 {
+				t.Fatalf("JSON messages map = %+v, want 2 entries", msgs)
+			}
+			for k, v := range msgs {
+				if _, ok := v.(string); !ok {
+					t.Fatalf("JSON messages[%q] = %T, want plain string (no []any in JSON!)", k, v)
+				}
+			}
+		}
+	}
+
+	// Code Quality output is localized on demand, independently of the
+	// report's own Language.
+	cqENU := ToCodeQualityForLanguage(rus, i18n.LangENU)
+	cqRUS := ToCodeQualityForLanguage(rus, i18n.LangRUS)
+	if len(cqENU) != 2 || len(cqRUS) != 2 {
+		t.Fatalf("codequality issues = %d/%d, want 2/2", len(cqENU), len(cqRUS))
+	}
+	for i := range cqENU {
+		if want := "[CAL040] " + enuMsg; cqENU[i].Description != want {
+			t.Fatalf("enu description[%d] = %q, want %q", i, cqENU[i].Description, want)
+		}
+		if want := "[CAL040] " + rusMsg; cqRUS[i].Description != want {
+			t.Fatalf("rus description[%d] = %q, want %q", i, cqRUS[i].Description, want)
+		}
+		if cqENU[i].Fingerprint != cqRUS[i].Fingerprint {
+			t.Fatalf("codequality fingerprint[%d] differs across languages", i)
+		}
+	}
+	// ToCodeQuality follows r.Language, and manually constructed findings
+	// without Messages fall back to the canonical Message.
+	for i, issue := range ToCodeQuality(rus) {
+		if issue.Description != cqRUS[i].Description {
+			t.Fatalf("ToCodeQuality(rus)[%d] = %q, want %q", i, issue.Description, cqRUS[i].Description)
+		}
+	}
+	legacy := &Report{Findings: []Finding{{
+		File: "a.txt", Line: 1, Rule: "CAL053", Severity: "warning",
+		Placement: config.PlacementSummary, Message: "legacy message", Fingerprint: "ffffffffffffffff",
+	}}}
+	legacyIssues := ToCodeQuality(legacy)
+	if len(legacyIssues) != 1 || legacyIssues[0].Description != "[CAL053] legacy message" {
+		t.Fatalf("legacy finding must fall back to Message: %+v", legacyIssues)
+	}
+
+	// WriteCodeQualityJSONForLanguage renders the requested language.
+	var cqBuf bytes.Buffer
+	if err := WriteCodeQualityJSONForLanguage(&cqBuf, enu, i18n.LangRUS); err != nil {
+		t.Fatalf("WriteCodeQualityJSONForLanguage failed: %v", err)
+	}
+	var written []CodeQualityIssue
+	if err := json.Unmarshal(cqBuf.Bytes(), &written); err != nil {
+		t.Fatalf("unmarshal codequality: %v", err)
+	}
+	if len(written) != 2 || written[0].Description != "[CAL040] "+rusMsg {
+		t.Fatalf("WriteCodeQualityJSONForLanguage rus output = %+v", written)
 	}
 }
