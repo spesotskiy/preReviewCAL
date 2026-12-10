@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +8,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -122,20 +122,15 @@ func cal059CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.Wor
 			if !known {
 				continue
 			}
-			msg := cal059Message(srcLen, unlimited, dstLen, display)
-			if msg == "" {
+			key, args := cal059Message(srcLen, unlimited, dstLen, display)
+			if key == "" {
 				continue
 			}
 			if changedLines != nil && !changedLines[tokens[lhsStart].Line] {
 				continue
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleStringTruncation,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(fileBaseOffset + tokens[lhsStart].Start),
-				Message:  msg,
-				Fixed:    false,
-			})
+			diags = append(diags, newDiag(config.RuleStringTruncation, SeverityWarning,
+				obj.LineOfOffset(fileBaseOffset+tokens[lhsStart].Start), false, key, args...))
 
 		case tok.Kind == cal.TokIdent && strings.EqualFold(tok.Text, "VALIDATE") && !scope.knownName("validate"):
 			if d, ok := cal059CheckValidate(tokens, i, obj, ws, scope, osym, withPresent, fileBaseOffset); ok {
@@ -403,17 +398,12 @@ func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectF
 	if !known {
 		return Diagnostic{}, false
 	}
-	msg := cal059Message(srcLen, unlimited, tf.Length, display+ft.IdentName())
-	if msg == "" {
+	key, msgArgs := cal059Message(srcLen, unlimited, tf.Length, display+ft.IdentName())
+	if key == "" {
 		return Diagnostic{}, false
 	}
-	return Diagnostic{
-		Rule:     config.RuleStringTruncation,
-		Severity: SeverityWarning,
-		Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-		Message:  msg,
-		Fixed:    false,
-	}, true
+	return newDiag(config.RuleStringTruncation, SeverityWarning,
+		obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, msgArgs...), true
 }
 
 // cal059FieldLen maps a table field to a static source length: Code/Text with
@@ -507,13 +497,14 @@ func cal059IsArray(typeText string) bool {
 	return strings.HasPrefix(strings.ToUpper(strings.TrimSpace(typeText)), "ARRAY")
 }
 
-// cal059Message builds the warning message ("" when the write is safe).
-func cal059Message(srcLen int, unlimited bool, dstLen int, target string) string {
+// cal059Message returns the i18n catalog key and format arguments of the
+// truncation warning for a write ("" key when the write is safe).
+func cal059Message(srcLen int, unlimited bool, dstLen int, target string) (string, []any) {
 	if unlimited {
-		return fmt.Sprintf("possible string truncation assigning unlimited Text to '%s' (max length %d); consider COPYSTR (AA0139)", target, dstLen)
+		return i18n.MsgCAL059UnlimitedText, []any{target, dstLen}
 	}
 	if srcLen > dstLen {
-		return fmt.Sprintf("possible string truncation assigning length %d to '%s' (max length %d); consider COPYSTR (AA0139)", srcLen, target, dstLen)
+		return i18n.MsgCAL059LengthExceeds, []any{srcLen, target, dstLen}
 	}
-	return ""
+	return "", nil
 }

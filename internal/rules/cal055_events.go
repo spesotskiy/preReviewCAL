@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -31,13 +31,9 @@ func runEventSignatureCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		}
 		// AA0207: event subscribers must be LOCAL.
 		if proc.IsEventSubscriber() && !proc.IsLocal {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleEventSignature,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart),
-				Message:  fmt.Sprintf("event subscriber procedure '%s' must be declared LOCAL (AA0207)", proc.Name),
-				Fixed:    false,
-			})
+			diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning,
+				obj.LineOfOffset(obj.Code.StartOffset+proc.NameStart), false,
+				i18n.MsgCAL055SubscriberNotLocal, proc.Name))
 		}
 		// LC0073: handled flags of event publishers must be passed by VAR.
 		if proc.IsEventPublisher() {
@@ -45,14 +41,9 @@ func runEventSignatureCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 				if !isHandledFlagParam(param, cfg.ParamSuffix()) || param.IsVarParam {
 					continue
 				}
-				diags = append(diags, Diagnostic{
-					Rule:     config.RuleEventSignature,
-					Severity: SeverityWarning,
-					Line:     obj.LineOfOffset(obj.Code.StartOffset + param.NameStart),
-					Message: fmt.Sprintf("handled parameter '%s' in event publisher '%s' must be passed by VAR (LC0073)",
-						param.Name, proc.Name),
-					Fixed: false,
-				})
+				diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning,
+					obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
+					i18n.MsgCAL055HandledNotByVar, param.Name, proc.Name))
 			}
 		}
 	}

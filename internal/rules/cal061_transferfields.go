@@ -8,6 +8,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -235,28 +236,16 @@ func cal061CompareSchemas(dstSchema, srcSchema *objectfile.TableSchema, dstTable
 		dstString := dstBase == "code" || dstBase == "text"
 		srcString := srcBase == "code" || srcBase == "text"
 		if dstBase != srcBase && !(dstString && srcString) {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleTransferFields,
-				Severity: SeverityWarning,
-				Line:     line,
-				Message: fmt.Sprintf(
-					"TRANSFERFIELDS field ID %d type mismatch: source '%s.%s' (%s) -> destination '%s.%s' (%s) (LC0044)",
-					id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType),
-				Fixed: false,
-			})
+			diags = append(diags, newDiag(config.RuleTransferFields, SeverityWarning, line, false,
+				i18n.MsgCAL061TypeMismatch,
+				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType))
 			continue
 		}
 		if dstString && srcString && dstField.Length > 0 &&
 			(srcField.Length == 0 || srcField.Length > dstField.Length) {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleTransferFields,
-				Severity: SeverityWarning,
-				Line:     line,
-				Message: fmt.Sprintf(
-					"TRANSFERFIELDS field ID %d length mismatch: source '%s.%s' (%s) is larger than destination '%s.%s' (%s) (LC0044)",
-					id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType),
-				Fixed: false,
-			})
+			diags = append(diags, newDiag(config.RuleTransferFields, SeverityWarning, line, false,
+				i18n.MsgCAL061LengthMismatch,
+				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType))
 		}
 	}
 	return diags

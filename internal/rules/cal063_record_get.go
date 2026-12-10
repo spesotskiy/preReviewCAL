@@ -1,7 +1,6 @@
 package rules
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +8,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -164,18 +164,14 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 		if changedLines != nil && !changedLines[tok.Line] {
 			continue
 		}
-		emit := func(msg string) {
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleRecordGetArgs,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-				Message:  msg,
-				Fixed:    false,
-			})
+		emit := func(key string, args ...any) {
+			diags = append(diags, newDiag(config.RuleRecordGetArgs, SeverityWarning,
+				obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...))
 		}
 
 		args := cal063ArgRanges(tokens, lpIdx, rpIdx)
 		tableLabel := cal063TableLabel(schema)
+		pkDesc := cal063PKDescription(pk)
 		switch {
 		case len(args) == 0:
 			// NAV 2017 singleton Setup-table idiom: a single Code primary key
@@ -184,11 +180,9 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 			if len(pk) == 1 && strings.EqualFold(pk[0].BaseType, "Code") {
 				continue
 			}
-			emit(fmt.Sprintf("GET() on table '%s' expects %d primary key argument(s) (%s), got 0 (LC0075)",
-				tableLabel, len(pk), cal063PKDescription(pk)))
+			emit(i18n.MsgCAL063GetNoArgs, tableLabel, len(pk), pkDesc)
 		case len(args) != len(pk):
-			emit(fmt.Sprintf("GET() on table '%s' expects %d primary key argument(s) (%s), got %d (LC0075)",
-				tableLabel, len(pk), cal063PKDescription(pk), len(args)))
+			emit(i18n.MsgCAL063GetArgCount, tableLabel, len(pk), pkDesc, len(args))
 		default:
 			for ai, arg := range args {
 				argType, argLen, known := cal063ArgType(tokens, arg[0], arg[1], obj, ws, scope, osym)
@@ -197,14 +191,12 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 				}
 				pkf := pk[ai]
 				if !cal063TypeCompatible(argType, pkf.BaseType) {
-					emit(fmt.Sprintf("GET() argument %d for primary key field '%s' on table '%s' has incompatible type %s (expected %s) (LC0075)",
-						ai+1, pkf.Name, tableLabel, argType, pkf.BaseType))
+					emit(i18n.MsgCAL063GetArgType, ai+1, pkf.Name, tableLabel, argType, pkf.BaseType)
 					continue
 				}
 				if (strings.EqualFold(pkf.BaseType, "Code") || strings.EqualFold(pkf.BaseType, "Text")) &&
 					pkf.Length > 0 && argLen > pkf.Length {
-					emit(fmt.Sprintf("GET() argument %d for primary key field '%s' on table '%s' exceeds the declared length: %d characters > %d (LC0075)",
-						ai+1, pkf.Name, tableLabel, argLen, pkf.Length))
+					emit(i18n.MsgCAL063GetArgLength, ai+1, pkf.Name, tableLabel, argLen, pkf.Length)
 				}
 			}
 		}

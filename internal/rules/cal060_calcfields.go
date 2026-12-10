@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -166,14 +166,9 @@ func cal060CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.Wor
 			if fieldType == "" {
 				fieldType = tf.BaseType
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleCalcFieldsTarget,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(fileBaseOffset + at.Start),
-				Message: fmt.Sprintf("%s argument '%s' on table '%s' is neither a FlowField nor a BLOB (FieldClass=%s, Type=%s) (AA0211)",
-					strings.ToUpper(tok.IdentName()), at.IdentName(), schema.TableName, tf.FieldClass, fieldType),
-				Fixed: false,
-			})
+			diags = append(diags, newDiag(config.RuleCalcFieldsTarget, SeverityWarning,
+				obj.LineOfOffset(fileBaseOffset+at.Start), false, i18n.MsgCAL060NonFlowField,
+				strings.ToUpper(tok.IdentName()), at.IdentName(), schema.TableName, tf.FieldClass, fieldType))
 		}
 	}
 	return diags

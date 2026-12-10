@@ -1,12 +1,12 @@
 package rules
 
 import (
-	"fmt"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -133,13 +133,8 @@ func checkSetRangeFiltersInBody(body string, obj *objectfile.ObjectFile, fileBas
 			if op == "" {
 				continue
 			}
-			diags = append(diags, Diagnostic{
-				Rule:     config.RuleSetRangeFilter,
-				Severity: SeverityWarning,
-				Line:     obj.LineOfOffset(fileBaseOffset + tok.Start),
-				Message:  fmt.Sprintf("filter operator '%s' in SETRANGE argument; use SETFILTER instead (LC0008)", op),
-				Fixed:    false,
-			})
+			diags = append(diags, newDiag(config.RuleSetRangeFilter, SeverityWarning,
+				obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL053FilterOperator, op))
 			break
 		}
 	}
