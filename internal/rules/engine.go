@@ -23,11 +23,21 @@ const (
 
 // Diagnostic reports a finding or automatic fix applied by a rule.
 type Diagnostic struct {
-	Rule     string
-	Severity Severity
-	Line     int
-	Message  string
-	Fixed    bool
+	Rule         string
+	Severity     Severity
+	Line         int
+	OriginalLine int // 1-based line in the original input before earlier fix passes shifted lines
+	Message      string
+	Fixed        bool
+}
+
+// SourceLine returns the 1-based line number in the original input file,
+// falling back to Line when OriginalLine is unset.
+func (d Diagnostic) SourceLine() int {
+	if d.OriginalLine > 0 {
+		return d.OriginalLine
+	}
+	return d.Line
 }
 
 func (d Diagnostic) String() string {
@@ -100,6 +110,7 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 
 	head, rdlTail := objectfile.SplitRawLayoutTail(input)
 	current := head
+	lineMap := identityLineMap(head)
 	var allDiags []Diagnostic
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
@@ -121,15 +132,25 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		}
 		return obj, nil
 	}
+	mapDiags := func(diags []Diagnostic) []Diagnostic {
+		for i := range diags {
+			if diags[i].OriginalLine == 0 && diags[i].Line > 0 {
+				diags[i].OriginalLine = lookupOrigLine(lineMap, diags[i].Line)
+			}
+		}
+		return diags
+	}
 	runPass := func(fn func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic)) error {
 		obj, err := getObj()
 		if err != nil {
 			return err
 		}
 		edits, diags := fn(obj)
-		allDiags = append(allDiags, diags...)
+		allDiags = append(allDiags, mapDiags(diags)...)
 		if len(edits) > 0 {
+			oldRaw := obj.Raw
 			current = obj.ApplyEdits(edits)
+			lineMap = remapLines(oldRaw, string(current), edits, lineMap)
 			cachedObj = nil
 		}
 		return nil
@@ -313,6 +334,7 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		if err != nil {
 			return nil, err
 		}
+		pass10Start := len(allDiags)
 		if overlongCheck {
 			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
 		}
@@ -358,6 +380,7 @@ func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.Work
 		if recordGetArgsCheck {
 			allDiags = append(allDiags, runRecordGetArgsCheck(finalObj, cfg, ws, fscope)...)
 		}
+		mapDiags(allDiags[pass10Start:])
 	}
 
 	// Reattach excluded RDLDATA / WORDLAYOUT tail untouched.

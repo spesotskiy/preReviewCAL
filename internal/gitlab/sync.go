@@ -1,0 +1,482 @@
+package gitlab
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/report"
+	"prereviewcal/internal/rules"
+)
+
+const (
+	// SummaryMarker identifies the single sticky summary note maintained by PreReviewCAL.
+	SummaryMarker = "<!-- prereviewcal:summary -->"
+)
+
+var inlineMarkerRE = regexp.MustCompile(`<!--\s*prereviewcal:inline\s+fp=([0-9a-fA-F]+)\s*-->`)
+
+// SyncOptions controls how a report is synchronized to a GitLab Merge Request.
+type SyncOptions struct {
+	ProjectID string
+	MRIID     int
+	Review    config.ReviewConfig
+	DryRun    bool
+}
+
+// SyncResult summarizes every action performed (or planned in DryRun) on the MR.
+type SyncResult struct {
+	MRWebURL          string
+	TargetBranch      string
+	HeadSHA           string
+	InlineCreated     int
+	InlineKept        int
+	InlineSuppressed  int // still present in code, but manually resolved by a human
+	InlineResolved    int // fixed in code -> auto-resolved
+	InlineDeleted     int // fixed in code -> deleted (under delete-empty policy)
+	DemotedOutside    int // inline finding whose line is not in MR diff
+	DemotedOverflow   int // inline finding exceeding maxInlineComments cap
+	DemotedFallback   int // inline finding rejected by GitLab with HTTP 400
+	SummaryFindings   int
+	SummaryAction     string // "created" | "updated" | "skipped" | "dry-run"
+	SummaryBody       string
+}
+
+type botThread struct {
+	discussionID    string
+	rootNoteID      int
+	fingerprint     string
+	resolved        bool
+	hasHumanReplies bool
+}
+
+type demotedFinding struct {
+	finding report.Finding
+	reason  string
+}
+
+// SyncMR synchronizes rep to the target GitLab Merge Request idempotently:
+// important findings are synced as diff-anchored inline discussions keyed by
+// hidden fingerprints, while minor/overflow/outside-diff findings are grouped
+// into a single sticky summary note updated in place.
+func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOptions) (*SyncResult, error) {
+	if client == nil {
+		return nil, fmt.Errorf("gitlab client is nil")
+	}
+	if rep == nil {
+		return nil, fmt.Errorf("report is nil")
+	}
+	if strings.TrimSpace(opts.ProjectID) == "" {
+		return nil, fmt.Errorf("gitlab project ID is required")
+	}
+	if opts.MRIID <= 0 {
+		return nil, fmt.Errorf("gitlab merge request IID must be > 0, got %d", opts.MRIID)
+	}
+
+	mr, err := client.GetMergeRequest(ctx, opts.ProjectID, opts.MRIID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch merge request !%d: %w", opts.MRIID, err)
+	}
+
+	diffs, err := client.ListMergeRequestDiffs(ctx, opts.ProjectID, opts.MRIID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch merge request !%d diffs: %w", opts.MRIID, err)
+	}
+	diffMap := BuildDiffMap(diffs)
+
+	discussions, err := client.ListDiscussions(ctx, opts.ProjectID, opts.MRIID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch merge request !%d discussions: %w", opts.MRIID, err)
+	}
+
+	notes, err := client.ListNotes(ctx, opts.ProjectID, opts.MRIID)
+	if err != nil {
+		return nil, fmt.Errorf("fetch merge request !%d notes: %w", opts.MRIID, err)
+	}
+
+	headSHA := mr.DiffRefs.HeadSHA
+	if headSHA == "" {
+		headSHA = mr.SHA
+	}
+	res := &SyncResult{
+		MRWebURL:     mr.WebURL,
+		TargetBranch: mr.TargetBranch,
+		HeadSHA:      headSHA,
+	}
+
+	// 1. Index existing bot inline threads by fingerprint.
+	existingByFP := make(map[string][]botThread)
+	for _, d := range discussions {
+		bt, ok := parseBotThread(d)
+		if !ok {
+			continue
+		}
+		existingByFP[bt.fingerprint] = append(existingByFP[bt.fingerprint], bt)
+	}
+
+	// 2. Partition current non-ignored findings into inline candidates vs summary.
+	var inlineCandidates []report.Finding
+	var summaryFindings []report.Finding
+	currentInlineFPs := make(map[string]bool)
+
+	for _, f := range rep.Findings {
+		switch f.Placement {
+		case config.PlacementIgnore:
+			continue
+		case config.PlacementInline:
+			inlineCandidates = append(inlineCandidates, f)
+			currentInlineFPs[f.Fingerprint] = true
+		default:
+			summaryFindings = append(summaryFindings, f)
+		}
+	}
+
+	// Sort inline candidates by severity priority so the cap always preserves
+	// the most important issues first.
+	sort.SliceStable(inlineCandidates, func(i, j int) bool {
+		a, b := inlineCandidates[i], inlineCandidates[j]
+		pa, pb := report.SeverityRank(a.Severity), report.SeverityRank(b.Severity)
+		if pa != pb {
+			return pa < pb
+		}
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return a.Rule < b.Rule
+	})
+
+	// 3. Reconcile existing bot threads that are no longer present in the new report.
+	resolvedPolicy := opts.Review.ResolvedPolicy
+	if resolvedPolicy == "" {
+		resolvedPolicy = config.ResolvedPolicyAutoResolve
+	}
+	for fp, threads := range existingByFP {
+		if currentInlineFPs[fp] {
+			continue
+		}
+		for _, bt := range threads {
+			if bt.resolved {
+				continue
+			}
+			switch resolvedPolicy {
+			case config.ResolvedPolicyKeep:
+				// Leave untouched.
+			case config.ResolvedPolicyDeleteEmpty:
+				if !bt.hasHumanReplies && bt.rootNoteID > 0 {
+					if !opts.DryRun {
+						if err := client.DeleteDiscussionNote(ctx, opts.ProjectID, opts.MRIID, bt.discussionID, bt.rootNoteID); err != nil {
+							return nil, fmt.Errorf("delete empty discussion %s: %w", bt.discussionID, err)
+						}
+					}
+					res.InlineDeleted++
+				} else {
+					if !opts.DryRun {
+						if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, bt.discussionID, true); err != nil {
+							return nil, fmt.Errorf("resolve discussion %s: %w", bt.discussionID, err)
+						}
+					}
+					res.InlineResolved++
+				}
+			default: // ResolvedPolicyAutoResolve
+				if !opts.DryRun {
+					if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, bt.discussionID, true); err != nil {
+						return nil, fmt.Errorf("resolve discussion %s: %w", bt.discussionID, err)
+					}
+				}
+				res.InlineResolved++
+			}
+		}
+	}
+
+	// 4. Count kept open threads and suppressed (human-resolved) threads first
+	// so the MaxInlineComments cap accounts for already-open inline threads.
+	handledFP := make(map[string]bool)
+	activeOpenCount := 0
+	for _, f := range inlineCandidates {
+		threads, exists := existingByFP[f.Fingerprint]
+		if !exists || len(threads) == 0 {
+			continue
+		}
+		handledFP[f.Fingerprint] = true
+		primary := threads[0]
+		if primary.resolved {
+			res.InlineSuppressed++
+		} else {
+			res.InlineKept++
+			activeOpenCount++
+		}
+	}
+
+	// 5. Create new inline discussions up to MaxInlineComments, demoting
+	// outside-diff / overflow / HTTP-400 findings cleanly to the summary note.
+	hasDiffRefs := mr.DiffRefs.BaseSHA != "" && mr.DiffRefs.StartSHA != "" && mr.DiffRefs.HeadSHA != ""
+	maxInline := opts.Review.MaxInlineComments
+	var demoted []demotedFinding
+
+	for _, f := range inlineCandidates {
+		if handledFP[f.Fingerprint] {
+			continue
+		}
+		handledFP[f.Fingerprint] = true
+
+		if !hasDiffRefs {
+			demoted = append(demoted, demotedFinding{finding: f, reason: "вне diff"})
+			res.DemotedOutside++
+			continue
+		}
+
+		diffPos, inDiff := diffMap.Lookup(f.File, f.Line)
+		if !inDiff {
+			demoted = append(demoted, demotedFinding{finding: f, reason: "вне diff"})
+			res.DemotedOutside++
+			continue
+		}
+
+		if maxInline > 0 && activeOpenCount >= maxInline {
+			demoted = append(demoted, demotedFinding{finding: f, reason: "лимит inline"})
+			res.DemotedOverflow++
+			continue
+		}
+
+		pos := NotePosition{
+			BaseSHA:      mr.DiffRefs.BaseSHA,
+			StartSHA:     mr.DiffRefs.StartSHA,
+			HeadSHA:      mr.DiffRefs.HeadSHA,
+			PositionType: "text",
+			OldPath:      diffPos.OldPath,
+			NewPath:      diffPos.NewPath,
+			NewLine:      diffPos.NewLine,
+		}
+		if !diffPos.Added && diffPos.OldLine > 0 {
+			pos.OldLine = diffPos.OldLine
+		}
+
+		body := renderInlineBody(f)
+		if !opts.DryRun {
+			if _, err := client.CreateInlineDiscussion(ctx, opts.ProjectID, opts.MRIID, body, pos); err != nil {
+				var apiErr *APIError
+				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+					// GitLab rejected the diff position (e.g. truncated diff / moved context).
+					// Fall back gracefully to the summary note rather than aborting review.
+					demoted = append(demoted, demotedFinding{finding: f, reason: "позиция diff"})
+					res.DemotedFallback++
+					continue
+				}
+				return nil, fmt.Errorf("create inline discussion at %s:%d: %w", f.File, f.Line, err)
+			}
+		}
+		res.InlineCreated++
+		activeOpenCount++
+	}
+
+	res.SummaryFindings = len(summaryFindings)
+
+	// 6. Find and upsert the single sticky summary note.
+	var existingSummary *Note
+	for i := range notes {
+		if !notes[i].System && strings.Contains(notes[i].Body, SummaryMarker) {
+			existingSummary = &notes[i]
+			break
+		}
+	}
+
+	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings)
+	res.SummaryBody = summaryBody
+
+	nonIgnoredCount := len(inlineCandidates) + len(summaryFindings)
+	if nonIgnoredCount == 0 && existingSummary == nil && !opts.Review.ShouldPostSummaryWhenClean() {
+		res.SummaryAction = "skipped"
+		return res, nil
+	}
+
+	if opts.DryRun {
+		res.SummaryAction = "dry-run"
+		return res, nil
+	}
+
+	if existingSummary != nil {
+		if _, err := client.UpdateNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.ID, summaryBody); err != nil {
+			return nil, fmt.Errorf("update sticky summary note %d: %w", existingSummary.ID, err)
+		}
+		res.SummaryAction = "updated"
+	} else {
+		if _, err := client.CreateNote(ctx, opts.ProjectID, opts.MRIID, summaryBody); err != nil {
+			return nil, fmt.Errorf("create sticky summary note: %w", err)
+		}
+		res.SummaryAction = "created"
+	}
+
+	return res, nil
+}
+
+func parseBotThread(d Discussion) (botThread, bool) {
+	if len(d.Notes) == 0 {
+		return botThread{}, false
+	}
+	root := d.Notes[0]
+	m := inlineMarkerRE.FindStringSubmatch(root.Body)
+	if m == nil {
+		return botThread{}, false
+	}
+	nonSystem := 0
+	for _, n := range d.Notes {
+		if !n.System {
+			nonSystem++
+		}
+	}
+	return botThread{
+		discussionID:    d.ID,
+		rootNoteID:      root.ID,
+		fingerprint:     strings.ToLower(m[1]),
+		resolved:        root.Resolved,
+		hasHumanReplies: nonSystem > 1,
+	}, true
+}
+
+func renderInlineBody(f report.Finding) string {
+	icon := severityIcon(f.Severity)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s **[%s]** `%s` — %s\n", icon, f.Rule, f.Severity, f.Message)
+	if f.Fixable {
+		b.WriteString("\n_Может быть исправлено автоматически через `prereviewcal fix`._\n")
+	}
+	fmt.Fprintf(&b, "\n<!-- prereviewcal:inline fp=%s -->", f.Fingerprint)
+	return b.String()
+}
+
+func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding) string {
+	var b strings.Builder
+
+	totalActive := 0
+	errCount := 0
+	fixableCount := 0
+	for _, f := range rep.Findings {
+		if f.Placement == config.PlacementIgnore {
+			continue
+		}
+		totalActive++
+		if f.Severity == string(rules.SeverityError) {
+			errCount++
+		}
+		if f.Fixable {
+			fixableCount++
+		}
+	}
+
+	switch {
+	case totalActive == 0:
+		b.WriteString("### ✅ PreReviewCAL — замечаний не найдено\n\n")
+	case errCount > 0:
+		fmt.Fprintf(&b, "### ❌ PreReviewCAL — найдены критические замечания (%d)\n\n", totalActive)
+	default:
+		fmt.Fprintf(&b, "### ⚠️ PreReviewCAL — найдено замечаний: %d\n\n", totalActive)
+	}
+
+	// Metadata line.
+	shortSHA := res.HeadSHA
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+	var meta []string
+	if shortSHA != "" {
+		meta = append(meta, fmt.Sprintf("коммит `%s`", shortSHA))
+	}
+	meta = append(meta, fmt.Sprintf("проверено файлов: **%d**", rep.Summary.FilesChecked))
+	openInline := res.InlineCreated + res.InlineKept
+	meta = append(meta, fmt.Sprintf("inline-тредов: **%d**", openInline))
+	if res.InlineResolved+res.InlineDeleted > 0 {
+		meta = append(meta, fmt.Sprintf("закрыто как исправленные: **%d**", res.InlineResolved+res.InlineDeleted))
+	}
+	if res.InlineSuppressed > 0 {
+		meta = append(meta, fmt.Sprintf("подавлено вручную (resolved): **%d**", res.InlineSuppressed))
+	}
+	meta = append(meta, fmt.Sprintf("в сводке: **%d**", len(summaryFindings)+len(demoted)))
+	b.WriteString(strings.Join(meta, " · ") + "\n\n")
+
+	if fixableCount > 0 {
+		target := "main"
+		if mr != nil && mr.TargetBranch != "" {
+			target = mr.TargetBranch
+		}
+		fmt.Fprintf(&b, "> 💡 **%d** из замечаний можно исправить автоматически локально:\n> ```bash\n> prereviewcal fix --git-base origin/%s\n> ```\n\n", fixableCount, target)
+	}
+
+	// Demoted high-priority findings stay visible (not collapsed).
+	if len(demoted) > 0 {
+		fmt.Fprintf(&b, "#### Важные замечания (не привязаны к строкам diff: %d)\n\n", len(demoted))
+		b.WriteString("| Файл | Строка | Правило | Уровень | Причина | Описание |\n")
+		b.WriteString("| --- | ---: | --- | --- | --- | --- |\n")
+		for _, df := range demoted {
+			f := df.finding
+			fmt.Fprintf(&b, "| `%s` | %d | `%s` | %s %s | %s | %s |\n",
+				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), f.Severity,
+				escapeMDCell(df.reason), escapeMDCell(f.Message))
+		}
+		b.WriteString("\n")
+	}
+
+	// Summary-tier findings grouped by file in collapsible <details> blocks.
+	if len(summaryFindings) > 0 {
+		fmt.Fprintf(&b, "#### Замечания по стилю и оформлению (%d)\n\n", len(summaryFindings))
+
+		byFile := make(map[string][]report.Finding)
+		var fileOrder []string
+		for _, f := range summaryFindings {
+			if _, exists := byFile[f.File]; !exists {
+				fileOrder = append(fileOrder, f.File)
+			}
+			byFile[f.File] = append(byFile[f.File], f)
+		}
+		sort.Strings(fileOrder)
+
+		for _, file := range fileOrder {
+			items := byFile[file]
+			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%d)</summary>\n\n", escapeHTML(file), len(items))
+			b.WriteString("| Строка | Правило | Уровень | Автофикс | Описание |\n")
+			b.WriteString("| ---: | --- | --- | :---: | --- |\n")
+			for _, f := range items {
+				fixMark := ""
+				if f.Fixable {
+					fixMark = "yes"
+				}
+				fmt.Fprintf(&b, "| %d | `%s` | %s %s | %s | %s |\n",
+					f.Line, f.Rule, severityIcon(f.Severity), f.Severity, fixMark, escapeMDCell(f.Message))
+			}
+			b.WriteString("\n</details>\n\n")
+		}
+	}
+
+	b.WriteString(SummaryMarker)
+	return b.String()
+}
+
+func severityIcon(sev string) string {
+	switch strings.ToLower(sev) {
+	case string(rules.SeverityError):
+		return "🔴"
+	case string(rules.SeverityWarning):
+		return "🟡"
+	default:
+		return "🔵"
+	}
+}
+
+func escapeMDCell(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "|", `\|`)
+	return s
+}
+
+func escapeHTML(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
