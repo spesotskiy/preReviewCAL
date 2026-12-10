@@ -24,7 +24,7 @@ func runEventSignatureCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		return nil
 	}
 	var diags []Diagnostic
-	cs := cal.ParseCodeSection(obj.Code.Raw)
+	cs := obj.CodeSection()
 	for _, proc := range cs.Procedures {
 		if !cal055ProcReportable(obj, proc, fscope) {
 			continue

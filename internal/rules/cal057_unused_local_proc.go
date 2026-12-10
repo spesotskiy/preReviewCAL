@@ -24,7 +24,7 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		return nil
 	}
 	code := obj.Code.Raw
-	cs := cal.ParseCodeSection(code)
+	cs := obj.CodeSection()
 	if len(cs.Procedures) == 0 {
 		return nil
 	}

@@ -34,7 +34,7 @@ func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 
@@ -46,7 +46,7 @@ func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}

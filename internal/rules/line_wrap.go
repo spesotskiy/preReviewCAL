@@ -337,7 +337,7 @@ func runOverlongLineCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}
@@ -357,7 +357,7 @@ func runOverlongLineCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 
 	// CODE procedures.
 	if obj.Code != nil {
-		cs := cal.ParseCodeSection(obj.Code.Raw)
+		cs := obj.CodeSection()
 		for _, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {

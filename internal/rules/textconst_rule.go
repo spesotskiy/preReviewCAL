@@ -46,7 +46,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		(strings.EqualFold(obj.ObjectSubtype, "Test") || strings.EqualFold(obj.ObjectSubtype, "TestRunner")) {
 		return nil, nil
 	}
-	cs := cal.ParseCodeSection(obj.Code.Raw)
+	cs := obj.CodeSection()
 	osym := buildObjectSymbols(obj, cs)
 
 	langs := cfg.TextConst.Languages
@@ -104,7 +104,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		occupied[k] = true
 	}
 	for _, tr := range obj.Triggers {
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.LocalVars != nil {
 			for _, lv := range td.LocalVars.Decls {
 				occupied[strings.ToLower(lv.Name)] = true
@@ -308,7 +308,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}

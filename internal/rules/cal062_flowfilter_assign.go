@@ -33,7 +33,7 @@ func runFlowFilterAssignCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws
 	}
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 	var diags []Diagnostic
@@ -44,7 +44,7 @@ func runFlowFilterAssignCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}

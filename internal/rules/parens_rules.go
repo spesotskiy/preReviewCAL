@@ -18,7 +18,7 @@ import (
 func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 
@@ -31,7 +31,7 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}
@@ -283,7 +283,7 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}
@@ -301,7 +301,7 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 
 	// CODE procedures.
 	if obj.Code != nil {
-		cs := cal.ParseCodeSection(obj.Code.Raw)
+		cs := obj.CodeSection()
 		var codeEdits []textEdit
 		for _, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)

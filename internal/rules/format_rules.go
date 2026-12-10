@@ -19,7 +19,7 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfi
 
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 
@@ -61,7 +61,7 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 	var diags []Diagnostic
 	eol := obj.LineEnding
 
-	td := cal.ParseTrigger(cur)
+	td := obj.ParseTrigger(tr)
 	if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 		return cur, nil
 	}

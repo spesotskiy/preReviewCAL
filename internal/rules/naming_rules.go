@@ -27,7 +27,7 @@ func conflictsGlobalBuiltin(name string) bool {
 func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 
@@ -60,7 +60,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 			}
 		}
 		for _, tr := range obj.Triggers {
-			td := cal.ParseTrigger(tr.Raw)
+			td := obj.ParseTrigger(tr)
 			if td.LocalVars != nil {
 				for _, lv := range td.LocalVars.Decls {
 					shadowed[strings.ToLower(lv.Name)] = true
@@ -134,7 +134,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			td := cal.ParseTrigger(tr.Raw)
+			td := obj.ParseTrigger(tr)
 			if td.LocalVars == nil || td.BodyStart < 0 {
 				continue
 			}
@@ -459,7 +459,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	osym := buildObjectSymbols(obj, cs)
 
@@ -472,7 +472,7 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}

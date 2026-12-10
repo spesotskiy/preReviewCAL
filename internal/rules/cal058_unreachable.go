@@ -426,7 +426,7 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 	}
 	var cs *cal.CodeSection
 	if obj.Code != nil {
-		cs = cal.ParseCodeSection(obj.Code.Raw)
+		cs = obj.CodeSection()
 	}
 	var diags []Diagnostic
 
@@ -435,7 +435,7 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}

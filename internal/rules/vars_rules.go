@@ -24,7 +24,7 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.LocalVars == nil || len(td.LocalVars.Decls) == 0 || td.BodyStart < 0 {
 			continue
 		}
@@ -43,7 +43,7 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 
 	// CODE section procedures.
 	if obj.Code != nil {
-		cs := cal.ParseCodeSection(obj.Code.Raw)
+		cs := obj.CodeSection()
 		var codeEdits []textEdit
 		for _, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
@@ -75,7 +75,7 @@ func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, _ *config.Config) ([]obj
 	if obj.Code == nil {
 		return nil, nil
 	}
-	cs := cal.ParseCodeSection(obj.Code.Raw)
+	cs := obj.CodeSection()
 	if cs.GlobalVars == nil || len(cs.GlobalVars.Decls) == 0 {
 		return nil, nil
 	}
@@ -86,7 +86,7 @@ func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, _ *config.Config) ([]obj
 		used[k] = true
 	}
 	for _, tr := range obj.Triggers {
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
 			for k := range collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd]) {
 				used[k] = true
@@ -153,7 +153,7 @@ func runUnusedParamRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *di
 	if obj.Code == nil {
 		return nil, nil
 	}
-	cs := cal.ParseCodeSection(obj.Code.Raw)
+	cs := obj.CodeSection()
 	var diags []Diagnostic
 
 	for _, proc := range cs.Procedures {
@@ -195,7 +195,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 	if obj.Code == nil {
 		return nil, nil
 	}
-	cs := cal.ParseCodeSection(obj.Code.Raw)
+	cs := obj.CodeSection()
 	osym := buildObjectSymbols(obj, cs)
 	localSuffix := "L"
 	if cfg != nil {
@@ -357,7 +357,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset, td.BodyStart, td.BodyEnd, unitLocalNames(nil, nil, td.LocalVars))
 		if len(edits) > 0 {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
@@ -538,7 +538,7 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 		if strings.EqualFold(tr.Name, "OnRun") && strings.EqualFold(obj.ObjectType, "Codeunit") {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := obj.ParseTrigger(tr)
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}
@@ -686,7 +686,12 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 	}
 
 	for {
-		cs := cal.ParseCodeSection(code)
+		var cs *cal.CodeSection
+		if !removed {
+			cs = obj.CodeSection()
+		} else {
+			cs = cal.ParseCodeSection(code)
+		}
 
 		// Reference sets per procedure, from their full text (attributes,
 		// header/params, local VAR section, body).
@@ -756,7 +761,12 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 
 	// Warn on remaining empty (still-referenced or global) procedures once,
 	// based on the final text, so cascading deletions do not duplicate them.
-	cs := cal.ParseCodeSection(code)
+	var cs *cal.CodeSection
+	if !removed {
+		cs = obj.CodeSection()
+	} else {
+		cs = cal.ParseCodeSection(code)
+	}
 	for _, proc := range cs.Procedures {
 		if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
 			proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
