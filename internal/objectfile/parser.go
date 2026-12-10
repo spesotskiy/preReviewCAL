@@ -88,10 +88,12 @@ type ObjectFile struct {
 	DataItems     []DataItemDecl
 	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
-	HasRDLData    bool
-	schema        *TableSchema             // lazily built and cached by SchemaFromObject
-	codeSection   *cal.CodeSection         // lazily parsed and cached by CodeSection
-	triggerDecls  map[int]*cal.TriggerDecl // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
+	HasRDLData       bool
+	schema           *TableSchema             // lazily built and cached by SchemaFromObject
+	codeSection      *cal.CodeSection         // lazily parsed and cached by CodeSection
+	triggerDecls     map[int]*cal.TriggerDecl // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
+	lineStarts       []int                    // lazily built line-start byte offsets for O(log L) LineOfOffset
+	anchorsCollected bool                     // true once collectTextConstAnchors has populated ElementIDs
 }
 
 // CodeSection returns the parsed CODE section for this ObjectFile, caching the
@@ -265,8 +267,6 @@ func Parse(data []byte) (*ObjectFile, error) {
 		pos = lineEnd
 	}
 
-	collectTextConstAnchors(obj)
-
 	return obj, nil
 }
 
@@ -299,13 +299,27 @@ func (o *ObjectFile) ApplyEdits(edits []SpanEdit) []byte {
 
 // LineOfOffset returns 1-based line number for a byte offset in Raw.
 func (o *ObjectFile) LineOfOffset(offset int) int {
-	if offset < 0 {
+	if offset <= 0 {
 		return 1
 	}
 	if offset > len(o.Raw) {
 		offset = len(o.Raw)
 	}
-	return 1 + strings.Count(o.Raw[:offset], "\n")
+	if o.lineStarts == nil {
+		starts := make([]int, 1, 64)
+		starts[0] = 0
+		pos := 0
+		for pos < len(o.Raw) {
+			idx := strings.IndexByte(o.Raw[pos:], '\n')
+			if idx < 0 {
+				break
+			}
+			pos += idx + 1
+			starts = append(starts, pos)
+		}
+		o.lineStarts = starts
+	}
+	return sort.SearchInts(o.lineStarts, offset+1)
 }
 
 func isTopLevelSection(name string) bool {
@@ -1378,11 +1392,65 @@ func parseElementsMetadata(obj *ObjectFile, body string) {
 	}
 }
 
-var exprPropRe = regexp.MustCompile(`(?i)\b(?:SourceExpr|Visible|Enabled|Editable|StyleExpr|CaptionClass|HideValue|ShowMandatory|QuickEntry)\s*=\s*([^;\}]+)`)
+func isRegexWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isRegexSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
+}
+
+func isExprPropName(name string) bool {
+	switch len(name) {
+	case 7:
+		return strings.EqualFold(name, "Visible") || strings.EqualFold(name, "Enabled")
+	case 8:
+		return strings.EqualFold(name, "Editable")
+	case 9:
+		return strings.EqualFold(name, "StyleExpr") || strings.EqualFold(name, "HideValue")
+	case 10:
+		return strings.EqualFold(name, "SourceExpr") || strings.EqualFold(name, "QuickEntry")
+	case 12:
+		return strings.EqualFold(name, "CaptionClass")
+	case 13:
+		return strings.EqualFold(name, "ShowMandatory")
+	default:
+		return false
+	}
+}
 
 func extractPropertyRefs(obj *ObjectFile, body string) {
-	for _, m := range exprPropRe.FindAllStringSubmatch(body, -1) {
-		addIdentsFromExpr(obj.ExternalRefs, m[1])
+	pos := 0
+	for pos < len(body) {
+		rel := strings.IndexByte(body[pos:], '=')
+		if rel < 0 {
+			return
+		}
+		eq := pos + rel
+		nameEnd := eq
+		for nameEnd > 0 && isRegexSpaceByte(body[nameEnd-1]) {
+			nameEnd--
+		}
+		nameStart := nameEnd
+		for nameStart > 0 && isRegexWordByte(body[nameStart-1]) {
+			nameStart--
+		}
+		if nameEnd > nameStart && isExprPropName(body[nameStart:nameEnd]) {
+			valStart := eq + 1
+			for valStart < len(body) && isRegexSpaceByte(body[valStart]) {
+				valStart++
+			}
+			valEnd := valStart
+			for valEnd < len(body) && body[valEnd] != ';' && body[valEnd] != '}' {
+				valEnd++
+			}
+			if valEnd > valStart {
+				addIdentsFromExpr(obj.ExternalRefs, body[valStart:valEnd])
+				pos = valEnd
+				continue
+			}
+		}
+		pos = eq + 1
 	}
 }
 

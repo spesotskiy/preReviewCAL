@@ -1,20 +1,28 @@
 package objectfile
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 
 	"prereviewcal/internal/cal"
 )
 
-// idPropertyRe matches explicit "ID = <num>;" properties inside entry blocks
-// (page section/action ids, menu item ids).
-var idPropertyRe = regexp.MustCompile(`\bID\s*=\s*(\d+)\s*;`)
-
 var idPropertySections = map[string]bool{
 	"CONTROLS": true, "DATASET": true, "ELEMENTS": true,
 	"MENUNODES": true, "MENUS": true, "LABELS": true, "REQUESTPAGE": true,
+}
+
+// AllElementIDs returns all numeric element IDs in the object, lazily
+// collecting variable/TextConst @anchors from CODE and triggers on first call.
+func (o *ObjectFile) AllElementIDs() []ElementID {
+	if o == nil {
+		return nil
+	}
+	if !o.anchorsCollected {
+		o.anchorsCollected = true
+		collectTextConstAnchors(o)
+	}
+	return o.ElementIDs
 }
 
 // collectIDProperties records "ID = N;" numeric properties of structured sections.
@@ -22,18 +30,48 @@ func collectIDProperties(obj *ObjectFile, sectionName string, cleaned string, bo
 	if !idPropertySections[strings.ToUpper(sectionName)] {
 		return
 	}
-	for _, m := range idPropertyRe.FindAllStringSubmatchIndex(cleaned, -1) {
-		v, err := strconv.Atoi(cleaned[m[2]:m[3]])
-		if err != nil {
-			continue
+	pos := 0
+	for pos < len(cleaned) {
+		rel := strings.IndexByte(cleaned[pos:], '=')
+		if rel < 0 {
+			return
 		}
-		obj.ElementIDs = append(obj.ElementIDs, ElementID{
-			Kind:      "IDProperty",
-			OwnerPath: sectionName,
-			Value:     v,
-			Start:     bodyOffset + m[2],
-			End:       bodyOffset + m[3],
-		})
+		eq := pos + rel
+		nameEnd := eq
+		for nameEnd > 0 && isRegexSpaceByte(cleaned[nameEnd-1]) {
+			nameEnd--
+		}
+		if nameEnd >= 2 && cleaned[nameEnd-2] == 'I' && cleaned[nameEnd-1] == 'D' &&
+			(nameEnd == 2 || !isRegexWordByte(cleaned[nameEnd-3])) {
+			dStart := eq + 1
+			for dStart < len(cleaned) && isRegexSpaceByte(cleaned[dStart]) {
+				dStart++
+			}
+			dEnd := dStart
+			for dEnd < len(cleaned) && cleaned[dEnd] >= '0' && cleaned[dEnd] <= '9' {
+				dEnd++
+			}
+			if dEnd > dStart {
+				semi := dEnd
+				for semi < len(cleaned) && isRegexSpaceByte(cleaned[semi]) {
+					semi++
+				}
+				if semi < len(cleaned) && cleaned[semi] == ';' {
+					if v, err := strconv.Atoi(cleaned[dStart:dEnd]); err == nil {
+						obj.ElementIDs = append(obj.ElementIDs, ElementID{
+							Kind:      "IDProperty",
+							OwnerPath: sectionName,
+							Value:     v,
+							Start:     bodyOffset + dStart,
+							End:       bodyOffset + dEnd,
+						})
+					}
+					pos = semi + 1
+					continue
+				}
+			}
+		}
+		pos = eq + 1
 	}
 }
 

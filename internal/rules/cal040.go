@@ -59,7 +59,7 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 
 	// 2. Intra-object element duplicates.
 	groups := make(map[string][]objectfile.ElementID)
-	for _, e := range obj.ElementIDs {
+	for _, e := range obj.AllElementIDs() {
 		if e.Kind == "Object" || e.Value <= 0 || e.Start <= 0 {
 			continue
 		}
