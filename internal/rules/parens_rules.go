@@ -338,32 +338,39 @@ func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectf
 	var diags []Diagnostic
 	cur := body
 
-	for pass := 0; pass < 10; pass++ {
+	for {
 		tokens := cal.Lex(cur)
 		var changedLines map[int]bool
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(cur)
 		}
-		lpIdx, rpIdx, reason := findRedundantParenPair(tokens, changedLines)
-		if lpIdx == -1 {
+		pairs := findRedundantParenPairs(tokens, changedLines)
+		if len(pairs) == 0 {
 			break
 		}
-		lineNum := obj.LineOfOffset(fileBaseOffset + tokens[lpIdx].Start)
-		diags = append(diags, Diagnostic{
-			Rule:     config.RuleRedundantParens,
-			Severity: SeverityInfo,
-			Line:     lineNum,
-			Message:  reason,
-			Fixed:    true,
-		})
 
-		// Remove '(' at lpIdx and ')' at rpIdx, but keep a space when plain removal
-		// would glue two identifiers/keywords/numbers (CAL021: "NOT(_Sales..." -> "NOT _Sales...").
-		edits := []textEdit{
-			{start: tokens[lpIdx].Start, end: tokens[lpIdx].End, newText: parenRemovalText(cur, tokens[lpIdx].Start, tokens[lpIdx].End)},
-			{start: tokens[rpIdx].Start, end: tokens[rpIdx].End, newText: parenRemovalText(cur, tokens[rpIdx].Start, tokens[rpIdx].End)},
+		edits := make([]textEdit, 0, len(pairs)*2)
+		for _, p := range pairs {
+			lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.lpIdx].Start)
+			diags = append(diags, Diagnostic{
+				Rule:     config.RuleRedundantParens,
+				Severity: SeverityInfo,
+				Line:     lineNum,
+				Message:  p.reason,
+				Fixed:    true,
+			})
+			// Remove '(' at lpIdx and ')' at rpIdx, but keep a space when plain removal
+			// would glue two identifiers/keywords/numbers (CAL021: "NOT(_Sales..." -> "NOT _Sales...").
+			edits = append(edits,
+				textEdit{start: tokens[p.lpIdx].Start, end: tokens[p.lpIdx].End, newText: parenRemovalText(cur, tokens[p.lpIdx].Start, tokens[p.lpIdx].End)},
+				textEdit{start: tokens[p.rpIdx].Start, end: tokens[p.rpIdx].End, newText: parenRemovalText(cur, tokens[p.rpIdx].Start, tokens[p.rpIdx].End)},
+			)
 		}
-		cur = applyTextEdits(cur, edits)
+		next := applyTextEdits(cur, edits)
+		if next == cur {
+			break
+		}
+		cur = next
 	}
 
 	return cur, diags
@@ -398,8 +405,26 @@ func identPartRuneAt(s string, idx int) bool {
 	return cal.IsIdentPartRune(r)
 }
 
-func findRedundantParenPair(tokens []cal.Token, changedLines map[int]bool) (int, int, string) {
+type redundantParenPair struct {
+	lpIdx  int
+	rpIdx  int
+	reason string
+}
+
+// findRedundantParenPairs collects all non-overlapping, non-adjacent redundant
+// parenthesis pairs in a single scan. Nested redundant pairs (e.g. ((x)) or
+// IF (NOT(x)) THEN) are handled on subsequent fixpoint passes.
+func findRedundantParenPairs(tokens []cal.Token, changedLines map[int]bool) []redundantParenPair {
+	var pairs []redundantParenPair
+	lastEnd := -1
+
 	for i, tok := range tokens {
+		if i <= lastEnd {
+			continue
+		}
+		if lastEnd >= 0 && tok.Start <= tokens[lastEnd].End {
+			continue
+		}
 		if tok.Kind != cal.TokLParen {
 			continue
 		}
@@ -417,8 +442,10 @@ func findRedundantParenPair(tokens []cal.Token, changedLines map[int]bool) (int,
 			innerRP := matchParen(tokens, innerFirst)
 			if innerRP > innerFirst && innerRP < rp {
 				afterInner := cal.NextCode(tokens, innerRP+1)
-				if afterInner == rp {
-					return innerFirst, innerRP, "removed duplicate parentheses"
+				if afterInner == rp && (changedLines == nil || (changedLines[tokens[innerFirst].Line] && changedLines[tokens[innerRP].Line])) {
+					pairs = append(pairs, redundantParenPair{lpIdx: innerFirst, rpIdx: innerRP, reason: "removed duplicate parentheses"})
+					lastEnd = rp
+					continue
 				}
 			}
 		}
@@ -434,22 +461,30 @@ func findRedundantParenPair(tokens []cal.Token, changedLines map[int]bool) (int,
 		// Case 2: Whole condition wrapped in parens: IF (expr) THEN, WHILE (expr) DO, UNTIL (expr);
 		if prev != -1 && next != -1 {
 			if tokens[prev].IsWord("IF") && tokens[next].IsWord("THEN") {
-				return i, rp, "removed redundant outer parentheses in IF condition"
+				pairs = append(pairs, redundantParenPair{lpIdx: i, rpIdx: rp, reason: "removed redundant outer parentheses in IF condition"})
+				lastEnd = rp
+				continue
 			}
 			if tokens[prev].IsWord("WHILE") && tokens[next].IsWord("DO") {
-				return i, rp, "removed redundant outer parentheses in WHILE condition"
+				pairs = append(pairs, redundantParenPair{lpIdx: i, rpIdx: rp, reason: "removed redundant outer parentheses in WHILE condition"})
+				lastEnd = rp
+				continue
 			}
 			if tokens[prev].IsWord("UNTIL") && (tokens[next].Kind == cal.TokSemi || tokens[next].IsWord("END") || tokens[next].IsWord("ELSE")) {
-				return i, rp, "removed redundant outer parentheses in UNTIL condition"
+				pairs = append(pairs, redundantParenPair{lpIdx: i, rpIdx: rp, reason: "removed redundant outer parentheses in UNTIL condition"})
+				lastEnd = rp
+				continue
 			}
 		}
 
 		// Case 3: Single atomic expression wrapped in parens: (FlagL), (123), (Rec.Field), (TODAY()).
 		if isSingleAtom(tokens, i+1, rp) {
-			return i, rp, "removed redundant parentheses around atomic expression"
+			pairs = append(pairs, redundantParenPair{lpIdx: i, rpIdx: rp, reason: "removed redundant parentheses around atomic expression"})
+			lastEnd = rp
+			continue
 		}
 	}
-	return -1, -1, ""
+	return pairs
 }
 
 func matchParen(tokens []cal.Token, lpIdx int) int {
