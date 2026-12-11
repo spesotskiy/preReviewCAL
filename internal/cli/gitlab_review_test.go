@@ -241,6 +241,67 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 	if !strings.Contains(stdout.String(), "dry-run") {
 		t.Fatalf("expected dry-run summary in stdout, got: %s", stdout.String())
 	}
+
+	// With --fail-on error --warn-exit-code 10: warnings only -> returns 10 (yellow warning in GitLab CI).
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--report", repFile,
+		"--gitlab-url", srv.URL,
+		"--token", "tok-123",
+		"--project-id", "7",
+		"--mr-iid", "15",
+		"--fail-on", "error",
+		"--warn-exit-code", "10",
+		"--dry-run",
+	}, &stdout, &stderr)
+	if code != 10 {
+		t.Fatalf("gitlab-review (--warn-exit-code 10 with warnings) exit=%d, want 10 (stderr=%s)", code, stderr.String())
+	}
+
+	// With --warn-exit-code 10 on a clean report (0 findings) -> returns 0 (green).
+	cleanFile := filepath.Join(tmp, "clean.json")
+	var cleanBuf bytes.Buffer
+	if err := report.WriteJSON(&cleanBuf, &report.Report{Version: report.SchemaVersion}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanFile, cleanBuf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--report", cleanFile,
+		"--gitlab-url", srv.URL,
+		"--token", "tok-123",
+		"--project-id", "7",
+		"--mr-iid", "15",
+		"--fail-on", "error",
+		"--warn-exit-code", "10",
+		"--dry-run",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("gitlab-review (--warn-exit-code 10 on clean report) exit=%d, want 0 (stderr=%s)", code, stderr.String())
+	}
+
+	// Invalid --warn-exit-code (e.g. 2) must exit 2.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--report", cleanFile,
+		"--gitlab-url", srv.URL,
+		"--token", "tok-123",
+		"--project-id", "7",
+		"--mr-iid", "15",
+		"--warn-exit-code", "2",
+		"--dry-run",
+	}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("gitlab-review (--warn-exit-code 2) exit=%d, want 2", code)
+	}
 }
 
 func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {

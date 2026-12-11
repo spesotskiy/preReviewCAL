@@ -165,6 +165,34 @@ func TestShouldFailPolicies(t *testing.T) {
 	if ShouldFail(repIgnoredErr, config.FailOnError) || ShouldFail(repIgnoredErr, config.FailOnAny) {
 		t.Fatal("ignored findings must not trigger failure")
 	}
+	if HasNonIgnoredFindings(repIgnoredErr) {
+		t.Fatal("HasNonIgnoredFindings must be false when all findings are ignored")
+	}
+	if !HasNonIgnoredFindings(repInlineWarn) {
+		t.Fatal("HasNonIgnoredFindings must be true when a non-ignored finding exists")
+	}
+
+	// Verify per-rule severity override promotes warning -> error for FailOnError.
+	cfg, err := config.Parse([]byte(`{ "rules": { "CAL053": { "severity": "error" } } }`))
+	if err != nil {
+		t.Fatalf("config.Parse: %v", err)
+	}
+	b := NewBuilder(cfg, "main", "HEAD")
+	b.AddFile("objects/c50001.txt", []byte("line1\r\n"), &rules.Result{
+		Diagnostics: []rules.Diagnostic{{
+			Rule:     config.RuleSetRangeFilter,
+			Severity: rules.SeverityWarning,
+			Line:     1,
+			Message:  "bad setrange",
+		}},
+	}, nil)
+	overridden := b.Build()
+	if overridden.Findings[0].Severity != string(rules.SeverityError) {
+		t.Fatalf("expected overridden severity=error, got %q", overridden.Findings[0].Severity)
+	}
+	if !ShouldFail(overridden, config.FailOnError) {
+		t.Fatal("FailOnError must fail when CAL053 is promoted to severity=error")
+	}
 }
 
 func TestReportLanguageAndFingerprintStability(t *testing.T) {

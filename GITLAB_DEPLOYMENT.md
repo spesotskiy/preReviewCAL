@@ -114,12 +114,15 @@ before_script:
 
 1. **`.prereviewcal.json`** — конфигурация правил, языка и градации комментариев:
    - `"language": "rus"` (`"rus"` или `"enu"`);
-   - `"symbolsDir": "./objects"` (путь к папке со схемами таблиц; обязателен, если включено правило `CAL005`);
+   - `"symbolsDir": "./Store"` (путь к папке со схемами таблиц — обходится **рекурсивно**, поэтому достаточно указать родительскую папку, например `./Store` для `./Store/NAV` и `./Store/TEST`; обязателен, если включено правило `CAL005`);
    - `"review"`:
      - `"maxInlineComments": 20` — лимит открытых inline-дискуссий (сверх лимита уходит в сводный комментарий);
      - `"resolvedPolicy": "auto-resolve"` — исправленные треды автоматически закрываются (`"delete-empty"` удаляет пустые, `"keep"` не трогает);
-     - `"failOn": "never"` на время пилота (в продакшене обычно `"error"` или `"inline"`);
-   - `"rules": { "CAL053": { "enabled": true, "placement": "inline" }, ... }` — индивидуальная градация (`"inline"` | `"summary"` | `"ignore"`).
+     - `"failOn": "error"` — политика красного стопа (`exit 1`): `"error"` (по умолчанию), `"inline"`, `"any"`, `"never"`;
+     - `"warnExitCode": 10` — отдельный код возврата (`3..125`, `0` = выключено) при наличии не-игнорируемых замечаний без срабатывания `failOn` (для жёлтого статуса пайплайна в GitLab через `allow_failure: { exit_codes: [10] }`);
+   - `"rules"`:
+     - `"placement"`: `"inline"` | `"summary"` | `"ignore"` — куда отправлять замечания правила;
+     - `"severity"`: `"error"` | `"warning"` | `"info"` — опциональное переопределение уровня важности правила (по умолчанию только конфликты `CAL040` и `CAL041` имеют уровень `error`, см. раздел 5).
 
 2. **`.gitlab-ci.yml`** — описание пайплайна (примеры ниже).
 
@@ -240,7 +243,62 @@ prereviewcal-mr-review:
 
 ---
 
-## 5. Готовый шаблон `.gitlab-ci.yml` для стороннего GitLab CE 19.5+
+## 5. Светофор статусов MR (🟢 ОК / 🟡 Предупреждение / 🔴 Стоп) и настройка `error`
+
+Встроенный виджет **Code Quality** в GitLab имеет только 2 иконки (🟢 `0 new findings` и 🟠 `≥ 1 new findings`) и никогда не блокирует Merge сам по себе.
+
+Полноценный 3-цветный светофор с управляемой блокировкой Merge достигается связкой **exit-кодов пайплайна** и **настроек Merge checks** проекта (*Settings → Merge requests → Merge checks*):
+
+### Рекомендуемая схема («Светофор + мягкая блокировка inline-тредов»)
+
+1. Включите в настройках проекта GitLab:
+   - **`Pipelines must succeed`** — красный пайплайн (`exit 1`) жёстко блокирует Merge.
+   - **`All threads must be resolved`** — открытые `inline`-дискуссии (важные предупреждения) блокируют Merge, но разработчик может либо исправить код, либо осознанно закрыть тред (*Resolve*) с объяснением — без перезапуска пайплайна.
+2. Запускайте `prereviewcal gitlab-review` с `--fail-on error --warn-exit-code 10`, а в `.gitlab-ci.yml` укажите:
+   ```yaml
+   allow_failure:
+     exit_codes:
+       - 10
+   ```
+
+Итоговое поведение на 4 типах MR:
+
+| Состояние MR | Exit code | Статус пайплайна | Можно ли мерджить? |
+| :--- | :---: | :--- | :--- |
+| Замечаний нет | `0` | 🟢 **Passed** | **Да** |
+| Только `summary`-замечания (стиль, мелкие предупреждения) | `10` | 🟡 **Passed with warnings** | **Да** (0 открытых тредов) |
+| Есть важные `inline`-предупреждения (`warning`), но нет `error` | `10` | 🟡 **Passed with warnings** | **Заблокировано до Resolve/исправления** (`All threads must be resolved`) |
+| Есть критические ошибки уровня `error` | `1` | 🔴 **Failed** | **Жёсткий стоп** (`Pipelines must succeed`), ручной Resolve не обойдёт |
+
+### Какие правила сейчас дают уровень `error` и как это настроить
+
+По умолчанию (`severity` не задан в `.prereviewcal.json`) уровень `error` жёстко зашит только в двух правилах конфликтов git-мерджа:
+- **`CAL040`** — конфликт числовых ID объектов (два объекта одного типа с одинаковым ID при `uniqueness.onConflict = "error"`);
+- **`CAL041`** — конфликтные (неидентичные) дубликаты имён переменных, параметров или процедур в одной области видимости после git-мерджа.
+
+Все остальные правила (`CAL001`–`CAL035`, `CAL050`–`CAL063`) по умолчанию выдают `warning` или `info`.
+
+Чтобы повысить **любое** правило до красного стопа (`error`), добавьте ему `"severity": "error"` в `.prereviewcal.json`:
+
+```json
+{
+  "review": {
+    "failOn": "error",
+    "warnExitCode": 10
+  },
+  "rules": {
+    "CAL050": { "enabled": true, "placement": "inline", "severity": "error" },
+    "CAL053": { "enabled": true, "placement": "inline", "severity": "error" },
+    "CAL063": { "enabled": true, "placement": "inline", "severity": "error" }
+  }
+}
+```
+
+---
+
+## 6. Готовые шаблоны `.gitlab-ci.yml` для стороннего GitLab CE 19.5+
+
+### Вариант 1: Docker-раннер (тег `:latest`, светофор 🟢 / 🟡 / 🔴)
 
 ```yaml
 stages:
@@ -250,7 +308,9 @@ stages:
 # "Reports -> Code quality" в GitLab CE 19.5+ показывала только новые замечания MR.
 prereviewcal-baseline:
   stage: review
-  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  image:
+    name: registry.corp.local/tools/prereviewcal:latest
+    pull_policy: always
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
@@ -261,10 +321,14 @@ prereviewcal-baseline:
 
 prereviewcal-mr-review:
   stage: review
-  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  image:
+    name: registry.corp.local/tools/prereviewcal:latest
+    pull_policy: always
   variables:
     GIT_DEPTH: 0 # полная история нужна для корректного git merge-base / diff
-  allow_failure: true # убрать после завершения пилота, если проверка должна блокировать MR
+  allow_failure:
+    exit_codes:
+      - 10 # жёлтый статус (Passed with warnings) для некритических замечаний
   rules:
     # На время пилота: запускать только для пользователей из PREREVIEW_PILOT_USERS
     # (значение переменной в GitLab CI/CD Variables: /^(ivanov|petrov)$/)
@@ -274,9 +338,10 @@ prereviewcal-mr-review:
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - prereviewcal gitlab-review
-        --symbols-dir ./objects
+        --symbols-dir ./Store
         --language rus
-        --fail-on never
+        --fail-on error
+        --warn-exit-code 10
         --json-out prereviewcal-report.json
         --codequality-out gl-code-quality-report.json
   artifacts:
@@ -288,7 +353,57 @@ prereviewcal-mr-review:
       codequality: gl-code-quality-report.json
 ```
 
-> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из стандартной переменной GitLab `$CI_API_V4_URL`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый и текущий коммиты из `$CI_MERGE_REQUEST_DIFF_BASE_SHA` и `$CI_COMMIT_SHA`.
+### Вариант 2: Windows-раннер (PowerShell, локальный `prereviewcal.exe`, фильтр по `GITLAB_USER_ID`)
+
+```yaml
+stages:
+  - review
+
+prereviewcal-baseline:
+  stage: review
+  tags:
+    - windows
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - Set-Content -Path gl-code-quality-report.json -Value '[]' -NoNewline -Encoding Ascii
+  artifacts:
+    reports:
+      codequality: gl-code-quality-report.json
+
+prereviewcal-mr-review:
+  stage: review
+  tags:
+    - windows
+  variables:
+    GIT_DEPTH: 0
+  allow_failure:
+    exit_codes:
+      - 10
+  rules:
+    # Замените 42|105|218 на числовые GITLAB_USER_ID пилотных пользователей
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $GITLAB_USER_ID =~ /^(42|105|218)$/'
+    - when: never
+  script:
+    - git fetch origin "$env:CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - >-
+      C:\Tools\prereviewcal\prereviewcal.exe gitlab-review
+      --symbols-dir .\Store
+      --language rus
+      --fail-on error
+      --warn-exit-code 10
+      --json-out prereviewcal-report.json
+      --codequality-out gl-code-quality-report.json
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - prereviewcal-report.json
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из `$CI_API_V4_URL`, токен из `$PREREVIEWCAL_GITLAB_TOKEN`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый и текущий коммиты из `$CI_MERGE_REQUEST_DIFF_BASE_SHA` и `$CI_COMMIT_SHA`.
 
 Если в репозитории уже существуют другие джобы для `merge_request_event`, добавьте в верхнюю часть `.gitlab-ci.yml` защиту от дублирования branch + MR пайплайнов:
 
@@ -303,7 +418,7 @@ workflow:
 
 ---
 
-## 6. Рекомендуемый поэтапный запуск (чеклист)
+## 7. Рекомендуемый поэтапный запуск (чеклист)
 
 1. **Этап 0 — Инфраструктура:**
    - Доставить бинарник (Docker-образ или файл на раннере).

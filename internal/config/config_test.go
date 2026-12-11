@@ -173,12 +173,34 @@ func TestReviewConfigDefaultsAndOverrides(t *testing.T) {
 		`{ "review": { "maxInlineComments": -5 } }`,
 		`{ "review": { "resolvedPolicy": "nuke" } }`,
 		`{ "review": { "failOn": "warn" } }`,
+		`{ "review": { "warnExitCode": 1 } }`,
+		`{ "review": { "warnExitCode": 2 } }`,
+		`{ "review": { "warnExitCode": 126 } }`,
+		`{ "review": { "warnExitCode": -1 } }`,
 		`{ "rules": { "CAL001": { "placement": "top" } } }`,
+		`{ "rules": { "CAL053": { "severity": "critical" } } }`,
 	}
 	for _, tc := range invalidCases {
 		if _, err := Parse([]byte(tc)); err == nil {
 			t.Errorf("expected validation error for %s", tc)
 		}
+	}
+
+	sevCfg, err := Parse([]byte(`{
+		"review": { "warnExitCode": 10 },
+		"rules": { "CAL053": { "severity": "error" } }
+	}`))
+	if err != nil {
+		t.Fatalf("Parse warnExitCode/severity failed: %v", err)
+	}
+	if sevCfg.Review.WarnExitCode != 10 {
+		t.Fatalf("WarnExitCode = %d, want 10", sevCfg.Review.WarnExitCode)
+	}
+	if got := sevCfg.RuleSeverity(RuleSetRangeFilter, "warning"); got != "error" {
+		t.Fatalf("RuleSeverity(CAL053) = %q, want error", got)
+	}
+	if got := sevCfg.RuleSeverity(RuleCalcDateFormula, "warning"); got != "warning" {
+		t.Fatalf("RuleSeverity(CAL051) fallback = %q, want warning", got)
 	}
 }
 

@@ -40,6 +40,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	mrIID := fs.Int("mr-iid", 0, "GitLab Merge Request IID (default: $CI_MERGE_REQUEST_IID)")
 
 	failOn := fs.String("fail-on", "", "exit code 1 policy: error, inline, any, never (overrides config review.failOn)")
+	warnExitCode := fs.Int("warn-exit-code", -1, "custom exit code (3..125, e.g. 10; 0 disables) when non-ignored findings exist without failing (overrides config review.warnExitCode)")
 	maxInline := fs.Int("max-inline", -1, "override review.maxInlineComments (0 = unlimited)")
 	resolvedPolicy := fs.String("resolved-policy", "", "override review.resolvedPolicy: auto-resolve, delete-empty, keep")
 
@@ -62,6 +63,10 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	}
 	if *maxInline < -1 {
 		fmt.Fprintf(stderr, "error: --max-inline must be >= 0, got %d\n", *maxInline)
+		return 2
+	}
+	if *warnExitCode != -1 && !config.ValidWarnExitCode(*warnExitCode) {
+		fmt.Fprintf(stderr, "error: --warn-exit-code must be 0 or between 3 and 125, got %d\n", *warnExitCode)
 		return 2
 	}
 
@@ -110,6 +115,9 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: --fail-on must be error, inline, any, or never, got %q\n", *failOn)
 			return 2
 		}
+	}
+	if *warnExitCode >= 0 {
+		reviewCfg.WarnExitCode = *warnExitCode
 	}
 
 	// Resolve GitLab connection settings from flags or standard GitLab CI variables.
@@ -259,6 +267,9 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	if report.ShouldFail(rep, reviewCfg.FailOn) {
 		return 1
 	}
+	if reviewCfg.WarnExitCode > 0 && report.HasNonIgnoredFindings(rep) {
+		return reviewCfg.WarnExitCode
+	}
 	return 0
 }
 
@@ -319,6 +330,7 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --max-inline <N>            Override review.maxInlineComments (0 = unlimited)")
 	fmt.Fprintln(w, "  --resolved-policy <mode>    Override review.resolvedPolicy: auto-resolve, delete-empty, keep")
 	fmt.Fprintln(w, "  --fail-on <policy>          Exit code 1 policy: error (default), inline, any, never")
+	fmt.Fprintln(w, "  --warn-exit-code <N>        Exit code (3..125, e.g. 10; 0 disables) when findings exist without failing (for GitLab allow_failure.exit_codes)")
 	fmt.Fprintln(w, "  --json-out <path>           Also write JSON report to file")
 	fmt.Fprintln(w, "  --codequality-out <path>    Also write GitLab Code Quality JSON report to file")
 }
