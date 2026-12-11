@@ -376,9 +376,18 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// 6. Tasks 4.1-4.4: multiline/overlong IN [...] formatting, line wrapping at
 	// maxLineLength (default 132), final spacing/indentation pass, and warnings on
 	// unsplittable lines exceeding maxLineLength.
+	//
+	// Order matters: an overlong single-line assignment whose RHS contains a
+	// single-line IN [...] must wrap after ':=' and its logical operators FIRST,
+	// keeping each condition (IN [...] included) whole. So the pre-wrap formatInLists
+	// pass DEFERS exploding single-line IN [...] on assignment lines (it still
+	// normalizes already-multiline lists and IF/WHILE lists), then wrapLongLines runs,
+	// and a final formatInLists pass explodes any IN [...] that is still overlong on
+	// its own wrapped line.
 	wrappedOrFormatted := false
+	wrappingEnabled := cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) || cfg.IsRuleEnabled(config.RuleIndentation) {
-		next, changed := formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
+		next, changed := formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur), wrappingEnabled)
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -388,7 +397,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 				i18n.MsgCAL031FormattedInList))
 		}
 	}
-	if cfg.IsRuleEnabled(config.RuleIndentation) && maxLen > 0 {
+	if wrappingEnabled {
 		next, changed := wrapLongLines(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur))
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
@@ -397,6 +406,17 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 			diags = append(diags, newDiag(config.RuleIndentation, SeverityInfo,
 				ln, true,
 				i18n.MsgCAL030WrappedLines, maxLen))
+		}
+		// Re-run formatInLists now that assignments wrapped after ':=': explode any
+		// IN [...] that still exceeds maxLen on its own (now non-assignment) line.
+		next, changed = formatInLists(cur, eol, maxLen, baseIndent, cfg.IndentSize(), getChanged(cur), false)
+		if changed {
+			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+			advanceBody(next)
+			wrappedOrFormatted = true
+			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
+				ln, true,
+				i18n.MsgCAL031FormattedInList))
 		}
 	}
 	if wrappedOrFormatted {
