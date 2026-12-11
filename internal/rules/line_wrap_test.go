@@ -30,13 +30,20 @@ func formatWithWrapAt(body string, maxLen, baseIndent int) (string, []Diagnostic
 		cur = next
 	}
 	wrapped := false
-	if next, changed := formatInLists(cur, "\r\n", maxLen, baseIndent, 2, nil); changed {
+	if next, changed := formatInLists(cur, "\r\n", maxLen, baseIndent, 2, nil, maxLen > 0); changed {
 		cur = next
 		wrapped = true
 	}
-	if next, changed := wrapLongLines(cur, "\r\n", maxLen, baseIndent, 2, nil); changed {
-		cur = next
-		wrapped = true
+	if maxLen > 0 {
+		if next, changed := wrapLongLines(cur, "\r\n", maxLen, baseIndent, 2, nil); changed {
+			cur = next
+			wrapped = true
+		}
+		// Match production: explode any IN [...] still overlong after assignment wrap.
+		if next, changed := formatInLists(cur, "\r\n", maxLen, baseIndent, 2, nil, false); changed {
+			cur = next
+			wrapped = true
+		}
 	}
 	if wrapped {
 		if next, changed := applyBeginPlacement(cur, "\r\n", nil, maxLen, baseIndent, 2); changed {
@@ -1461,5 +1468,302 @@ func TestFormatInListsWithSurroundingParensMovesThenBeginToOwnLine(t *testing.T)
 	got2, _ := formatWithWrap(got, 132)
 	if got2 != got {
 		t.Fatalf("parenthesized IN [...] formatting not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Long single-line assignment ("> maxLen") must wrap AFTER the assignment operator
+// (":=", "+=", "-=", "*=", "/=") FIRST, then split the RHS on top-level logical
+// operators (AND/OR/XOR), keeping each boolean condition -- including a single-line
+// IN [...] -- intact on its own line whenever possible. A trailing '//' comment must
+// never re-push the final line back over maxLen.
+//
+// This is the exact NAV-46614 reproduction: formatInLists previously exploded the
+// IN [...] before wrapLongLines ran (shortening line 1 under maxLen so the assignment
+// never broke after ':='), and packChunks ignored the trailing comment so the last
+// line blew past the limit.
+func TestWrapLongAssignmentBreaksAfterAssignAndKeepsConditionsIntact(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      SkipValidateStatusReasonCodeL := FA46614L AND (FishTmpL.Код2 = '') AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned,JobRouteLineL.Status::Rejected]);// LCG DY NAV-46614 23.07.2026",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      SkipValidateStatusReasonCodeL :=",
+		"        FA46614L AND (FishTmpL.Код2 = '') AND",
+		"        (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned, JobRouteLineL.Status::Rejected]); // LCG DY NAV-46614 23.07.2026",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("long assignment wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	for _, l := range strings.Split(got, "\r\n") {
+		if n := codeBlockRuneLen(l, 6); n > 132 {
+			t.Errorf("line still exceeds 132 chars from BEGIN + 2 (%d): %q", n, l)
+		}
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("long assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+
+	// Nested block: same structure shifted by +2 at each level.
+	inNested := strings.Join([]string{
+		"    BEGIN",
+		"      IF Cond THEN BEGIN",
+		"        SkipValidateStatusReasonCodeL := FA46614L AND (FishTmpL.Код2 = '') AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned,JobRouteLineL.Status::Rejected]);// LCG DY NAV-46614 23.07.2026",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	wantNested := strings.Join([]string{
+		"    BEGIN",
+		"      IF Cond THEN BEGIN",
+		"        SkipValidateStatusReasonCodeL :=",
+		"          FA46614L AND (FishTmpL.Код2 = '') AND",
+		"          (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned, JobRouteLineL.Status::Rejected]); // LCG DY NAV-46614 23.07.2026",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	gotNested, diagsNested := formatWithWrap(inNested, 132)
+	if gotNested != wantNested {
+		t.Fatalf("nested long assignment wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", gotNested, wantNested)
+	}
+	if len(diagsNested) != 0 {
+		t.Errorf("nested: expected no warnings, got %+v", diagsNested)
+	}
+	gotNested2, _ := formatWithWrap(gotNested, 132)
+	if gotNested2 != gotNested {
+		t.Fatalf("nested long assignment wrap not idempotent:\n%s", gotNested2)
+	}
+
+	// Compound assignment operators wrap the same way (break after '+=' first).
+	inCompound := strings.Join([]string{
+		"    BEGIN",
+		"      CounterFlagL += FA46614L AND (FishTmpL.Код2 = '') AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned,JobRouteLineL.Status::Rejected]);// LCG DY NAV-46614 23.07.2026",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	gotCompound, diagsCompound := formatWithWrap(inCompound, 132)
+	if !strings.HasPrefix(strings.Split(gotCompound, "\r\n")[1], "      CounterFlagL +=") {
+		t.Fatalf("compound assignment must break after '+=':\n%s", gotCompound)
+	}
+	if !strings.Contains(gotCompound, "        FA46614L AND (FishTmpL.Код2 = '') AND\r\n") {
+		t.Fatalf("compound assignment RHS must split on top-level AND:\n%s", gotCompound)
+	}
+	if len(diagsCompound) != 0 {
+		t.Errorf("compound: expected no warnings, got %+v", diagsCompound)
+	}
+	gotCompound2, _ := formatWithWrap(gotCompound, 132)
+	if gotCompound2 != gotCompound {
+		t.Fatalf("compound assignment wrap not idempotent:\n%s", gotCompound2)
+	}
+}
+
+// Requirement #2: an IN [...] clause that is STILL longer than maxLen even after the
+// assignment wraps after ':=' and 'AND' must be exploded one element per line
+// (formatInLists re-runs after wrapLongLines), while the ':=' and 'AND' breaks happen
+// first. Result must be fully within maxLen and idempotent.
+func TestWrapLongAssignmentExplodesStillOverlongInList(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      SkipL := AAAAAND11111L AND (VeryLongRecordName.VeryLongFieldCode IN [VeryLongRecordName.VeryLongFieldCode::ValueOneAlpha, VeryLongRecordName.VeryLongFieldCode::ValueTwoBravo, VeryLongRecordName.VeryLongFieldCode::ValueThreeCharlie, VeryLongRecordName.VeryLongFieldCode::ValueFourDelta]);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	if codeBlockRuneLen("        (VeryLongRecordName.VeryLongFieldCode IN [VeryLongRecordName.VeryLongFieldCode::ValueOneAlpha, VeryLongRecordName.VeryLongFieldCode::ValueTwoBravo, VeryLongRecordName.VeryLongFieldCode::ValueThreeCharlie, VeryLongRecordName.VeryLongFieldCode::ValueFourDelta]);", 6) <= 132 {
+		t.Fatalf("precondition: IN [...] condition line must exceed 132 chars from BEGIN + 2")
+	}
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      SkipL :=",
+		"        AAAAAND11111L AND",
+		"        (VeryLongRecordName.VeryLongFieldCode IN",
+		"          [VeryLongRecordName.VeryLongFieldCode::ValueOneAlpha,",
+		"           VeryLongRecordName.VeryLongFieldCode::ValueTwoBravo,",
+		"           VeryLongRecordName.VeryLongFieldCode::ValueThreeCharlie,",
+		"           VeryLongRecordName.VeryLongFieldCode::ValueFourDelta]);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("overlong IN [...] after assignment wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	for _, l := range strings.Split(got, "\r\n") {
+		if n := codeBlockRuneLen(l, 6); n > 132 {
+			t.Errorf("line still exceeds 132 chars from BEGIN + 2 (%d): %q", n, l)
+		}
+	}
+	if !strings.HasPrefix(strings.Split(got, "\r\n")[1], "      SkipL :=") {
+		t.Fatalf("assignment must break after ':=' first:\n%s", got)
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("overlong IN [...] assignment wrap not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// Requirement #3: when the assignment's code fits within maxLen but a trailing '//'
+// comment pushes the whole line over the limit, the assignment still wraps after ':='
+// so every resulting line (comment included) is within maxLen with zero warnings. A
+// short statement glued to an unbreakably huge comment must be left intact rather than
+// mangled into still-overlong fragments.
+func TestWrapAssignmentTrailingCommentOverflow(t *testing.T) {
+	comment := "// " + strings.Repeat("x", 100)
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      StatusValidationFlagComputedL := TotalAmountL; " + comment,
+		"    END;",
+	}, "\r\n") + "\r\n"
+	if codeBlockRuneLen("      StatusValidationFlagComputedL := TotalAmountL;", 6) > 132 {
+		t.Fatalf("precondition: code portion must fit within 132 chars from BEGIN + 2")
+	}
+	if codeBlockRuneLen("      StatusValidationFlagComputedL := TotalAmountL; "+comment, 6) <= 132 {
+		t.Fatalf("precondition: full line with comment must exceed 132 chars from BEGIN + 2")
+	}
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      StatusValidationFlagComputedL :=",
+		"        TotalAmountL; " + comment,
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("trailing-comment overflow wrap mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings after wrapping trailing comment, got %+v", diags)
+	}
+	for _, l := range strings.Split(got, "\r\n") {
+		if n := codeBlockRuneLen(l, 6); n > 132 {
+			t.Errorf("wrapped line still exceeds 132 chars from BEGIN + 2 (%d): %q", n, l)
+		}
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("trailing-comment overflow wrap not idempotent:\n%s", got2)
+	}
+
+	huge := "// " + strings.Repeat("z", 150)
+	inShort := strings.Join([]string{
+		"    BEGIN",
+		"      TotalL := AlphaBetaGammaDeltaEpsilonZetaEtaThetaIotaKappaL; " + huge,
+		"    END;",
+	}, "\r\n") + "\r\n"
+	gotShort, _ := formatWithWrap(inShort, 132)
+	if gotShort != inShort {
+		t.Fatalf("short code with an unbreakable huge comment must stay intact:\n--- GOT ---\n%s", gotShort)
+	}
+}
+
+// Requirement #4: an already-multiline IN [...] inside an assignment continues to be
+// normalized one element per line and stays idempotent (the deferral only affects
+// single-line IN [...] clauses on an overlong assignment line).
+func TestMultilineInListInsideAssignmentStaysFormatted(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      FlagL := (Rec.Status = Rec.Status::Open) AND (Rec.Kind IN [Rec.Kind::A,",
+		"         Rec.Kind::B, Rec.Kind::C]);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      FlagL := (Rec.Status = Rec.Status::Open) AND (Rec.Kind IN",
+		"        [Rec.Kind::A,",
+		"         Rec.Kind::B,",
+		"         Rec.Kind::C]);",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	got, diags := formatWithWrap(in, 132)
+	if got != want {
+		t.Fatalf("multiline IN [...] inside assignment mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if len(diags) != 0 {
+		t.Errorf("expected no warnings, got %+v", diags)
+	}
+	got2, _ := formatWithWrap(got, 132)
+	if got2 != got {
+		t.Fatalf("multiline IN [...] inside assignment not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", got, got2)
+	}
+}
+
+// End-to-end: the full Process() pipeline formats the NAV-46614 reproduction (with
+// unspaced commas and a glued '//' comment) into the expected wrapped assignment,
+// produces zero unfixed warnings, and is idempotent on a second run.
+func TestLongAssignmentInListEndToEndProcess(t *testing.T) {
+	src := "OBJECT Codeunit 50909 Assign Wrap IN\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=10.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE CheckSkip@1();\r\n" +
+		"    VAR\r\n" +
+		"      JobRouteLineL@1000 : Record 36;\r\n" +
+		"      SkipValidateStatusReasonCodeL@1001 : Boolean;\r\n" +
+		"      FA46614L@1002 : Boolean;\r\n" +
+		"      FishTmpL@1003 : Record 36;\r\n" +
+		"    BEGIN\r\n" +
+		"      SkipValidateStatusReasonCodeL := FA46614L AND (FishTmpL.Код2 = '') AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned,JobRouteLineL.Status::Rejected]);// LCG DY NAV-46614 23.07.2026\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	cfg := config.Default()
+	ws := testWorkspace(t)
+	res1, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	out1 := string(res1.Output)
+
+	wantBlock := strings.Join([]string{
+		"      SkipValidateStatusReasonCodeL :=",
+		"        FA46614L AND (FishTmpL.Код2 = '') AND",
+		"        (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned, JobRouteLineL.Status::Rejected]); // LCG DY NAV-46614 23.07.2026",
+	}, "\r\n")
+	if !strings.Contains(out1, wantBlock) {
+		t.Fatalf("Process assignment wrap block mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", wantBlock, out1)
+	}
+	for _, l := range strings.Split(out1, "\r\n") {
+		if n := codeBlockRuneLen(l, 6); n > 132 {
+			t.Errorf("output line exceeds 132 chars from BEGIN + 2 (%d): %q", n, l)
+		}
+	}
+	for _, d := range res1.Diagnostics {
+		if d.Severity == SeverityWarning && !d.Fixed {
+			t.Errorf("unexpected unfixed warning: %+v", d)
+		}
+	}
+	res2, err := Process(res1.Output, cfg, ws)
+	if err != nil {
+		t.Fatalf("second Process failed: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("Process output not idempotent:\n--- PASS 1 ---\n%s\n--- PASS 2 ---\n%s", out1, string(res2.Output))
 	}
 }

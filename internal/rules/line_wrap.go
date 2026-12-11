@@ -19,7 +19,7 @@ import (
 //   subsequent elements aligned under the first element (+indentSize+1), trailing
 //   commas (no leading commas), ']' on the last element, and THEN/DO on its own
 //   line directly under IF/WHILE.
-func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool) (string, bool) {
+func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool, deferSingleLineAssignment bool) (string, bool) {
 	if indentSize <= 0 {
 		indentSize = 2
 	}
@@ -47,6 +47,16 @@ func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSi
 		isMultiline := hasNewlineBetween(tokens, i, rbIdx)
 		lineLen := codeBlockRuneLen(lineTextAt(body, tok.Start), codeOrigin)
 		if !isMultiline && (maxLen <= 0 || lineLen <= maxLen) {
+			continue
+		}
+		// When deferring, a SINGLE-LINE IN [...] on an overlong ASSIGNMENT line must
+		// NOT be exploded here: wrapLongLines should first break the assignment after
+		// ':=' (and its logical operators) so each condition stays whole. formatInLists
+		// is re-run AFTER wrapLongLines to still normalize any IN [...] that is overlong
+		// on its own wrapped line. Already-multiline lists and non-assignment (IF/WHILE)
+		// lines are always handled now.
+		if deferSingleLineAssignment && !isMultiline && lineLen > maxLen &&
+			assignmentOpOnLineBefore(tokens, i) {
 			continue
 		}
 
@@ -123,6 +133,44 @@ func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSi
 		return body, false
 	}
 	return applyTextEdits(body, edits), true
+}
+
+// assignmentOpOnLineBefore reports whether a top-level assignment operator
+// (':=', '+=', '-=', '*=', '/=') appears earlier on the SAME physical line as
+// token index i, outside of any parentheses or brackets. It is used to detect an
+// overlong single-line assignment so its IN [...] list can be deferred to after
+// wrapLongLines instead of being exploded before the assignment wraps.
+func assignmentOpOnLineBefore(tokens []cal.Token, i int) bool {
+	if i < 0 || i >= len(tokens) {
+		return false
+	}
+	line := tokens[i].Line
+	start := i
+	for start > 0 && tokens[start-1].Line == line {
+		start--
+	}
+	pDepth, bDepth := 0, 0
+	for k := start; k < i; k++ {
+		switch tokens[k].Kind {
+		case cal.TokLParen:
+			pDepth++
+		case cal.TokRParen:
+			if pDepth > 0 {
+				pDepth--
+			}
+		case cal.TokLBracket:
+			bDepth++
+		case cal.TokRBracket:
+			if bDepth > 0 {
+				bDepth--
+			}
+		case cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign:
+			if pDepth == 0 && bDepth == 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func findMatchingBracket(tokens []cal.Token, lbIdx int) int {
@@ -437,9 +485,20 @@ func wrapSingleLineOnce(line string, indentSize int, maxLen int) ([]string, bool
 		// Pure comment line: cannot wrap automatically.
 		return nil, false
 	}
+
+	trailingLen := 0
+	if trailingComment != "" {
+		trailingLen = utf8.RuneCountInString(" " + trailingComment)
+	}
+	leadCodeLen := utf8.RuneCountInString(lead + codePart)
+
 	// If the code portion itself already fits within maxLen and only a trailing
-	// '//' comment pushes the line over maxLen, do not mangle short code.
-	if utf8.RuneCountInString(lead+codePart) <= maxLen {
+	// '//' comment pushes the line over maxLen, only allow wrapping when doing so
+	// brings EVERY resulting line (comment included) within maxLen. Otherwise a
+	// short statement glued to a huge comment (e.g. "DoWork(); // <140 chars>")
+	// must be left intact instead of mangled into still-overlong pieces.
+	onlyForComment := leadCodeLen <= maxLen
+	if onlyForComment && trailingLen == 0 {
 		return nil, false
 	}
 
@@ -457,26 +516,35 @@ func wrapSingleLineOnce(line string, indentSize int, maxLen int) ([]string, bool
 		if utf8.RuneCountInString(parts[0]) >= origLen {
 			return nil, false
 		}
+		// When we only wrap to move a trailing comment off an otherwise-fitting code
+		// line, reject any layout that still leaves an overlong line: keep it intact.
+		if onlyForComment {
+			for _, p := range parts {
+				if utf8.RuneCountInString(p) > maxLen {
+					return nil, false
+				}
+			}
+		}
 		return parts, true
 	}
 
 	// Strategy 1: long IF / WHILE condition line (break on AND / OR, move THEN/DO under IF/WHILE).
-	if parts, ok := wrapConditionLine(lead, codePart, maxLen); ok {
+	if parts, ok := wrapConditionLine(lead, codePart, maxLen, trailingLen); ok {
 		return attachTrailing(parts)
 	}
 
 	// Strategy 2: long assignment (':=', '+=', '-=', '*=', '/=').
-	if parts, ok := wrapAssignmentLine(lead, contIndent, codePart, maxLen); ok {
+	if parts, ok := wrapAssignmentLine(lead, contIndent, codePart, maxLen, trailingLen); ok {
 		return attachTrailing(parts)
 	}
 
 	// Strategy 3: function call on this line -> break right after '(' and pack args at +2.
-	if parts, ok := wrapFunctionCallLine(lead, contIndent, codePart, maxLen); ok {
+	if parts, ok := wrapFunctionCallLine(lead, contIndent, codePart, maxLen, trailingLen); ok {
 		return attachTrailing(parts)
 	}
 
 	// Strategy 4: continuation line of an already-multiline call or expression -> break on ',' or binary ops at same lead.
-	if parts, ok := wrapContinuationLine(lead, codePart, maxLen); ok {
+	if parts, ok := wrapContinuationLine(lead, codePart, maxLen, trailingLen); ok {
 		return attachTrailing(parts)
 	}
 
@@ -501,7 +569,7 @@ func splitTrailingLineComment(rest string) (codePart string, comment string) {
 
 // wrapConditionLine wraps a long IF / WHILE condition line on AND/OR boundaries,
 // moving THEN / THEN BEGIN / DO / DO BEGIN to its own line directly under IF/WHILE.
-func wrapConditionLine(lead, codePart string, maxLen int) ([]string, bool) {
+func wrapConditionLine(lead, codePart string, maxLen int, trailingLen int) ([]string, bool) {
 	toks := cal.Lex(codePart)
 	firstIdx := cal.NextCode(toks, 0)
 	if firstIdx == -1 {
@@ -532,12 +600,20 @@ func wrapConditionLine(lead, codePart string, maxLen int) ([]string, bool) {
 	condSlice := strings.TrimSpace(codePart[:condEnd])
 
 	// Try breaking at top-level AND/OR (depth 0), then depth 1 if none at depth 0.
+	// A trailing '//' comment is appended to the FINAL line of the wrapped result:
+	// when THEN/DO stays on this line the comment lands on that closer line, so the
+	// packed condition chunks need no reservation; otherwise the comment lands on the
+	// last packed condition chunk and its length must be reserved here.
+	condTrailing := trailingLen
+	if closerText != "" {
+		condTrailing = 0
+	}
 	for targetDepth := 0; targetDepth <= 1; targetDepth++ {
 		chunks := splitAfterLogicalOps(condSlice, targetDepth)
 		if len(chunks) <= 1 {
 			continue
 		}
-		lines := packChunks(lead, condContIndent, chunks, " ", maxLen)
+		lines := packChunks(lead, condContIndent, chunks, " ", maxLen, condTrailing)
 		if closerText != "" {
 			lines = append(lines, lead+closerText)
 		}
@@ -556,11 +632,11 @@ func wrapConditionLine(lead, codePart string, maxLen int) ([]string, bool) {
 		}
 		// The condition itself is overlong: wrap it after '(' (or at top-level
 		// binary ops) and always keep THEN / DO on its own line under IF / WHILE.
-		if parts, ok := wrapFunctionCallLine(lead, condContIndent, condSlice, maxLen); ok && len(parts) > 1 {
+		if parts, ok := wrapFunctionCallLine(lead, condContIndent, condSlice, maxLen, 0); ok && len(parts) > 1 {
 			return append(parts, lead+closerText), true
 		}
 		if chunks := splitAfterBinaryOps(condSlice, 0); len(chunks) > 1 {
-			if lines := packChunks(lead, condContIndent, chunks, " ", maxLen); len(lines) > 1 {
+			if lines := packChunks(lead, condContIndent, chunks, " ", maxLen, 0); len(lines) > 1 {
 				return append(lines, lead+closerText), true
 			}
 		}
@@ -574,7 +650,7 @@ func wrapConditionLine(lead, codePart string, maxLen int) ([]string, bool) {
 }
 
 // wrapAssignmentLine wraps a long assignment statement (task 4.3 & post-WITH calls).
-func wrapAssignmentLine(lead, contIndent, codePart string, maxLen int) ([]string, bool) {
+func wrapAssignmentLine(lead, contIndent, codePart string, maxLen int, trailingLen int) ([]string, bool) {
 	toks := cal.Lex(codePart)
 	firstIdx := cal.NextCode(toks, 0)
 	if firstIdx == -1 || toks[firstIdx].IsWord("FOR") {
@@ -617,10 +693,17 @@ func wrapAssignmentLine(lead, contIndent, codePart string, maxLen int) ([]string
 		return nil, false
 	}
 
-	// Case 1: RHS has top-level binary operators (AND/OR/XOR/+/-) -> break after ':='
-	// and pack RHS clauses at +2 (task 4.3).
-	if chunks := splitAfterBinaryOps(rhs, 0); len(chunks) > 1 {
-		packed := packChunks(contIndent, contIndent, chunks, " ", maxLen)
+	// Case 1: RHS has top-level operators -> break after ':=' and pack RHS clauses
+	// at contIndent (task 4.3). Prefer splitting on top-level LOGICAL operators
+	// (AND/OR/XOR) so each boolean condition stays whole on a single line whenever
+	// possible; only fall back to splitting on arithmetic +/- when no logical break
+	// exists. The trailing '//' comment is reserved on the final packed chunk.
+	chunks := splitAfterLogicalOps(rhs, 0)
+	if len(chunks) <= 1 {
+		chunks = splitAfterBinaryOps(rhs, 0)
+	}
+	if len(chunks) > 1 {
+		packed := packChunks(contIndent, contIndent, chunks, " ", maxLen, trailingLen)
 		res := make([]string, 0, 1+len(packed))
 		res = append(res, lead+lhs)
 		res = append(res, packed...)
@@ -641,7 +724,7 @@ func wrapAssignmentLine(lead, contIndent, codePart string, maxLen int) ([]string
 
 // wrapFunctionCallLine breaks a function call right after its opening '(' and packs
 // comma-separated arguments onto continuation lines at contIndent (task 4.2).
-func wrapFunctionCallLine(lead, contIndent, codePart string, maxLen int) ([]string, bool) {
+func wrapFunctionCallLine(lead, contIndent, codePart string, maxLen int, trailingLen int) ([]string, bool) {
 	toks := cal.Lex(codePart)
 	lpIdx := findOutermostCallLParen(toks)
 	if lpIdx == -1 {
@@ -667,7 +750,7 @@ func wrapFunctionCallLine(lead, contIndent, codePart string, maxLen int) ([]stri
 		return nil, false
 	}
 
-	packed := packChunks(contIndent, contIndent, chunks, " ", maxLen)
+	packed := packChunks(contIndent, contIndent, chunks, " ", maxLen, trailingLen)
 	res := make([]string, 0, 1+len(packed))
 	res = append(res, lead+prefix)
 	res = append(res, packed...)
@@ -753,17 +836,17 @@ func splitCallArgsAfterLParen(codePart string, toks []cal.Token, lpIdx int) []st
 
 // wrapContinuationLine wraps an overlong continuation line (e.g. packed arguments
 // of an already-multiline call or multiline expression) at top-level ',' or binary ops.
-func wrapContinuationLine(lead, codePart string, maxLen int) ([]string, bool) {
+func wrapContinuationLine(lead, codePart string, maxLen int, trailingLen int) ([]string, bool) {
 	// 1. Try splitting on top-level commas (before any unmatched closing ')').
 	if chunks := splitTopLevelCommas(codePart); len(chunks) > 1 {
-		packed := packChunks(lead, lead, chunks, " ", maxLen)
+		packed := packChunks(lead, lead, chunks, " ", maxLen, trailingLen)
 		if len(packed) > 1 {
 			return packed, true
 		}
 	}
 	// 2. Try splitting after top-level binary operators (AND/OR/XOR/+/-).
 	if chunks := splitAfterBinaryOps(codePart, 0); len(chunks) > 1 {
-		packed := packChunks(lead, lead, chunks, " ", maxLen)
+		packed := packChunks(lead, lead, chunks, " ", maxLen, trailingLen)
 		if len(packed) > 1 {
 			return packed, true
 		}
@@ -903,7 +986,14 @@ func splitAfterBinaryOps(s string, targetDepth int) []string {
 }
 
 // packChunks greedily packs chunks onto lines not exceeding maxLen runes.
-func packChunks(firstIndent, contIndent string, chunks []string, sep string, maxLen int) []string {
+//
+// trailingLen is the rune length that a trailing '//' comment (already split off
+// from the code) will add to the FINAL produced line (e.g. utf8.RuneCountInString(" "+comment)).
+// When the last chunk is considered for the current line, trailingLen is reserved so the
+// final chunk + comment still fits within maxLen; this prevents wrapping a line only for
+// attachTrailing to push it back over the limit afterwards. Pass 0 when there is no trailing
+// comment.
+func packChunks(firstIndent, contIndent string, chunks []string, sep string, maxLen int, trailingLen int) []string {
 	var lines []string
 	sepRunes := utf8.RuneCountInString(sep)
 
@@ -911,14 +1001,18 @@ func packChunks(firstIndent, contIndent string, chunks []string, sep string, max
 	cur := ""
 	curLen := 0
 
-	for _, ch := range chunks {
+	for idx, ch := range chunks {
 		chLen := utf8.RuneCountInString(ch)
+		reserve := 0
+		if idx == len(chunks)-1 {
+			reserve = trailingLen
+		}
 		if cur == "" {
 			cur = curIndent + ch
 			curLen = utf8.RuneCountInString(curIndent) + chLen
 			continue
 		}
-		if curLen+sepRunes+chLen <= maxLen {
+		if curLen+sepRunes+chLen+reserve <= maxLen {
 			cur += sep + ch
 			curLen += sepRunes + chLen
 		} else {
