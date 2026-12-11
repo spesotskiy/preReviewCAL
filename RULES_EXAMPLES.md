@@ -14,8 +14,8 @@
 | [CAL004](#cal004) | Локальные `TextConst` переносит в глобальный `VAR` | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal004_local_textconst/input/c50004%20-%20Local%20TextConst.txt) / [expected](testdata/cases/cal004_local_textconst/expected/c50004%20-%20Local%20TextConst.txt) |
 | [CAL006](#cal006-hardcoded-textconst) | Пункт 6.4: хардкод-строки выражений -> глобальные `TextConst<N>Err/Qst/Msg` (дедуп, экранирование, тех-контексты) | [TestTextConstSuffixesByContext#L33](internal/rules/textconst_rule_test.go#L33), [input](testdata/cases/hardcoded_textconst/input/c50041%20-%20Hardcoded%20TextConst.txt) / [expected](testdata/cases/hardcoded_textconst/expected/c50041%20-%20Hardcoded%20TextConst.txt) |
 | [CAL005](#cal005) | Удаляет `WITH ... DO`, квалифицирует все ссылки; [строгая схема + обязательный `--symbols-dir`](#cal005-strict) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal005_no_with/input/c50005%20-%20No%20With.txt) / [expected](testdata/cases/cal005_no_with/expected/c50005%20-%20No%20With.txt) |
-| [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; [конфликт с builtin](#cal010-011-033-builtin-conflict) | [TestDiagnosticWarnings#L168](internal/rules/rules_test.go#L168), [input](testdata/cases/cal010_local_suffix/input/c50010%20-%20Local%20Suffix.txt) / [expected](testdata/cases/cal010_local_suffix/expected/c50010%20-%20Local%20Suffix.txt) |
-| [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; [события NAV 2017](#cal003-cal011-nav2017) | [TestDiagnosticWarnings#L143](internal/rules/rules_test.go#L143), [input](testdata/cases/cal011_param_suffix/input/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) / [expected](testdata/cases/cal011_param_suffix/expected/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) |
+| [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; [конфликт с builtin](#cal010-011-033-builtin-conflict); `excludePattern` — исключение `TEST/` по пути объекта | [TestDiagnosticWarnings#L168](internal/rules/rules_test.go#L168), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go), [input](testdata/cases/cal010_local_suffix/input/c50010%20-%20Local%20Suffix.txt) / [expected](testdata/cases/cal010_local_suffix/expected/c50010%20-%20Local%20Suffix.txt) |
+| [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; [события NAV 2017](#cal003-cal011-nav2017); `excludePattern` — исключение `TEST/` по пути объекта | [TestDiagnosticWarnings#L143](internal/rules/rules_test.go#L143), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go), [input](testdata/cases/cal011_param_suffix/input/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) / [expected](testdata/cases/cal011_param_suffix/expected/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) |
 | [CAL012](#cal012) | Регистр идентификаторов по объявлению | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) / [expected](testdata/cases/cal012_identifier_casing/expected/c50012%20-%20Identifier%20Casing.txt) |
 | [CAL020](#cal020) | `()` к вызовам без аргументов; [EXIT](#cal020-exit); [защита DotNet/Automation/OCX](#cal020-cal033-dotnet) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal020_call_parens/input/c50020%20-%20Call%20Parens.txt) / [expected](testdata/cases/cal020_call_parens/expected/c50020%20-%20Call%20Parens.txt) |
 | [CAL021](#cal021) | Удаляет избыточные скобки; [без склейки токенов](#cal021-glue) | [TestGoldenCases#L24](internal/rules/rules_test.go#L24), [input](testdata/cases/cal021_redundant_parens/input/c50021%20-%20Redundant%20Parens.txt) / [expected](testdata/cases/cal021_redundant_parens/expected/c50021%20-%20Redundant%20Parens.txt) |
@@ -410,7 +410,13 @@ prereviewcal fix --symbols-dir <dir> c50005 ...  // ОК; при "CAL005": {"ena
       AlreadyHasL := CounterL * FactorP;            // Исправлено: только ссылка на CounterL
 ```
 
-**Тест:** [input](testdata/cases/cal010_local_suffix/input/c50010%20-%20Local%20Suffix.txt) / [expected](testdata/cases/cal010_local_suffix/expected/c50010%20-%20Local%20Suffix.txt), warning по 30-символьному лимиту: [TestDiagnosticWarnings/CAL010](internal/rules/rules_test.go#L168)
+**Исключение по пути (`excludePattern`):** правило отключается для объектов, путь которых совпадает с регулярным выражением; по умолчанию — `"(?i)(^|/)TEST/"` (тестовые объекты в `TEST/` пишутся без `L`/`P`). Путь нормализуется (`\` -> `/`, `path.Clean`), в git-режимах берётся путь относительно корня репозитория. `"excludePattern": ""` снимает исключение, невалидное выражение — ошибка загрузки конфига. Остальные правила (`CAL001`, `CAL033`, ...) к исключённым файлам применяются полностью.
+
+```json
+{ "rules": { "CAL010": { "enabled": true, "suffix": "L", "excludePattern": "(?i)(^|/)TEST/" } } }
+```
+
+**Тест:** [input](testdata/cases/cal010_local_suffix/input/c50010%20-%20Local%20Suffix.txt) / [expected](testdata/cases/cal010_local_suffix/expected/c50010%20-%20Local%20Suffix.txt), warning по 30-символьному лимиту: [TestDiagnosticWarnings/CAL010](internal/rules/rules_test.go#L168), исключение `TEST/`: [TestSuffixExcludeSkipsTestFolder](internal/rules/suffix_exclude_test.go#L126), [TestSuffixExcludeRulesIndependently](internal/rules/suffix_exclude_test.go#L203), [TestSuffixExcludeCLIFullFileDefaults](internal/cli/suffix_exclude_cli_test.go#L112)
 
 <a id="cal011"></a>
 ### CAL011 — суффикс `P` у параметров
@@ -437,7 +443,13 @@ prereviewcal fix --symbols-dir <dir> c50005 ...  // ОК; при "CAL005": {"ena
 
 Параметры `[EventSubscriber]` не переименовываются — только warning (см. [NAV 2017 события](#cal003-cal011-nav2017)).
 
-**Тест:** [input](testdata/cases/cal011_param_suffix/input/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) / [expected](testdata/cases/cal011_param_suffix/expected/c50011%20-%20Param%20Suffix%20And%20EventSub.txt), [TestDiagnosticWarnings/CAL011_EventSubscriber_warning](internal/rules/rules_test.go#L143)
+**Исключение по пути (`excludePattern`):** как и `CAL010`, правило поддерживает регулярное выражение для пути объекта (по умолчанию `"(?i)(^|/)TEST/"`). Для файлов из `TEST/` пропускается всё, что делает `CAL011`: переименование параметров с `P`-суффиксом **и** warnings по параметрам `[EventSubscriber]`. Настройка и нормализация пути описаны в разделе [CAL010](#cal010).
+
+```json
+{ "rules": { "CAL011": { "enabled": true, "suffix": "P", "excludePattern": "(?i)(^|/)TEST/" } } }
+```
+
+**Тест:** [input](testdata/cases/cal011_param_suffix/input/c50011%20-%20Param%20Suffix%20And%20EventSub.txt) / [expected](testdata/cases/cal011_param_suffix/expected/c50011%20-%20Param%20Suffix%20And%20EventSub.txt), [TestDiagnosticWarnings/CAL011_EventSubscriber_warning](internal/rules/rules_test.go#L143), исключение `TEST/` (включая EventSubscriber-warning): [TestSuffixExcludeSkipsTestFolder](internal/rules/suffix_exclude_test.go#L126), [TestSuffixExcludeDiffMode](internal/rules/suffix_exclude_test.go#L312), [TestSuffixExcludeCLIGitModes](internal/cli/suffix_exclude_cli_test.go#L259)
 
 <a id="cal012"></a>
 ### CAL012 — регистр идентификаторов по объявлению

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -124,6 +125,10 @@ const (
 
 // DefaultObjectIDRange is used for object types without a configured range.
 const DefaultObjectIDRange = "50000-99999"
+
+// DefaultSuffixExcludePattern excludes objects under a TEST/ directory from
+// variable/parameter suffix rules (CAL010, CAL011) by default.
+const DefaultSuffixExcludePattern = `(?i)(^|/)TEST/`
 
 // Output language codes (locale-neutral identifiers, not C/AL TextConst
 // language codes): "rus" = Russian, "enu" = English.
@@ -280,6 +285,13 @@ type RuleConfig struct {
 	// Placement controls MR review gradation for this rule:
 	// "inline" (attach to diff line), "summary" (grouped list), or "ignore".
 	Placement string `json:"placement,omitempty"`
+	// ExcludePattern is an optional regexp matched against the normalized
+	// ('/'-separated, cleaned) object file path. When it matches, the rule is
+	// disabled for that file. Used by CAL010/CAL011 to exempt test objects
+	// (which do not use L/P variable suffixes) from suffix enforcement.
+	// Empty disables path-based exclusion for the rule; the default for
+	// CAL010/CAL011 is DefaultSuffixExcludePattern.
+	ExcludePattern string `json:"excludePattern,omitempty"`
 }
 
 type DiffConfig struct {
@@ -451,8 +463,10 @@ func Default() *Config {
 		switch code {
 		case RuleLocalVarSuffix:
 			rc.Suffix = "L"
+			rc.ExcludePattern = DefaultSuffixExcludePattern
 		case RuleParamSuffix:
 			rc.Suffix = "P"
+			rc.ExcludePattern = DefaultSuffixExcludePattern
 		case RuleIndentation:
 			rc.IndentSize = 2
 		}
@@ -527,6 +541,18 @@ func Load(path string) (*Config, error) {
 	return Parse(data)
 }
 
+// rawRuleConfig mirrors RuleConfig for unmarshaling, with ExcludePattern as a
+// pointer so that omitting it in JSON keeps the default value while an explicit
+// "" clears (disables) the exclusion.
+type rawRuleConfig struct {
+	Enabled        *bool   `json:"enabled,omitempty"`
+	Suffix         string  `json:"suffix,omitempty"`
+	IndentSize     int     `json:"indentSize,omitempty"`
+	RenameSuffix   string  `json:"renameSuffix,omitempty"`
+	Placement      string  `json:"placement,omitempty"`
+	ExcludePattern *string `json:"excludePattern,omitempty"`
+}
+
 // Parse unmarshals JSON config bytes on top of Default().
 func Parse(data []byte) (*Config, error) {
 	cfg := Default()
@@ -551,7 +577,7 @@ func Parse(data []byte) (*Config, error) {
 			PostSummaryWhenClean *bool  `json:"postSummaryWhenClean"`
 			FailOn               string `json:"failOn"`
 		} `json:"review"`
-		Rules map[string]RuleConfig `json:"rules"`
+		Rules map[string]rawRuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -708,6 +734,14 @@ func Parse(data []byte) (*Config, error) {
 			}
 			existing.Placement = p
 		}
+		if rc.ExcludePattern != nil {
+			if *rc.ExcludePattern != "" {
+				if _, err := regexp.Compile(*rc.ExcludePattern); err != nil {
+					return nil, fmt.Errorf("rules.%s.excludePattern: invalid regexp: %w", upper, err)
+				}
+			}
+			existing.ExcludePattern = *rc.ExcludePattern
+		}
 		cfg.Rules[upper] = existing
 	}
 
@@ -757,6 +791,97 @@ func (c *Config) SetRuleEnabled(code string, enabled bool) {
 	rc := c.Rules[upper]
 	rc.Enabled = boolPtr(enabled)
 	c.Rules[upper] = rc
+}
+
+// normalizeMatchPath converts an object file path into the form used for
+// per-file rule exclusions: '/' separators, cleaned via stdlib path.Clean
+// (OS-independent, unlike filepath.Clean) and without a leading "./".
+// It returns "" for empty or current-directory paths.
+func normalizeMatchPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
+	if p == "." {
+		return ""
+	}
+	return p
+}
+
+// RuleExcludePattern returns the configured path-exclusion regexp of a rule
+// ("" when unset, disabled or for an unknown rule code).
+func (c *Config) RuleExcludePattern(code string) string {
+	if c == nil {
+		return ""
+	}
+	return c.Rules[strings.ToUpper(strings.TrimSpace(code))].ExcludePattern
+}
+
+// IsRuleExcluded reports whether a rule's excludePattern matches filePath.
+// It returns false for a nil config, an empty path or pattern, and for an
+// invalid pattern (patterns are validated by Parse).
+func (c *Config) IsRuleExcluded(code, filePath string) bool {
+	if c == nil || filePath == "" {
+		return false
+	}
+	pattern := c.RuleExcludePattern(code)
+	if pattern == "" {
+		return false
+	}
+	re, err := compileRegexpCached(pattern)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(normalizeMatchPath(filePath))
+}
+
+// IsRuleEnabledForFile combines the global rule toggle with the per-file path
+// exclusion: a rule is active for a file only when enabled and not excluded.
+func (c *Config) IsRuleEnabledForFile(code, filePath string) bool {
+	return c.IsRuleEnabled(code) && !c.IsRuleExcluded(code, filePath)
+}
+
+// ForFile returns a per-file view of the config in which every enabled rule
+// whose excludePattern matches filePath is disabled. The receiver is never
+// mutated (a Config is shared across parallel per-file goroutines): a shallow
+// copy with a cloned Rules map is returned. When no rule matches, c itself is
+// returned unchanged (zero allocations, the common case).
+func (c *Config) ForFile(filePath string) *Config {
+	if c == nil || filePath == "" {
+		return c
+	}
+	normalized := normalizeMatchPath(filePath)
+	if normalized == "" {
+		return c
+	}
+	var excluded []string
+	for code, rc := range c.Rules {
+		if rc.ExcludePattern == "" || !c.IsRuleEnabled(code) {
+			continue
+		}
+		re, err := compileRegexpCached(rc.ExcludePattern)
+		if err != nil {
+			continue
+		}
+		if re.MatchString(normalized) {
+			excluded = append(excluded, code)
+		}
+	}
+	if len(excluded) == 0 {
+		return c
+	}
+	rules := make(map[string]RuleConfig, len(c.Rules))
+	for code, rc := range c.Rules {
+		rules[code] = rc
+	}
+	for _, code := range excluded {
+		rc := rules[code]
+		rc.Enabled = boolPtr(false)
+		rules[code] = rc
+	}
+	out := *c
+	out.Rules = rules
+	return &out
 }
 
 func (c *Config) LocalVarSuffix() string {

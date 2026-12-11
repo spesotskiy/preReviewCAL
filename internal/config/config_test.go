@@ -242,4 +242,215 @@ func TestRepoConfigFileParsesCleanly(t *testing.T) {
 	if cfg.LanguageValue() != LanguageRUS {
 		t.Fatalf("repo config LanguageValue() = %q, want %q", cfg.LanguageValue(), LanguageRUS)
 	}
+	// Repo config must ship the TEST/ suffix exclusion for CAL010 / CAL011.
+	for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+		if got := cfg.RuleExcludePattern(code); got != DefaultSuffixExcludePattern {
+			t.Fatalf("repo config rules.%s.excludePattern = %q, want %q", code, got, DefaultSuffixExcludePattern)
+		}
+		if cfg.IsRuleEnabledForFile(code, "TEST/c50100 - Test Obj.txt") {
+			t.Fatalf("repo config must exclude TEST/ objects from %s", code)
+		}
+		if !cfg.IsRuleEnabledForFile(code, "NAV/c50100 - Prod Obj.txt") {
+			t.Fatalf("repo config must keep %s enabled for NAV/ objects", code)
+		}
+	}
+}
+
+func TestSuffixExcludePatternDefaults(t *testing.T) {
+	cfg := Default()
+	for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+		if got := cfg.RuleExcludePattern(code); got != DefaultSuffixExcludePattern {
+			t.Fatalf("Default() rules.%s.excludePattern = %q, want %q", code, got, DefaultSuffixExcludePattern)
+		}
+	}
+	// All other rules must have no path exclusion by default.
+	for _, code := range AllRuleCodes {
+		switch code {
+		case RuleLocalVarSuffix, RuleParamSuffix:
+			continue
+		}
+		if got := cfg.RuleExcludePattern(code); got != "" {
+			t.Fatalf("Default() rules.%s.excludePattern = %q, want empty", code, got)
+		}
+	}
+	// A nil config never excludes anything.
+	var nilCfg *Config
+	if nilCfg.RuleExcludePattern(RuleLocalVarSuffix) != "" {
+		t.Fatalf("nil config must report no exclude pattern")
+	}
+	if nilCfg.IsRuleExcluded(RuleLocalVarSuffix, "TEST/c50100.txt") {
+		t.Fatalf("nil config must not exclude files")
+	}
+	if !nilCfg.IsRuleEnabledForFile(RuleLocalVarSuffix, "TEST/c50100.txt") {
+		t.Fatalf("nil config must keep rules enabled")
+	}
+	if nilCfg.ForFile("TEST/c50100.txt") != nilCfg {
+		t.Fatalf("nil config ForFile must return the receiver")
+	}
+}
+
+func TestSuffixExcludePatternParseSemantics(t *testing.T) {
+	// Omitting "excludePattern" keeps the built-in TEST/ default.
+	omitted, err := Parse([]byte(`{"rules":{"CAL010":{"suffix":"Loc"}}}`))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if got := omitted.RuleExcludePattern(RuleLocalVarSuffix); got != DefaultSuffixExcludePattern {
+		t.Fatalf("omitted excludePattern = %q, want default %q", got, DefaultSuffixExcludePattern)
+	}
+	if !omitted.IsRuleExcluded(RuleLocalVarSuffix, "TEST/c1.txt") {
+		t.Fatalf("omitted excludePattern must keep excluding TEST/")
+	}
+
+	// An explicit "" clears (disables) the exclusion.
+	cleared, err := Parse([]byte(`{"rules":{"CAL010":{"excludePattern":""},"CAL011":{"excludePattern":""}}}`))
+	if err != nil {
+		t.Fatalf("Parse(empty excludePattern) failed: %v", err)
+	}
+	for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+		if got := cleared.RuleExcludePattern(code); got != "" {
+			t.Fatalf("explicit \"\" rules.%s.excludePattern = %q, want empty", code, got)
+		}
+		if cleared.IsRuleExcluded(code, "TEST/c1.txt") {
+			t.Fatalf("rules.%s must not exclude anything after clearing", code)
+		}
+		if !cleared.IsRuleEnabledForFile(code, "TEST/c1.txt") {
+			t.Fatalf("rules.%s must stay enabled for TEST/ after clearing", code)
+		}
+	}
+
+	// A custom regex overrides the default.
+	custom, err := Parse([]byte(`{"rules":{"CAL011":{"excludePattern":"(^|/)Tests?/"}}}`))
+	if err != nil {
+		t.Fatalf("Parse(custom excludePattern) failed: %v", err)
+	}
+	if got := custom.RuleExcludePattern(RuleParamSuffix); got != `(^|/)Tests?/` {
+		t.Fatalf("custom excludePattern = %q", got)
+	}
+	if !custom.IsRuleExcluded(RuleParamSuffix, "src/Tests/c1.txt") {
+		t.Fatalf("custom pattern must match src/Tests/c1.txt")
+	}
+	if custom.IsRuleExcluded(RuleParamSuffix, "TEST/c1.txt") {
+		t.Fatalf("custom pattern must replace the default, not extend it")
+	}
+	// CAL010 keeps its default independently of the CAL011 override.
+	if !custom.IsRuleExcluded(RuleLocalVarSuffix, "TEST/c1.txt") {
+		t.Fatalf("CAL010 must keep the default TEST/ exclusion")
+	}
+
+	for _, bad := range []string{
+		`{"rules":{"CAL010":{"excludePattern":"(["}}}`,
+		`{"rules":{"CAL011":{"excludePattern":"*"}}}`,
+	} {
+		if _, err := Parse([]byte(bad)); err == nil {
+			t.Errorf("invalid excludePattern must fail validation: %s", bad)
+		}
+	}
+}
+
+func TestSuffixExcludePathMatching(t *testing.T) {
+	cfg := Default()
+	matching := []string{
+		"TEST/c50100.txt",
+		"test/sub/c50100.txt",
+		`TEST\c50100.txt`,
+		"./TEST/c50100.txt",
+		`C:\Repo\TEST\c50100.txt`,
+		"src/TEST/c50100.txt",
+	}
+	for _, p := range matching {
+		for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+			if !cfg.IsRuleExcluded(code, p) {
+				t.Errorf("%s must be excluded for path %q", code, p)
+			}
+			if cfg.IsRuleEnabledForFile(code, p) {
+				t.Errorf("%s must be disabled for path %q", code, p)
+			}
+		}
+	}
+	nonMatching := []string{
+		"NAV/c50010.txt",
+		"NAV/c50010 - Test Helper.txt",
+		"NAV/TESTDATA/c50010.txt",
+		"",
+	}
+	for _, p := range nonMatching {
+		for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+			if cfg.IsRuleExcluded(code, p) {
+				t.Errorf("%s must NOT be excluded for path %q", code, p)
+			}
+			if !cfg.IsRuleEnabledForFile(code, p) {
+				t.Errorf("%s must stay enabled for path %q", code, p)
+			}
+		}
+	}
+
+	// Rules without an excludePattern ignore the path entirely.
+	if cfg.IsRuleExcluded(RuleKeywordCasing, "TEST/c50100.txt") {
+		t.Fatalf("CAL033 has no excludePattern and must never be path-excluded")
+	}
+
+	// normalizeMatchPath: slash separators, cleaned, "" for empty/current dir.
+	cases := []struct{ in, want string }{
+		{"TEST\\a\\b.txt", "TEST/a/b.txt"},
+		{"./TEST//a.txt", "TEST/a.txt"},
+		{"", ""},
+		{".", ""},
+		{".\\", ""},
+		{"../TEST/a.txt", "../TEST/a.txt"},
+	}
+	for _, tc := range cases {
+		if got := normalizeMatchPath(tc.in); got != tc.want {
+			t.Errorf("normalizeMatchPath(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestForFileDoesNotMutateReceiver(t *testing.T) {
+	cfg := Default()
+	perFile := cfg.ForFile("TEST/c50100 - Test Obj.txt")
+	if perFile == cfg {
+		t.Fatalf("ForFile(TEST/) must return a per-file copy")
+	}
+	for _, code := range []string{RuleLocalVarSuffix, RuleParamSuffix} {
+		if perFile.IsRuleEnabled(code) {
+			t.Fatalf("%s must be disabled in the per-file view", code)
+		}
+		if !cfg.IsRuleEnabled(code) {
+			t.Fatalf("ForFile must never mutate the receiver (%s disabled there)", code)
+		}
+	}
+	// Other rules and non-path settings are carried over unchanged.
+	if !perFile.IsRuleEnabled(RuleKeywordCasing) || perFile.LocalVarSuffix() != "L" ||
+		perFile.MaxLineLengthValue() != cfg.MaxLineLengthValue() {
+		t.Fatalf("per-file view must keep other settings intact")
+	}
+	// The original config keeps working for other paths.
+	if !cfg.IsRuleEnabledForFile(RuleLocalVarSuffix, "NAV/c50100 - Prod Obj.txt") {
+		t.Fatalf("original config must still enforce CAL010 for NAV/")
+	}
+	if cfg.IsRuleEnabledForFile(RuleLocalVarSuffix, "TEST/c50100.txt") {
+		t.Fatalf("original config must exclude TEST/")
+	}
+
+	// No match => the very same pointer (zero allocations).
+	if got := cfg.ForFile("NAV/c50100.txt"); got != cfg {
+		t.Fatalf("ForFile(NAV/) must return the receiver unchanged")
+	}
+	if got := cfg.ForFile(""); got != cfg {
+		t.Fatalf("ForFile(\"\") must return the receiver unchanged")
+	}
+	// A rule excluded by pattern but disabled already is still a no-op copy case.
+	off, err := Parse([]byte(`{"rules":{"CAL010":{"enabled":false},"CAL011":{"enabled":false}}}`))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if got := off.ForFile("TEST/c50100.txt"); got != off {
+		t.Fatalf("ForFile must not copy when no enabled rule matches")
+	}
+	// The per-file view is idempotent: CAL010/CAL011 are already disabled there,
+	// so no enabled rule matches and the same pointer comes back.
+	if again := perFile.ForFile("TEST/c50100.txt"); again != perFile {
+		t.Fatalf("ForFile on an already excluded view must return it unchanged")
+	}
 }

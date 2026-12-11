@@ -105,6 +105,20 @@ func (r *Result) HasWarnings() bool {
 	return false
 }
 
+// ProcessOptions carries optional per-file context for the rule pipeline.
+type ProcessOptions struct {
+	// FilePath is the object path used by per-file rule exclusions
+	// (config.Config.ForFile), e.g. "TEST/c50100 - Test Obj.txt". Empty means
+	// "no path known": path-based exclusions are skipped.
+	FilePath string
+	// Scope is a pre-built diff scope. nil = full-file scope for Process* and
+	// a scope built from (base, input) for ProcessDiff*.
+	Scope *diffscope.FileScope
+	// Renumber carries an optional CAL040 object-ID renumber decision from
+	// internal/uniqueness.Plan.
+	Renumber *uniqueness.Action
+}
+
 // Process runs all enabled rules on a NAV 2017 .txt object file (full-file mode).
 func Process(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex) (*Result, error) {
 	return ProcessWithScope(input, cfg, ws, nil)
@@ -119,14 +133,26 @@ func ProcessDiff(base, input []byte, cfg *config.Config, ws *objectfile.Workspac
 // ProcessDiffWithUniqueness runs the pipeline in diff mode; renum carries an
 // optional CAL040 object-ID renumber decision from internal/uniqueness.Plan.
 func ProcessDiffWithUniqueness(base, input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, renum *uniqueness.Action) (*Result, error) {
+	return ProcessDiffWithOptions(base, input, cfg, ws, ProcessOptions{Renumber: renum})
+}
+
+// ProcessDiffWithOptions runs the pipeline in diff mode with per-file context.
+// When opts.FilePath matches a rule's excludePattern, that rule is skipped for
+// this file (see config.Config.ForFile).
+func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, opts ProcessOptions) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
-	fscope, err := diffscope.Build(base, input, cfg.Diff.MaxOldFunctionLines)
-	if err != nil {
-		return nil, err
+	cfg = cfg.ForFile(opts.FilePath)
+	fscope := opts.Scope
+	if fscope == nil {
+		var err error
+		fscope, err = diffscope.Build(base, input, cfg.Diff.MaxOldFunctionLines)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return ProcessWithUniqueness(input, cfg, ws, fscope, renum)
+	return processFile(input, cfg, ws, fscope, opts.Renumber)
 }
 
 // ProcessWithScope runs enabled rules on input constrained by fscope (nil = full-file mode).
@@ -136,9 +162,27 @@ func ProcessWithScope(input []byte, cfg *config.Config, ws *objectfile.Workspace
 
 // ProcessWithUniqueness runs the full pipeline including CAL040 Pass 0.
 func ProcessWithUniqueness(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
+	return ProcessWithOptions(input, cfg, ws, ProcessOptions{Scope: fscope, Renumber: renum})
+}
+
+// ProcessWithOptions runs the full pipeline with per-file context: rules whose
+// excludePattern matches opts.FilePath (CAL010 / CAL011 by default exclude
+// objects under TEST/) are skipped for this file, all other rules run normally.
+func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, opts ProcessOptions) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
+	cfg = cfg.ForFile(opts.FilePath)
+	fscope := opts.Scope
+	if fscope == nil {
+		fscope = diffscope.FullFileScope()
+	}
+	return processFile(input, cfg, ws, fscope, opts.Renumber)
+}
+
+// processFile is the shared rule pipeline: cfg is used as-is, so every
+// entry point must apply config.Config.ForFile before calling it.
+func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
