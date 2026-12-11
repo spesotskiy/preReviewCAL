@@ -71,7 +71,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	} else if len(targets) > 0 {
 		configSearchDir = targets[0]
 	}
-	cfg, err := loadConfig(*configPath, configSearchDir)
+	cfg, _, err := loadConfig(*configPath, configSearchDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2

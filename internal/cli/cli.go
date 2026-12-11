@@ -138,7 +138,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		configSearchDir = targets[0]
 	}
 
-	cfg, err := loadConfig(*configPath, configSearchDir)
+	cfg, configDir, err := loadConfig(*configPath, configSearchDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2
@@ -205,7 +205,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		}, outWriter, stderr)
 	}
 
-	return runFullFileMode(cmd, cfg, symDir, *showDiff, *verbose, outFormat, targets, outWriter, stderr)
+	return runFullFileMode(cmd, cfg, configDir, symDir, *showDiff, *verbose, outFormat, targets, outWriter, stderr)
 }
 
 type gitRunParams struct {
@@ -289,7 +289,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	processParallel(len(targetFiles), func(i int) {
 		tf := targetFiles[i]
 		renum := plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
+		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum})
 		var diffText string
 		if err == nil && res.Changed {
 			if p.showDiff {
@@ -474,7 +474,7 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 	processParallel(len(targetFiles), func(i int) {
 		tf := targetFiles[i]
 		renum := plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithUniqueness(tf.Base, tf.Current, cfg, ws, renum)
+		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum})
 		if err == nil && res != nil {
 			res.Output = nil
 		}
@@ -502,7 +502,7 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 	return rb.Build(), errorCount, conflictCount, changedCount, warningCount
 }
 
-func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer) int {
+func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer) int {
 	structured := outFormat != "" && outFormat != "text"
 	lang := cfg.LanguageValue()
 	files, err := collectTxtFiles(targets)
@@ -540,7 +540,7 @@ func runFullFileMode(cmd string, cfg *config.Config, symbolsDir string, showDiff
 			outcomes[i] = fileOutcome{readErr: err}
 			return
 		}
-		res, err := rules.Process(data, cfg, ws)
+		res, err := rules.ProcessWithOptions(data, cfg, ws, rules.ProcessOptions{FilePath: resolveMatchPath(path, configDir)})
 		if err != nil {
 			outcomes[i] = fileOutcome{parseErr: err}
 			return
@@ -675,14 +675,15 @@ func processParallel(n int, fn func(i int)) {
 	wg.Wait()
 }
 
-func loadConfig(explicit string, firstTarget string) (*config.Config, error) {
+func loadConfig(explicit string, firstTarget string) (*config.Config, string, error) {
 	if explicit != "" {
 		cfg, err := config.Load(explicit)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		resolveSymbolsDir(cfg, filepath.Dir(explicit))
-		return cfg, nil
+		dir := configDirFor(explicit)
+		resolveSymbolsDir(cfg, dir)
+		return cfg, dir, nil
 	}
 	// Auto-discover .prereviewcal.json from target directory upward, then CWD.
 	searchDir := firstTarget
@@ -696,10 +697,10 @@ func loadConfig(explicit string, firstTarget string) (*config.Config, error) {
 			if _, err := os.Stat(candidate); err == nil {
 				cfg, err := config.Load(candidate)
 				if err != nil {
-					return nil, err
+					return nil, "", err
 				}
 				resolveSymbolsDir(cfg, dir)
-				return cfg, nil
+				return cfg, dir, nil
 			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -711,12 +712,39 @@ func loadConfig(explicit string, firstTarget string) (*config.Config, error) {
 	if _, err := os.Stat(".prereviewcal.json"); err == nil {
 		cfg, err := config.Load(".prereviewcal.json")
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
-		resolveSymbolsDir(cfg, ".")
-		return cfg, nil
+		dir := configDirFor(".prereviewcal.json")
+		resolveSymbolsDir(cfg, dir)
+		return cfg, dir, nil
 	}
-	return config.Default(), nil
+	return config.Default(), "", nil
+}
+
+// configDirFor returns the absolute directory containing a config file path.
+func configDirFor(configPath string) string {
+	dir := filepath.Dir(configPath)
+	if abs, err := filepath.Abs(dir); err == nil {
+		return abs
+	}
+	return dir
+}
+
+// resolveMatchPath maps an object file path to the path used for per-file rule
+// exclusions. When the config was loaded from a file, paths are made relative
+// to that file's directory (so patterns like "(?i)(^|/)TEST/" work no matter
+// where the tool is invoked from); paths outside the config tree fall back to a
+// cleaned slash path. An empty configDir (built-in defaults) always uses the
+// path as given.
+func resolveMatchPath(filePath, configDir string) string {
+	if configDir != "" {
+		if abs, err := filepath.Abs(filePath); err == nil {
+			if rel, err := filepath.Rel(configDir, abs); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return filepath.ToSlash(rel)
+			}
+		}
+	}
+	return filepath.ToSlash(filepath.Clean(filePath))
 }
 
 // resolveSymbolsDir makes a relative "symbolsDir" config value absolute against
