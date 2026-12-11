@@ -1,0 +1,321 @@
+# Размещение PreReviewCAL на стороннем сервере GitLab
+
+Руководство по развёртыванию автоматического pre-review C/AL-кода (NAV 2017) в **GitLab Community Edition v19.5+** (и EE).
+
+---
+
+## 1. Нужен ли репозиторий `preReviewCAL` на сервере GitLab?
+
+**Нет, исходный репозиторий `preReviewCAL` на сервере GitLab не нужен.**
+
+`prereviewcal` компилируется в **один самодостаточный статический бинарник** (чистый Go, без внешних зависимостей и библиотек времени выполнения). Для работы на раннере требуется только сам бинарник `prereviewcal` и обычный `git`.
+
+### Варианты доставки бинарника на сторонний GitLab Runner
+
+Выберите способ, который лучше соответствует вашей инфраструктуре и требованиям ИБ:
+
+| Способ | Кому подходит | Плюсы | Минусы |
+| :--- | :--- | :--- | :--- |
+| **1. Docker-образ в корпоративном Registry** *(рекомендуется)* | Есть GitLab Runner с `docker`-экзекьютором | Полная изоляция, версионирование по тегам (`v0.1.7`), старт джобы за ~1–3 сек | Нужен доступ к Container Registry (встроенному в GitLab или внешнему Harbor/Nexus) |
+| **2. Бинарник на машине раннера** (`shell` / `powershell` executor) | Нет Docker на раннере или используется Windows-раннер | Нулевой оверхед, просто скопировать один файл `prereviewcal` / `prereviewcal.exe` | Обновлять бинарник нужно вручную на каждом хосте раннера |
+| **3. Generic Package Registry в GitLab / корпоративный артефакторий** | Нельзя хранить Docker-образы, но есть файловое хранилище | Версионирование через URL, простая замена версии одной переменной | Скачивание ~10–12 МБ при запуске джобы (можно кешировать) |
+| **4. Зеркало репозитория + сборка внутри контура** | Требование ИБ: все бинарники должны собираться из исходников внутри периметра | Полная прозрачность для ИБ | Нужен Go-тулчейн в отдельном служебном проекте сборки |
+
+#### Вариант 1: Сборка минимального Docker-образа (~25 МБ)
+
+Собрать бинарник под Linux можно на любой машине (включая Windows):
+
+```powershell
+$env:GOOS = "linux"
+$env:GOARCH = "amd64"
+$env:CGO_ENABLED = "0"
+go build -o prereviewcal ./cmd/prereviewcal
+```
+
+`Dockerfile`:
+
+```dockerfile
+FROM alpine:3.21
+RUN apk add --no-cache git ca-certificates bash
+COPY prereviewcal /usr/local/bin/prereviewcal
+RUN chmod +x /usr/local/bin/prereviewcal
+ENTRYPOINT []
+```
+
+Сборка и загрузка в корпоративный registry (или перенос tar-архивом в закрытый контур):
+
+```bash
+docker build -t registry.corp.local/tools/prereviewcal:v0.1.7 .
+docker push registry.corp.local/tools/prereviewcal:v0.1.7
+
+# Если нет registry — перенос файлом на хост раннера:
+# docker save -o prereviewcal-v0.1.7.tar prereviewcal:v0.1.7
+# (на хосте раннера) docker load -i prereviewcal-v0.1.7.tar
+```
+
+#### Вариант 2: Размещение бинарника на Shell / Windows Runner
+
+- **Linux runner:** положить бинарник в `/usr/local/bin/prereviewcal` и выдать `chmod +x /usr/local/bin/prereviewcal`.
+- **Windows runner:** собрать `go build -o prereviewcal.exe ./cmd/prereviewcal`, положить в `C:\Tools\prereviewcal\prereviewcal.exe` (добавить в `PATH` или вызывать по полному пути).
+
+#### Вариант 3: GitLab Generic Package Registry (без Docker-образов)
+
+Загрузить бинарник в пакеты любого проекта GitLab:
+
+```bash
+curl --header "PRIVATE-TOKEN: <ADMIN_OR_MAINTAINER_TOKEN>" \
+     --upload-file prereviewcal \
+     "https://gitlab.corp.local/api/v4/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.1.7/prereviewcal"
+```
+
+И скачивать в `before_script` джобы (подходит стандартный `$CI_JOB_TOKEN`, если проект доступен в allowlist):
+
+```yaml
+before_script:
+  - curl -fSL --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+      "$CI_API_V4_URL/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.1.7/prereviewcal" \
+      -o /usr/local/bin/prereviewcal
+  - chmod +x /usr/local/bin/prereviewcal
+```
+
+---
+
+## 2. Настройка прав и токена в GitLab
+
+Встроенный `$CI_JOB_TOKEN` в GitLab 19.x имеет только права на чтение Merge Request API — **публиковать комментарии и закрывать треды им нельзя**.
+
+### Что нужно настроить в целевом репозитории с NAV-объектами
+
+1. **Выпустить токен со scope `api`:**
+   - **Project Access Token** *(рекомендуется, доступен в Self-Managed CE)*:
+     `Settings → Access Tokens → Add new token`
+     - **Token name:** `PreReviewCAL Bot` *(это имя будет отображаться как автор комментариев в MR)*
+     - **Role:** `Reporter` или `Developer`
+     - **Scopes:** `api`
+   - *Альтернатива для множества репозиториев:* завести одну сервисную учётную запись бота, добавить её в группу проектов с ролью `Reporter`/`Developer` и выпустить ей **Personal Access Token** со scope `api`.
+
+2. **Сохранить токен в CI/CD Variables:**
+   `Settings → CI/CD → Variables → Add variable`
+   - **Key:** `PREREVIEWCAL_GITLAB_TOKEN`
+   - **Value:** `<выпущенный токен>`
+   - **Flags:**
+     - `Mask variable` — **включить** (токен не попадёт в логи джобы).
+     - `Protect variable` — **ВЫКЛЮЧИТЬ**! *(Критично: MR-пайплайны запускаются на незащищённых feature-ветках; с включённым `Protected` переменная будет пустой.)*
+
+3. **Корпоративные TLS-сертификаты (если GitLab работает по HTTPS с внутренним УЦ):**
+   - **Правильный способ:** добавить корневой сертификат компании в Docker-образ (`update-ca-certificates`) или передать путь к `.crt` через переменную `SSL_CERT_FILE` (Go подхватывает её автоматически).
+   - **Временный способ для теста:** передать флаг `--insecure` в `prereviewcal gitlab-review`.
+
+---
+
+## 3. Подготовка целевого репозитория (NAV-объекты)
+
+В корне репозитория с объектами NAV 2017 размещаются два файла:
+
+1. **`.prereviewcal.json`** — конфигурация правил, языка и градации комментариев:
+   - `"language": "rus"` (`"rus"` или `"enu"`);
+   - `"symbolsDir": "./objects"` (путь к папке со схемами таблиц; обязателен, если включено правило `CAL005`);
+   - `"review"`:
+     - `"maxInlineComments": 20` — лимит открытых inline-дискуссий (сверх лимита уходит в сводный комментарий);
+     - `"resolvedPolicy": "auto-resolve"` — исправленные треды автоматически закрываются (`"delete-empty"` удаляет пустые, `"keep"` не трогает);
+     - `"failOn": "never"` на время пилота (в продакшене обычно `"error"` или `"inline"`);
+   - `"rules": { "CAL053": { "enabled": true, "placement": "inline" }, ... }` — индивидуальная градация (`"inline"` | `"summary"` | `"ignore"`).
+
+2. **`.gitlab-ci.yml`** — описание пайплайна (примеры ниже).
+
+---
+
+## 4. Ограничение срабатывания pipeline только для определённых пользователей (пилот / тестирование)
+
+В GitLab CI/CD на этапе создания пайплайна доступны предопределённые переменные (их можно использовать прямо в `rules:if`):
+
+- `$GITLAB_USER_LOGIN` — логин пользователя, который запушил коммит / открыл MR / нажал *Run pipeline*.
+- `$CI_COMMIT_USER_LOGIN` — логин автора коммита *(доступна с GitLab 18.10, если email коммита совпадает с публичным профилем в GitLab)*.
+- `$CI_MERGE_REQUEST_LABELS` — метки (Labels) на MR через запятую.
+- `$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME` — имя ветки-источника MR.
+- `$CI_MERGE_REQUEST_ASSIGNEES` — логины назначенных (Assignees) на MR.
+- `$CI_MERGE_REQUEST_DRAFT` — `"true"`, если MR в статусе Draft.
+
+### Способ А — Белый список логинов через CI/CD Variable *(лучший для пилота)*
+
+Главный плюс: состав пилотной группы меняется в веб-интерфейсе GitLab (`Settings → CI/CD → Variables`) **без правки `.gitlab-ci.yml` и лишних коммитов**.
+
+1. Создайте CI/CD Variable (не Masked, не Protected):
+   - **Key:** `PREREVIEW_PILOT_USERS`
+   - **Value:** `/^(ivanov|petrov|sidorov)$/` *(в GitLab CI регулярное выражение внутри переменной для оператора `=~` обязательно обрамляется слэшами `/.../`)*.
+2. Используйте её в `rules`:
+
+```yaml
+prereviewcal-mr-review:
+  stage: review
+  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    # Автоматический запуск ТОЛЬКО для пользователей из белого списка
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $PREREVIEW_PILOT_USERS != "" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+      when: on_success
+    # Для всех остальных джоба вообще не создаётся
+    - when: never
+```
+
+> **Важно:** когда в `.gitlab-ci.yml` нет других джоб для `merge_request_event`, у остальных разработчиков MR-пайплайн даже не будет создаваться — для них ничего не изменится.
+
+### Способ Б — По Assignee MR (если MR создаёт служебная учётка Jira / бот)
+
+Если MR открывает интеграция с Jira (или другой бот), то в момент создания MR переменная `$GITLAB_USER_LOGIN` будет равна логину сервисной учётки (`jira-bot`), а не разработчику. В этом случае используйте предопределённую переменную **`$CI_MERGE_REQUEST_ASSIGNEES`** — она содержит список логинов назначенных исполнителей через запятую (`ivanov` или `ivanov,petrov`).
+
+1. Создайте CI/CD Variable (не Masked, не Protected):
+   - **Key:** `PREREVIEW_PILOT_ASSIGNEES`
+   - **Value:** `/(^|,)(ivanov|petrov|sidorov)(,|$)/` *(границы `(^|,)` и `(,|$)` обязательны, чтобы `ivan` не совпал с `ivanov` и корректно обрабатывался случай нескольких Assignees)*.
+2. Пример `rules`:
+
+```yaml
+  rules:
+    # Запуск, если среди Assignee есть пилотный пользователь
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $PREREVIEW_PILOT_ASSIGNEES != "" && $CI_MERGE_REQUEST_ASSIGNEES =~ $PREREVIEW_PILOT_ASSIGNEES'
+      when: on_success
+    # Дополнительно: если пуш в ветку MR сделал сам пилотный пользователь
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $PREREVIEW_PILOT_USERS != "" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+      when: on_success
+    - when: never
+```
+
+**Два важных нюанса при работе с Jira-ботом:**
+- **Когда срабатывает триггер:** если Jira передаёт `assignee_id` сразу в запросе создания MR — пайплайн сработает мгновенно. Если же Assignee назначается **после** создания MR (вторым шагом или вручную), то сама смена Assignee новый пайплайн не запускает — проверка запустится при следующем пуше в ветку MR или по кнопке **Run pipeline** в MR.
+- **Запасной вариант — автор коммита:** если Assignee вообще не гарантирован на момент пуша, а коммиты делает разработчик, можно фильтровать по `$CI_COMMIT_USER_LOGIN` *(доступно с GitLab 18.10)* или по email в `$CI_COMMIT_AUTHOR` (формат `Имя <email>`):
+  ```yaml
+  - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_COMMIT_AUTHOR =~ /<(ivanov|petrov)@corp\.ru>/'
+  ```
+
+### Способ В — Жёсткий список логинов прямо в `.gitlab-ci.yml`
+
+Если не хочется заводить отдельную переменную:
+
+```yaml
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $GITLAB_USER_LOGIN =~ /^(ivanov|petrov|sidorov)$/'
+```
+
+### Способ Г — По метке (Label) на MR или префиксу ветки
+
+Удобно, когда пилотники хотят выборочно прогнать проверку на конкретном MR (в том числе чужом):
+
+```yaml
+  rules:
+    # 1. Автозапуск для пилотных пользователей
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+      when: on_success
+    # 2. Или если на MR повешена метка "prereview"
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)prereview(,|$)/'
+      when: on_success
+    # 3. Или по префиксу ветки
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_BRANCH_NAME =~ /^(pilot|prereview)\//'
+      when: on_success
+    - when: never
+```
+
+*(Обратите внимание: добавление метки в UI само по себе не запускает пайплайн — после добавления метки нужно либо запушить коммит, либо нажать **Run pipeline** на вкладке Pipelines в MR.)*
+
+### Способ Д — Автозапуск пилотникам + ручная кнопка для желающих
+
+Если хочется дать остальным разработчикам возможность добровольно попробовать инструмент без принудительного запуска:
+
+```yaml
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: true
+```
+
+### Дополнительная страховка на время пилота
+
+Чтобы тест гарантированно не мешал работе команды:
+1. В `.gitlab-ci.yml` задайте `--fail-on never` и `allow_failure: true` — джоба никогда не сделает пайплайн красным.
+2. В настройках проекта (`Settings → Merge requests`) **не включайте** *«All threads must be resolved»* до завершения пилота, иначе открытые inline-дискуссии будут блокировать кнопку Merge.
+3. На самом первом прогоне можно добавить флаг `--dry-run` — бот ничего не опубликует в MR, но напечатает в логе джобы полный план и текст сводного комментария.
+4. При желании можно пропускать черновики MR, добавив условие `&& $CI_MERGE_REQUEST_DRAFT != "true"`.
+
+---
+
+## 5. Готовый шаблон `.gitlab-ci.yml` для стороннего GitLab CE 19.5+
+
+```yaml
+stages:
+  - review
+
+# Базовый пустой Code Quality отчёт на основной ветке: нужен, чтобы вкладка
+# "Reports -> Code quality" в GitLab CE 19.5+ показывала только новые замечания MR.
+prereviewcal-baseline:
+  stage: review
+  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - echo '[]' > gl-code-quality-report.json
+  artifacts:
+    reports:
+      codequality: gl-code-quality-report.json
+
+prereviewcal-mr-review:
+  stage: review
+  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  variables:
+    GIT_DEPTH: 0 # полная история нужна для корректного git merge-base / diff
+  allow_failure: true # убрать после завершения пилота, если проверка должна блокировать MR
+  rules:
+    # На время пилота: запускать только для пользователей из PREREVIEW_PILOT_USERS
+    # (значение переменной в GitLab CI/CD Variables: /^(ivanov|petrov)$/)
+    # Чтобы включить для всех — удалите часть про $PREREVIEW_PILOT_USERS и $GITLAB_USER_LOGIN.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $PREREVIEW_PILOT_USERS != "" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+    - when: never
+  script:
+    - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    - prereviewcal gitlab-review
+        --symbols-dir ./objects
+        --language rus
+        --fail-on never
+        --json-out prereviewcal-report.json
+        --codequality-out gl-code-quality-report.json
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - prereviewcal-report.json
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из стандартной переменной GitLab `$CI_API_V4_URL`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый и текущий коммиты из `$CI_MERGE_REQUEST_DIFF_BASE_SHA` и `$CI_COMMIT_SHA`.
+
+Если в репозитории уже существуют другие джобы для `merge_request_event`, добавьте в верхнюю часть `.gitlab-ci.yml` защиту от дублирования branch + MR пайплайнов:
+
+```yaml
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+```
+
+---
+
+## 6. Рекомендуемый поэтапный запуск (чеклист)
+
+1. **Этап 0 — Инфраструктура:**
+   - Доставить бинарник (Docker-образ или файл на раннере).
+   - Выпустить `Project Access Token` (`PreReviewCAL Bot`, scope `api`) и положить в `PREREVIEWCAL_GITLAB_TOKEN` (*Masked = true*, *Protected = false*).
+   - Задать переменную `PREREVIEW_PILOT_USERS = /^(ваш_логин)$/`.
+2. **Этап 1 — «Тихий» прогон (`--dry-run`):**
+   - Добавить `.prereviewcal.json` и `.gitlab-ci.yml` с флагом `--dry-run`.
+   - Открыть тестовый MR, убедиться по логу джобы, что `git fetch`, парсинг `.txt`, кодировка UTF-8/кириллица и чтение MR через API работают без ошибок.
+3. **Этап 2 — Пилот на 2–3 разработчиках:**
+   - Убрать `--dry-run`, оставить `--fail-on never` и `allow_failure: true`.
+   - Расширить `PREREVIEW_PILOT_USERS = /^(user1|user2|user3)$/`.
+   - Собрать обратную связь по составу правил в `inline` / `summary` / `ignore` и лимиту `maxInlineComments`.
+4. **Этап 3 — Выкатка на всю команду:**
+   - Убрать ограничение по `$GITLAB_USER_LOGIN` в `rules:`.
+   - При необходимости перевести `--fail-on` в `error` (или `inline`), убрать `allow_failure: true` и включить *«All threads must be resolved»* в настройках MR.
