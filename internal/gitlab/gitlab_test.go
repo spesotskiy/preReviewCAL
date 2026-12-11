@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -121,6 +122,28 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 			return
 		case r.Method == http.MethodDelete && strings.Contains(path, "/discussions/") && strings.Contains(path, "/notes/"):
 			m.deletedNotes = append(m.deletedNotes, path)
+			// Emulate GitLab: drop the note and the whole thread once empty.
+			rest := strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/")
+			idx := strings.LastIndex(rest, "/notes/")
+			discID, noteIDStr := rest[:idx], rest[idx+len("/notes/"):]
+			noteID, _ := strconv.Atoi(noteIDStr)
+			for i := range m.discussions {
+				if m.discussions[i].ID != discID {
+					continue
+				}
+				var kept []Note
+				for _, n := range m.discussions[i].Notes {
+					if n.ID != noteID {
+						kept = append(kept, n)
+					}
+				}
+				if len(kept) == 0 {
+					m.discussions = append(m.discussions[:i], m.discussions[i+1:]...)
+				} else {
+					m.discussions[i].Notes = kept
+				}
+				break
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case r.Method == http.MethodGet && path == "/api/v4/projects/99/merge_requests/42/notes":
@@ -623,5 +646,440 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 	}
 	if !strings.Contains(enuRes.SummaryBody, "| yes |") {
 		t.Fatalf("enu auto-fix column missing:\n%s", enuRes.SummaryBody)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Relocation of stale/drifted open inline threads.
+// ---------------------------------------------------------------------------
+
+const relocFile = "objects/c50001.txt"
+
+// relocMRDiff is the shared MR diff fixture: lines 2..5 are added, so inline
+// findings may legally attach to any of them on the current head SHA.
+func relocMRDiff() []MRDiff {
+	return []MRDiff{
+		{
+			OldPath: relocFile,
+			NewPath: relocFile,
+			Diff: strings.Join([]string{
+				"@@ -1,1 +1,5 @@",
+				" line1",
+				"+line2",
+				"+line3",
+				"+line4",
+				"+line5",
+			}, "\n"),
+		},
+	}
+}
+
+// relocThread builds an open/closed bot inline discussion anchored to the
+// given (newPath, newLine, headSHA) position, optionally with human replies.
+func relocThread(id string, noteID int, fp, newPath string, newLine int, headSHA string, resolved bool, replies ...Note) Discussion {
+	root := Note{
+		ID:         noteID,
+		Body:       fmt.Sprintf("issue\n<!-- prereviewcal:inline fp=%s -->", fp),
+		Resolvable: true,
+		Resolved:   resolved,
+		Position: &NotePosition{
+			BaseSHA:      "base0000",
+			StartSHA:     "start000",
+			HeadSHA:      headSHA,
+			PositionType: "text",
+			NewPath:      newPath,
+			NewLine:      newLine,
+		},
+	}
+	return Discussion{ID: id, Notes: append([]Note{root}, replies...)}
+}
+
+func relocReport(findings ...report.Finding) *report.Report {
+	return &report.Report{
+		Version:  report.SchemaVersion,
+		Summary:  report.ReportSummary{FilesChecked: 1},
+		Findings: findings,
+	}
+}
+
+func relocFinding(line int, fp string) report.Finding {
+	return report.Finding{
+		File: relocFile, Line: line, Rule: "CAL053", Severity: "warning",
+		Placement: config.PlacementInline, Message: "bad SETRANGE", Fingerprint: fp,
+	}
+}
+
+func relocClient(t *testing.T, srv *httptest.Server) *Client {
+	t.Helper()
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	return client
+}
+
+func TestSyncMRRelocatesThreadMovedToOtherLine(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// Open bot thread stuck on the OLD position (line 2, stale head SHA) while
+	// the developer moved the code to line 5.
+	mock.discussions = []Discussion{
+		relocThread("disc-moved", 10, "7777777777777701", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "7777777777777701"))
+	reviewCfg := config.Default().Review
+	reviewCfg.ResolvedPolicy = config.ResolvedPolicyDeleteEmpty
+	runSync := func(phase string) *SyncResult {
+		t.Helper()
+		res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+			ProjectID: "99", MRIID: 42, Review: reviewCfg,
+		})
+		if err != nil {
+			t.Fatalf("%s: SyncMR failed: %v", phase, err)
+		}
+		return res
+	}
+
+	res := runSync("relocate run")
+	if res.InlineRelocated != 1 || res.InlineKept != 0 || res.InlineCreated != 0 {
+		t.Fatalf("run 1: relocated=%d kept=%d created=%d, want 1/0/0", res.InlineRelocated, res.InlineKept, res.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 1 {
+		t.Fatalf("expected exactly 1 new inline discussion, got %d", len(mock.createdDiscussions))
+	}
+	nd := mock.createdDiscussions[0]
+	if nd.Position.NewLine != 5 || nd.Position.HeadSHA != mock.mr.DiffRefs.HeadSHA {
+		t.Fatalf("relocated thread at (line %d, sha %q), want (5, %q)", nd.Position.NewLine, nd.Position.HeadSHA, mock.mr.DiffRefs.HeadSHA)
+	}
+	if !strings.Contains(nd.Body, "fp=7777777777777701") {
+		t.Fatalf("relocated thread must reuse the fingerprint marker, got: %q", nd.Body)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-moved/notes/10") {
+		t.Fatalf("stale bot-only thread must be deleted, deletedNotes=%v", mock.deletedNotes)
+	}
+	if len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("bot-only stale thread must be deleted, not resolved: %v", mock.resolvedDiscIDs)
+	}
+
+	// Idempotency: the relocated thread is now anchored to the current head SHA
+	// and correct line -> the second run keeps it untouched.
+	res2 := runSync("second run")
+	if res2.InlineKept != 1 || res2.InlineRelocated != 0 || res2.InlineCreated != 0 {
+		t.Fatalf("run 2: kept=%d relocated=%d created=%d, want 1/0/0", res2.InlineKept, res2.InlineRelocated, res2.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 1 || len(mock.deletedNotes) != 1 || len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("run 2 must not touch threads: created=%d deleted=%v resolved=%v",
+			len(mock.createdDiscussions), mock.deletedNotes, mock.resolvedDiscIDs)
+	}
+}
+
+func TestSyncMRRelocatesThreadWithStaleHeadSHA(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// Same new_line, but GitLab could not rebase the thread: head_sha is stale,
+	// so the thread shows an outdated diff snapshot -> relocate to current head.
+	mock.discussions = []Discussion{
+		relocThread("disc-old-sha", 12, "7777777777777702", relocFile, 4, "stale111111111111", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(4, "7777777777777702"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || res.InlineKept != 0 {
+		t.Fatalf("relocated=%d kept=%d, want 1/0", res.InlineRelocated, res.InlineKept)
+	}
+	if len(mock.createdDiscussions) != 1 {
+		t.Fatalf("expected 1 relocated discussion, got %d", len(mock.createdDiscussions))
+	}
+	if nd := mock.createdDiscussions[0]; nd.Position.NewLine != 4 || nd.Position.HeadSHA != mock.mr.DiffRefs.HeadSHA {
+		t.Fatalf("relocated thread at (line %d, sha %q), want (4, %q)", nd.Position.NewLine, nd.Position.HeadSHA, mock.mr.DiffRefs.HeadSHA)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-old-sha/notes/12") {
+		t.Fatalf("outdated bot-only thread must be deleted, got %v", mock.deletedNotes)
+	}
+}
+
+func TestSyncMRRelocationResolvesHumanRepliedThreadAndKeptOnRerun(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// Stale thread that carries a human conversation: must be RESOLVED (never
+	// deleted) while the fresh thread continues at the new line.
+	mock.discussions = []Discussion{
+		relocThread("disc-talked", 10, "7777777777777703", relocFile, 2, "old0000000000000000", false,
+			Note{ID: 11, Body: "Thanks, moved the block already."}),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "7777777777777703"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || res.InlineKept != 0 {
+		t.Fatalf("run 1: relocated=%d kept=%d, want 1/0", res.InlineRelocated, res.InlineKept)
+	}
+	if len(mock.deletedNotes) != 0 {
+		t.Fatalf("thread with human replies must never be deleted, got %v", mock.deletedNotes)
+	}
+	if len(mock.resolvedDiscIDs) != 1 || mock.resolvedDiscIDs[0] != "disc-talked" {
+		t.Fatalf("expected disc-talked resolved, got %v", mock.resolvedDiscIDs)
+	}
+	if len(mock.createdDiscussions) != 1 || mock.createdDiscussions[0].Position.NewLine != 5 {
+		t.Fatalf("fresh thread must be created at line 5, got %+v", mock.createdDiscussions)
+	}
+
+	// Second run: existingByFP sees BOTH the resolved old thread and the open
+	// relocated thread; the open one must be selected as kept (not misread as
+	// human-suppressed).
+	res2, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR rerun failed: %v", err)
+	}
+	if res2.InlineKept != 1 || res2.InlineSuppressed != 0 || res2.InlineRelocated != 0 || res2.InlineCreated != 0 {
+		t.Fatalf("run 2: kept=%d suppressed=%d relocated=%d created=%d, want 1/0/0/0",
+			res2.InlineKept, res2.InlineSuppressed, res2.InlineRelocated, res2.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 1 || len(mock.resolvedDiscIDs) != 1 {
+		t.Fatalf("run 2 must not touch threads: created=%d resolved=%v", len(mock.createdDiscussions), mock.resolvedDiscIDs)
+	}
+}
+
+func TestSyncMRHumanResolvedThreadWithMovedLineStaysSuppressed(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// A human resolved the thread; even though the line moved afterwards, the
+	// finding must stay suppressed and never reopened or recreated.
+	mock.discussions = []Discussion{
+		relocThread("disc-resolved", 20, "7777777777777704", relocFile, 2, "old0000000000000000", true,
+			Note{ID: 21, Body: "Intentional here, safe.", Resolved: true}),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "7777777777777704"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineSuppressed != 1 || res.InlineKept != 0 || res.InlineRelocated != 0 || res.InlineCreated != 0 {
+		t.Fatalf("suppressed=%d kept=%d relocated=%d created=%d, want 1/0/0/0",
+			res.InlineSuppressed, res.InlineKept, res.InlineRelocated, res.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 0 {
+		t.Fatalf("human-resolved thread must never be recreated, got %+v", mock.createdDiscussions)
+	}
+	if len(mock.deletedNotes) != 0 || len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("human-resolved thread must not be touched: deleted=%v resolved=%v", mock.deletedNotes, mock.resolvedDiscIDs)
+	}
+}
+
+func TestSyncMRUpToDateAndPositionlessThreadsUntouched(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		// GitLab already rebased this thread: current head SHA + correct line.
+		relocThread("disc-current", 30, "7777777777777705", relocFile, 3, mock.mr.DiffRefs.HeadSHA, false),
+		// Legacy bot thread without position metadata -> trusted, never relocated.
+		{
+			ID: "disc-legacy",
+			Notes: []Note{
+				{ID: 31, Body: "issue\n<!-- prereviewcal:inline fp=7777777777777706 -->", Resolvable: true, Resolved: false},
+			},
+		},
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(
+		relocFinding(3, "7777777777777705"),
+		relocFinding(4, "7777777777777706"),
+	)
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineKept != 2 || res.InlineRelocated != 0 || res.InlineCreated != 0 {
+		t.Fatalf("kept=%d relocated=%d created=%d, want 2/0/0", res.InlineKept, res.InlineRelocated, res.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 0 || len(mock.deletedNotes) != 0 || len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("up-to-date threads must not be touched: created=%d deleted=%v resolved=%v",
+			len(mock.createdDiscussions), mock.deletedNotes, mock.resolvedDiscIDs)
+	}
+}
+
+func TestSyncMRDryRunRelocationPerformsNoMutatingCalls(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		relocThread("disc-dry", 10, "7777777777777707", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "7777777777777707"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, DryRun: true,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR dry-run failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || res.InlineKept != 0 {
+		t.Fatalf("dry-run: relocated=%d kept=%d, want 1/0", res.InlineRelocated, res.InlineKept)
+	}
+	if res.SummaryAction != "dry-run" {
+		t.Fatalf("SummaryAction = %q, want dry-run", res.SummaryAction)
+	}
+	if len(mock.createdDiscussions) != 0 || len(mock.deletedNotes) != 0 || len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("dry-run must not mutate discussions: created=%d deleted=%v resolved=%v",
+			len(mock.createdDiscussions), mock.deletedNotes, mock.resolvedDiscIDs)
+	}
+	if len(mock.createdNotes) != 0 || len(mock.updatedNotes) != 0 {
+		t.Fatalf("dry-run must not touch notes: created=%d updated=%v", len(mock.createdNotes), mock.updatedNotes)
+	}
+	// The relocated thread must count as an active open inline thread in the summary.
+	if !strings.Contains(res.SummaryBody, "inline-тредов: **1**") {
+		t.Fatalf("summary must count relocated thread as open inline:\n%s", res.SummaryBody)
+	}
+}
+
+func TestSyncMRRelocationKeepPolicyLeavesOldThreadUntouched(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		relocThread("disc-keep-old", 10, "7777777777777708", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "7777777777777708"))
+	reviewCfg := config.Default().Review
+	reviewCfg.ResolvedPolicy = config.ResolvedPolicyKeep
+
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || len(mock.createdDiscussions) != 1 {
+		t.Fatalf("relocated=%d created=%d, want 1/1", res.InlineRelocated, len(mock.createdDiscussions))
+	}
+	if len(mock.deletedNotes) != 0 || len(mock.resolvedDiscIDs) != 0 {
+		t.Fatalf("keep policy must leave the old thread untouched: deleted=%v resolved=%v",
+			mock.deletedNotes, mock.resolvedDiscIDs)
+	}
+
+	// Rerun with both (stale-old + fresh) threads open for the same fp: the
+	// fresh thread is preferred -> kept, no second relocation.
+	res2, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR rerun failed: %v", err)
+	}
+	if res2.InlineKept != 1 || res2.InlineRelocated != 0 || len(mock.createdDiscussions) != 1 {
+		t.Fatalf("run 2: kept=%d relocated=%d created=%d, want 1/0/1",
+			res2.InlineKept, res2.InlineRelocated, len(mock.createdDiscussions))
+	}
+}
+
+func TestSyncMRRelocationOverCapDemotesAndRetiresOldThread(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		// Fresh open thread consumes the only cap slot (kept first by line order).
+		relocThread("disc-fresh", 10, "7777777777777709", relocFile, 2, mock.mr.DiffRefs.HeadSHA, false),
+		// Stale thread for a finding moved to line 5 -> no cap budget left.
+		relocThread("disc-stale", 12, "777777777777770A", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(
+		relocFinding(2, "7777777777777709"),
+		relocFinding(5, "777777777777770a"),
+	)
+	reviewCfg := config.Default().Review
+	reviewCfg.MaxInlineComments = 1
+
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: reviewCfg,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineKept != 1 || res.InlineRelocated != 0 || res.DemotedOverflow != 1 {
+		t.Fatalf("kept=%d relocated=%d overflow=%d, want 1/0/1", res.InlineKept, res.InlineRelocated, res.DemotedOverflow)
+	}
+	if len(mock.createdDiscussions) != 0 {
+		t.Fatalf("over-cap finding must not create a thread, got %+v", mock.createdDiscussions)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-stale/notes/12") {
+		t.Fatalf("stale thread of demoted finding must be retired, got %v", mock.deletedNotes)
+	}
+}
+
+func TestSyncMRRelocationHTTP400FallsBackToSummaryAndRetiresOldThread(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// GitLab rejects the fresh position (e.g. truncated diff) with HTTP 400.
+	mock.rejectInlineLine[5] = true
+	mock.discussions = []Discussion{
+		relocThread("disc-reject", 10, "777777777777770B", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	rep := relocReport(relocFinding(5, "777777777777770b"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR must not abort on GitLab 400: %v", err)
+	}
+	if res.InlineRelocated != 0 || res.DemotedFallback != 1 || res.InlineCreated != 0 {
+		t.Fatalf("relocated=%d fallback=%d created=%d, want 0/1/0", res.InlineRelocated, res.DemotedFallback, res.InlineCreated)
+	}
+	if len(mock.createdDiscussions) != 0 {
+		t.Fatalf("400-rejected position must not register a thread, got %+v", mock.createdDiscussions)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-reject/notes/10") {
+		t.Fatalf("stale thread must be retired after 400 fallback, got %v", mock.deletedNotes)
+	}
+}
+
+func TestSyncMRRelocationOutsideDiffDemotesAndRetiresOldThread(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		relocThread("disc-outside", 10, "777777777777770C", relocFile, 2, "old0000000000000000", false),
+	}
+	client := relocClient(t, srv)
+
+	// The finding moved entirely outside the MR diff (line 99).
+	rep := relocReport(relocFinding(99, "777777777777770c"))
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review,
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 0 || res.DemotedOutside != 1 {
+		t.Fatalf("relocated=%d outside=%d, want 0/1", res.InlineRelocated, res.DemotedOutside)
+	}
+	if len(mock.createdDiscussions) != 0 {
+		t.Fatalf("outside-diff finding must not create a thread, got %+v", mock.createdDiscussions)
+	}
+	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-outside/notes/10") {
+		t.Fatalf("stale thread must be retired when demoted outside diff, got %v", mock.deletedNotes)
 	}
 }

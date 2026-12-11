@@ -185,8 +185,8 @@ func init() {
 			RUS: "dry-run",
 		},
 		UICLIGitLabReviewSummary: {
-			ENU: "gitlab-review (%s): MR !%d — findings=%d (inline created=%d kept=%d resolved=%d deleted=%d suppressed=%d demoted=%d, summary=%s)",
-			RUS: "gitlab-review (%s): MR !%d — замечаний: %d (inline: создано=%d, оставлено=%d, закрыто=%d, удалено=%d, подавлено=%d, в сводку=%d; сводка=%s)",
+			ENU: "gitlab-review (%s): MR !%d — findings=%d (inline created=%d relocated=%d kept=%d resolved=%d deleted=%d suppressed=%d demoted=%d, summary=%s)",
+			RUS: "gitlab-review (%s): MR !%d — замечаний: %d (inline: создано=%d, перемещено=%d, оставлено=%d, закрыто=%d, удалено=%d, подавлено=%d, в сводку=%d; сводка=%s)",
 		},
 		UICLIGitLabSummaryActionCreated: {
 			ENU: "created",
