@@ -342,9 +342,12 @@ func TestSyncMRFirstRunCapDemotionAndFallback(t *testing.T) {
 		t.Fatal("expected inline discussion on context line 13")
 	}
 
-	// Verify summary body includes sticky marker, fix hint, demoted table, and collapsed style list.
+	// Verify summary body includes sticky marker, severity breakdown, fix hint, demoted table, and collapsed style list.
 	if !strings.Contains(res.SummaryBody, SummaryMarker) {
 		t.Fatal("summary missing sticky marker")
+	}
+	if !strings.Contains(res.SummaryBody, "🔴 ошибок: **1** · 🟡 предупреждений: **4** · 🔵 инфо: **1**") {
+		t.Fatalf("summary missing severity breakdown line, got:\n%s", res.SummaryBody)
 	}
 	if !strings.Contains(res.SummaryBody, "prereviewcal fix --git-base origin/main") {
 		t.Fatal("summary missing auto-fix command")
