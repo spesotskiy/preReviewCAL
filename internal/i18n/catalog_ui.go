@@ -10,6 +10,9 @@ const (
 	UIGitLabSummaryWarnings     = "ui.gitlab.summary.warnings"
 	UIGitLabMetaCommit          = "ui.gitlab.meta.commit"
 	UIGitLabMetaFiles           = "ui.gitlab.meta.files"
+	UIGitLabMetaErrors          = "ui.gitlab.meta.errors"
+	UIGitLabMetaWarnings        = "ui.gitlab.meta.warnings"
+	UIGitLabMetaInfo            = "ui.gitlab.meta.info"
 	UIGitLabMetaInline          = "ui.gitlab.meta.inline"
 	UIGitLabMetaResolved        = "ui.gitlab.meta.resolved"
 	UIGitLabMetaSuppressed      = "ui.gitlab.meta.suppressed"
@@ -73,6 +76,18 @@ func init() {
 		UIGitLabMetaFiles: {
 			ENU: "files checked: **%d**",
 			RUS: "проверено файлов: **%d**",
+		},
+		UIGitLabMetaErrors: {
+			ENU: "🔴 errors: **%d**",
+			RUS: "🔴 ошибок: **%d**",
+		},
+		UIGitLabMetaWarnings: {
+			ENU: "🟡 warnings: **%d**",
+			RUS: "🟡 предупреждений: **%d**",
+		},
+		UIGitLabMetaInfo: {
+			ENU: "🔵 info: **%d**",
+			RUS: "🔵 инфо: **%d**",
 		},
 		UIGitLabMetaInline: {
 			ENU: "inline threads: **%d**",
