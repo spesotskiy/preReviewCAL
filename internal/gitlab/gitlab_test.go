@@ -27,6 +27,8 @@ type mockGitLabServer struct {
 
 	createdDiscussions []createdDiscReq
 	resolvedDiscIDs    []string
+	reopenedDiscIDs    []string
+	updatedDiscNotes   map[int]string
 	deletedNotes       []string
 	createdNotes       []string
 	updatedNotes       map[int]string
@@ -56,6 +58,7 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 		nextNoteID:       100,
 		nextDiscID:       1,
 		rejectInlineLine: make(map[int]bool),
+		updatedDiscNotes: make(map[int]string),
 		updatedNotes:     make(map[int]string),
 	}
 
@@ -107,13 +110,43 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(disc)
 			return
-		case r.Method == http.MethodPut && strings.HasPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/"):
-			discID := strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/")
-			m.resolvedDiscIDs = append(m.resolvedDiscIDs, discID)
+		case r.Method == http.MethodPut && strings.Contains(path, "/discussions/") && strings.Contains(path, "/notes/"):
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			rest := strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/")
+			idx := strings.LastIndex(rest, "/notes/")
+			discID, noteIDStr := rest[:idx], rest[idx+len("/notes/"):]
+			noteID, _ := strconv.Atoi(noteIDStr)
+			m.updatedDiscNotes[noteID] = req.Body
 			for i := range m.discussions {
 				if m.discussions[i].ID == discID {
 					for j := range m.discussions[i].Notes {
-						m.discussions[i].Notes[j].Resolved = true
+						if m.discussions[i].Notes[j].ID == noteID {
+							m.discussions[i].Notes[j].Body = req.Body
+						}
+					}
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(Note{ID: noteID, Body: req.Body})
+			return
+		case r.Method == http.MethodPut && strings.HasPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/"):
+			var req struct {
+				Resolved bool `json:"resolved"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			discID := strings.TrimPrefix(path, "/api/v4/projects/99/merge_requests/42/discussions/")
+			if req.Resolved {
+				m.resolvedDiscIDs = append(m.resolvedDiscIDs, discID)
+			} else {
+				m.reopenedDiscIDs = append(m.reopenedDiscIDs, discID)
+			}
+			for i := range m.discussions {
+				if m.discussions[i].ID == discID {
+					for j := range m.discussions[i].Notes {
+						m.discussions[i].Notes[j].Resolved = req.Resolved
 					}
 				}
 			}
@@ -1081,5 +1114,202 @@ func TestSyncMRRelocationOutsideDiffDemotesAndRetiresOldThread(t *testing.T) {
 	}
 	if len(mock.deletedNotes) != 1 || !strings.Contains(mock.deletedNotes[0], "/discussions/disc-outside/notes/10") {
 		t.Fatalf("stale thread must be retired when demoted outside diff, got %v", mock.deletedNotes)
+	}
+}
+
+func TestSyncMRSeverityEscalationReopensResolvedFreshThread(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	// Legacy resolved thread (no sev= in marker, warning inferred from badge) on current head_sha & line 5.
+	mock.discussions = []Discussion{
+		{
+			ID: "disc-legacy-warn",
+			Notes: []Note{
+				{
+					ID:         10,
+					Body:       "🟡 **[CAL063]** `warning` — GET() expects 1 arg\n\n<!-- prereviewcal:inline fp=8888888888888801 -->",
+					Resolvable: true,
+					Resolved:   true,
+					Position: &NotePosition{
+						NewPath: relocFile,
+						NewLine: 5,
+						HeadSHA: mock.mr.DiffRefs.HeadSHA,
+					},
+				},
+			},
+		},
+	}
+	client := relocClient(t, srv)
+
+	// Rule CAL063 was upgraded to severity=error in config.
+	f := relocFinding(5, "8888888888888801")
+	f.Rule = "CAL063"
+	f.Severity = "error"
+	rep := relocReport(f)
+
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || res.InlineSuppressed != 0 {
+		t.Fatalf("escalated resolved thread: relocated=%d suppressed=%d, want 1/0", res.InlineRelocated, res.InlineSuppressed)
+	}
+	if len(mock.reopenedDiscIDs) != 1 || mock.reopenedDiscIDs[0] != "disc-legacy-warn" {
+		t.Fatalf("expected disc-legacy-warn to be reopened, got reopened=%v", mock.reopenedDiscIDs)
+	}
+	upd, ok := mock.updatedDiscNotes[10]
+	if !ok || !strings.Contains(upd, "🔴") || !strings.Contains(upd, "sev=error") {
+		t.Fatalf("expected note #10 body updated to error + sev=error, got %q (ok=%v)", upd, ok)
+	}
+
+	// Second run on same error severity: kept open without extra updates.
+	mock.reopenedDiscIDs = nil
+	mock.updatedDiscNotes = make(map[int]string)
+	res2, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("second SyncMR failed: %v", err)
+	}
+	if res2.InlineKept != 1 || res2.InlineRelocated != 0 || len(mock.updatedDiscNotes) != 0 {
+		t.Fatalf("second run should keep cleanly: kept=%d relocated=%d updates=%d", res2.InlineKept, res2.InlineRelocated, len(mock.updatedDiscNotes))
+	}
+
+	// If developer resolves it again NOW that it is sev=error, it must stay suppressed.
+	mock.discussions[0].Notes[0].Resolved = true
+	res3, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("third SyncMR failed: %v", err)
+	}
+	if res3.InlineSuppressed != 1 || res3.InlineRelocated != 0 || len(mock.reopenedDiscIDs) != 0 {
+		t.Fatalf("re-resolved error thread must stay suppressed: suppressed=%d relocated=%d reopened=%v", res3.InlineSuppressed, res3.InlineRelocated, mock.reopenedDiscIDs)
+	}
+}
+
+func TestSyncMRSeverityEscalationOnStaleResolvedThreadCreatesFresh(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		{
+			ID: "disc-old-resolved",
+			Notes: []Note{
+				{
+					ID:         10,
+					Body:       "🟡 **[CAL063]** `warning` — old\n\n<!-- prereviewcal:inline fp=8888888888888802 sev=warning -->",
+					Resolvable: true,
+					Resolved:   true,
+					Position: &NotePosition{
+						NewPath: relocFile,
+						NewLine: 2,
+						HeadSHA: "old0000000000000000",
+					},
+				},
+			},
+		},
+	}
+	client := relocClient(t, srv)
+
+	f := relocFinding(5, "8888888888888802")
+	f.Rule = "CAL063"
+	f.Severity = "error"
+	res, err := SyncMR(context.Background(), client, relocReport(f), SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineRelocated != 1 || len(mock.createdDiscussions) != 1 {
+		t.Fatalf("expected 1 fresh escalated thread created, got relocated=%d created=%d", res.InlineRelocated, len(mock.createdDiscussions))
+	}
+	if mock.createdDiscussions[0].Position.NewLine != 5 || !strings.Contains(mock.createdDiscussions[0].Body, "sev=error") {
+		t.Fatalf("unexpected fresh escalated discussion: %+v", mock.createdDiscussions[0])
+	}
+	if len(mock.deletedNotes) != 0 {
+		t.Fatalf("historical resolved thread must not be deleted, got deleted=%v", mock.deletedNotes)
+	}
+}
+
+func TestSyncMRSeverityDowngradeUpdatesResolvedBodyWithoutReopening(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		{
+			ID: "disc-resolved-err",
+			Notes: []Note{
+				{
+					ID:         10,
+					Body:       "🔴 **[CAL063]** `error` — old\n\n<!-- prereviewcal:inline fp=8888888888888803 sev=error -->",
+					Resolvable: true,
+					Resolved:   true,
+					Position: &NotePosition{
+						NewPath: relocFile,
+						NewLine: 5,
+						HeadSHA: mock.mr.DiffRefs.HeadSHA,
+					},
+				},
+			},
+		},
+	}
+	client := relocClient(t, srv)
+
+	f := relocFinding(5, "8888888888888803")
+	f.Rule = "CAL063"
+	f.Severity = "warning"
+	res, err := SyncMR(context.Background(), client, relocReport(f), SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineSuppressed != 1 || len(mock.reopenedDiscIDs) != 0 {
+		t.Fatalf("downgraded resolved thread must stay resolved: suppressed=%d reopened=%v", res.InlineSuppressed, mock.reopenedDiscIDs)
+	}
+	upd, ok := mock.updatedDiscNotes[10]
+	if !ok || !strings.Contains(upd, "🟡") || !strings.Contains(upd, "sev=warning") {
+		t.Fatalf("expected note #10 body updated to warning + sev=warning, got %q (ok=%v)", upd, ok)
+	}
+}
+
+func TestSyncMRSeverityChangeUpdatesOpenThreadInPlace(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	mock.diffs = relocMRDiff()
+	mock.discussions = []Discussion{
+		{
+			ID: "disc-open-warn",
+			Notes: []Note{
+				{
+					ID:         10,
+					Body:       "🟡 **[CAL053]** `warning` — old\n\n<!-- prereviewcal:inline fp=8888888888888804 sev=warning -->",
+					Resolvable: true,
+					Resolved:   false,
+					Position: &NotePosition{
+						NewPath: relocFile,
+						NewLine: 5,
+						HeadSHA: mock.mr.DiffRefs.HeadSHA,
+					},
+				},
+			},
+		},
+	}
+	client := relocClient(t, srv)
+
+	f := relocFinding(5, "8888888888888804")
+	f.Severity = "error"
+	res, err := SyncMR(context.Background(), client, relocReport(f), SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, Language: "enu",
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed: %v", err)
+	}
+	if res.InlineKept != 1 || res.InlineRelocated != 0 || len(mock.createdDiscussions) != 0 {
+		t.Fatalf("open fresh thread should update in place: kept=%d relocated=%d created=%d", res.InlineKept, res.InlineRelocated, len(mock.createdDiscussions))
+	}
+	upd, ok := mock.updatedDiscNotes[10]
+	if !ok || !strings.Contains(upd, "🔴") || !strings.Contains(upd, "sev=error") {
+		t.Fatalf("expected open note #10 updated to error + sev=error, got %q (ok=%v)", upd, ok)
 	}
 }
