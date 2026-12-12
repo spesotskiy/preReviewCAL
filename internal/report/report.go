@@ -136,7 +136,7 @@ func (b *Builder) AddConflict(c uniqueness.Conflict, sourceBytes []byte) {
 		File:        file,
 		Line:        line,
 		Rule:        config.RuleNumericIDUniqueness,
-		Severity:    string(rules.SeverityError),
+		Severity:    b.cfg.RuleSeverity(config.RuleNumericIDUniqueness, string(rules.SeverityError)),
 		Placement:   placement,
 		Message:     c.LocalizedMessage(lang),
 		Messages:    localizedMessages(c.MessageKey, c.LocalizedMessage),
@@ -181,10 +181,11 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 			if sev == "" {
 				sev = string(rules.SeverityWarning)
 			}
+			sev = b.cfg.RuleSeverity(d.Rule, sev)
 
 			if d.Fixed {
 				fs.FixCount++
-			} else if d.Severity == rules.SeverityError {
+			} else if sev == string(rules.SeverityError) {
 				fs.ErrCount++
 			} else {
 				fs.WarnCount++
@@ -419,6 +420,20 @@ func codeQualitySeverity(f Finding) string {
 	default:
 		return "info"
 	}
+}
+
+// HasNonIgnoredFindings reports whether r contains at least one finding whose
+// placement is not "ignore".
+func HasNonIgnoredFindings(r *Report) bool {
+	if r == nil {
+		return false
+	}
+	for _, f := range r.Findings {
+		if f.Placement != config.PlacementIgnore {
+			return true
+		}
+	}
+	return false
 }
 
 // ShouldFail reports whether a review run should exit with status 1 under the

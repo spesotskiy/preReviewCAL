@@ -259,6 +259,19 @@ func (c *Client) ResolveDiscussion(ctx context.Context, projectID string, mrIID 
 	return err
 }
 
+// UpdateDiscussionNote updates the body of a single note inside a discussion thread.
+func (c *Client) UpdateDiscussionNote(ctx context.Context, projectID string, mrIID int, discussionID string, noteID int, body string) (*Note, error) {
+	payload := struct {
+		Body string `json:"body"`
+	}{Body: body}
+	var note Note
+	u := fmt.Sprintf("%s/discussions/%s/notes/%d", c.mrPath(projectID, mrIID, ""), url.PathEscape(discussionID), noteID)
+	if _, err := c.doJSON(ctx, http.MethodPut, u, payload, &note); err != nil {
+		return nil, err
+	}
+	return &note, nil
+}
+
 // DeleteDiscussionNote deletes a single note inside a discussion thread.
 func (c *Client) DeleteDiscussionNote(ctx context.Context, projectID string, mrIID int, discussionID string, noteID int) error {
 	u := fmt.Sprintf("%s/discussions/%s/notes/%d", c.mrPath(projectID, mrIID, ""), url.PathEscape(discussionID), noteID)

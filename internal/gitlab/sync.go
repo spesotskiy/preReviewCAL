@@ -21,7 +21,7 @@ const (
 	SummaryMarker = "<!-- prereviewcal:summary -->"
 )
 
-var inlineMarkerRE = regexp.MustCompile(`<!--\s*prereviewcal:inline\s+fp=([0-9a-fA-F]+)\s*-->`)
+var inlineMarkerRE = regexp.MustCompile(`<!--\s*prereviewcal:inline\s+fp=([0-9a-fA-F]+)(?:\s+sev=(error|warning|info))?\s*-->`)
 
 // SyncOptions controls how a report is synchronized to a GitLab Merge Request.
 type SyncOptions struct {
@@ -57,6 +57,7 @@ type botThread struct {
 	discussionID    string
 	rootNoteID      int
 	fingerprint     string
+	severity        string // "error", "warning", "info", or "" if unknown (legacy test notes)
 	resolved        bool
 	hasHumanReplies bool
 
@@ -236,20 +237,66 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		handledFP[f.Fingerprint] = true
 
 		active, open := pickActiveBotThread(threads, headSHA)
+		retireOld := true
 		if !open {
-			res.InlineSuppressed++
-			continue
-		}
-		if !isThreadPositionStale(active, f, headSHA) {
+			latestResolved := pickLatestResolvedBotThread(threads, headSHA)
+			if !isSeverityChanged(latestResolved.severity, f.Severity) {
+				res.InlineSuppressed++
+				continue
+			}
+			// Severity changed on a previously resolved thread:
+			// - Downgrade (e.g. error -> warning): refresh the comment text/marker
+			//   in place while keeping it resolved (suppressed).
+			// - Escalation (e.g. warning -> error): re-evaluate as active! If the
+			//   position is still fresh, update the body and reopen the thread;
+			//   if the position is stale, fall through to create a fresh open
+			//   thread at the current line (leaving the old resolved thread as history).
+			if !isSeverityEscalated(latestResolved.severity, f.Severity) {
+				if !opts.DryRun && latestResolved.rootNoteID > 0 {
+					body := renderInlineBody(f, lang)
+					if _, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, latestResolved.discussionID, latestResolved.rootNoteID, body); err != nil {
+						return nil, fmt.Errorf("update resolved discussion %s severity: %w", latestResolved.discussionID, err)
+					}
+				}
+				res.InlineSuppressed++
+				continue
+			}
+			if !isThreadPositionStale(latestResolved, f, headSHA) {
+				if !opts.DryRun {
+					if latestResolved.rootNoteID > 0 {
+						body := renderInlineBody(f, lang)
+						if _, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, latestResolved.discussionID, latestResolved.rootNoteID, body); err != nil {
+							return nil, fmt.Errorf("update escalated discussion %s: %w", latestResolved.discussionID, err)
+						}
+					}
+					if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, latestResolved.discussionID, false); err != nil {
+						return nil, fmt.Errorf("reopen escalated discussion %s: %w", latestResolved.discussionID, err)
+					}
+				}
+				res.InlineRelocated++
+				activeOpenCount++
+				continue
+			}
+			// Escalated AND stale position: create a fresh open thread at the
+			// current line; leave the already-resolved historical thread alone.
+			active = latestResolved
+			retireOld = false
+		} else if !isThreadPositionStale(active, f, headSHA) {
+			if isSeverityChanged(active.severity, f.Severity) && !opts.DryRun && active.rootNoteID > 0 {
+				body := renderInlineBody(f, lang)
+				if _, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, active.discussionID, active.rootNoteID, body); err != nil {
+					return nil, fmt.Errorf("update discussion %s severity: %w", active.discussionID, err)
+				}
+			}
 			res.InlineKept++
 			activeOpenCount++
 			continue
 		}
 
-		// The open thread is anchored to an outdated diff position. Relocate it
-		// by creating a fresh thread at the current position FIRST (so no gap
-		// appears on API errors), then retiring the stale one. The stale thread
-		// deliberately does not count against the cap.
+		// The open thread is anchored to an outdated diff position (or a resolved
+		// thread with stale position escalated in severity). Relocate it by
+		// creating a fresh thread at the current position FIRST (so no gap
+		// appears on API errors), then retiring the stale one when open.
 		kind, reason := 0, "" // 1 = outside-diff, 2 = overflow, 3 = GitLab 400
 		switch {
 		case !hasDiffRefs:
@@ -293,9 +340,9 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			}
 		}
 
-		// Retire the outdated ghost thread (bot-only threads are deleted,
+		// Retire the outdated open ghost thread (bot-only threads are deleted,
 		// threads with human conversation are only resolved; "keep" leaves it).
-		if !opts.DryRun {
+		if retireOld && !opts.DryRun {
 			if err := retireStaleBotThread(ctx, client, opts, resolvedPolicy, active); err != nil {
 				return nil, err
 			}
@@ -404,10 +451,15 @@ func parseBotThread(d Discussion) (botThread, bool) {
 			nonSystem++
 		}
 	}
+	sev := strings.ToLower(m[2])
+	if sev == "" {
+		sev = inferSeverityFromBody(root.Body)
+	}
 	bt := botThread{
 		discussionID:    d.ID,
 		rootNoteID:      root.ID,
 		fingerprint:     strings.ToLower(m[1]),
+		severity:        sev,
 		resolved:        root.Resolved,
 		hasHumanReplies: nonSystem > 1,
 	}
@@ -418,6 +470,71 @@ func parseBotThread(d Discussion) (botThread, bool) {
 		bt.headSHA = root.Position.HeadSHA
 	}
 	return bt, true
+}
+
+func inferSeverityFromBody(body string) string {
+	firstLine := body
+	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+		firstLine = firstLine[:idx]
+	}
+	switch {
+	case strings.Contains(firstLine, "🔴"),
+		strings.Contains(firstLine, "`error`"),
+		strings.Contains(firstLine, "`ошибка`"):
+		return string(rules.SeverityError)
+	case strings.Contains(firstLine, "🟡"),
+		strings.Contains(firstLine, "`warning`"),
+		strings.Contains(firstLine, "`предупреждение`"):
+		return string(rules.SeverityWarning)
+	case strings.Contains(firstLine, "🔵"),
+		strings.Contains(firstLine, "`info`"),
+		strings.Contains(firstLine, "`инфо`"):
+		return string(rules.SeverityInfo)
+	default:
+		return ""
+	}
+}
+
+func normalizeFindingSeverity(sev string) string {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case string(rules.SeverityError):
+		return string(rules.SeverityError)
+	case string(rules.SeverityInfo):
+		return string(rules.SeverityInfo)
+	default:
+		return string(rules.SeverityWarning)
+	}
+}
+
+func isSeverityChanged(prevSev, currSev string) bool {
+	if prevSev == "" {
+		return false
+	}
+	return strings.ToLower(prevSev) != normalizeFindingSeverity(currSev)
+}
+
+func isSeverityEscalated(prevSev, currSev string) bool {
+	if !isSeverityChanged(prevSev, currSev) {
+		return false
+	}
+	return report.SeverityRank(normalizeFindingSeverity(currSev)) < report.SeverityRank(prevSev)
+}
+
+func pickLatestResolvedBotThread(threads []botThread, headSHA string) botThread {
+	best := threads[0]
+	for _, t := range threads[1:] {
+		bestFresh := headSHA != "" && best.headSHA == headSHA
+		candFresh := headSHA != "" && t.headSHA == headSHA
+		switch {
+		case candFresh && !bestFresh:
+			best = t
+		case bestFresh && !candFresh:
+			// keep current head SHA thread
+		case t.rootNoteID > best.rootNoteID:
+			best = t
+		}
+	}
+	return best
 }
 
 // pickActiveBotThread selects the thread that represents the fingerprint today:
@@ -526,7 +643,7 @@ func renderInlineBody(f report.Finding, lang string) string {
 	if f.Fixable {
 		fmt.Fprintf(&b, "\n%s\n", i18n.Format(lang, i18n.UIGitLabInlineFixHint))
 	}
-	fmt.Fprintf(&b, "\n<!-- prereviewcal:inline fp=%s -->", f.Fingerprint)
+	fmt.Fprintf(&b, "\n<!-- prereviewcal:inline fp=%s sev=%s -->", f.Fingerprint, normalizeFindingSeverity(f.Severity))
 	return b.String()
 }
 

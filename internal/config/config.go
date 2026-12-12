@@ -236,6 +236,12 @@ type ReviewConfig struct {
 	// FailOn determines the CI exit code policy for gitlab-review:
 	// "error" (default), "inline", "any", or "never".
 	FailOn string `json:"failOn"`
+	// WarnExitCode sets an optional non-zero exit code (3..125, e.g. 10) returned
+	// by gitlab-review when non-ignored findings exist that do not trigger FailOn.
+	// Combine with GitLab CI `allow_failure: { exit_codes: [10] }` to show a
+	// 3-state pipeline traffic light: green (0), yellow warning (10), red fail (1).
+	// 0 disables warning exit codes (returns 0 when FailOn does not trigger).
+	WarnExitCode int `json:"warnExitCode,omitempty"`
 }
 
 // ShouldPostSummaryWhenClean reports whether a summary comment should be created
@@ -285,6 +291,10 @@ type RuleConfig struct {
 	// Placement controls MR review gradation for this rule:
 	// "inline" (attach to diff line), "summary" (grouped list), or "ignore".
 	Placement string `json:"placement,omitempty"`
+	// Severity optionally overrides the reported severity ("error", "warning",
+	// or "info") for findings produced by this rule in JSON/Code Quality/GitLab
+	// review output. Empty keeps each rule's built-in severity.
+	Severity string `json:"severity,omitempty"`
 	// ExcludePattern is an optional regexp matched against the normalized
 	// ('/'-separated, cleaned) object file path. When it matches, the rule is
 	// disabled for that file. Used by CAL010/CAL011 to exempt test objects
@@ -550,6 +560,7 @@ type rawRuleConfig struct {
 	IndentSize     int     `json:"indentSize,omitempty"`
 	RenameSuffix   string  `json:"renameSuffix,omitempty"`
 	Placement      string  `json:"placement,omitempty"`
+	Severity       string  `json:"severity,omitempty"`
 	ExcludePattern *string `json:"excludePattern,omitempty"`
 }
 
@@ -576,6 +587,7 @@ func Parse(data []byte) (*Config, error) {
 			ResolvedPolicy       string `json:"resolvedPolicy"`
 			PostSummaryWhenClean *bool  `json:"postSummaryWhenClean"`
 			FailOn               string `json:"failOn"`
+			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
 		Rules map[string]rawRuleConfig `json:"rules"`
 	}
@@ -711,6 +723,12 @@ func Parse(data []byte) (*Config, error) {
 					FailOnError, FailOnInline, FailOnAny, FailOnNever, raw.Review.FailOn)
 			}
 		}
+		if raw.Review.WarnExitCode != nil {
+			if !ValidWarnExitCode(*raw.Review.WarnExitCode) {
+				return nil, fmt.Errorf("review.warnExitCode must be 0 or between 3 and 125, got %d", *raw.Review.WarnExitCode)
+			}
+			cfg.Review.WarnExitCode = *raw.Review.WarnExitCode
+		}
 	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
@@ -734,6 +752,13 @@ func Parse(data []byte) (*Config, error) {
 			}
 			existing.Placement = p
 		}
+		if rc.Severity != "" {
+			s, ok := normalizeSeverity(rc.Severity)
+			if !ok {
+				return nil, fmt.Errorf("rules.%s.severity must be \"error\", \"warning\", or \"info\", got %q", upper, rc.Severity)
+			}
+			existing.Severity = s
+		}
 		if rc.ExcludePattern != nil {
 			if *rc.ExcludePattern != "" {
 				if _, err := regexp.Compile(*rc.ExcludePattern); err != nil {
@@ -748,6 +773,13 @@ func Parse(data []byte) (*Config, error) {
 	return cfg, nil
 }
 
+// ValidWarnExitCode reports whether code is 0 (disabled) or a safe custom exit
+// code (3..125) that does not collide with 0 (clean), 1 (fail), 2 (CLI/API
+// error), or POSIX signal codes (126+).
+func ValidWarnExitCode(code int) bool {
+	return code == 0 || (code >= 3 && code <= 125)
+}
+
 func normalizePlacement(v string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case PlacementInline, PlacementSummary, PlacementIgnore:
@@ -755,6 +787,26 @@ func normalizePlacement(v string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func normalizeSeverity(v string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "error", "warning", "info":
+		return strings.ToLower(strings.TrimSpace(v)), true
+	default:
+		return "", false
+	}
+}
+
+// RuleSeverity returns the configured severity override ("error", "warning",
+// or "info") for a rule code, or fallback when no override is configured.
+func (c *Config) RuleSeverity(code, fallback string) string {
+	if c != nil {
+		if rc, ok := c.Rules[strings.ToUpper(strings.TrimSpace(code))]; ok && rc.Severity != "" {
+			return rc.Severity
+		}
+	}
+	return fallback
 }
 
 // RulePlacement returns the configured review placement ("inline", "summary",
