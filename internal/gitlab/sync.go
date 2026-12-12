@@ -19,9 +19,15 @@ import (
 const (
 	// SummaryMarker identifies the single sticky summary note maintained by PreReviewCAL.
 	SummaryMarker = "<!-- prereviewcal:summary -->"
+	// summaryAckMarkerPrefix opens the hidden machine-readable list of warning
+	// fingerprints a human acknowledged by resolving the summary discussion
+	// ("Resolve thread" on the summary). Such warnings are not recreated as
+	// inline threads on later pushes until they disappear or change identity.
+	summaryAckMarkerPrefix = "<!-- prereviewcal:summary-ack fps="
 )
 
 var inlineMarkerRE = regexp.MustCompile(`<!--\s*prereviewcal:inline\s+fp=([0-9a-fA-F]+)(?:\s+sev=(error|warning|info))?\s*-->`)
+var summaryAckRE = regexp.MustCompile(`<!--\s*prereviewcal:summary-ack\s+fps=([0-9a-fA-F,]+)\s*-->`)
 
 // SyncOptions controls how a report is synchronized to a GitLab Merge Request.
 type SyncOptions struct {
@@ -41,16 +47,21 @@ type SyncResult struct {
 	HeadSHA          string
 	InlineCreated    int
 	InlineKept       int
-	InlineRelocated  int // stale/drifted open thread recreated at the current (file, line) on head SHA
+	InlineRelocated  int // drifted open thread recreated at the current (file, line); a new head SHA alone does NOT relocate
 	InlineSuppressed int // still present in code, but manually resolved by a human
 	InlineResolved   int // fixed in code -> auto-resolved
 	InlineDeleted    int // fixed in code -> deleted (under delete-empty policy)
 	DemotedOutside   int // inline finding whose line is not in MR diff
 	DemotedOverflow  int // inline finding exceeding maxInlineComments cap
-	DemotedFallback  int // inline finding rejected by GitLab with HTTP 400
+	DemotedFallback  int // inline finding rejected by GitLab with HTTP 400/422
 	SummaryFindings  int
 	SummaryAction    string // "created" | "updated" | "skipped" | "dry-run"
 	SummaryBody      string
+
+	InlineDraftsPublished int // inline draft notes materialized via one bulk_publish call (one consolidated notification)
+	SummarySuppressed     int // non-error summary/demoted findings suppressed via resolved summary discussion
+	ActiveWarnings        int // unsuppressed non-ignored warning/info findings remaining
+	ActiveErrors          int // unsuppressed non-ignored error findings remaining
 }
 
 type botThread struct {
@@ -71,8 +82,66 @@ type botThread struct {
 }
 
 type demotedFinding struct {
-	finding report.Finding
-	reason  string
+	finding    report.Finding
+	reason     string
+	suppressed bool // acknowledged via a resolved summary discussion (SummarySuppressed)
+}
+
+// existingSummary locates the sticky summary maintained on the MR. The modern
+// format is a resolvable top-level discussion whose "Resolve thread" button
+// acknowledges (suppresses) the warning fingerprints listed in its hidden ack
+// marker; legacy MRs still carry a plain non-resolvable note.
+type existingSummary struct {
+	isDiscussion bool
+	discussionID string
+	noteID       int // root note ID of the discussion, or the legacy note ID
+	resolved     bool
+	body         string
+}
+
+// findExistingSummary searches discussions first (current summary format) and
+// falls back to plain notes for backward compatibility with older MRs.
+func findExistingSummary(discussions []Discussion, notes []Note) *existingSummary {
+	for _, d := range discussions {
+		if len(d.Notes) == 0 {
+			continue
+		}
+		root := d.Notes[0]
+		if root.System || !strings.Contains(root.Body, SummaryMarker) {
+			continue
+		}
+		return &existingSummary{
+			isDiscussion: true,
+			discussionID: d.ID,
+			noteID:       root.ID,
+			resolved:     root.Resolved,
+			body:         root.Body,
+		}
+	}
+	for i := range notes {
+		if notes[i].System || !strings.Contains(notes[i].Body, SummaryMarker) {
+			continue
+		}
+		return &existingSummary{isDiscussion: false, noteID: notes[i].ID, body: notes[i].Body}
+	}
+	return nil
+}
+
+// parseSummaryAckFPs extracts the acknowledged fingerprint set from the hidden
+// summary-ack marker. Returns nil when the marker is absent (legacy body).
+func parseSummaryAckFPs(body string) map[string]bool {
+	m := summaryAckRE.FindStringSubmatch(body)
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]bool)
+	for _, fp := range strings.Split(m[1], ",") {
+		fp = strings.ToLower(strings.TrimSpace(fp))
+		if fp != "" {
+			out[fp] = true
+		}
+	}
+	return out
 }
 
 // SyncMR synchronizes rep to the target GitLab Merge Request idempotently:
@@ -126,6 +195,19 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		TargetBranch: mr.TargetBranch,
 		HeadSHA:      headSHA,
 	}
+
+	// 0. Locate the sticky summary BEFORE reconciling inline threads: when a
+	//    human resolved the summary discussion, the fingerprints listed in its
+	//    hidden ack marker suppress non-error warnings (no new inline thread,
+	//    no warning counters) until they disappear or a new finding shows up.
+	existingSummary := findExistingSummary(discussions, notes)
+	var ackedFPs map[string]bool
+	if existingSummary != nil && existingSummary.isDiscussion && existingSummary.resolved {
+		ackedFPs = parseSummaryAckFPs(existingSummary.body)
+	}
+	// Fingerprints excluded from ActiveWarnings/ActiveErrors (human-resolved
+	// inline threads plus summary-acknowledged warnings).
+	suppressedFPs := make(map[string]bool)
 
 	// 1. Index existing bot inline threads by fingerprint.
 	existingByFP := make(map[string][]botThread)
@@ -226,6 +308,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	hasDiffRefs := mr.DiffRefs.BaseSHA != "" && mr.DiffRefs.StartSHA != "" && mr.DiffRefs.HeadSHA != ""
 	maxInline := opts.Review.MaxInlineComments
 	var demoted []demotedFinding
+	batch := &inlineBatcher{client: client, opts: opts}
 
 	handledFP := make(map[string]bool)
 	activeOpenCount := 0
@@ -242,6 +325,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			latestResolved := pickLatestResolvedBotThread(threads, headSHA)
 			if !isSeverityChanged(latestResolved.severity, f.Severity) {
 				res.InlineSuppressed++
+				suppressedFPs[strings.ToLower(f.Fingerprint)] = true
 				continue
 			}
 			// Severity changed on a previously resolved thread:
@@ -259,6 +343,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 					}
 				}
 				res.InlineSuppressed++
+				suppressedFPs[strings.ToLower(f.Fingerprint)] = true
 				continue
 			}
 			if !isThreadPositionStale(latestResolved, f, headSHA) {
@@ -312,14 +397,18 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 				pos := buildInlinePosition(mr, diffPos)
 				body := renderInlineBody(f, lang)
 				if !opts.DryRun {
-					if _, err := client.CreateInlineDiscussion(ctx, opts.ProjectID, opts.MRIID, body, pos); err != nil {
-						var apiErr *APIError
-						if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
-							// GitLab rejected the fresh position too: demote to summary.
-							kind, reason = 3, i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)
-						} else {
-							return nil, fmt.Errorf("relocate inline discussion to %s:%d: %w", f.File, f.Line, err)
-						}
+					st, serr := batch.stage(ctx, f, body, pos)
+					if serr != nil {
+						return nil, serr
+					}
+					if st == inlineStageRejected {
+						// GitLab rejected the fresh position too: demote to summary.
+						kind, reason = 3, i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)
+					} else if retireOld {
+						// Defer retiring the stale ghost thread until the replacement
+						// batch is actually published (batch.finish): if the bulk
+						// publish fails, the existing discussion must not be lost.
+						batch.retire = append(batch.retire, active)
 					}
 				}
 			}
@@ -338,24 +427,35 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			case 3:
 				res.DemotedFallback++
 			}
-		}
-
-		// Retire the outdated open ghost thread (bot-only threads are deleted,
-		// threads with human conversation are only resolved; "keep" leaves it).
-		if retireOld && !opts.DryRun {
-			if err := retireStaleBotThread(ctx, client, opts, resolvedPolicy, active); err != nil {
-				return nil, err
+			// The finding got demoted instead of relocated: the outdated ghost
+			// thread has no replacement, so retire it right away (bot-only threads
+			// are deleted, threads with human conversation are only resolved;
+			// the "keep" policy leaves it untouched).
+			if retireOld && !opts.DryRun {
+				if err := retireStaleBotThread(ctx, client, opts, resolvedPolicy, active); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 
 	// 5. Create new inline discussions up to MaxInlineComments, demoting
-	// outside-diff / overflow / HTTP-400 findings cleanly to the summary note.
+	// outside-diff / overflow / HTTP-400/422 findings cleanly to the summary
+	// note. Warnings already acknowledged via a resolved summary discussion
+	// are suppressed outright: no new thread even with free cap budget, and no
+	// cap slot is consumed. Error findings are never suppressed this way.
 	for _, f := range inlineCandidates {
 		if handledFP[f.Fingerprint] {
 			continue
 		}
 		handledFP[f.Fingerprint] = true
+
+		if !isErrorFinding(f) && ackedFPs[strings.ToLower(f.Fingerprint)] {
+			demoted = append(demoted, demotedFinding{finding: f, suppressed: true})
+			res.SummarySuppressed++
+			suppressedFPs[strings.ToLower(f.Fingerprint)] = true
+			continue
+		}
 
 		if !hasDiffRefs {
 			demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonOutsideDiff)})
@@ -380,60 +480,299 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 
 		body := renderInlineBody(f, lang)
 		if !opts.DryRun {
-			if _, err := client.CreateInlineDiscussion(ctx, opts.ProjectID, opts.MRIID, body, pos); err != nil {
-				var apiErr *APIError
-				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
-					// GitLab rejected the diff position (e.g. truncated diff / moved context).
-					// Fall back gracefully to the summary note rather than aborting review.
-					demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)})
-					res.DemotedFallback++
-					continue
-				}
-				return nil, fmt.Errorf("create inline discussion at %s:%d: %w", f.File, f.Line, err)
+			st, serr := batch.stage(ctx, f, body, pos)
+			if serr != nil {
+				return nil, serr
+			}
+			if st == inlineStageRejected {
+				// GitLab rejected the diff position (e.g. truncated diff / moved context).
+				// Fall back gracefully to the summary note rather than aborting review.
+				demoted = append(demoted, demotedFinding{finding: f, reason: i18n.Format(lang, i18n.UIGitLabReasonDiffPosition)})
+				res.DemotedFallback++
+				continue
 			}
 		}
 		res.InlineCreated++
 		activeOpenCount++
 	}
 
-	res.SummaryFindings = len(summaryFindings)
-
-	// 6. Find and upsert the single sticky summary note.
-	var existingSummary *Note
-	for i := range notes {
-		if !notes[i].System && strings.Contains(notes[i].Body, SummaryMarker) {
-			existingSummary = &notes[i]
-			break
+	// Publish all staged inline draft notes with exactly one bulk_publish call
+	// (one consolidated e-mail for N threads), then retire relocated ghosts.
+	if !opts.DryRun {
+		if err := batch.finish(ctx, res, resolvedPolicy); err != nil {
+			return nil, err
 		}
 	}
 
-	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings, lang)
-	res.SummaryBody = summaryBody
+	res.SummaryFindings = len(summaryFindings)
 
+	// 6. Summary accounting: split summary-tier and demoted findings into
+	// errors, already-acknowledged warnings (suppressed) and genuinely new
+	// warnings; the latter two decide the resolvable summary discussion status.
+	hasSummaryError := false
+	hasNewSummaryWarning := false
+	currentNonErrorFPs := make(map[string]bool)
+	for i := range demoted {
+		df := &demoted[i]
+		if isErrorFinding(df.finding) {
+			hasSummaryError = true
+			continue
+		}
+		fp := strings.ToLower(df.finding.Fingerprint)
+		currentNonErrorFPs[fp] = true
+		if df.suppressed {
+			continue // already counted while creating inline candidates
+		}
+		if ackedFPs[fp] {
+			df.suppressed = true
+			res.SummarySuppressed++
+			suppressedFPs[fp] = true
+			continue
+		}
+		hasNewSummaryWarning = true
+	}
+	for _, f := range summaryFindings {
+		if isErrorFinding(f) {
+			hasSummaryError = true
+			continue
+		}
+		fp := strings.ToLower(f.Fingerprint)
+		currentNonErrorFPs[fp] = true
+		if ackedFPs[fp] {
+			res.SummarySuppressed++
+			suppressedFPs[fp] = true
+			continue
+		}
+		hasNewSummaryWarning = true
+	}
+
+	// 7. Unsuppressed non-ignored findings still on the table drive the CI
+	// warning/error counters (suppressed = human-resolved inline threads and
+	// summary-acknowledged warnings).
+	for _, f := range rep.Findings {
+		if f.Placement == config.PlacementIgnore {
+			continue
+		}
+		if suppressedFPs[strings.ToLower(f.Fingerprint)] {
+			continue
+		}
+		if isErrorFinding(f) {
+			res.ActiveErrors++
+		} else {
+			res.ActiveWarnings++
+		}
+	}
+
+	// 8. Upsert the single sticky summary: resolvable discussion (modern
+	// servers) or legacy plain note, respecting the human Resolve-thread ack.
 	nonIgnoredCount := len(inlineCandidates) + len(summaryFindings)
 	if nonIgnoredCount == 0 && existingSummary == nil && !opts.Review.ShouldPostSummaryWhenClean() {
 		res.SummaryAction = "skipped"
 		return res, nil
 	}
 
+	summaryKeptResolved := false
+	summaryReopen := false
+	if existingSummary != nil && existingSummary.isDiscussion && existingSummary.resolved {
+		if hasSummaryError || hasNewSummaryWarning {
+			summaryReopen = true
+		} else {
+			summaryKeptResolved = true
+		}
+	}
+
+	// Ack marker: reopened / fresh summaries list ALL current non-error fps so
+	// the next Resolve covers everything visible; a kept-resolved summary lists
+	// only current ∩ already-acked, so a fixed warning that later returns is
+	// treated as new (and reopens the summary).
+	ackFPs := sortedSetKeys(currentNonErrorFPs)
+	if summaryKeptResolved {
+		kept := make(map[string]bool, len(ackFPs))
+		for _, fp := range ackFPs {
+			if ackedFPs[fp] {
+				kept[fp] = true
+			}
+		}
+		ackFPs = sortedSetKeys(kept)
+	}
+
+	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings, lang, ackFPs, summaryKeptResolved)
+	res.SummaryBody = summaryBody
+
 	if opts.DryRun {
 		res.SummaryAction = "dry-run"
 		return res, nil
 	}
 
-	if existingSummary != nil {
-		if _, err := client.UpdateNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.ID, summaryBody); err != nil {
-			return nil, fmt.Errorf("update sticky summary note %d: %w", existingSummary.ID, err)
+	switch {
+	case existingSummary == nil:
+		// A resolvable summary discussion (with Resolve-thread suppression) is
+		// only posted on servers that expose the modern GitLab flows: if even
+		// the Draft Notes API is missing, keep the legacy plain sticky note.
+		if err := batch.probe(ctx); err != nil {
+			return nil, err
 		}
-		res.SummaryAction = "updated"
-	} else {
-		if _, err := client.CreateNote(ctx, opts.ProjectID, opts.MRIID, summaryBody); err != nil {
-			return nil, fmt.Errorf("create sticky summary note: %w", err)
+		if batch.fallback {
+			if _, err := client.CreateNote(ctx, opts.ProjectID, opts.MRIID, summaryBody); err != nil {
+				return nil, fmt.Errorf("create sticky summary note: %w", err)
+			}
+		} else {
+			if _, err := client.CreateDiscussion(ctx, opts.ProjectID, opts.MRIID, summaryBody); err != nil {
+				return nil, fmt.Errorf("create sticky summary discussion: %w", err)
+			}
 		}
 		res.SummaryAction = "created"
+	case existingSummary.isDiscussion:
+		if summaryReopen {
+			if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, false); err != nil {
+				return nil, fmt.Errorf("reopen summary discussion %s: %w", existingSummary.discussionID, err)
+			}
+		}
+		if _, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, existingSummary.noteID, summaryBody); err != nil {
+			return nil, fmt.Errorf("update sticky summary discussion %s: %w", existingSummary.discussionID, err)
+		}
+		if !existingSummary.resolved && nonIgnoredCount == 0 && resolvedPolicy != config.ResolvedPolicyKeep {
+			// Everything got fixed: close the summary discussion too.
+			if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, true); err != nil {
+				return nil, fmt.Errorf("resolve clean summary discussion %s: %w", existingSummary.discussionID, err)
+			}
+		}
+		res.SummaryAction = "updated"
+	default: // legacy plain note summary (no resolve button): keep updating in place.
+		if _, err := client.UpdateNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.noteID, summaryBody); err != nil {
+			return nil, fmt.Errorf("update sticky summary note %d: %w", existingSummary.noteID, err)
+		}
+		res.SummaryAction = "updated"
 	}
 
 	return res, nil
+}
+
+// inlineBatcher publishes new and relocated inline threads as GitLab DRAFT
+// notes and materializes the whole batch with a single bulk_publish call, so
+// MR participants receive exactly one consolidated notification e-mail instead
+// of one per thread. Servers without the Draft Notes API (HTTP 404/405) fall
+// back transparently to direct CreateInlineDiscussion calls.
+type inlineBatcher struct {
+	client *Client
+	opts   SyncOptions
+
+	staged   int         // draft notes successfully staged this run
+	fallback bool        // Draft Notes API unavailable: create discussions directly
+	probed   bool        // ListDraftNotes availability probe + stale bot draft cleanup already done
+	retire   []botThread // stale ghost threads to retire once the batch publishes
+}
+
+const (
+	inlineStageStaged   = iota // thread staged as a draft note (or created directly in fallback mode)
+	inlineStageRejected        // GitLab rejected the diff position with HTTP 400/422
+)
+
+// isDraftAPIUnsupported reports whether err is the classic "endpoint missing"
+// answer of an old GitLab (404) or a method rejection (405).
+func isDraftAPIUnsupported(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed
+	}
+	return false
+}
+
+// isInlineRejected reports whether err is GitLab refusing the note/position
+// payload (400 Bad Request / 422 Unprocessable Entity), which must demote the
+// finding to the summary instead of aborting the whole sync.
+func isInlineRejected(err error) bool {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity
+	}
+	return false
+}
+
+// probe lists pending draft notes once and discards unfinished bot drafts left
+// by an interrupted previous run. Drafts authored by humans are never touched.
+func (b *inlineBatcher) probe(ctx context.Context) error {
+	if b.probed {
+		return nil
+	}
+	b.probed = true
+	drafts, err := b.client.ListDraftNotes(ctx, b.opts.ProjectID, b.opts.MRIID)
+	if err != nil {
+		if isDraftAPIUnsupported(err) {
+			b.fallback = true
+			return nil
+		}
+		return fmt.Errorf("list draft notes: %w", err)
+	}
+	for _, d := range drafts {
+		if !strings.Contains(d.Note, "prereviewcal:inline") && !strings.Contains(d.Note, SummaryMarker) {
+			continue
+		}
+		if err := b.client.DeleteDraftNote(ctx, b.opts.ProjectID, b.opts.MRIID, d.ID); err != nil {
+			return fmt.Errorf("delete stale bot draft note %d: %w", d.ID, err)
+		}
+	}
+	return nil
+}
+
+// stage creates (or re-anchors, when relocating) one inline thread: preferably
+// as a staged draft note published later in bulk, via a direct discussion when
+// the server has no Draft Notes API. A GitLab 400/422 on the position yields
+// inlineStageRejected so the caller demotes the finding cleanly to the summary.
+func (b *inlineBatcher) stage(ctx context.Context, f report.Finding, body string, pos NotePosition) (int, error) {
+	if err := b.probe(ctx); err != nil {
+		return 0, err
+	}
+	if b.fallback {
+		return b.createDirect(ctx, f, body, pos)
+	}
+	_, err := b.client.CreateDraftNote(ctx, b.opts.ProjectID, b.opts.MRIID, body, &pos)
+	if err == nil {
+		b.staged++
+		return inlineStageStaged, nil
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusMethodNotAllowed:
+			// Draft Notes endpoint vanished (old GitLab): retry this very thread
+			// the direct way so a partially supported API never loses findings.
+			b.fallback = true
+			return b.createDirect(ctx, f, body, pos)
+		case apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode == http.StatusUnprocessableEntity:
+			return inlineStageRejected, nil
+		}
+	}
+	return 0, fmt.Errorf("stage inline draft note at %s:%d: %w", f.File, f.Line, err)
+}
+
+func (b *inlineBatcher) createDirect(ctx context.Context, f report.Finding, body string, pos NotePosition) (int, error) {
+	if _, err := b.client.CreateInlineDiscussion(ctx, b.opts.ProjectID, b.opts.MRIID, body, pos); err != nil {
+		if isInlineRejected(err) {
+			return inlineStageRejected, nil
+		}
+		return 0, fmt.Errorf("create inline discussion at %s:%d: %w", f.File, f.Line, err)
+	}
+	return inlineStageStaged, nil
+}
+
+// finish publishes every staged inline thread with exactly one bulk_publish
+// call and only retires relocated ghost threads once the batch really landed:
+// a failed publish must never leave the MR without the old thread AND without
+// the new one.
+func (b *inlineBatcher) finish(ctx context.Context, res *SyncResult, resolvedPolicy string) error {
+	if b.staged > 0 {
+		if err := b.client.BulkPublishDraftNotes(ctx, b.opts.ProjectID, b.opts.MRIID); err != nil {
+			return fmt.Errorf("bulk publish %d draft notes: %w", b.staged, err)
+		}
+		res.InlineDraftsPublished = b.staged
+	}
+	for _, bt := range b.retire {
+		if err := retireStaleBotThread(ctx, b.client, b.opts, resolvedPolicy, bt); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func parseBotThread(d Discussion) (botThread, bool) {
@@ -565,11 +904,13 @@ func pickActiveBotThread(threads []botThread, headSHA string) (best botThread, o
 }
 
 // isThreadPositionStale reports whether an open bot thread drifted away from
-// the finding's current diff position: when a developer moves a line or edits
-// surrounding context, GitLab cannot rebase the discussion and leaves it
-// anchored to the old position.head_sha / position.new_line, showing an
-// outdated code snapshot in the MR UI. Threads without position metadata are
-// trusted (backwards compatibility with notes lacking position).
+// the finding's current position: ONLY a changed file path or line number
+// makes it stale (GitLab cannot rebase a discussion when the anchored line
+// moves, leaving an outdated diff snapshot in the MR UI). A new head SHA by
+// itself never relocates anything: GitLab keeps re-rendering the thread diff
+// context after pushes, so recreating such threads would only churn the MR UI
+// and re-notify participants on every commit. Threads without position
+// metadata are trusted (backwards compatibility with notes lacking position).
 func isThreadPositionStale(bt botThread, f report.Finding, headSHA string) bool {
 	if !bt.hasPosition {
 		return false
@@ -577,10 +918,23 @@ func isThreadPositionStale(bt botThread, f report.Finding, headSHA string) bool 
 	if !strings.EqualFold(bt.newPath, filepath.ToSlash(f.File)) {
 		return true
 	}
-	if bt.newLine != f.Line {
-		return true
+	return bt.newLine != f.Line
+}
+
+// isErrorFinding normalizes a finding's severity and reports whether it is an
+// error. Error findings are never suppressed by summary-ack or human resolve.
+func isErrorFinding(f report.Finding) bool {
+	return normalizeFindingSeverity(f.Severity) == string(rules.SeverityError)
+}
+
+// sortedSetKeys returns map keys as a sorted slice (stable ack markers).
+func sortedSetKeys(set map[string]bool) []string {
+	out := make([]string, 0, len(set))
+	for k := range set {
+		out = append(out, k)
 	}
-	return headSHA != "" && bt.headSHA != "" && bt.headSHA != headSHA
+	sort.Strings(out)
+	return out
 }
 
 // retireStaleBotThread removes the outdated diff snapshot of a relocated
@@ -647,7 +1001,7 @@ func renderInlineBody(f report.Finding, lang string) string {
 	return b.String()
 }
 
-func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding, lang string) string {
+func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding, lang string, ackFPs []string, keptResolved bool) string {
 	var b strings.Builder
 
 	totalActive := 0
@@ -693,8 +1047,35 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 	if res.InlineSuppressed > 0 {
 		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaSuppressed, res.InlineSuppressed))
 	}
+	if res.SummarySuppressed > 0 {
+		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaSummarySuppressed, res.SummarySuppressed))
+	}
 	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInSummary, len(summaryFindings)+len(demoted)))
 	b.WriteString(strings.Join(meta, " · ") + "\n\n")
+
+	// All remaining summary warnings acknowledged via Resolve-thread: reassure
+	// the team that no further inline churn / notifications will happen.
+	if keptResolved && res.SummarySuppressed > 0 {
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummarySuppressedBanner, res.SummarySuppressed))
+	}
+
+	// Non-error findings listed in the summary (drives the suppression hint:
+	// "click Resolve thread on this summary" only makes sense when visible).
+	summaryHasNonErrors := false
+	for _, f := range summaryFindings {
+		if !isErrorFinding(f) {
+			summaryHasNonErrors = true
+			break
+		}
+	}
+	if !summaryHasNonErrors {
+		for _, df := range demoted {
+			if !isErrorFinding(df.finding) {
+				summaryHasNonErrors = true
+				break
+			}
+		}
+	}
 
 	if fixableCount > 0 {
 		target := "main"
@@ -704,19 +1085,35 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		fmt.Fprintf(&b, "%s\n> ```bash\n> prereviewcal fix --git-base origin/%s\n> ```\n\n",
 			i18n.Format(lang, i18n.UIGitLabFixCallout, fixableCount), target)
 	}
+	if fixableCount > 0 || summaryHasNonErrors {
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabFixSelectiveHint))
+	}
 
-	// Demoted high-priority findings stay visible (not collapsed).
+	// Demoted findings: long lists collapse behind a "show all" expander so the
+	// summary head stays scannable; short ones stay fully visible.
 	if len(demoted) > 0 {
 		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabDemotedHeader, len(demoted)))
+		collapsed := len(demoted) > 5
+		if collapsed {
+			fmt.Fprintf(&b, "<details>\n<summary>%s</summary>\n\n",
+				escapeHTML(i18n.Format(lang, i18n.UIGitLabDemotedCollapsedSummary, len(demoted))))
+		}
 		b.WriteString(i18n.Format(lang, i18n.UIGitLabDemotedTableHeader) + "\n")
 		b.WriteString("| --- | ---: | --- | --- | --- | --- |\n")
 		for _, df := range demoted {
 			f := df.finding
+			reason := df.reason
+			if reason == "" {
+				reason = "—"
+			}
 			fmt.Fprintf(&b, "| `%s` | %d | `%s` | %s %s | %s | %s |\n",
 				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang),
-				escapeMDCell(df.reason), escapeMDCell(f.MessageFor(lang)))
+				escapeMDCell(reason), escapeMDCell(f.MessageFor(lang)))
 		}
 		b.WriteString("\n")
+		if collapsed {
+			b.WriteString("</details>\n\n")
+		}
 	}
 
 	// Summary-tier findings grouped by file in collapsible <details> blocks.
@@ -751,6 +1148,9 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 	}
 
 	b.WriteString(SummaryMarker)
+	if len(ackFPs) > 0 {
+		fmt.Fprintf(&b, "\n%s%s -->", summaryAckMarkerPrefix, strings.Join(ackFPs, ","))
+	}
 	return b.String()
 }
 

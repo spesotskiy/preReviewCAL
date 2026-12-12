@@ -4,43 +4,47 @@ package i18n
 // status lines and severity labels. Wave 2 consumers reference these
 // constants (never the raw key strings).
 const (
-	UIGitLabInlineFixHint       = "ui.gitlab.inline-fix-hint"
-	UIGitLabSummaryClean        = "ui.gitlab.summary.clean"
-	UIGitLabSummaryErrors       = "ui.gitlab.summary.errors"
-	UIGitLabSummaryWarnings     = "ui.gitlab.summary.warnings"
-	UIGitLabMetaCommit          = "ui.gitlab.meta.commit"
-	UIGitLabMetaFiles           = "ui.gitlab.meta.files"
-	UIGitLabMetaInline          = "ui.gitlab.meta.inline"
-	UIGitLabMetaResolved        = "ui.gitlab.meta.resolved"
-	UIGitLabMetaSuppressed      = "ui.gitlab.meta.suppressed"
-	UIGitLabMetaInSummary       = "ui.gitlab.meta.in-summary"
-	UIGitLabFixCallout          = "ui.gitlab.fix-callout"
-	UIGitLabDemotedHeader       = "ui.gitlab.demoted.header"
-	UIGitLabDemotedTableHeader  = "ui.gitlab.demoted.table-header"
-	UIGitLabReasonOutsideDiff   = "ui.gitlab.reason.outside-diff"
-	UIGitLabReasonInlineLimit   = "ui.gitlab.reason.inline-limit"
-	UIGitLabReasonDiffPosition  = "ui.gitlab.reason.diff-position"
-	UIGitLabStyleHeader         = "ui.gitlab.style.header"
-	UIGitLabStyleTableHeader    = "ui.gitlab.style.table-header"
-	UIGitLabFixYes              = "ui.gitlab.fix.yes"
-	UISevError                  = "ui.sev.error"
-	UISevWarning                = "ui.sev.warning"
-	UISevInfo                   = "ui.sev.info"
-	UICLIDiagLine               = "ui.cli.diag-line"
-	UICLIStatusFixedWarn        = "ui.cli.status.fixed-warn"
-	UICLIStatusFixed            = "ui.cli.status.fixed"
-	UICLIStatusFixableWarn      = "ui.cli.status.fixable-warn"
-	UICLIStatusFixable          = "ui.cli.status.fixable"
-	UICLIStatusError            = "ui.cli.status.error"
-	UICLIStatusWarn             = "ui.cli.status.warn"
-	UICLIRenamed                = "ui.cli.renamed"
-	UICLIFixed                  = "ui.cli.fixed"
-	UICLINeedsFix               = "ui.cli.needs-fix"
-	UICLINeedsFixCAL040         = "ui.cli.needs-fix-cal040"
-	UICLINoTxtFiles             = "ui.cli.no-txt-files"
-	UICLIGitLabReviewModeSynced = "ui.cli.gitlab-review.mode.synced"
-	UICLIGitLabReviewModeDryRun = "ui.cli.gitlab-review.mode.dry-run"
-	UICLIGitLabReviewSummary    = "ui.cli.gitlab-review.summary"
+	UIGitLabInlineFixHint           = "ui.gitlab.inline-fix-hint"
+	UIGitLabSummaryClean            = "ui.gitlab.summary.clean"
+	UIGitLabSummaryErrors           = "ui.gitlab.summary.errors"
+	UIGitLabSummaryWarnings         = "ui.gitlab.summary.warnings"
+	UIGitLabMetaCommit              = "ui.gitlab.meta.commit"
+	UIGitLabMetaFiles               = "ui.gitlab.meta.files"
+	UIGitLabMetaInline              = "ui.gitlab.meta.inline"
+	UIGitLabMetaResolved            = "ui.gitlab.meta.resolved"
+	UIGitLabMetaSuppressed          = "ui.gitlab.meta.suppressed"
+	UIGitLabMetaInSummary           = "ui.gitlab.meta.in-summary"
+	UIGitLabMetaSummarySuppressed   = "ui.gitlab.meta.summary-suppressed"
+	UIGitLabFixCallout              = "ui.gitlab.fix-callout"
+	UIGitLabFixSelectiveHint        = "ui.gitlab.fix-selective-hint"
+	UIGitLabDemotedHeader           = "ui.gitlab.demoted.header"
+	UIGitLabDemotedTableHeader      = "ui.gitlab.demoted.table-header"
+	UIGitLabDemotedCollapsedSummary = "ui.gitlab.demoted.collapsed-summary"
+	UIGitLabReasonOutsideDiff       = "ui.gitlab.reason.outside-diff"
+	UIGitLabReasonInlineLimit       = "ui.gitlab.reason.inline-limit"
+	UIGitLabReasonDiffPosition      = "ui.gitlab.reason.diff-position"
+	UIGitLabStyleHeader             = "ui.gitlab.style.header"
+	UIGitLabStyleTableHeader        = "ui.gitlab.style.table-header"
+	UIGitLabFixYes                  = "ui.gitlab.fix.yes"
+	UIGitLabSummarySuppressedBanner = "ui.gitlab.summary.suppressed-banner"
+	UISevError                      = "ui.sev.error"
+	UISevWarning                    = "ui.sev.warning"
+	UISevInfo                       = "ui.sev.info"
+	UICLIDiagLine                   = "ui.cli.diag-line"
+	UICLIStatusFixedWarn            = "ui.cli.status.fixed-warn"
+	UICLIStatusFixed                = "ui.cli.status.fixed"
+	UICLIStatusFixableWarn          = "ui.cli.status.fixable-warn"
+	UICLIStatusFixable              = "ui.cli.status.fixable"
+	UICLIStatusError                = "ui.cli.status.error"
+	UICLIStatusWarn                 = "ui.cli.status.warn"
+	UICLIRenamed                    = "ui.cli.renamed"
+	UICLIFixed                      = "ui.cli.fixed"
+	UICLINeedsFix                   = "ui.cli.needs-fix"
+	UICLINeedsFixCAL040             = "ui.cli.needs-fix-cal040"
+	UICLINoTxtFiles                 = "ui.cli.no-txt-files"
+	UICLIGitLabReviewModeSynced     = "ui.cli.gitlab-review.mode.synced"
+	UICLIGitLabReviewModeDryRun     = "ui.cli.gitlab-review.mode.dry-run"
+	UICLIGitLabReviewSummary        = "ui.cli.gitlab-review.summary"
 
 	UICLIGitLabSummaryActionCreated = "ui.cli.gitlab-review.summary-action.created"
 	UICLIGitLabSummaryActionUpdated = "ui.cli.gitlab-review.summary-action.updated"
@@ -90,9 +94,25 @@ func init() {
 			ENU: "in summary: **%d**",
 			RUS: "в сводке: **%d**",
 		},
+		UIGitLabMetaSummarySuppressed: {
+			ENU: "summary suppressed: **%d**",
+			RUS: "подавлено в сводке: **%d**",
+		},
 		UIGitLabFixCallout: {
 			ENU: "> 💡 **%d** issue(s) can be fixed automatically locally:",
 			RUS: "> 💡 **%d** из замечаний можно исправить автоматически локально:",
+		},
+		UIGitLabFixSelectiveHint: {
+			ENU: "> _Selective fix: pass `--only CAL001,CAL032` or `--skip CAL005,CAL010`. To suppress remaining warnings in this MR, click **Resolve thread** on this summary._",
+			RUS: "> _Выборочный автофикс: укажите `--only CAL001,CAL032` или `--skip CAL005,CAL010`. Чтобы подавить оставшиеся предупреждения в этом MR, нажмите **Resolve thread** у этой сводки._",
+		},
+		UIGitLabDemotedCollapsedSummary: {
+			ENU: "Show all %d demoted findings",
+			RUS: "Показать все %d замечаний (вне inline)",
+		},
+		UIGitLabSummarySuppressedBanner: {
+			ENU: "> 🔕 All **%d** remaining warning(s) in this summary were acknowledged and suppressed (thread resolved).",
+			RUS: "> 🔕 Все оставшиеся предупреждения в сводке (**%d**) подтверждены и подавлены (тред закрыт).",
 		},
 		UIGitLabDemotedHeader: {
 			ENU: "#### Important findings (not attached to diff lines: %d)",

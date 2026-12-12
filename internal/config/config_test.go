@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestFileNamingFormatAndParse(t *testing.T) {
 	cfg := Default()
@@ -255,8 +258,8 @@ func TestRepoConfigFileParsesCleanly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(.prereviewcal.json) failed: %v", err)
 	}
-	if cfg.Review.MaxInlineComments != 20 {
-		t.Fatalf("repo config maxInlineComments = %d, want 20", cfg.Review.MaxInlineComments)
+	if cfg.Review.MaxInlineComments != 7 {
+		t.Fatalf("repo config maxInlineComments = %d, want 7", cfg.Review.MaxInlineComments)
 	}
 	if cfg.RulePlacement(RuleNumericIDUniqueness) != PlacementInline {
 		t.Fatalf("CAL040 must be inline in repo config")
@@ -474,5 +477,246 @@ func TestForFileDoesNotMutateReceiver(t *testing.T) {
 	// so no enabled rule matches and the same pointer comes back.
 	if again := perFile.ForFile("TEST/c50100.txt"); again != perFile {
 		t.Fatalf("ForFile on an already excluded view must return it unchanged")
+	}
+}
+
+// ruleSnapshot is a fully value-typed copy of RuleConfig used to prove that
+// ApplyRuleFilter never mutates config state on error paths.
+type ruleSnapshot struct {
+	enabledSet   bool
+	enabled      bool
+	suffix       string
+	indentSize   int
+	renameSuffix string
+	placement    string
+	severity     string
+	exclude      string
+}
+
+func snapshotRules(cfg *Config) map[string]ruleSnapshot {
+	out := make(map[string]ruleSnapshot, len(cfg.Rules))
+	for code, rc := range cfg.Rules {
+		s := ruleSnapshot{
+			suffix:       rc.Suffix,
+			indentSize:   rc.IndentSize,
+			renameSuffix: rc.RenameSuffix,
+			placement:    rc.Placement,
+			severity:     rc.Severity,
+			exclude:      rc.ExcludePattern,
+		}
+		if rc.Enabled != nil {
+			s.enabledSet = true
+			s.enabled = *rc.Enabled
+		}
+		out[code] = s
+	}
+	return out
+}
+
+func assertRulesUnchanged(t *testing.T, cfg *Config, want map[string]ruleSnapshot) {
+	t.Helper()
+	if got := snapshotRules(cfg); !reflect.DeepEqual(got, want) {
+		t.Fatalf("config rules must not be mutated on error paths:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestMaxInlineCommentsDefaultIsSeven(t *testing.T) {
+	if DefaultMaxInlineComments != 7 {
+		t.Fatalf("DefaultMaxInlineComments = %d, want 7", DefaultMaxInlineComments)
+	}
+	if got := Default().Review.MaxInlineComments; got != 7 {
+		t.Fatalf("Default().Review.MaxInlineComments = %d, want 7", got)
+	}
+}
+
+func TestParseRuleListSplitsAndTrims(t *testing.T) {
+	if got := ParseRuleList(""); got != nil {
+		t.Fatalf("ParseRuleList(\"\") = %#v, want nil", got)
+	}
+	if got := ParseRuleList("   , ,  ,"); got != nil {
+		t.Fatalf("ParseRuleList(separator-only) = %#v, want nil", got)
+	}
+	got := ParseRuleList(" , cal001 , CAL030 , ")
+	want := []string{"cal001", "CAL030"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ParseRuleList(\" , cal001 , CAL030 , \") = %#v, want %#v", got, want)
+	}
+	if got := ParseRuleList("CAL040"); !reflect.DeepEqual(got, []string{"CAL040"}) {
+		t.Fatalf("ParseRuleList(\"CAL040\") = %#v, want [\"CAL040\"]", got)
+	}
+	// Casing must be preserved: ApplyRuleFilter normalizes it, not the parser.
+	if got := ParseRuleList("cal001,cAl002"); !reflect.DeepEqual(got, []string{"cal001", "cAl002"}) {
+		t.Fatalf("ParseRuleList must preserve casing, got %#v", got)
+	}
+}
+
+func TestIsKnownRuleCode(t *testing.T) {
+	for _, code := range []string{"CAL001", " cal063 ", "cal030", "CAL063", "CAL040"} {
+		if !IsKnownRuleCode(code) {
+			t.Errorf("IsKnownRuleCode(%q) = false, want true", code)
+		}
+	}
+	for _, code := range []string{"", "   ", "CAL999", "FOO", "CAL00", "001"} {
+		if IsKnownRuleCode(code) {
+			t.Errorf("IsKnownRuleCode(%q) = true, want false", code)
+		}
+	}
+}
+
+func TestApplyRuleFilterOnlyWhitelistsAndPreservesFields(t *testing.T) {
+	cfg, err := Parse([]byte(`{"rules":{
+		"CAL001": { "enabled": false },
+		"CAL002": { "enabled": false, "suffix": "X", "severity": "error", "excludePattern": "(?i)^docs/" },
+		"CAL030": { "indentSize": 4 }
+	}}`))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	// CAL001 was disabled in the config and must be re-enabled by the filter.
+	// Whitespace and lowercase in the filter value must be tolerated.
+	if err := cfg.ApplyRuleFilter([]string{" cal001 ", "CAL010"}, nil); err != nil {
+		t.Fatalf("ApplyRuleFilter(only) failed: %v", err)
+	}
+	if !cfg.IsRuleEnabled(RuleUnusedLocalVar) {
+		t.Fatalf("CAL001 listed in only must be enabled even if it was disabled before")
+	}
+	if !cfg.IsRuleEnabled(RuleLocalVarSuffix) {
+		t.Fatalf("CAL010 listed in only must be enabled")
+	}
+	for _, code := range AllRuleCodes {
+		if code == RuleUnusedLocalVar || code == RuleLocalVarSuffix {
+			continue
+		}
+		if cfg.IsRuleEnabled(code) {
+			t.Errorf("%s is not in only and must be disabled", code)
+		}
+	}
+	// Touched rules must keep all non-Enabled fields...
+	if rc := cfg.Rules[RuleLocalVarSuffix]; rc.Suffix != "L" || rc.ExcludePattern != DefaultSuffixExcludePattern || rc.Placement != PlacementSummary {
+		t.Fatalf("CAL010 fields must survive the filter, got %+v", rc)
+	}
+	// ...including rules that were only disabled (never enabled) by the filter.
+	if rc := cfg.Rules[RuleUnusedGlobalVar]; rc.Suffix != "X" || rc.Severity != "error" || rc.ExcludePattern != "(?i)^docs/" {
+		t.Fatalf("CAL002 fields must survive the filter, got %+v", rc)
+	}
+	if rc := cfg.Rules[RuleIndentation]; rc.IndentSize != 4 {
+		t.Fatalf("CAL030 indentSize must survive the filter, got %d", rc.IndentSize)
+	}
+	if rc := cfg.Rules[RuleNumericIDUniqueness]; rc.Placement != PlacementInline {
+		t.Fatalf("CAL040 placement must survive the filter, got %q", rc.Placement)
+	}
+}
+
+func TestApplyRuleFilterSkipDisablesOnlyListed(t *testing.T) {
+	cfg, err := Parse([]byte(`{"rules":{
+		"CAL005": { "enabled": false },
+		"CAL030": { "enabled": false }
+	}}`))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if err := cfg.ApplyRuleFilter(nil, []string{" cal001 ", "CAL010"}); err != nil {
+		t.Fatalf("ApplyRuleFilter(skip) failed: %v", err)
+	}
+	if cfg.IsRuleEnabled(RuleUnusedLocalVar) {
+		t.Fatalf("CAL001 listed in skip must be disabled")
+	}
+	if cfg.IsRuleEnabled(RuleLocalVarSuffix) {
+		t.Fatalf("CAL010 listed in skip must be disabled")
+	}
+	// Every other rule keeps its previous state: enabled ones stay enabled,
+	// previously disabled ones stay disabled (skip must not re-enable).
+	for _, code := range AllRuleCodes {
+		switch code {
+		case RuleUnusedLocalVar, RuleLocalVarSuffix:
+			continue
+		case RuleNoWith, RuleIndentation:
+			if cfg.IsRuleEnabled(code) {
+				t.Errorf("%s was disabled before skip and must stay disabled", code)
+			}
+			continue
+		}
+		if !cfg.IsRuleEnabled(code) {
+			t.Errorf("%s is not in skip and must stay enabled", code)
+		}
+	}
+	// Skipped rules keep their option fields untouched.
+	if rc := cfg.Rules[RuleLocalVarSuffix]; rc.Suffix != "L" || rc.ExcludePattern != DefaultSuffixExcludePattern {
+		t.Fatalf("CAL010 fields must survive skip, got %+v", rc)
+	}
+	if rc := cfg.Rules[RuleIndentation]; rc.IndentSize != 2 {
+		t.Fatalf("CAL030 indentSize must survive, got %d", rc.IndentSize)
+	}
+}
+
+func TestApplyRuleFilterErrorsLeaveConfigUntouched(t *testing.T) {
+	// only and skip together -> error, nothing applied.
+	together := Default()
+	before := snapshotRules(together)
+	if err := together.ApplyRuleFilter([]string{"CAL001"}, []string{"CAL002"}); err == nil ||
+		err.Error() != "--only and --skip cannot be used together" {
+		t.Fatalf("only+skip must fail with the mutual-exclusion error, got %v", err)
+	}
+	assertRulesUnchanged(t, together, before)
+
+	// Unknown code in only -> error before any mutation: CAL002 (not listed)
+	// must still be enabled, i.e. the filter was never applied partially.
+	unknownOnly := Default()
+	before = snapshotRules(unknownOnly)
+	err := unknownOnly.ApplyRuleFilter([]string{"CAL001", "CAL999"}, nil)
+	if err == nil || err.Error() != `unknown rule code "CAL999"` {
+		t.Fatalf("unknown code in only must fail, got %v", err)
+	}
+	if !unknownOnly.IsRuleEnabled(RuleUnusedGlobalVar) {
+		t.Fatalf("CAL002 must stay enabled after a rejected filter (no partial mutation)")
+	}
+	assertRulesUnchanged(t, unknownOnly, before)
+
+	// Unknown code in skip -> same guarantee for skip.
+	unknownSkip := Default()
+	before = snapshotRules(unknownSkip)
+	if err := unknownSkip.ApplyRuleFilter(nil, []string{"FOO"}); err == nil ||
+		err.Error() != `unknown rule code "FOO"` {
+		t.Fatalf("unknown code in skip must fail, got %v", err)
+	}
+	if !unknownSkip.IsRuleEnabled(RuleUnusedLocalVar) {
+		t.Fatalf("CAL001 must stay enabled after a rejected skip (no partial mutation)")
+	}
+	assertRulesUnchanged(t, unknownSkip, before)
+
+	// nil config -> error.
+	var nilCfg *Config
+	if err := nilCfg.ApplyRuleFilter([]string{"CAL001"}, nil); err == nil || err.Error() != "config is nil" {
+		t.Fatalf("nil config must report an error, got %v", err)
+	}
+	if err := nilCfg.ApplyRuleFilter(nil, []string{"CAL001"}); err == nil || err.Error() != "config is nil" {
+		t.Fatalf("nil config must report an error for skip too, got %v", err)
+	}
+
+	// Empty (or blank-only) lists -> no-op nil error, config untouched.
+	noop := Default()
+	before = snapshotRules(noop)
+	if err := noop.ApplyRuleFilter(nil, nil); err != nil {
+		t.Fatalf("empty only/skip must be a no-op, got %v", err)
+	}
+	if err := noop.ApplyRuleFilter([]string{"", "   "}, []string{" "}); err != nil {
+		t.Fatalf("blank-only lists must be a no-op, got %v", err)
+	}
+	assertRulesUnchanged(t, noop, before)
+}
+
+func TestApplyRuleFilterOnlyInitializesNilRulesMap(t *testing.T) {
+	cfg := &Config{}
+	if err := cfg.ApplyRuleFilter([]string{"cal001"}, nil); err != nil {
+		t.Fatalf("ApplyRuleFilter(only) failed: %v", err)
+	}
+	if cfg.Rules == nil {
+		t.Fatalf("only must initialize the Rules map")
+	}
+	if !cfg.IsRuleEnabled(RuleUnusedLocalVar) {
+		t.Fatalf("CAL001 must be enabled")
+	}
+	if cfg.IsRuleEnabled(RuleRecordGetArgs) {
+		t.Fatalf("rules outside only must be disabled")
 	}
 }

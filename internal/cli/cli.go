@@ -60,6 +60,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "                              REQUIRED when rule CAL005 is enabled (or set \"symbolsDir\" in config)")
 	fmt.Fprintln(w, "  --verbose                   Print all applied fixes in addition to warnings")
 	fmt.Fprintln(w, "  --language <lang>           Output language for terminal reports and GitLab comments: rus (default), enu")
+	fmt.Fprintln(w, "  --only <codes>              Comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
+	fmt.Fprintln(w, "  --skip <codes>              Comma-separated rule codes to skip (e.g. CAL005,CAL010)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Git Diff Scope Flags:")
 	fmt.Fprintln(w, "  --staged                    Compare staged changes against HEAD (pre-commit dev mode)")
@@ -86,6 +88,8 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	symbolsDir := fs.String("symbols-dir", "", "directory containing NAV table .txt files")
 	verbose := fs.Bool("verbose", false, "print all fixed diagnostics")
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
+	onlyRules := fs.String("only", "", "comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
+	skipRules := fs.String("skip", "", "comma-separated rule codes to skip (e.g. CAL005,CAL010)")
 
 	staged := fs.Bool("staged", false, "compare staged changes against HEAD")
 	gitDiffFlag := fs.Bool("git-diff", false, "compare working tree against HEAD")
@@ -143,6 +147,25 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2
 	}
+
+	// --only / --skip rule filtering must be applied BEFORE the CAL005
+	// --symbols-dir requirement below: filtering CAL005 out of the active rule
+	// set legitimately removes the symbols-dir requirement for that run.
+	onlyList := config.ParseRuleList(*onlyRules)
+	if *onlyRules != "" && len(onlyList) == 0 {
+		fmt.Fprintln(stderr, "error: --only requires at least one rule code")
+		return 2
+	}
+	skipList := config.ParseRuleList(*skipRules)
+	if *skipRules != "" && len(skipList) == 0 {
+		fmt.Fprintln(stderr, "error: --skip requires at least one rule code")
+		return 2
+	}
+	if err := cfg.ApplyRuleFilter(onlyList, skipList); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+
 	if *langFlag != "" {
 		norm, ok := config.NormalizeLanguage(*langFlag)
 		if !ok {

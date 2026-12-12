@@ -106,11 +106,11 @@ type MRDiff struct {
 
 // Note represents a GitLab MR note or discussion note.
 type Note struct {
-	ID         int    `json:"id"`
-	Body       string `json:"body"`
-	System     bool   `json:"system"`
-	Resolvable bool   `json:"resolvable"`
-	Resolved   bool   `json:"resolved"`
+	ID         int           `json:"id"`
+	Body       string        `json:"body"`
+	System     bool          `json:"system"`
+	Resolvable bool          `json:"resolvable"`
+	Resolved   bool          `json:"resolved"`
 	Position   *NotePosition `json:"position,omitempty"`
 }
 
@@ -124,6 +124,13 @@ type NotePosition struct {
 	NewPath      string `json:"new_path"`
 	OldLine      int    `json:"old_line,omitempty"`
 	NewLine      int    `json:"new_line,omitempty"`
+}
+
+// DraftNote represents an unpublished MR draft note owned by the authenticated user.
+type DraftNote struct {
+	ID       int           `json:"id"`
+	Note     string        `json:"note"`
+	Position *NotePosition `json:"position,omitempty"`
 }
 
 // Discussion represents a thread on a Merge Request.
@@ -323,6 +330,71 @@ func (c *Client) UpdateNote(ctx context.Context, projectID string, mrIID int, no
 		return nil, err
 	}
 	return &note, nil
+}
+
+// ListDraftNotes fetches all draft notes pending for the MR across all pages.
+func (c *Client) ListDraftNotes(ctx context.Context, projectID string, mrIID int) ([]DraftNote, error) {
+	var all []DraftNote
+	page := 1
+	for {
+		u := fmt.Sprintf("%s?per_page=100&page=%d", c.mrPath(projectID, mrIID, "/draft_notes"), page)
+		var batch []DraftNote
+		hdr, err := c.doJSON(ctx, http.MethodGet, u, nil, &batch)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, batch...)
+		nextPage := nextPageNumber(hdr, len(batch))
+		if nextPage == 0 {
+			break
+		}
+		page = nextPage
+	}
+	return all, nil
+}
+
+// CreateDraftNote stages a new unpublished draft note on the MR. When pos is nil
+// the draft note is created as a pending top-level comment without a diff anchor.
+func (c *Client) CreateDraftNote(ctx context.Context, projectID string, mrIID int, body string, pos *NotePosition) (*DraftNote, error) {
+	payload := struct {
+		Note     string        `json:"note"`
+		Position *NotePosition `json:"position,omitempty"`
+	}{
+		Note:     body,
+		Position: pos,
+	}
+	var draft DraftNote
+	if _, err := c.doJSON(ctx, http.MethodPost, c.mrPath(projectID, mrIID, "/draft_notes"), payload, &draft); err != nil {
+		return nil, err
+	}
+	return &draft, nil
+}
+
+// DeleteDraftNote discards a single draft note owned by the authenticated user.
+func (c *Client) DeleteDraftNote(ctx context.Context, projectID string, mrIID int, draftID int) error {
+	u := fmt.Sprintf("%s/draft_notes/%d", c.mrPath(projectID, mrIID, ""), draftID)
+	_, err := c.doJSON(ctx, http.MethodDelete, u, nil, nil)
+	return err
+}
+
+// BulkPublishDraftNotes publishes all pending draft notes on the MR in one call,
+// materializing them as regular notes and discussions (GitLab answers 204 No Content).
+func (c *Client) BulkPublishDraftNotes(ctx context.Context, projectID string, mrIID int) error {
+	_, err := c.doJSON(ctx, http.MethodPost, c.mrPath(projectID, mrIID, "/draft_notes/bulk_publish"), nil, nil)
+	return err
+}
+
+// CreateDiscussion creates a new top-level resolvable discussion thread on the MR
+// (no diff position, so GitLab renders it with a Resolve button).
+func (c *Client) CreateDiscussion(ctx context.Context, projectID string, mrIID int, body string) (*Discussion, error) {
+	payload := struct {
+		Body string `json:"body"`
+	}{Body: body}
+	var disc Discussion
+	if _, err := c.doJSON(ctx, http.MethodPost, c.mrPath(projectID, mrIID, "/discussions"), payload, &disc); err != nil {
+		return nil, err
+	}
+	return &disc, nil
 }
 
 func nextPageNumber(hdr http.Header, batchLen int) int {
