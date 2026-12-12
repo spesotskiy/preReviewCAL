@@ -306,6 +306,14 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	warningCount := 0
 	errorCount := 0
 
+	applied := cmd == "fix" && !p.showDiff
+	formatDiag := func(d rules.Diagnostic) string {
+		if applied {
+			return d.Format(lang)
+		}
+		return d.FormatProblem(lang)
+	}
+
 	for i, tf := range targetFiles {
 		o := outcomes[i]
 		renum := o.renum
@@ -319,11 +327,11 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.Format(lang))
+				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
 			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers, which also rename files)
 				// stay visible without --verbose but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, d.Format(lang))
+				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
 			}
 		}
 
@@ -572,6 +580,14 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		rb = report.NewBuilder(cfg, "", "")
 	}
 
+	applied := cmd == "fix" && !showDiff
+	formatDiag := func(d rules.Diagnostic) string {
+		if applied {
+			return d.Format(lang)
+		}
+		return d.FormatProblem(lang)
+	}
+
 	for i, path := range files {
 		o := outcomes[i]
 		if o.readErr != nil {
@@ -602,11 +618,11 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", path, d.Format(lang))
+				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
 			} else if d.Severity == rules.SeverityWarning || verbose || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers) stay visible without --verbose
 				// but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", path, d.Format(lang))
+				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
 			}
 		}
 

@@ -28,9 +28,17 @@ const (
 // Entry is one catalog row: parallel English and Russian format templates.
 // Both template strings must accept the same arguments (same number and
 // compatible fmt verbs), verified by i18n_test.go.
+//
+// Auto-fixable diagnostics also carry ProblemENU / ProblemRUS: present-tense
+// problem descriptions rendered in pre-fix contexts (`check`, JSON/CodeQuality
+// reports, GitLab MR comments, `fix --diff`), while ENU / RUS describe the
+// applied fix in past tense (`fix`). When ProblemENU / ProblemRUS are empty,
+// FormatProblem falls back to ENU / RUS.
 type Entry struct {
-	ENU string
-	RUS string
+	ENU        string
+	RUS        string
+	ProblemENU string
+	ProblemRUS string
 }
 
 // catalog maps a stable message key to its language variants.
@@ -101,6 +109,53 @@ func Message(lang, key string, args []any, fallback string) string {
 	if key != "" {
 		if _, ok := catalog[key]; ok {
 			return Format(lang, key, args...)
+		}
+	}
+	return fallback
+}
+
+// FormatProblem renders the pre-fix problem template for key in lang with args.
+// If the entry has no separate ProblemENU/ProblemRUS variant, it falls back to
+// ENU/RUS. Unknown keys are returned unchanged.
+func FormatProblem(lang, key string, args ...any) string {
+	e, ok := catalog[key]
+	if !ok {
+		return key
+	}
+	var tmpl string
+	if Normalize(lang) == LangENU {
+		tmpl = e.ProblemENU
+		if tmpl == "" {
+			tmpl = e.ENU
+		}
+	} else {
+		tmpl = e.ProblemRUS
+		if tmpl == "" {
+			tmpl = e.RUS
+		}
+	}
+	if len(args) == 0 {
+		return tmpl
+	}
+	return fmt.Sprintf(tmpl, args...)
+}
+
+// FormatProblemENU renders the English pre-fix problem template for key.
+func FormatProblemENU(key string, args ...any) string {
+	return FormatProblem(LangENU, key, args...)
+}
+
+// FormatProblemRUS renders the Russian pre-fix problem template for key.
+func FormatProblemRUS(key string, args ...any) string {
+	return FormatProblem(LangRUS, key, args...)
+}
+
+// ProblemMessage renders the localized pre-fix problem template for key when
+// key is non-empty and present in the catalog; otherwise it returns fallback.
+func ProblemMessage(lang, key string, args []any, fallback string) string {
+	if key != "" {
+		if _, ok := catalog[key]; ok {
+			return FormatProblem(lang, key, args...)
 		}
 	}
 	return fallback

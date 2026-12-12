@@ -73,6 +73,22 @@ func TestDiagnosticI18nCoverage(t *testing.T) {
 				if rus == "" || rus == enu {
 					t.Errorf("%s: LocalizedMessage(rus) = %q must be non-empty and differ from English %q", where, rus, enu)
 				}
+				if d.ProblemKey != "" {
+					if _, ok := i18n.Lookup(d.ProblemKey); !ok {
+						t.Errorf("%s: ProblemKey %q is not registered in the i18n catalog", where, d.ProblemKey)
+						continue
+					}
+				}
+				if d.Fixed {
+					probENU := d.ProblemMessage(i18n.LangENU)
+					probRUS := d.ProblemMessage(i18n.LangRUS)
+					if probENU == "" || probENU == enu {
+						t.Errorf("%s: fixed diagnostic ProblemMessage(enu) = %q must differ from applied fix %q", where, probENU, enu)
+					}
+					if probRUS == "" || probRUS == rus || probRUS == probENU {
+						t.Errorf("%s: fixed diagnostic ProblemMessage(rus) = %q must be non-empty and differ from applied fix %q and English %q", where, probRUS, rus, probENU)
+					}
+				}
 			}
 		}
 	}

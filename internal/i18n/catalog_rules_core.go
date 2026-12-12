@@ -48,6 +48,7 @@ const (
 	MsgCAL010Collision     = "rule.cal010.collision"
 	MsgCAL010BuiltinRename = "rule.cal010.builtin-renamed"
 	MsgCAL010Renamed       = "rule.cal010.renamed"
+	MsgCAL010MissingSuffix = "rule.cal010.missing-suffix"
 	MsgCAL010RetTooLong    = "rule.cal010.return-value-too-long"
 	MsgCAL010RetCollision  = "rule.cal010.return-value-collision"
 	MsgCAL010RetRenamed    = "rule.cal010.return-value-renamed"
@@ -58,6 +59,7 @@ const (
 	MsgCAL011Collision      = "rule.cal011.collision"
 	MsgCAL011BuiltinRename  = "rule.cal011.builtin-renamed"
 	MsgCAL011Renamed        = "rule.cal011.renamed"
+	MsgCAL011MissingSuffix  = "rule.cal011.missing-suffix"
 
 	// CAL012 (identifier-casing) and the task 1.5 global-variable collision
 	// family (reported under CAL010, see note above).
@@ -83,24 +85,32 @@ const (
 func init() {
 	registerCatalog(map[string]Entry{
 		MsgCAL001UnusedVarRemoved: {
-			ENU: "removed unused variable '%s'",
-			RUS: "удалена неиспользуемая переменная '%s'",
+			ENU:        "removed unused variable '%s'",
+			RUS:        "удалена неиспользуемая переменная '%s'",
+			ProblemENU: "unused variable '%s'",
+			ProblemRUS: "обнаружена неиспользуемая переменная '%s'",
 		},
 		MsgCAL001TriggerCommentOnly: {
 			ENU: "trigger '%s' in %s section contains only comments and no executable code",
 			RUS: "обработчик '%s' в секции %s содержит только комментарии без исполняемого кода",
 		},
 		MsgCAL001TriggerRemoved: {
-			ENU: "removed empty trigger '%s' from %s section",
-			RUS: "пустой обработчик '%s' удалён из секции %s",
+			ENU:        "removed empty trigger '%s' from %s section",
+			RUS:        "пустой обработчик '%s' удалён из секции %s",
+			ProblemENU: "empty trigger '%s' in %s section",
+			ProblemRUS: "обнаружен пустой обработчик '%s' в секции %s",
 		},
 		MsgCAL001LocalProcRemoved: {
-			ENU: "removed unreferenced empty local procedure '%s'",
-			RUS: "удалена неиспользуемая пустая локальная процедура '%s'",
+			ENU:        "removed unreferenced empty local procedure '%s'",
+			RUS:        "удалена неиспользуемая пустая локальная процедура '%s'",
+			ProblemENU: "unreferenced empty local procedure '%s'",
+			ProblemRUS: "обнаружена неиспользуемая пустая локальная процедура '%s'",
 		},
 		MsgCAL001LocalProcCommentOnlyRmvd: {
-			ENU: "removed unreferenced comment-only local procedure '%s'",
-			RUS: "удалена неиспользуемая локальная процедура '%s', содержащая только комментарии",
+			ENU:        "removed unreferenced comment-only local procedure '%s'",
+			RUS:        "удалена неиспользуемая локальная процедура '%s', содержащая только комментарии",
+			ProblemENU: "unreferenced comment-only local procedure '%s'",
+			ProblemRUS: "обнаружена неиспользуемая локальная процедура '%s', содержащая только комментарии",
 		},
 		MsgCAL001GlobalProcEmpty: {
 			ENU: "global procedure '%s' contains no executable code",
@@ -121,8 +131,10 @@ func init() {
 		},
 
 		MsgCAL004TextConstReused: {
-			ENU: "removed local TextConst '%s'; references point to global '%s'",
-			RUS: "локальный TextConst '%s' удалён; ссылки указывают на глобальный '%s'",
+			ENU:        "removed local TextConst '%s'; references point to global '%s'",
+			RUS:        "локальный TextConst '%s' удалён; ссылки указывают на глобальный '%s'",
+			ProblemENU: "local TextConst '%s' duplicates global '%s' and should reuse it",
+			ProblemRUS: "локальная TextConst '%s' дублирует глобальную '%s' и должна использовать её",
 		},
 		MsgCAL004SuffixConflict: {
 			ENU: "local TextConst '%s' conflicts with global '%s' after stripping suffix '%s'; not moved automatically",
@@ -137,12 +149,16 @@ func init() {
 			RUS: "локальный TextConst '%s' конфликтует с существующей глобальной переменной; не перемещён автоматически",
 		},
 		MsgCAL004Moved: {
-			ENU: "moved local TextConst '%s' to global VAR",
-			RUS: "локальный TextConst '%s' перемещён в глобальный VAR",
+			ENU:        "moved local TextConst '%s' to global VAR",
+			RUS:        "локальный TextConst '%s' перемещён в глобальный VAR",
+			ProblemENU: "local TextConst '%s' must be declared in global VAR",
+			ProblemRUS: "локальная TextConst '%s' должна быть в глобальном VAR",
 		},
 		MsgCAL004MovedRenamed: {
-			ENU: "moved local TextConst '%s' to global VAR as '%s'",
-			RUS: "локальный TextConst '%s' перемещён в глобальный VAR под именем '%s'",
+			ENU:        "moved local TextConst '%s' to global VAR as '%s'",
+			RUS:        "локальный TextConst '%s' перемещён в глобальный VAR под именем '%s'",
+			ProblemENU: "local TextConst '%s' must be declared in global VAR (rename to '%s')",
+			ProblemRUS: "локальная TextConst '%s' должна быть в глобальном VAR (переименовать в '%s')",
 		},
 
 		MsgCAL005InnerWith: {
@@ -158,13 +174,17 @@ func init() {
 			RUS: "конструкция WITH %s DO не раскрыта: %s не найдены в схеме %s %d (--symbols-dir)",
 		},
 		MsgCAL005Replaced: {
-			ENU: "replaced WITH %s DO with explicit %s. qualifiers",
-			RUS: "конструкция WITH %s DO заменена явными квалификаторами %s.",
+			ENU:        "replaced WITH %s DO with explicit %s. qualifiers",
+			RUS:        "конструкция WITH %s DO заменена явными квалификаторами %s.",
+			ProblemENU: "avoid WITH %s DO; use explicit %s. qualifiers",
+			ProblemRUS: "конструкция WITH %s DO должна быть заменена явными квалификаторами %s.",
 		},
 
 		MsgCAL006LiteralsLifted: {
-			ENU: "moved %d hardcoded string literal(s) to global TextConst (%d new declaration(s))",
-			RUS: "перенесено %d строковых литерал(ов) с жёстко заданным текстом в глобальные TextConst (новых объявлений: %d)",
+			ENU:        "moved %d hardcoded string literal(s) to global TextConst (%d new declaration(s))",
+			RUS:        "перенесено %d строковых литерал(ов) с жёстко заданным текстом в глобальные TextConst (новых объявлений: %d)",
+			ProblemENU: "found %d hardcoded string literal(s) to extract to global TextConst (%d new declaration(s))",
+			ProblemRUS: "обнаружено %d строковых литерал(ов) с жёстко заданным текстом для переноса в глобальные TextConst (новых объявлений: %d)",
 		},
 
 		MsgCAL010TooLong: {
@@ -176,12 +196,20 @@ func init() {
 			RUS: "локальную переменную '%s' нельзя переименовать в '%s' из-за конфликта имён",
 		},
 		MsgCAL010BuiltinRename: {
-			ENU: "renamed local variable '%s' to '%s': name collided with system function '%s'",
-			RUS: "локальная переменная '%s' переименована в '%s': имя конфликтовало с системной функцией '%s'",
+			ENU:        "renamed local variable '%s' to '%s': name collided with system function '%s'",
+			RUS:        "локальная переменная '%s' переименована в '%s': имя конфликтовало с системной функцией '%s'",
+			ProblemENU: "local variable '%[1]s' collides with system function '%[3]s' (rename to '%[2]s')",
+			ProblemRUS: "локальная переменная '%[1]s' конфликтует с системной функцией '%[3]s' (переименовать в '%[2]s')",
 		},
 		MsgCAL010Renamed: {
-			ENU: "renamed local variable '%s' to '%s'",
-			RUS: "локальная переменная '%s' переименована в '%s'",
+			ENU:        "renamed local variable '%s' to '%s'",
+			RUS:        "локальная переменная '%s' переименована в '%s'",
+			ProblemENU: "local variable '%s' should be renamed to '%s'",
+			ProblemRUS: "локальную переменную '%s' следует переименовать в '%s'",
+		},
+		MsgCAL010MissingSuffix: {
+			ENU: "local variable '%s' is missing suffix '%s' (rename to '%s')",
+			RUS: "локальная переменная '%s' не имеет суффикса '%s' (переименовать в '%s')",
 		},
 		MsgCAL010RetTooLong: {
 			ENU: "Return Value '%s' collides with system function '%s', but '%s' exceeds NAV 30-char limit; not renamed",
@@ -192,8 +220,10 @@ func init() {
 			RUS: "Return Value '%s' конфликтует с системной функцией '%s', но имя '%s' уже занято; не переименовано",
 		},
 		MsgCAL010RetRenamed: {
-			ENU: "renamed Return Value '%s' to '%s': name collided with system function '%s'",
-			RUS: "Return Value '%s' переименован в '%s': имя конфликтовало с системной функцией '%s'",
+			ENU:        "renamed Return Value '%s' to '%s': name collided with system function '%s'",
+			RUS:        "Return Value '%s' переименован в '%s': имя конфликтовало с системной функцией '%s'",
+			ProblemENU: "Return Value '%[1]s' collides with system function '%[3]s' (rename to '%[2]s')",
+			ProblemRUS: "Return Value '%[1]s' конфликтует с системной функцией '%[3]s' (переименовать в '%[2]s')",
 		},
 
 		MsgCAL011EventSubSuffix: {
@@ -209,17 +239,27 @@ func init() {
 			RUS: "параметр '%s' нельзя переименовать в '%s' из-за конфликта имён",
 		},
 		MsgCAL011BuiltinRename: {
-			ENU: "renamed parameter '%s' to '%s': name collided with system function '%s'",
-			RUS: "параметр '%s' переименован в '%s': имя конфликтовало с системной функцией '%s'",
+			ENU:        "renamed parameter '%s' to '%s': name collided with system function '%s'",
+			RUS:        "параметр '%s' переименован в '%s': имя конфликтовало с системной функцией '%s'",
+			ProblemENU: "parameter '%[1]s' collides with system function '%[3]s' (rename to '%[2]s')",
+			ProblemRUS: "параметр '%[1]s' конфликтует с системной функцией '%[3]s' (переименовать в '%[2]s')",
 		},
 		MsgCAL011Renamed: {
-			ENU: "renamed parameter '%s' to '%s'",
-			RUS: "параметр '%s' переименован в '%s'",
+			ENU:        "renamed parameter '%s' to '%s'",
+			RUS:        "параметр '%s' переименован в '%s'",
+			ProblemENU: "parameter '%s' should be renamed to '%s'",
+			ProblemRUS: "параметр '%s' следует переименовать в '%s'",
+		},
+		MsgCAL011MissingSuffix: {
+			ENU: "parameter '%s' is missing suffix '%s' (rename to '%s')",
+			RUS: "параметр '%s' не имеет суффикса '%s' (переименовать в '%s')",
 		},
 
 		MsgCAL012CasingAdjusted: {
-			ENU: "adjusted identifier casing '%s' -> '%s'",
-			RUS: "регистр идентификатора '%s' исправлен на '%s'",
+			ENU:        "adjusted identifier casing '%s' -> '%s'",
+			RUS:        "регистр идентификатора '%s' исправлен на '%s'",
+			ProblemENU: "identifier '%s' has incorrect casing (expected '%s')",
+			ProblemRUS: "неверный регистр идентификатора '%s' (ожидается '%s')",
 		},
 		MsgCAL012GlobalBuiltinShadowed: {
 			ENU: "global variable '%s' collides with system function '%s', but the name is shadowed by a procedure or a local/parameter declaration; not renamed automatically",
@@ -238,38 +278,54 @@ func init() {
 			RUS: "глобальная переменная '%s' конфликтует с системной функцией '%s', но имя '%s' уже занято существующим символом; не переименовано автоматически",
 		},
 		MsgCAL012GlobalBuiltinRenamed: {
-			ENU: "renamed global variable '%s' to '%s': name collided with system function '%s'",
-			RUS: "глобальная переменная '%s' переименована в '%s': имя конфликтовало с системной функцией '%s'",
+			ENU:        "renamed global variable '%s' to '%s': name collided with system function '%s'",
+			RUS:        "глобальная переменная '%s' переименована в '%s': имя конфликтовало с системной функцией '%s'",
+			ProblemENU: "global variable '%[1]s' collides with system function '%[3]s' (rename to '%[2]s')",
+			ProblemRUS: "глобальная переменная '%[1]s' конфликтует с системной функцией '%[3]s' (переименовать в '%[2]s')",
 		},
 
 		MsgCAL020ExitParens: {
-			ENU: "removed empty parentheses from EXIT()",
-			RUS: "пустые скобки у EXIT() удалены",
+			ENU:        "removed empty parentheses from EXIT()",
+			RUS:        "пустые скобки у EXIT() удалены",
+			ProblemENU: "EXIT() has redundant empty parentheses (use EXIT)",
+			ProblemRUS: "лишние пустые скобки у EXIT() (используйте EXIT)",
 		},
 		MsgCAL020AddedParens: {
-			ENU: "added () to zero-argument call '%s'",
-			RUS: "к вызову '%s' без аргументов добавлены ()",
+			ENU:        "added () to zero-argument call '%s'",
+			RUS:        "к вызову '%s' без аргументов добавлены ()",
+			ProblemENU: "zero-argument call '%s' is missing parentheses ()",
+			ProblemRUS: "у вызова '%s' без аргументов отсутствуют скобки ()",
 		},
 
 		MsgCAL021DuplicateParens: {
-			ENU: "removed duplicate parentheses",
-			RUS: "дублирующиеся скобки удалены",
+			ENU:        "removed duplicate parentheses",
+			RUS:        "дублирующиеся скобки удалены",
+			ProblemENU: "duplicate parentheses",
+			ProblemRUS: "обнаружены дублирующиеся скобки",
 		},
 		MsgCAL021RedundantIfParens: {
-			ENU: "removed redundant outer parentheses in IF condition",
-			RUS: "избыточные внешние скобки в условии IF удалены",
+			ENU:        "removed redundant outer parentheses in IF condition",
+			RUS:        "избыточные внешние скобки в условии IF удалены",
+			ProblemENU: "redundant outer parentheses in IF condition",
+			ProblemRUS: "избыточные внешние скобки в условии IF",
 		},
 		MsgCAL021RedundantWhileParens: {
-			ENU: "removed redundant outer parentheses in WHILE condition",
-			RUS: "избыточные внешние скобки в условии WHILE удалены",
+			ENU:        "removed redundant outer parentheses in WHILE condition",
+			RUS:        "избыточные внешние скобки в условии WHILE удалены",
+			ProblemENU: "redundant outer parentheses in WHILE condition",
+			ProblemRUS: "избыточные внешние скобки в условии WHILE",
 		},
 		MsgCAL021RedundantUntilParens: {
-			ENU: "removed redundant outer parentheses in UNTIL condition",
-			RUS: "избыточные внешние скобки в условии UNTIL удалены",
+			ENU:        "removed redundant outer parentheses in UNTIL condition",
+			RUS:        "избыточные внешние скобки в условии UNTIL удалены",
+			ProblemENU: "redundant outer parentheses in UNTIL condition",
+			ProblemRUS: "избыточные внешние скобки в условии UNTIL",
 		},
 		MsgCAL021RedundantAtomicParens: {
-			ENU: "removed redundant parentheses around atomic expression",
-			RUS: "избыточные скобки вокруг атомарного выражения удалены",
+			ENU:        "removed redundant parentheses around atomic expression",
+			RUS:        "избыточные скобки вокруг атомарного выражения удалены",
+			ProblemENU: "redundant parentheses around atomic expression",
+			ProblemRUS: "избыточные скобки вокруг атомарного выражения",
 		},
 	})
 }

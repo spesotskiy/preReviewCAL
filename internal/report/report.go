@@ -192,9 +192,14 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 			}
 
 			// CRITICAL: fingerprint on the canonical English d.Message so it
-			// stays identical across output languages.
+			// stays identical across output languages and preserves existing
+			// GitLab MR inline thread fingerprints.
 			fp := b.nextFingerprint(file, d.Rule, snippet, d.Message)
 			lang := b.cfg.LanguageValue()
+			msgKey := d.ProblemKey
+			if msgKey == "" {
+				msgKey = d.MessageKey
+			}
 			b.appendFinding(Finding{
 				File:        file,
 				Line:        srcLine,
@@ -202,8 +207,8 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 				Rule:        d.Rule,
 				Severity:    sev,
 				Placement:   placement,
-				Message:     d.LocalizedMessage(lang),
-				Messages:    localizedMessages(d.MessageKey, d.LocalizedMessage),
+				Message:     d.ProblemMessage(lang),
+				Messages:    localizedMessages(msgKey, d.ProblemMessage),
 				Fixable:     d.Fixed,
 				CodeSnippet: snippet,
 				Fingerprint: fp,

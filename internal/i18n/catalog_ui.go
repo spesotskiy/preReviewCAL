@@ -29,6 +29,8 @@ const (
 	UICLIDiagLine               = "ui.cli.diag-line"
 	UICLIStatusFixedWarn        = "ui.cli.status.fixed-warn"
 	UICLIStatusFixed            = "ui.cli.status.fixed"
+	UICLIStatusFixableWarn      = "ui.cli.status.fixable-warn"
+	UICLIStatusFixable          = "ui.cli.status.fixable"
 	UICLIStatusError            = "ui.cli.status.error"
 	UICLIStatusWarn             = "ui.cli.status.warn"
 	UICLIRenamed                = "ui.cli.renamed"
@@ -147,6 +149,14 @@ func init() {
 		UICLIStatusFixed: {
 			ENU: "fixed",
 			RUS: "исправлено",
+		},
+		UICLIStatusFixableWarn: {
+			ENU: "fixable, warn",
+			RUS: "автоисправление, предупреждение",
+		},
+		UICLIStatusFixable: {
+			ENU: "fixable",
+			RUS: "автоисправление",
 		},
 		UICLIStatusError: {
 			ENU: "error",
