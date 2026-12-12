@@ -668,10 +668,6 @@ const (
 	inlineStageRejected        // GitLab rejected the diff position with HTTP 400/422
 )
 
-// draftAPIAvailable reports (after the first stage attempt) whether the server
-// exposes the modern Draft Notes flow.
-func (b *inlineBatcher) draftAPIAvailable() bool { return b.probed && !b.fallback }
-
 // isDraftAPIUnsupported reports whether err is the classic "endpoint missing"
 // answer of an old GitLab (404) or a method rejection (405).
 func isDraftAPIUnsupported(err error) bool {
@@ -1106,9 +1102,13 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		b.WriteString("| --- | ---: | --- | --- | --- | --- |\n")
 		for _, df := range demoted {
 			f := df.finding
+			reason := df.reason
+			if reason == "" {
+				reason = "—"
+			}
 			fmt.Fprintf(&b, "| `%s` | %d | `%s` | %s %s | %s | %s |\n",
 				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang),
-				escapeMDCell(df.reason), escapeMDCell(f.MessageFor(lang)))
+				escapeMDCell(reason), escapeMDCell(f.MessageFor(lang)))
 		}
 		b.WriteString("\n")
 		if collapsed {
