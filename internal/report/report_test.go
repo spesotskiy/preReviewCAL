@@ -353,3 +353,90 @@ func TestReportLanguageAndFingerprintStability(t *testing.T) {
 		t.Fatalf("WriteCodeQualityJSONForLanguage rus output = %+v", written)
 	}
 }
+
+func TestReportUsesProblemWordingAndPreservesFixableFingerprint(t *testing.T) {
+	src := []byte("OBJECT Codeunit 50940 Demo\r\n{\r\n  CODE\r\n  {\r\n    VAR\r\n      UnusedVar@1000 : Integer;\r\n  }\r\n}\r\n")
+	appliedENU := i18n.FormatENU(i18n.MsgCAL001UnusedVarRemoved, "UnusedVar")
+	probENU := i18n.FormatProblemENU(i18n.MsgCAL001UnusedVarRemoved, "UnusedVar")
+	probRUS := i18n.FormatProblemRUS(i18n.MsgCAL001UnusedVarRemoved, "UnusedVar")
+	if probENU == appliedENU {
+		t.Fatalf("expected distinct problem ENU, got %q", probENU)
+	}
+
+	// Also exercise a diagnostic with an explicit ProblemKey/ProblemArgs (CAL010).
+	cal010Applied := i18n.FormatENU(i18n.MsgCAL010Renamed, "Count", "CountL")
+	cal010ProbENU := i18n.FormatENU(i18n.MsgCAL010MissingSuffix, "Count", "L", "CountL")
+	cal010ProbRUS := i18n.FormatRUS(i18n.MsgCAL010MissingSuffix, "Count", "L", "CountL")
+
+	cfg := config.Default()
+	cfg.Language = i18n.LangRUS
+	b := NewBuilder(cfg, "origin/main", "HEAD")
+	res := &rules.Result{
+		Changed: true,
+		Diagnostics: []rules.Diagnostic{
+			{
+				Rule:        config.RuleUnusedLocalVar,
+				Severity:    rules.SeverityInfo,
+				Line:        6,
+				Message:     appliedENU,
+				Fixed:       true,
+				MessageKey:  i18n.MsgCAL001UnusedVarRemoved,
+				MessageArgs: []any{"UnusedVar"},
+			},
+			{
+				Rule:        config.RuleLocalVarSuffix,
+				Severity:    rules.SeverityInfo,
+				Line:        6,
+				Message:     cal010Applied,
+				Fixed:       true,
+				MessageKey:  i18n.MsgCAL010Renamed,
+				MessageArgs: []any{"Count", "CountL"},
+				ProblemKey:  i18n.MsgCAL010MissingSuffix,
+				ProblemArgs: []any{"Count", "L", "CountL"},
+			},
+		},
+	}
+	b.AddFile("objects/c50940 - Demo.txt", src, res, nil)
+	rep := b.Build()
+
+	if len(rep.Findings) != 2 {
+		t.Fatalf("findings = %d, want 2", len(rep.Findings))
+	}
+	byRule := map[string]Finding{}
+	for _, f := range rep.Findings {
+		byRule[f.Rule] = f
+	}
+
+	cal001 := byRule[config.RuleUnusedLocalVar]
+	if cal001.Message != probRUS {
+		t.Fatalf("CAL001 Message = %q, want problem RUS %q", cal001.Message, probRUS)
+	}
+	if cal001.MessageFor(i18n.LangENU) != probENU {
+		t.Fatalf("CAL001 MessageFor(enu) = %q, want problem ENU %q", cal001.MessageFor(i18n.LangENU), probENU)
+	}
+	// Fingerprint MUST stay keyed on canonical appliedENU for GitLab thread stability.
+	wantFP001 := ComputeFingerprint("objects/c50940 - Demo.txt", config.RuleUnusedLocalVar, "UnusedVar@1000 : Integer;", appliedENU, 0)
+	if cal001.Fingerprint != wantFP001 {
+		t.Fatalf("CAL001 Fingerprint = %q, want legacy-stable %q", cal001.Fingerprint, wantFP001)
+	}
+
+	cal010 := byRule[config.RuleLocalVarSuffix]
+	if cal010.Message != cal010ProbRUS {
+		t.Fatalf("CAL010 Message = %q, want problem RUS %q", cal010.Message, cal010ProbRUS)
+	}
+	if cal010.MessageFor(i18n.LangENU) != cal010ProbENU {
+		t.Fatalf("CAL010 MessageFor(enu) = %q, want problem ENU %q", cal010.MessageFor(i18n.LangENU), cal010ProbENU)
+	}
+	wantFP010 := ComputeFingerprint("objects/c50940 - Demo.txt", config.RuleLocalVarSuffix, "UnusedVar@1000 : Integer;", cal010Applied, 0)
+	if cal010.Fingerprint != wantFP010 {
+		t.Fatalf("CAL010 Fingerprint = %q, want legacy-stable %q", cal010.Fingerprint, wantFP010)
+	}
+
+	cq := ToCodeQuality(rep)
+	if len(cq) != 2 {
+		t.Fatalf("codequality issues = %d, want 2", len(cq))
+	}
+	if cq[0].Description != "[CAL001] "+probRUS && cq[1].Description != "[CAL001] "+probRUS {
+		t.Fatalf("expected CAL001 problem RUS in CodeQuality output: %+v", cq)
+	}
+}

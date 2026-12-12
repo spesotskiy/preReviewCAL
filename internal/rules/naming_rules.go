@@ -165,7 +165,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
 				} else {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
-						i18n.MsgCAL010Renamed, lv.Name, newName))
+						i18n.MsgCAL010Renamed, lv.Name, newName).withProblem(
+						i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName))
 				}
 			}
 
@@ -253,7 +254,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 								i18n.MsgCAL011BuiltinRename, param.Name, newName, strings.ToUpper(param.Name)))
 						} else {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityInfo, lineNum, true,
-								i18n.MsgCAL011Renamed, param.Name, newName))
+								i18n.MsgCAL011Renamed, param.Name, newName).withProblem(
+								i18n.MsgCAL011MissingSuffix, param.Name, paramSuffix, newName))
 						}
 					}
 				}
@@ -295,7 +297,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 							i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
 					} else {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
-							i18n.MsgCAL010Renamed, lv.Name, newName))
+							i18n.MsgCAL010Renamed, lv.Name, newName).withProblem(
+							i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName))
 					}
 				}
 			}

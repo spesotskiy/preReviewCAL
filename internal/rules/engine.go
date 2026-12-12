@@ -36,6 +36,12 @@ type Diagnostic struct {
 	// dynamically and LocalizedMessage falls back to it verbatim.
 	MessageKey  string
 	MessageArgs []any
+	// ProblemKey / ProblemArgs optionally override the pre-fix problem catalog
+	// entry and arguments when the problem description requires extra arguments
+	// not present in MessageArgs (e.g. CAL010/CAL011 suffix). When empty,
+	// ProblemMessage renders MessageKey's ProblemENU/ProblemRUS variant.
+	ProblemKey  string
+	ProblemArgs []any
 }
 
 // newDiag builds a Diagnostic whose Message is the canonical English rendering
@@ -53,15 +59,34 @@ func newDiag(rule string, sev Severity, line int, fixed bool, key string, args .
 	}
 }
 
+// withProblem attaches an explicit pre-fix problem catalog key and args to d.
+func (d Diagnostic) withProblem(key string, args ...any) Diagnostic {
+	d.ProblemKey = key
+	d.ProblemArgs = args
+	return d
+}
+
 // LocalizedMessage returns the diagnostic message in the requested language
 // ("rus" or "enu"), falling back to the canonical English Message when no
-// catalog key is attached.
+// catalog key is attached. For auto-fixable diagnostics this describes the
+// applied fix in past tense.
 func (d Diagnostic) LocalizedMessage(lang string) string {
 	return i18n.Message(lang, d.MessageKey, d.MessageArgs, d.Message)
 }
 
+// ProblemMessage returns the present-tense problem description in the requested
+// language for pre-fix contexts (`check`, JSON/CodeQuality reports, GitLab MR
+// review, `fix --diff`). For non-fixable diagnostics (or entries without a
+// separate problem template) it returns the same text as LocalizedMessage.
+func (d Diagnostic) ProblemMessage(lang string) string {
+	if d.ProblemKey != "" {
+		return i18n.ProblemMessage(lang, d.ProblemKey, d.ProblemArgs, d.Message)
+	}
+	return i18n.ProblemMessage(lang, d.MessageKey, d.MessageArgs, d.Message)
+}
+
 // Format renders the full CLI diagnostic line ("line %d: [%s] (%s) %s" in
-// English) in the requested language.
+// English) in the requested language for applied fixes (`fix`).
 func (d Diagnostic) Format(lang string) string {
 	statusKey := i18n.UICLIStatusWarn
 	switch {
@@ -73,6 +98,23 @@ func (d Diagnostic) Format(lang string) string {
 		statusKey = i18n.UICLIStatusError
 	}
 	return i18n.Format(lang, i18n.UICLIDiagLine, d.Line, d.Rule, i18n.Format(lang, statusKey), d.LocalizedMessage(lang))
+}
+
+// FormatProblem renders the full CLI diagnostic line in the requested language
+// for pre-fix contexts (`check`, `fix --diff`), using the original source line,
+// "(fixable)" / "(автоисправление)" status tags, and present-tense problem
+// wording.
+func (d Diagnostic) FormatProblem(lang string) string {
+	statusKey := i18n.UICLIStatusWarn
+	switch {
+	case d.Fixed && d.Severity == SeverityWarning:
+		statusKey = i18n.UICLIStatusFixableWarn
+	case d.Fixed:
+		statusKey = i18n.UICLIStatusFixable
+	case d.Severity == SeverityError:
+		statusKey = i18n.UICLIStatusError
+	}
+	return i18n.Format(lang, i18n.UICLIDiagLine, d.SourceLine(), d.Rule, i18n.Format(lang, statusKey), d.ProblemMessage(lang))
 }
 
 func (d Diagnostic) String() string {

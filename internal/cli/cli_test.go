@@ -350,3 +350,169 @@ func TestCLILanguageFlagAndConfig(t *testing.T) {
 		t.Fatalf("expected --language error, got stderr=%s", stderr.String())
 	}
 }
+
+const problemVsFixObject = `OBJECT Codeunit 50941 Problem Vs Fix
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.25;
+    Time=12:00:00;
+  }
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+
+  }
+  CODE
+  {
+    VAR
+      GlobalUsed@1000 : Integer;
+
+    PROCEDURE RunDemo@1();
+    VAR
+      MsgTxt@1000 : TextConst 'ENU=Hello;RUS=Privet';
+      UnusedVar@1001 : Integer;
+      Count@1002 : Integer;
+    BEGIN
+      Count := 1;
+      GlobalUsed := Count;
+      MESSAGE(MsgTxt);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestCLIProblemVsFixWordingAndStatusTags(t *testing.T) {
+	tmp := t.TempDir()
+	symDir := filepath.Join(tmp, "symbols")
+	if err := os.MkdirAll(symDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(tmp, "c50941 - Problem Vs Fix.txt")
+	writeDirty := func() {
+		if err := os.WriteFile(target, []byte(problemVsFixObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	type expectation struct {
+		lang            string
+		langArgs        []string
+		fixableTag      string
+		fixedTag        string
+		problemSubstrs  []string
+		appliedSubstrs  []string
+	}
+	cases := []expectation{
+		{
+			lang:       "rus",
+			langArgs:   nil,
+			fixableTag: "(автоисправление)",
+			fixedTag:   "(исправлено)",
+			problemSubstrs: []string{
+				"обнаружена неиспользуемая переменная 'UnusedVar'",
+				"локальная TextConst 'MsgTxt' должна быть в глобальном VAR",
+				"локальная переменная 'Count' не имеет суффикса 'L' (переименовать в 'CountL')",
+			},
+			appliedSubstrs: []string{
+				"удалена неиспользуемая переменная 'UnusedVar'",
+				"локальный TextConst 'MsgTxt' перемещён в глобальный VAR",
+				"локальная переменная 'Count' переименована в 'CountL'",
+			},
+		},
+		{
+			lang:       "enu",
+			langArgs:   []string{"--language", "enu"},
+			fixableTag: "(fixable)",
+			fixedTag:   "(fixed)",
+			problemSubstrs: []string{
+				"unused variable 'UnusedVar'",
+				"local TextConst 'MsgTxt' must be declared in global VAR",
+				"local variable 'Count' is missing suffix 'L' (rename to 'CountL')",
+			},
+			appliedSubstrs: []string{
+				"removed unused variable 'UnusedVar'",
+				"moved local TextConst 'MsgTxt' to global VAR",
+				"renamed local variable 'Count' to 'CountL'",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.lang, func(t *testing.T) {
+			// 1. check --verbose: must show present-tense problem wording & fixable tag.
+			writeDirty()
+			var stdout, stderr bytes.Buffer
+			args := append([]string{"check", "--verbose", "--symbols-dir", symDir}, tc.langArgs...)
+			code := Run(append(args, target), &stdout, &stderr)
+			if code != 1 {
+				t.Fatalf("check exit=%d want 1 (stderr=%s)", code, stderr.String())
+			}
+			checkOut := stdout.String()
+			if !strings.Contains(checkOut, tc.fixableTag) || strings.Contains(checkOut, tc.fixedTag) {
+				t.Fatalf("check must use %q and not %q, got:\n%s", tc.fixableTag, tc.fixedTag, checkOut)
+			}
+			for _, sub := range tc.problemSubstrs {
+				want := tc.fixableTag + " " + sub
+				if !strings.Contains(checkOut, want) {
+					t.Fatalf("check output missing %q, got:\n%s", want, checkOut)
+				}
+			}
+			for _, sub := range tc.appliedSubstrs {
+				if strings.Contains(checkOut, sub) {
+					t.Fatalf("check output must not contain past-tense %q, got:\n%s", sub, checkOut)
+				}
+			}
+
+			// 2. fix --diff --verbose (dry-run): behaves like check (files untouched).
+			writeDirty()
+			stdout.Reset()
+			stderr.Reset()
+			args = append([]string{"fix", "--diff", "--verbose", "--symbols-dir", symDir}, tc.langArgs...)
+			code = Run(append(args, target), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("fix --diff exit=%d want 0 (stderr=%s)", code, stderr.String())
+			}
+			diffOut := stdout.String()
+			if !strings.Contains(diffOut, tc.fixableTag) || strings.Contains(diffOut, tc.fixedTag) {
+				t.Fatalf("fix --diff must use %q and not %q, got:\n%s", tc.fixableTag, tc.fixedTag, diffOut)
+			}
+			for _, sub := range tc.problemSubstrs {
+				want := tc.fixableTag + " " + sub
+				if !strings.Contains(diffOut, want) {
+					t.Fatalf("fix --diff output missing %q, got:\n%s", want, diffOut)
+				}
+			}
+
+			// 3. fix --verbose (applied): must show past-tense applied wording & fixed tag.
+			writeDirty()
+			stdout.Reset()
+			stderr.Reset()
+			args = append([]string{"fix", "--verbose", "--symbols-dir", symDir}, tc.langArgs...)
+			code = Run(append(args, target), &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("fix exit=%d want 0 (stderr=%s)", code, stderr.String())
+			}
+			fixOut := stdout.String()
+			if !strings.Contains(fixOut, tc.fixedTag) || strings.Contains(fixOut, tc.fixableTag) {
+				t.Fatalf("fix must use %q and not %q, got:\n%s", tc.fixedTag, tc.fixableTag, fixOut)
+			}
+			for _, sub := range tc.appliedSubstrs {
+				want := tc.fixedTag + " " + sub
+				if !strings.Contains(fixOut, want) {
+					t.Fatalf("fix output missing %q, got:\n%s", want, fixOut)
+				}
+			}
+			for _, sub := range tc.problemSubstrs {
+				bad := tc.fixedTag + " " + sub
+				if strings.Contains(fixOut, bad) {
+					t.Fatalf("fix output must not contain pre-fix wording %q, got:\n%s", bad, fixOut)
+				}
+			}
+		})
+	}
+}

@@ -101,16 +101,22 @@ func init() {
 	registerCatalog(map[string]Entry{
 		// CAL030.
 		MsgCAL030FormattedGlobalVar: {
-			ENU: "formatted global VAR section",
-			RUS: "отформатирован раздел глобальных переменных VAR",
+			ENU:        "formatted global VAR section",
+			RUS:        "отформатирован раздел глобальных переменных VAR",
+			ProblemENU: "global VAR section requires formatting",
+			ProblemRUS: "раздел глобальных переменных VAR требует форматирования",
 		},
 		MsgCAL030FixedCodeIndent: {
-			ENU: "fixed code indentation",
-			RUS: "исправлены отступы кода",
+			ENU:        "fixed code indentation",
+			RUS:        "исправлены отступы кода",
+			ProblemENU: "incorrect code indentation",
+			ProblemRUS: "некорректные отступы кода",
 		},
 		MsgCAL030WrappedLines: {
-			ENU: "wrapped lines exceeding %d characters",
-			RUS: "строки длиннее %d символов перенесены",
+			ENU:        "wrapped lines exceeding %d characters",
+			RUS:        "строки длиннее %d символов перенесены",
+			ProblemENU: "lines exceed %d-character limit",
+			ProblemRUS: "обнаружены строки длиннее %d символов",
 		},
 		MsgCAL030LineExceedsLimit: {
 			ENU: "line exceeds %d-character limit (%d chars) and could not be wrapped automatically",
@@ -119,50 +125,70 @@ func init() {
 
 		// CAL031.
 		MsgCAL031AdjustedBeginPlacement: {
-			ENU: "adjusted BEGIN placement",
-			RUS: "скорректировано расположение BEGIN",
+			ENU:        "adjusted BEGIN placement",
+			RUS:        "скорректировано расположение BEGIN",
+			ProblemENU: "incorrect BEGIN placement",
+			ProblemRUS: "некорректное расположение BEGIN",
 		},
 		MsgCAL031FormattedInList: {
-			ENU: "formatted multiline/long IN list",
-			RUS: "отформатирован многострочный/длинный список IN",
+			ENU:        "formatted multiline/long IN list",
+			RUS:        "отформатирован многострочный/длинный список IN",
+			ProblemENU: "multiline/long IN list requires formatting",
+			ProblemRUS: "многострочный/длинный список IN требует форматирования",
 		},
 		MsgCAL031RemovedBeginEnd: {
-			ENU: "removed unnecessary BEGIN ... END around a single statement",
-			RUS: "удалена избыточная конструкция BEGIN ... END вокруг единственного оператора",
+			ENU:        "removed unnecessary BEGIN ... END around a single statement",
+			RUS:        "удалена избыточная конструкция BEGIN ... END вокруг единственного оператора",
+			ProblemENU: "unnecessary BEGIN ... END around a single statement",
+			ProblemRUS: "избыточная конструкция BEGIN ... END вокруг единственного оператора",
 		},
 
 		// CAL032.
 		MsgCAL032NormalizedSpacing: {
-			ENU: "normalized spacing",
-			RUS: "интервалы приведены в порядок",
+			ENU:        "normalized spacing",
+			RUS:        "интервалы приведены в порядок",
+			ProblemENU: "incorrect spacing",
+			ProblemRUS: "некорректные пробелы/интервалы",
 		},
 
 		// CAL033.
 		MsgCAL033UppercasedKeywords: {
-			ENU: "uppercased C/AL keywords",
-			RUS: "ключевые слова C/AL записаны заглавными буквами",
+			ENU:        "uppercased C/AL keywords",
+			RUS:        "ключевые слова C/AL записаны заглавными буквами",
+			ProblemENU: "C/AL keywords must be uppercase",
+			ProblemRUS: "ключевые слова C/AL должны быть записаны заглавными буквами",
 		},
 		MsgCAL033UppercasedHeaderKeyword: {
-			ENU: "uppercased C/AL keywords in procedure header",
-			RUS: "ключевые слова C/AL в заголовке процедуры записаны заглавными буквами",
+			ENU:        "uppercased C/AL keywords in procedure header",
+			RUS:        "ключевые слова C/AL в заголовке процедуры записаны заглавными буквами",
+			ProblemENU: "C/AL keywords in procedure header must be uppercase",
+			ProblemRUS: "ключевые слова C/AL в заголовке процедуры должны быть записаны заглавными буквами",
 		},
 
 		// CAL034.
 		MsgCAL034CleanedSemicolonsBlanks: {
-			ENU: "cleaned duplicate semicolons / extra blank lines",
-			RUS: "устранены дублирующиеся точки с запятой / лишние пустые строки",
+			ENU:        "cleaned duplicate semicolons / extra blank lines",
+			RUS:        "устранены дублирующиеся точки с запятой / лишние пустые строки",
+			ProblemENU: "duplicate semicolons or extra blank lines",
+			ProblemRUS: "обнаружены дублирующиеся точки с запятой или лишние пустые строки",
 		},
 		MsgCAL034RemovedEmptyCase: {
-			ENU: "removed empty CASE ... END construct",
-			RUS: "удалена пустая конструкция CASE ... END",
+			ENU:        "removed empty CASE ... END construct",
+			RUS:        "удалена пустая конструкция CASE ... END",
+			ProblemENU: "empty CASE ... END construct",
+			ProblemRUS: "обнаружена пустая конструкция CASE ... END",
 		},
 		MsgCAL034RemovedEmptyCaseElse: {
-			ENU: "removed empty ELSE section in CASE",
-			RUS: "удалена пустая секция ELSE в CASE",
+			ENU:        "removed empty ELSE section in CASE",
+			RUS:        "удалена пустая секция ELSE в CASE",
+			ProblemENU: "empty ELSE section in CASE",
+			ProblemRUS: "обнаружена пустая секция ELSE в CASE",
 		},
 		MsgCAL034RemovedEmptyCaseBranch: {
-			ENU: "removed empty CASE branch '%s'",
-			RUS: "удалена пустая ветка CASE '%s'",
+			ENU:        "removed empty CASE branch '%s'",
+			RUS:        "удалена пустая ветка CASE '%s'",
+			ProblemENU: "empty CASE branch '%s'",
+			ProblemRUS: "обнаружена пустая ветка CASE '%s'",
 		},
 		MsgCAL034EmptyCaseKept: {
 			ENU: "empty CASE at line %d was NOT removed: its selector '%s' may contain a call with side effects",
@@ -171,27 +197,37 @@ func init() {
 
 		// CAL035.
 		MsgCAL035RemovedBlockComments: {
-			ENU: "removed %d standalone block comment(s) { ... }",
-			RUS: "удалены автономные блочные комментарии { ... } (%d)",
+			ENU:        "removed %d standalone block comment(s) { ... }",
+			RUS:        "удалены автономные блочные комментарии { ... } (%d)",
+			ProblemENU: "found %d standalone block comment(s) { ... }",
+			ProblemRUS: "обнаружены автономные блочные комментарии { ... } (%d)",
 		},
 		MsgCAL035RemovedCommentedCode: {
-			ENU: "removed %d commented-out code line(s)",
-			RUS: "удалены закомментированные строки кода (%d)",
+			ENU:        "removed %d commented-out code line(s)",
+			RUS:        "удалены закомментированные строки кода (%d)",
+			ProblemENU: "found %d commented-out code line(s)",
+			ProblemRUS: "обнаружены закомментированные строки кода (%d)",
 		},
 		MsgCAL035RemovedMarkerPairs: {
-			ENU: "removed %d empty code-marker pair(s) << / >>",
-			RUS: "удалены пустые пары маркеров кода << / >> (%d)",
+			ENU:        "removed %d empty code-marker pair(s) << / >>",
+			RUS:        "удалены пустые пары маркеров кода << / >> (%d)",
+			ProblemENU: "found %d empty code-marker pair(s) << / >>",
+			ProblemRUS: "обнаружены пустые пары маркеров кода << / >> (%d)",
 		},
 
 		// CAL040. %s is the object/element kind (Table, Page, Control, Anchor,
 		// ...), kept verbatim in both languages like in catalog_uniqueness.go.
 		MsgCAL040RenumberedFileRename: {
-			ENU: "duplicate %s ID %d — renumbered to %d (file rename: %s)",
-			RUS: "дубликат %s ID %d — перенумерован в %d (переименование файла: %s)",
+			ENU:        "duplicate %s ID %d — renumbered to %d (file rename: %s)",
+			RUS:        "дубликат %s ID %d — перенумерован в %d (переименование файла: %s)",
+			ProblemENU: "duplicate %s ID %d — renumber to %d (rename file to %s)",
+			ProblemRUS: "дубликат %s ID %d — требуется перенумеровать в %d (переименовать файл в %s)",
 		},
 		MsgCAL040Renumbered: {
-			ENU: "duplicate %s ID %d — renumbered to %d",
-			RUS: "дубликат %s ID %d — перенумерован в %d",
+			ENU:        "duplicate %s ID %d — renumbered to %d",
+			RUS:        "дубликат %s ID %d — перенумерован в %d",
+			ProblemENU: "duplicate %s ID %d — renumber to %d",
+			ProblemRUS: "дубликат %s ID %d — требуется перенумеровать в %d",
 		},
 		MsgCAL040AmbiguousRef: {
 			ENU: "reference to %s ID %d is ambiguous after renumbering to %d — verify manually",
@@ -204,42 +240,60 @@ func init() {
 
 		// CAL041 - removals.
 		MsgCAL041RemovedGlobal: {
-			ENU: "duplicate declaration of '%s' removed (global VAR)",
-			RUS: "дубликат объявления '%s' удалён (глобальная VAR)",
+			ENU:        "duplicate declaration of '%s' removed (global VAR)",
+			RUS:        "дубликат объявления '%s' удалён (глобальная VAR)",
+			ProblemENU: "duplicate declaration of '%s' (global VAR)",
+			ProblemRUS: "дубликат объявления '%s' (глобальная VAR)",
 		},
 		MsgCAL041RemovedProcVar: {
-			ENU: "duplicate declaration of '%s' removed (local VAR of procedure '%s')",
-			RUS: "дубликат объявления '%s' удалён (локальная VAR процедуры '%s')",
+			ENU:        "duplicate declaration of '%s' removed (local VAR of procedure '%s')",
+			RUS:        "дубликат объявления '%s' удалён (локальная VAR процедуры '%s')",
+			ProblemENU: "duplicate declaration of '%s' (local VAR of procedure '%s')",
+			ProblemRUS: "дубликат объявления '%s' (локальная VAR процедуры '%s')",
 		},
 		MsgCAL041RemovedProcParam: {
-			ENU: "duplicate declaration of '%s' removed (parameters of procedure '%s')",
-			RUS: "дубликат объявления '%s' удалён (параметры процедуры '%s')",
+			ENU:        "duplicate declaration of '%s' removed (parameters of procedure '%s')",
+			RUS:        "дубликат объявления '%s' удалён (параметры процедуры '%s')",
+			ProblemENU: "duplicate declaration of '%s' (parameters of procedure '%s')",
+			ProblemRUS: "дубликат объявления '%s' (параметры процедуры '%s')",
 		},
 		MsgCAL041RemovedTrigVar: {
-			ENU: "duplicate declaration of '%s' removed (local VAR of trigger '%s')",
-			RUS: "дубликат объявления '%s' удалён (локальная VAR триггера '%s')",
+			ENU:        "duplicate declaration of '%s' removed (local VAR of trigger '%s')",
+			RUS:        "дубликат объявления '%s' удалён (локальная VAR триггера '%s')",
+			ProblemENU: "duplicate declaration of '%s' (local VAR of trigger '%s')",
+			ProblemRUS: "дубликат объявления '%s' (локальная VAR триггера '%s')",
 		},
 		MsgCAL041RemovedCode: {
-			ENU: "duplicate declaration of '%s' removed (CODE section)",
-			RUS: "дубликат объявления '%s' удалён (секция CODE)",
+			ENU:        "duplicate declaration of '%s' removed (CODE section)",
+			RUS:        "дубликат объявления '%s' удалён (секция CODE)",
+			ProblemENU: "duplicate declaration of '%s' (CODE section)",
+			ProblemRUS: "дубликат объявления '%s' (секция CODE)",
 		},
 
 		// CAL041 - renames.
 		MsgCAL041RenamedGlobal: {
-			ENU: "duplicate declaration of '%s' renamed to '%s' (global VAR)",
-			RUS: "дубликат объявления '%s' переименован в '%s' (глобальная VAR)",
+			ENU:        "duplicate declaration of '%s' renamed to '%s' (global VAR)",
+			RUS:        "дубликат объявления '%s' переименован в '%s' (глобальная VAR)",
+			ProblemENU: "duplicate declaration of '%s' (global VAR; rename to '%s')",
+			ProblemRUS: "дубликат объявления '%s' (глобальная VAR; переименовать в '%s')",
 		},
 		MsgCAL041RenamedProcVar: {
-			ENU: "duplicate declaration of '%s' renamed to '%s' (local VAR of procedure '%s')",
-			RUS: "дубликат объявления '%s' переименован в '%s' (локальная VAR процедуры '%s')",
+			ENU:        "duplicate declaration of '%s' renamed to '%s' (local VAR of procedure '%s')",
+			RUS:        "дубликат объявления '%s' переименован в '%s' (локальная VAR процедуры '%s')",
+			ProblemENU: "duplicate declaration of '%[1]s' (local VAR of procedure '%[3]s'; rename to '%[2]s')",
+			ProblemRUS: "дубликат объявления '%[1]s' (локальная VAR процедуры '%[3]s'; переименовать в '%[2]s')",
 		},
 		MsgCAL041RenamedProcParam: {
-			ENU: "duplicate declaration of '%s' renamed to '%s' (parameters of procedure '%s')",
-			RUS: "дубликат объявления '%s' переименован в '%s' (параметры процедуры '%s')",
+			ENU:        "duplicate declaration of '%s' renamed to '%s' (parameters of procedure '%s')",
+			RUS:        "дубликат объявления '%s' переименован в '%s' (параметры процедуры '%s')",
+			ProblemENU: "duplicate declaration of '%[1]s' (parameters of procedure '%[3]s'; rename to '%[2]s')",
+			ProblemRUS: "дубликат объявления '%[1]s' (параметры процедуры '%[3]s'; переименовать в '%[2]s')",
 		},
 		MsgCAL041RenamedTrigVar: {
-			ENU: "duplicate declaration of '%s' renamed to '%s' (local VAR of trigger '%s')",
-			RUS: "дубликат объявления '%s' переименован в '%s' (локальная VAR триггера '%s')",
+			ENU:        "duplicate declaration of '%s' renamed to '%s' (local VAR of trigger '%s')",
+			RUS:        "дубликат объявления '%s' переименован в '%s' (локальная VAR триггера '%s')",
+			ProblemENU: "duplicate declaration of '%[1]s' (local VAR of trigger '%[3]s'; rename to '%[2]s')",
+			ProblemRUS: "дубликат объявления '%[1]s' (локальная VAR триггера '%[3]s'; переименовать в '%[2]s')",
 		},
 
 		// CAL041 - conflicts left unfixed.
@@ -286,8 +340,10 @@ func init() {
 
 		// CAL041 - procedure rename.
 		MsgCAL041ProcRenamed: {
-			ENU: "duplicate procedure '%s' conflicts with the declaration at line %d (CODE section): renamed to '%s'",
-			RUS: "дубликат процедуры '%s' конфликтует с объявлением в строке %d (секция CODE): переименован в '%s'",
+			ENU:        "duplicate procedure '%s' conflicts with the declaration at line %d (CODE section): renamed to '%s'",
+			RUS:        "дубликат процедуры '%s' конфликтует с объявлением в строке %d (секция CODE): переименован в '%s'",
+			ProblemENU: "duplicate procedure '%s' conflicts with the declaration at line %d (CODE section; rename to '%s')",
+			ProblemRUS: "дубликат процедуры '%s' конфликтует с объявлением в строке %d (секция CODE; переименовать в '%s')",
 		},
 
 		// CAL041 - unupdated references.

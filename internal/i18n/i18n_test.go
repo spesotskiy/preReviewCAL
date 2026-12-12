@@ -2,14 +2,17 @@ package i18n
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// parseVerbs extracts the fmt verbs of a template in argument order,
-// handling %% (literal percent, skipped) and positional %[n]v forms.
+// parseVerbs extracts the fmt verbs of a template indexed by 1-based argument
+// position, handling %% (literal percent, skipped) and positional %[n]v forms.
 func parseVerbs(tmpl string) ([]rune, error) {
-	var verbs []rune
+	byPos := map[int]rune{}
+	nextPos := 1
+	maxPos := 0
 	for i := 0; i < len(tmpl); {
 		if tmpl[i] != '%' {
 			i++
@@ -23,29 +26,48 @@ func parseVerbs(tmpl string) ([]rune, error) {
 			i++ // literal %% – no argument
 			continue
 		}
-		if tmpl[i] == '[' {
-			// positional argument reference %[n]verb
+		// skip flags / width / precision before optional [n]
+		for i < len(tmpl) && strings.IndexByte("+-# 0123456789.", tmpl[i]) >= 0 {
+			i++
+		}
+		pos := nextPos
+		if i < len(tmpl) && tmpl[i] == '[' {
 			j := strings.IndexByte(tmpl[i:], ']')
 			if j < 0 {
 				return nil, fmt.Errorf("unterminated positional index in template %q", tmpl)
 			}
-			i += j + 1
-			if i >= len(tmpl) {
-				return nil, fmt.Errorf("missing verb after positional index in template %q", tmpl)
+			n, err := strconv.Atoi(tmpl[i+1 : i+j])
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("invalid positional index in template %q", tmpl)
 			}
-			verbs = append(verbs, rune(tmpl[i]))
-			i++
-			continue
-		}
-		// skip flags / width / precision, then the verb rune
-		for i < len(tmpl) && strings.IndexByte("+-# 0123456789.", tmpl[i]) >= 0 {
-			i++
+			pos = n
+			i += j + 1
+			// allow flags / width / precision after [n] too
+			for i < len(tmpl) && strings.IndexByte("+-# 0123456789.", tmpl[i]) >= 0 {
+				i++
+			}
 		}
 		if i >= len(tmpl) {
 			return nil, fmt.Errorf("missing verb in template %q", tmpl)
 		}
-		verbs = append(verbs, rune(tmpl[i]))
+		verb := rune(tmpl[i])
+		if prev, exists := byPos[pos]; exists && prev != verb {
+			return nil, fmt.Errorf("conflicting verbs %%%c and %%%c for arg %d in template %q", prev, verb, pos, tmpl)
+		}
+		byPos[pos] = verb
+		if pos > maxPos {
+			maxPos = pos
+		}
+		nextPos = pos + 1
 		i++
+	}
+	verbs := make([]rune, maxPos)
+	for p := 1; p <= maxPos; p++ {
+		v, ok := byPos[p]
+		if !ok {
+			return nil, fmt.Errorf("gap at arg %d in template %q", p, tmpl)
+		}
+		verbs[p-1] = v
 	}
 	return verbs, nil
 }
@@ -123,6 +145,32 @@ func TestCatalogCompletenessAndFormatVerbs(t *testing.T) {
 			if got := Format(LangRUS, key); got != e.RUS {
 				t.Errorf("Format(RUS, %q) with 0 args = %q, want %q", key, got, e.RUS)
 			}
+			if (e.ProblemENU == "") != (e.ProblemRUS == "") {
+				t.Errorf("entry %q: ProblemENU (%q) and ProblemRUS (%q) must both be set or both empty",
+					key, e.ProblemENU, e.ProblemRUS)
+				continue
+			}
+			if e.ProblemENU != "" {
+				if e.ProblemENU == e.ENU {
+					t.Errorf("entry %q: ProblemENU equals ENU (%q)", key, e.ENU)
+				}
+				if e.ProblemRUS == e.RUS {
+					t.Errorf("entry %q: ProblemRUS equals RUS (%q)", key, e.RUS)
+				}
+				if got := FormatProblemENU(key); got != e.ProblemENU {
+					t.Errorf("FormatProblemENU(%q) with 0 args = %q, want %q", key, got, e.ProblemENU)
+				}
+				if got := FormatProblemRUS(key); got != e.ProblemRUS {
+					t.Errorf("FormatProblemRUS(%q) with 0 args = %q, want %q", key, got, e.ProblemRUS)
+				}
+			} else {
+				if got := FormatProblemENU(key); got != e.ENU {
+					t.Errorf("FormatProblemENU(%q) fallback with 0 args = %q, want %q", key, got, e.ENU)
+				}
+				if got := FormatProblemRUS(key); got != e.RUS {
+					t.Errorf("FormatProblemRUS(%q) fallback with 0 args = %q, want %q", key, got, e.RUS)
+				}
+			}
 			continue
 		}
 
@@ -139,6 +187,68 @@ func TestCatalogCompletenessAndFormatVerbs(t *testing.T) {
 		}
 		if got := FormatRUS(key, args...); got != wantRUS {
 			t.Errorf("FormatRUS(%q) = %q, want %q", key, got, wantRUS)
+		}
+
+		// ProblemENU / ProblemRUS must either both be empty or both be set,
+		// accept the exact same argument types as ENU/RUS, and differ from the
+		// applied-fix forms.
+		if (e.ProblemENU == "") != (e.ProblemRUS == "") {
+			t.Errorf("entry %q: ProblemENU (%q) and ProblemRUS (%q) must both be set or both empty",
+				key, e.ProblemENU, e.ProblemRUS)
+			continue
+		}
+		if e.ProblemENU == "" {
+			// FormatProblem must fall back cleanly to ENU / RUS.
+			if got := FormatProblemENU(key, args...); got != wantENU {
+				t.Errorf("FormatProblemENU(%q) fallback = %q, want %q", key, got, wantENU)
+			}
+			if got := FormatProblemRUS(key, args...); got != wantRUS {
+				t.Errorf("FormatProblemRUS(%q) fallback = %q, want %q", key, got, wantRUS)
+			}
+			continue
+		}
+		if e.ProblemENU == e.ENU {
+			t.Errorf("entry %q: ProblemENU equals ENU (%q)", key, e.ENU)
+		}
+		if e.ProblemRUS == e.RUS {
+			t.Errorf("entry %q: ProblemRUS equals RUS (%q)", key, e.RUS)
+		}
+		probENUVerbs, err := parseVerbs(e.ProblemENU)
+		if err != nil {
+			t.Errorf("entry %q: ProblemENU: %v", key, err)
+			continue
+		}
+		probRUSVerbs, err := parseVerbs(e.ProblemRUS)
+		if err != nil {
+			t.Errorf("entry %q: ProblemRUS: %v", key, err)
+			continue
+		}
+		if len(probENUVerbs) != len(enuVerbs) || len(probRUSVerbs) != len(enuVerbs) {
+			t.Errorf("entry %q: problem verb counts ENU=%v RUS=%v must match ENU=%v",
+				key, probENUVerbs, probRUSVerbs, enuVerbs)
+			continue
+		}
+		for i := range enuVerbs {
+			if probENUVerbs[i] != enuVerbs[i] {
+				t.Errorf("entry %q: ProblemENU arg %d verb mismatch: %%%c vs ENU %%%c", key, i, probENUVerbs[i], enuVerbs[i])
+			}
+			if probRUSVerbs[i] != enuVerbs[i] {
+				t.Errorf("entry %q: ProblemRUS arg %d verb mismatch: %%%c vs ENU %%%c", key, i, probRUSVerbs[i], enuVerbs[i])
+			}
+		}
+		wantProbENU := fmt.Sprintf(e.ProblemENU, args...)
+		wantProbRUS := fmt.Sprintf(e.ProblemRUS, args...)
+		if strings.Contains(wantProbENU, "%!") {
+			t.Errorf("entry %q: ProblemENU formatting produced bad-verb output: %q", key, wantProbENU)
+		}
+		if strings.Contains(wantProbRUS, "%!") {
+			t.Errorf("entry %q: ProblemRUS formatting produced bad-verb output: %q", key, wantProbRUS)
+		}
+		if got := FormatProblemENU(key, args...); got != wantProbENU {
+			t.Errorf("FormatProblemENU(%q) = %q, want %q", key, got, wantProbENU)
+		}
+		if got := FormatProblemRUS(key, args...); got != wantProbRUS {
+			t.Errorf("FormatProblemRUS(%q) = %q, want %q", key, got, wantProbRUS)
 		}
 	}
 }
