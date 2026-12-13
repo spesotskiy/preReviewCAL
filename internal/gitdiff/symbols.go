@@ -2,6 +2,7 @@ package gitdiff
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -35,74 +36,60 @@ func SymbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming co
 		prefix += "/"
 	}
 
-	type entry struct{ path, oid string }
-	var entries []entry
+	var out []byte
 	switch mode {
 	case ModeStaged:
-		out, e := runGit(root, "ls-files", "--stage", "-z", "--", filepath.ToSlash(rel))
-		if e != nil {
-			return nil, true, e
-		}
-		for _, record := range strings.Split(string(out), "\x00") {
-			if record == "" {
-				continue
-			}
-			tab := strings.IndexByte(record, '\t')
-			if tab < 0 {
-				continue
-			}
-			meta, path := record[:tab], record[tab+1:]
-			var modeText, oid, stage string
-			if _, e := fmt.Sscanf(meta, "%s %s %s", &modeText, &oid, &stage); e != nil || stage != "0" || (modeText != "100644" && modeText != "100755") {
-				continue
-			}
-			if strings.HasPrefix(path, prefix) {
-				entries = append(entries, entry{path, oid})
-			}
-		}
+		out, err = runGit(root, "--literal-pathspecs", "ls-files", "--stage", "-z", "--", filepath.ToSlash(rel))
 	case ModeCommitRange:
 		if snapshot.HeadSHA == "" {
 			return nil, true, fmt.Errorf("commit-range head snapshot is unavailable")
 		}
-		out, e := runGit(root, "ls-tree", "-r", "-z", snapshot.HeadSHA, "--", filepath.ToSlash(rel))
-		if e != nil {
-			return nil, true, e
-		}
-		for _, record := range strings.Split(string(out), "\x00") {
-			if record == "" {
-				continue
-			}
-			tab := strings.IndexByte(record, '\t')
-			if tab < 0 {
-				continue
-			}
-			var modeText, kind, oid string
-			if _, e := fmt.Sscanf(record[:tab], "%s %s %s", &modeText, &kind, &oid); e != nil || kind != "blob" || (modeText != "100644" && modeText != "100755") {
-				continue
-			}
-			path := record[tab+1:]
-			if strings.HasPrefix(path, prefix) {
-				entries = append(entries, entry{path, oid})
-			}
-		}
+		out, err = runGit(root, "ls-tree", "-r", "-z", snapshot.HeadSHA, "--", filepath.ToSlash(rel))
 	default:
 		// Worktree mode has no immutable schema snapshot; use local sources.
 		return nil, false, nil
 	}
+	if err != nil {
+		return nil, true, err
+	}
+
 	var sources []objectfile.SchemaSource
-	for _, e := range entries {
-		if !strings.EqualFold(filepath.Ext(e.path), ".txt") {
+	hasEntries := false
+	for _, record := range strings.Split(string(out), "\x00") {
+		meta, path, ok := strings.Cut(record, "\t")
+		if !ok || !strings.HasPrefix(path, prefix) {
 			continue
 		}
-		objType, id, _, ok := naming.ParseFilename(filepath.Base(e.path))
+		hasEntries = true
+		fields := strings.Fields(meta)
+		if len(fields) != 3 || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		oid := fields[2]
+		if mode == ModeStaged {
+			if fields[2] != "0" {
+				continue
+			}
+			oid = fields[1]
+		} else if fields[1] != "blob" {
+			continue
+		}
+		if !strings.EqualFold(filepath.Ext(path), ".txt") {
+			continue
+		}
+		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))
 		if !ok || id <= 0 {
 			continue
 		}
-		oid := e.oid
 		sources = append(sources, objectfile.SchemaSource{
-			ObjectType: objType, ID: id, Path: e.path,
+			ObjectType: objType, ID: id, Path: path,
 			Read: func() ([]byte, error) { return runGit(root, "cat-file", "blob", oid) },
 		})
+	}
+	if !hasEntries {
+		if info, err := os.Stat(absDir); err != nil || !info.IsDir() {
+			return nil, true, fmt.Errorf("--symbols-dir %q is not a directory in the Git snapshot or worktree", dir)
+		}
 	}
 	return sources, true, nil
 }

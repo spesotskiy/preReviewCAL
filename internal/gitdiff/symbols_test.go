@@ -45,7 +45,9 @@ func TestSymbolsDirSourcesPinsCommitRangeAndExcludesUntracked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "t19 - Leaked.txt"), []byte("untracked"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	sources, inRepo, err := SymbolsDirSources(root, dir, ModeCommitRange, Snapshot{HeadSHA: stringTrim(head)}, config.Default().FileNaming)
+	snapshot := Snapshot{HeadSHA: strings.TrimSpace(string(head))}
+	naming := config.Default().FileNaming
+	sources, inRepo, err := SymbolsDirSources(root, dir, ModeCommitRange, snapshot, naming)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +61,8 @@ func TestSymbolsDirSourcesPinsCommitRangeAndExcludesUntracked(t *testing.T) {
 	if string(got) != "committed" {
 		t.Fatalf("read %q from pinned symbol source", got)
 	}
-}
-
-func stringTrim(b []byte) string {
-	return strings.TrimSpace(string(b))
+	missing := filepath.Join(root, "misspelled")
+	if _, _, err := SymbolsDirSources(root, missing, ModeCommitRange, snapshot, naming); err == nil {
+		t.Fatal("missing symbols directory was accepted")
+	}
 }
