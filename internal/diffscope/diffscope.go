@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"prereviewcal/internal/cal"
+	"prereviewcal/internal/linediff"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -87,7 +88,7 @@ type FileScope struct {
 	// ChangedLines holds 1-based line numbers of the CURRENT file that differ
 	// from the base version (nil in full-file / new-file mode = everything changed).
 	// Used by CAL040 to never renumber IDs in untouched code.
-	ChangedLines map[int]bool
+	ChangedLines  map[int]bool
 	procScopes    map[string]*UnitScope
 	triggerScopes map[string]*UnitScope
 	// oldGlobals / oldProcs hold the normalized declaration texts of the base
@@ -332,38 +333,10 @@ func ChangedLineNumbers(base, curr string) map[int]bool {
 		return changed
 	}
 
-	// LCS DP on the differing middle slices.
-	m, n := len(aMid), len(bMid)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if aMid[i] == bMid[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
+	for _, edit := range linediff.Diff(aMid, bMid) {
+		if edit.Kind == '+' {
+			changed[prefix+edit.B+1] = true
 		}
-	}
-
-	i, j := 0, 0
-	for i < m && j < n {
-		if aMid[i] == bMid[j] {
-			i++
-			j++
-		} else if dp[i+1][j] >= dp[i][j+1] {
-			i++
-		} else {
-			changed[prefix+j+1] = true
-			j++
-		}
-	}
-	for ; j < n; j++ {
-		changed[prefix+j+1] = true
 	}
 
 	return changed
