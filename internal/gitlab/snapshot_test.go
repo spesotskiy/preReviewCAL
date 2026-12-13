@@ -70,6 +70,25 @@ func TestSyncMRSnapshotGuardRejectsMismatchesAndIncompleteIdentity(t *testing.T)
 			t.Fatalf("missing refs caused mutations: %v", mock.mutatingCalls)
 		}
 	})
+
+	t.Run("source head moved before diff refs updated", func(t *testing.T) {
+		mock, srv := newMockGitLabServer(t)
+		defer srv.Close()
+		mock.mr.SHA = "newer-source-head"
+		client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = SyncMR(context.Background(), client, &report.Report{
+			BaseSHA: "base0000", HeadSHA: "head111122223333",
+		}, SyncOptions{ProjectID: "99", MRIID: 42, RequireSnapshot: true})
+		if err == nil || !strings.Contains(err.Error(), "diff refs are not current") {
+			t.Fatalf("error = %v, want outdated diff refs error", err)
+		}
+		if len(mock.mutatingCalls) != 0 {
+			t.Fatalf("outdated refs caused mutations: %v", mock.mutatingCalls)
+		}
+	})
 }
 
 func TestSyncMRSnapshotMatchingReportMutatesNormally(t *testing.T) {

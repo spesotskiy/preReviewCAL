@@ -688,8 +688,12 @@ func validateReportSnapshot(rep *report.Report, mr *MergeRequest, require bool) 
 	if baseSHA == "" || headSHA == "" {
 		return fmt.Errorf("report has incomplete snapshot provenance (both baseSha and headSha are required); regenerate the report before syncing MR notes")
 	}
-	if mr == nil || strings.TrimSpace(mr.DiffRefs.BaseSHA) == "" || strings.TrimSpace(mr.DiffRefs.HeadSHA) == "" {
-		return fmt.Errorf("GitLab MR diff refs are missing base/head SHAs; refusing to sync snapshot-bound report")
+	if mr == nil || strings.TrimSpace(mr.DiffRefs.BaseSHA) == "" ||
+		strings.TrimSpace(mr.DiffRefs.HeadSHA) == "" || strings.TrimSpace(mr.DiffRefs.StartSHA) == "" {
+		return fmt.Errorf("GitLab MR diff refs are missing commit SHAs; refusing to sync snapshot-bound report")
+	}
+	if sourceSHA := strings.TrimSpace(mr.SHA); sourceSHA != "" && !strings.EqualFold(sourceSHA, strings.TrimSpace(mr.DiffRefs.HeadSHA)) {
+		return fmt.Errorf("GitLab MR diff refs are not current for source head %s; retry after GitLab updates the diff", sourceSHA)
 	}
 	if !strings.EqualFold(baseSHA, strings.TrimSpace(mr.DiffRefs.BaseSHA)) ||
 		!strings.EqualFold(headSHA, strings.TrimSpace(mr.DiffRefs.HeadSHA)) {
@@ -701,7 +705,8 @@ func validateReportSnapshot(rep *report.Report, mr *MergeRequest, require bool) 
 
 func sameSnapshotRefs(a, b DiffRefs) bool {
 	return strings.EqualFold(strings.TrimSpace(a.BaseSHA), strings.TrimSpace(b.BaseSHA)) &&
-		strings.EqualFold(strings.TrimSpace(a.HeadSHA), strings.TrimSpace(b.HeadSHA))
+		strings.EqualFold(strings.TrimSpace(a.HeadSHA), strings.TrimSpace(b.HeadSHA)) &&
+		strings.EqualFold(strings.TrimSpace(a.StartSHA), strings.TrimSpace(b.StartSHA))
 }
 
 // inlineBatcher publishes new and relocated inline threads as GitLab DRAFT
