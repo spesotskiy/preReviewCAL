@@ -191,6 +191,35 @@ var AllRuleCodes = []string{
 	RuleRecordGetArgs,
 }
 
+// IsKnownRuleCode reports whether code names a built-in rule. The check
+// normalizes the input with strings.ToUpper(strings.TrimSpace(code)), so it is
+// case-insensitive and tolerates surrounding whitespace.
+func IsKnownRuleCode(code string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	if upper == "" {
+		return false
+	}
+	for _, known := range AllRuleCodes {
+		if known == upper {
+			return true
+		}
+	}
+	return false
+}
+
+// ParseRuleList splits a raw --only / --skip flag value by commas and returns
+// the trimmed, non-empty tokens. Original casing is preserved (ApplyRuleFilter
+// normalizes codes itself). It returns nil when no non-empty token remains.
+func ParseRuleList(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
 // Review placement tiers control where each rule's findings appear in MR review.
 const (
 	PlacementInline  = "inline"
@@ -215,7 +244,7 @@ const (
 )
 
 // DefaultMaxInlineComments is the default cap on inline MR diff discussions.
-const DefaultMaxInlineComments = 20
+const DefaultMaxInlineComments = 7
 
 // ReviewConfig configures MR review gradation and GitLab comment synchronization.
 type ReviewConfig struct {
@@ -224,7 +253,7 @@ type ReviewConfig struct {
 	DefaultPlacement string `json:"defaultPlacement"`
 	// MaxInlineComments caps the number of active inline MR diff threads.
 	// Findings beyond the cap automatically spill into the summary comment.
-	// 0 means unlimited. Default: 20.
+	// 0 means unlimited. Default: 7.
 	MaxInlineComments int `json:"maxInlineComments"`
 	// ResolvedPolicy defines how fixed bot inline discussions are handled:
 	// "auto-resolve" (default), "delete-empty", or "keep".
@@ -843,6 +872,91 @@ func (c *Config) SetRuleEnabled(code string, enabled bool) {
 	rc := c.Rules[upper]
 	rc.Enabled = boolPtr(enabled)
 	c.Rules[upper] = rc
+}
+
+// normalizeRuleCodes uppercases and trims rule codes, dropping empty entries.
+func normalizeRuleCodes(codes []string) []string {
+	var out []string
+	for _, code := range codes {
+		if trimmed := strings.TrimSpace(code); trimmed != "" {
+			out = append(out, strings.ToUpper(trimmed))
+		}
+	}
+	return out
+}
+
+// ApplyRuleFilter restricts the set of active rules from CLI --only / --skip
+// flag values. Codes are normalized (uppercased, whitespace-trimmed); empty
+// entries are ignored and unknown codes are rejected. The config is only
+// mutated after the whole validation succeeds, so a rejected call never leaves
+// a partially applied filter behind.
+//
+// only uses whitelist semantics: every built-in rule (and every other key
+// already present in c.Rules) is disabled unless it is listed; listed rules
+// are enabled even when they were disabled before. All other RuleConfig fields
+// (Suffix, IndentSize, Placement, Severity, ExcludePattern, RenameSuffix) of
+// touched rules are preserved.
+//
+// skip uses blacklist semantics: only the listed rules are disabled, every
+// other rule keeps its previous enabled state and fields.
+//
+// only and skip are mutually exclusive. When both lists are empty the call is
+// a no-op.
+func (c *Config) ApplyRuleFilter(only, skip []string) error {
+	if c == nil {
+		return fmt.Errorf("config is nil")
+	}
+	normOnly := normalizeRuleCodes(only)
+	normSkip := normalizeRuleCodes(skip)
+	for _, code := range normOnly {
+		if !IsKnownRuleCode(code) {
+			return fmt.Errorf("unknown rule code %q", code)
+		}
+	}
+	for _, code := range normSkip {
+		if !IsKnownRuleCode(code) {
+			return fmt.Errorf("unknown rule code %q", code)
+		}
+	}
+	if len(normOnly) > 0 && len(normSkip) > 0 {
+		return fmt.Errorf("--only and --skip cannot be used together")
+	}
+	if len(normOnly) == 0 && len(normSkip) == 0 {
+		return nil
+	}
+	if c.Rules == nil {
+		c.Rules = make(map[string]RuleConfig, len(AllRuleCodes))
+	}
+	if len(normOnly) > 0 {
+		keep := make(map[string]bool, len(normOnly))
+		for _, code := range normOnly {
+			keep[code] = true
+		}
+		known := make(map[string]bool, len(AllRuleCodes))
+		for _, code := range AllRuleCodes {
+			known[code] = true
+			rc := c.Rules[code]
+			rc.Enabled = boolPtr(keep[code])
+			c.Rules[code] = rc
+		}
+		// Extra non-builtin keys can never be in keep (they fail validation
+		// above), so the whitelist disables them too.
+		for code := range c.Rules {
+			if known[code] {
+				continue
+			}
+			rc := c.Rules[code]
+			rc.Enabled = boolPtr(false)
+			c.Rules[code] = rc
+		}
+		return nil
+	}
+	for _, code := range normSkip {
+		rc := c.Rules[code]
+		rc.Enabled = boolPtr(false)
+		c.Rules[code] = rc
+	}
+	return nil
 }
 
 // normalizeMatchPath converts an object file path into the form used for

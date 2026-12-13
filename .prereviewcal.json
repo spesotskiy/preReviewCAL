@@ -45,7 +45,7 @@
   },
   "review": {
     "defaultPlacement": "summary",
-    "maxInlineComments": 20,
+    "maxInlineComments": 7,
     "resolvedPolicy": "auto-resolve",
     "postSummaryWhenClean": true,
     "failOn": "error"

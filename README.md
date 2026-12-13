@@ -73,6 +73,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ```powershell
 .\prereviewcal.exe fix --git-base origin/main
 .\prereviewcal.exe fix --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
+.\prereviewcal.exe fix --git-base origin/main --only CAL001,CAL032     # исправить только выбранные правила (без массовых правок)
+.\prereviewcal.exe fix --git-base origin/main --skip CAL005,CAL010     # пропустить указанные правила (если CAL005 пропущен, --symbols-dir не нужен)
 ```
 
 3. **Приоритетный ref при слияниях:** указанный ref задаёт неизменяемые числовые ID объектов (подробнее см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md#cal040))
@@ -90,9 +92,9 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ## Интеграция с GitLab (CE v19.5+)
 
 Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4:
-- **Важные правила (`placement: "inline"`)** публикуются как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
-- **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в один обновляемый («липкий») сводный комментарий со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix`.
-- При новых пушах в MR старые открытые треды не дублируются, вручную закрытые разработчиком (*Resolved*) не переоткрываются, а исправленные автоматически закрываются (`review.resolvedPolicy`: `"auto-resolve"` | `"delete-empty"` | `"keep"`).
+- **Важные правила (`placement: "inline"`)** публикуются пакетно через GitLab Draft Notes API (`bulk_publish` — **1 сводное письмо** вместо N, с автоматическим fallback на старых версиях GitLab) как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, по умолчанию `7`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
+- **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в одну обновляемую («липкую») resolvable-дискуссию со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix` (включая выборочные `--only` / `--skip`).
+- При новых пушах в MR треды на неизменившихся строках не пересоздаются (даже при смене коммита `head_sha`), исправленные автоматически закрываются (`review.resolvedPolicy`), а оставшиеся некритические предупреждения можно подавить без правки старого кода — нажав **Resolve thread** у inline-тредов и у самой сводки (при `--warn-exit-code` джоба станет зелёной, но при появлении нового предупреждения или ошибки `error` сводка автоматически переоткроется).
 
 Настройка градации и языка в `.prereviewcal.json`:
 ```json
@@ -100,7 +102,7 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
   "language": "rus",
   "review": {
     "defaultPlacement": "summary",
-    "maxInlineComments": 20,
+    "maxInlineComments": 7,
     "resolvedPolicy": "auto-resolve",
     "postSummaryWhenClean": true,
     "failOn": "error"

@@ -663,3 +663,246 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 		t.Fatalf("expected --language error, got stderr=%s", stderr.String())
 	}
 }
+
+func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
+	tmp := t.TempDir()
+
+	writeRep := func(name string, rep *report.Report) string {
+		p := filepath.Join(tmp, name)
+		var buf bytes.Buffer
+		if err := report.WriteJSON(&buf, rep); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	baseRep := &report.Report{
+		Version: report.SchemaVersion,
+		Summary: report.ReportSummary{FilesChecked: 1, Total: 3, Warnings: 2, Info: 1, Inline: 2, Summary: 1, Fixable: 1},
+		Findings: []report.Finding{
+			{
+				File:        "objects/c50930.txt",
+				Line:        19,
+				Rule:        config.RuleSetRangeFilter,
+				Severity:    "warning",
+				Placement:   config.PlacementInline,
+				Message:     "use SETFILTER #1",
+				Fingerprint: "aaaa000000000001",
+			},
+			{
+				File:        "objects/c50930.txt",
+				Line:        20,
+				Rule:        config.RuleCalcDateFormula,
+				Severity:    "warning",
+				Placement:   config.PlacementInline,
+				Message:     "angle brackets needed",
+				Fingerprint: "aaaa000000000002",
+			},
+			{
+				File:        "objects/c50930.txt",
+				Line:        16,
+				Rule:        config.RuleUnusedLocalVar,
+				Severity:    "info",
+				Placement:   config.PlacementSummary,
+				Message:     "unused var",
+				Fixable:     true,
+				Fingerprint: "bbbb000000000001",
+			},
+		},
+	}
+	repFile := writeRep("base.json", baseRep)
+
+	// Stateful modern GitLab mock supporting Draft Notes + resolvable summary discussion.
+	headSHA := "head-v1"
+	var discussions []gitlab.Discussion
+	var drafts []gitlab.DraftNote
+	nextID := 100
+	bulkPublishCalls := 0
+	topLevelDiscPosts := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		switch {
+		case r.Method == http.MethodGet && p == "/api/v4/projects/7/merge_requests/15":
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID:          15,
+				TargetBranch: "main",
+				DiffRefs:     gitlab.DiffRefs{BaseSHA: "b1", StartSHA: "s1", HeadSHA: headSHA},
+			})
+		case r.Method == http.MethodGet && p == "/api/v4/projects/7/merge_requests/15/diffs":
+			_ = json.NewEncoder(w).Encode([]gitlab.MRDiff{
+				{OldPath: "objects/c50930.txt", NewPath: "objects/c50930.txt", Diff: "@@ -18,1 +18,3 @@\n line18\n+line19\n+line20\n"},
+			})
+		case r.Method == http.MethodGet && p == "/api/v4/projects/7/merge_requests/15/discussions":
+			_ = json.NewEncoder(w).Encode(discussions)
+		case r.Method == http.MethodGet && p == "/api/v4/projects/7/merge_requests/15/notes":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && p == "/api/v4/projects/7/merge_requests/15/draft_notes":
+			_ = json.NewEncoder(w).Encode(drafts)
+		case r.Method == http.MethodPost && p == "/api/v4/projects/7/merge_requests/15/draft_notes":
+			var req struct {
+				Note     string               `json:"note"`
+				Position *gitlab.NotePosition `json:"position,omitempty"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			nextID++
+			d := gitlab.DraftNote{ID: nextID, Note: req.Note, Position: req.Position}
+			drafts = append(drafts, d)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(d)
+		case r.Method == http.MethodPost && p == "/api/v4/projects/7/merge_requests/15/draft_notes/bulk_publish":
+			bulkPublishCalls++
+			for _, d := range drafts {
+				nextID++
+				discussions = append(discussions, gitlab.Discussion{
+					ID: "disc-inline-" + string(rune('a'+len(discussions))),
+					Notes: []gitlab.Note{
+						{ID: nextID, Body: d.Note, Resolvable: true, Position: d.Position},
+					},
+				})
+			}
+			drafts = nil
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && p == "/api/v4/projects/7/merge_requests/15/discussions":
+			var req struct {
+				Body     string               `json:"body"`
+				Position *gitlab.NotePosition `json:"position,omitempty"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Position == nil {
+				topLevelDiscPosts++
+			}
+			nextID++
+			disc := gitlab.Discussion{
+				ID: "disc-summary",
+				Notes: []gitlab.Note{
+					{ID: nextID, Body: req.Body, Resolvable: true, Position: req.Position},
+				},
+			}
+			discussions = append(discussions, disc)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(disc)
+		case r.Method == http.MethodPut && strings.Contains(p, "/discussions/") && strings.Contains(p, "/notes/"):
+			var req struct {
+				Body string `json:"body"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			for i := range discussions {
+				if strings.Contains(p, "/discussions/"+discussions[i].ID+"/notes/") {
+					discussions[i].Notes[0].Body = req.Body
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		case r.Method == http.MethodPut && strings.HasPrefix(p, "/api/v4/projects/7/merge_requests/15/discussions/"):
+			var req struct {
+				Resolved bool `json:"resolved"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			discID := strings.TrimPrefix(p, "/api/v4/projects/7/merge_requests/15/discussions/")
+			for i := range discussions {
+				if discussions[i].ID == discID {
+					discussions[i].Notes[0].Resolved = req.Resolved
+				}
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+p, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	runReview := func(file string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		code := Run([]string{
+			"gitlab-review",
+			"--report", file,
+			"--gitlab-url", srv.URL,
+			"--token", "tok-123",
+			"--project-id", "7",
+			"--mr-iid", "15",
+			"--language", "enu",
+			"--fail-on", "error",
+			"--warn-exit-code", "10",
+		}, &stdout, &stderr)
+		return code, stdout.String(), stderr.String()
+	}
+
+	// Run 1: 2 inline warnings staged & published in ONE bulk_publish + 1 resolvable summary -> exit 10 (yellow).
+	code, out, errOut := runReview(repFile)
+	if code != 10 {
+		t.Fatalf("run 1 exit=%d, want 10 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+	if bulkPublishCalls != 1 || topLevelDiscPosts != 1 {
+		t.Fatalf("run 1: bulkPublishCalls=%d topLevelDiscPosts=%d, want 1 and 1", bulkPublishCalls, topLevelDiscPosts)
+	}
+
+	// Run 2: new commit headSHA on unchanged lines -> 0 new bulk_publish, threads kept, still exit 10.
+	headSHA = "head-v2"
+	code, out, errOut = runReview(repFile)
+	if code != 10 {
+		t.Fatalf("run 2 exit=%d, want 10 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+	if bulkPublishCalls != 1 {
+		t.Fatalf("run 2 must keep unchanged-line threads without republishing: bulkPublishCalls=%d", bulkPublishCalls)
+	}
+
+	// Run 3: developer resolves all inline warning threads AND resolves the summary discussion -> exit 0 (green)!
+	for i := range discussions {
+		discussions[i].Notes[0].Resolved = true
+	}
+	code, out, errOut = runReview(repFile)
+	if code != 0 {
+		t.Fatalf("run 3 (all warnings suppressed) exit=%d, want 0 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+	if bulkPublishCalls != 1 {
+		t.Fatalf("run 3 must not publish new threads: bulkPublishCalls=%d", bulkPublishCalls)
+	}
+	if !strings.Contains(out, "suppressed=3") {
+		t.Fatalf("run 3 stdout must report suppressed=3, got:\n%s", out)
+	}
+
+	// Run 4: a brand-new summary warning appears -> summary reopens -> exit 10 again.
+	newWarnRep := *baseRep
+	newWarnRep.Findings = append(append([]report.Finding{}, baseRep.Findings...), report.Finding{
+		File:        "objects/c50930.txt",
+		Line:        17,
+		Rule:        config.RuleCommentedCode,
+		Severity:    "warning",
+		Placement:   config.PlacementSummary,
+		Message:     "new commented code",
+		Fingerprint: "bbbb000000000002",
+	})
+	newWarnRep.Summary.Total = 4
+	newWarnFile := writeRep("new_warn.json", &newWarnRep)
+	code, out, errOut = runReview(newWarnFile)
+	if code != 10 {
+		t.Fatalf("run 4 (new unsuppressed warning) exit=%d, want 10 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+
+	// Run 5: error finding arrives while summary is resolved -> failOn=error returns exit 1 (red).
+	for i := range discussions {
+		discussions[i].Notes[0].Resolved = true
+	}
+	errRep := *baseRep
+	errRep.Findings = append(append([]report.Finding{}, baseRep.Findings...), report.Finding{
+		File:        "objects/c50930.txt",
+		Line:        18,
+		Rule:        config.RuleDuplicateName,
+		Severity:    "error",
+		Placement:   config.PlacementSummary,
+		Message:     "duplicate name conflict",
+		Fingerprint: "eeee000000000001",
+	})
+	errRep.Summary.Total = 4
+	errRep.Summary.Errors = 1
+	errFile := writeRep("error.json", &errRep)
+	code, out, errOut = runReview(errFile)
+	if code != 1 {
+		t.Fatalf("run 5 (error with resolved summary) exit=%d, want 1 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+}

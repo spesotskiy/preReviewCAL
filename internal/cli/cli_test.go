@@ -516,3 +516,232 @@ func TestCLIProblemVsFixWordingAndStatusTags(t *testing.T) {
 		})
 	}
 }
+
+// ============================================================================
+// --only / --skip rule filtering for 'fix' and 'check'.
+// ============================================================================
+
+// onlySkipDirtyObject violates CAL001 (unused local var UnusedCalcL) and
+// CAL033 (lowercase declaration/statement keywords var/begin/end/if/then) at
+// the same time. Variables already carry the L/P suffixes so CAL002/CAL003
+// stay silent, keeping the assertions tight.
+const onlySkipDirtyObject = `OBJECT Codeunit 50061 Only Skip Filter
+{
+  OBJECT-PROPERTIES
+  {
+    Date=12.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    procedure FilterThing@1(ValueP@1000 : Integer);
+    var
+      UnusedCalcL@1001 : Integer;
+      ResultL@1002 : Integer;
+    begin
+      ResultL := ValueP + 1;
+      if ResultL > 1024 then
+        ResultL := 1024;
+    end;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+// assertCAL033FixedCAL001Intact checks that the keywords were uppercased
+// (CAL033 applied) while the unused local variable survived (CAL001 NOT run).
+func assertCAL033FixedCAL001Intact(t *testing.T, content, ctx string) {
+	t.Helper()
+	for _, kw := range []string{"begin", "end;", "var\n", " if ", " then"} {
+		if strings.Contains(content, kw) {
+			t.Fatalf("%s: CAL033 keyword %q must have been uppercased, got:\n%s", ctx, kw, content)
+		}
+	}
+	if !strings.Contains(content, "    BEGIN\n") || !strings.Contains(content, "    END;") {
+		t.Fatalf("%s: expected uppercase BEGIN/END in procedure body, got:\n%s", ctx, content)
+	}
+	if !strings.Contains(content, "UnusedCalcL@1001 : Integer;") {
+		t.Fatalf("%s: CAL001 must NOT have removed the unused local variable, got:\n%s", ctx, content)
+	}
+}
+
+// fix --only CAL033 on the default config (CAL005 enabled!) without
+// --symbols-dir: the filter must disable CAL005 before the symbols-dir gate.
+func TestCLIFixOnlySkipsSymbolsDirRequirement(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "c50061 - Only Skip Filter.txt")
+	writeFile(t, target, onlySkipDirtyObject)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--only", "CAL033", target}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix --only CAL033 exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "--symbols-dir") {
+		t.Fatalf("--only CAL033 must not require --symbols-dir (stderr=%s)", stderr.String())
+	}
+	assertCAL033FixedCAL001Intact(t, readFile(t, target), "fix --only CAL033")
+}
+
+// fix --skip CAL005,CAL001 without --symbols-dir: same invariant for --skip.
+func TestCLIFixSkipWithoutSymbolsDir(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "c50061 - Only Skip Filter.txt")
+	writeFile(t, target, onlySkipDirtyObject)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--skip", "CAL005,CAL001", target}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix --skip CAL005,CAL001 exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "--symbols-dir") {
+		t.Fatalf("--skip CAL005 must not require --symbols-dir (stderr=%s)", stderr.String())
+	}
+	assertCAL033FixedCAL001Intact(t, readFile(t, target), "fix --skip CAL005,CAL001")
+}
+
+func TestCLICheckOnlySkipRuleFilter(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "c50061 - Only Skip Filter.txt")
+
+	// 1. check --only CAL001: reports CAL001, never CAL033; no --symbols-dir needed.
+	writeFile(t, target, onlySkipDirtyObject)
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--verbose", "--only", "CAL001", target}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check --only CAL001 exit=%d want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "CAL001") {
+		t.Fatalf("check --only CAL001 must report CAL001, got stdout:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "CAL033") {
+		t.Fatalf("check --only CAL001 must not mention CAL033, got stdout:\n%s", stdout.String())
+	}
+
+	// 2. check --skip CAL001,CAL005: reports CAL033, never CAL001.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"check", "--verbose", "--skip", "CAL001,CAL005", target}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("check --skip CAL001,CAL005 exit=%d want 1 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "CAL033") {
+		t.Fatalf("check --skip CAL001,CAL005 must report CAL033, got stdout:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "CAL001") {
+		t.Fatalf("check --skip CAL001,CAL005 must not mention CAL001, got stdout:\n%s", stdout.String())
+	}
+
+	// 3. Clean case: after fix --only CAL033 the file's ONLY remaining problem
+	// is CAL001, so check --only CAL033 must pass with exit code 0.
+	writeFile(t, target, onlySkipDirtyObject)
+	stdout.Reset()
+	stderr.Reset()
+	if code = Run([]string{"fix", "--only", "CAL033", target}, &stdout, &stderr); code != 0 {
+		t.Fatalf("fix --only CAL033 exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code = Run([]string{"check", "--verbose", "--only", "CAL033", target}, &stdout, &stderr); code != 0 {
+		t.Fatalf("check --only CAL033 on CAL001-only-dirty file exit=%d want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+}
+
+// Rule codes are matched case-insensitively with surrounding whitespace
+// ignored in the comma-separated list.
+func TestCLIFixOnlyCaseAndSpaceInsensitive(t *testing.T) {
+	tmp := t.TempDir()
+	target := filepath.Join(tmp, "c50061 - Only Skip Filter.txt")
+	writeFile(t, target, onlySkipDirtyObject)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--only", " cal033 , cal032 ", target}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix --only ' cal033 , cal032 ' exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	assertCAL033FixedCAL001Intact(t, readFile(t, target), "fix --only ' cal033 , cal032 '")
+}
+
+func TestCLIRuleFilterErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		flagArg []string
+		wantErr string
+	}{
+		{"unknown only", []string{"--only", "CAL999"}, `unknown rule code "CAL999"`},
+		{"unknown skip", []string{"--skip", "BADCODE"}, `unknown rule code "BADCODE"`},
+		{"only with skip", []string{"--only", "CAL001", "--skip", "CAL033"}, "--only and --skip cannot be used together"},
+		{"empty only list", []string{"--only", " , "}, "--only requires at least one rule code"},
+		{"empty skip list", []string{"--skip", "   "}, "--skip requires at least one rule code"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			target := filepath.Join(tmp, "c50061 - Only Skip Filter.txt")
+			writeFile(t, target, onlySkipDirtyObject)
+
+			args := append([]string{"fix"}, tc.flagArg...)
+			var stdout, stderr bytes.Buffer
+			if code := Run(append(args, target), &stdout, &stderr); code != 2 {
+				t.Fatalf("exit=%d want 2 (stderr=%s)", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantErr) {
+				t.Fatalf("stderr must contain %q, got:\n%s", tc.wantErr, stderr.String())
+			}
+			if got := readFile(t, target); got != onlySkipDirtyObject {
+				t.Fatalf("error path must not touch files on disk, got:\n%s", got)
+			}
+		})
+	}
+}
+
+// The filter also applies in git modes: fix --staged --only CAL033 and
+// fix --git-diff --skip CAL005,CAL001 must work without any --symbols-dir.
+func TestCLIRuleFilterGitModes(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+	writeFile(t, filepath.Join(repo, "README.md"), "# objects\n")
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base commit")
+
+	target := filepath.Join(repo, "c50061 - Only Skip Filter.txt")
+
+	// 1. Staged new file, --only CAL033: keywords fixed, unused var kept.
+	writeFile(t, target, onlySkipDirtyObject)
+	runGitCmd(t, repo, "add", ".")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"fix", "--staged", "--only", "CAL033", "--repo", repo}, &stdout, &stderr); code != 0 {
+		t.Fatalf("fix --staged --only CAL033 exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "--symbols-dir") {
+		t.Fatalf("--staged --only must not require --symbols-dir (stderr=%s)", stderr.String())
+	}
+	assertCAL033FixedCAL001Intact(t, readFile(t, target), "fix --staged --only CAL033")
+
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "commit filtered fix")
+
+	// 2. Worktree modification of the (already committed) procedure,
+	// --skip CAL005,CAL001: CAL033 fixes the lowercase keywords again,
+	// CAL001 stays disabled so the unused variable survives.
+	writeFile(t, target, onlySkipDirtyObject)
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"fix", "--git-diff", "--skip", "CAL005,CAL001", "--repo", repo}, &stdout, &stderr); code != 0 {
+		t.Fatalf("fix --git-diff --skip CAL005,CAL001 exit=%d want 0 (stderr=%s)", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "--symbols-dir") {
+		t.Fatalf("--git-diff --skip CAL005 must not require --symbols-dir (stderr=%s)", stderr.String())
+	}
+	assertCAL033FixedCAL001Intact(t, readFile(t, target), "fix --git-diff --skip CAL005,CAL001")
+}
