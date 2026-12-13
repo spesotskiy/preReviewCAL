@@ -38,6 +38,10 @@ type SyncOptions struct {
 	// Language is the output language for MR comment bodies ("rus"/"enu");
 	// empty or unknown values fall back to the default language (rus).
 	Language string
+	// RequireSnapshot rejects reports without both analyzed commit SHAs and
+	// requires them to match the MR's DiffRefs. Mutating CLI commands should
+	// set this; false preserves compatibility for legacy report callers/dry-runs.
+	RequireSnapshot bool
 }
 
 // SyncResult summarizes every action performed (or planned in DryRun) on the MR.
@@ -169,6 +173,10 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	if err != nil {
 		return nil, fmt.Errorf("fetch merge request !%d: %w", opts.MRIID, err)
 	}
+	snapshotGuard := opts.RequireSnapshot || rep.BaseSHA != "" || rep.HeadSHA != ""
+	if err := validateReportSnapshot(rep, mr, opts.RequireSnapshot); err != nil {
+		return nil, err
+	}
 
 	diffs, err := client.ListMergeRequestDiffs(ctx, opts.ProjectID, opts.MRIID)
 	if err != nil {
@@ -184,6 +192,25 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	notes, err := client.ListNotes(ctx, opts.ProjectID, opts.MRIID)
 	if err != nil {
 		return nil, fmt.Errorf("fetch merge request !%d notes: %w", opts.MRIID, err)
+	}
+
+	// Re-read refs after acquiring all remote state and before any mutation
+	// (including draft cleanup). This detects pushes during state acquisition.
+	// GitLab exposes no transaction/conditional-write API for these independent
+	// requests, so a push after this check and before a later mutation remains
+	// an unavoidable race.
+	if snapshotGuard {
+		currentMR, err := client.GetMergeRequest(ctx, opts.ProjectID, opts.MRIID)
+		if err != nil {
+			return nil, fmt.Errorf("recheck merge request !%d snapshot before sync: %w", opts.MRIID, err)
+		}
+		if err := validateReportSnapshot(rep, currentMR, opts.RequireSnapshot); err != nil {
+			return nil, fmt.Errorf("merge request snapshot changed during state acquisition: %w", err)
+		}
+		if !sameSnapshotRefs(mr.DiffRefs, currentMR.DiffRefs) {
+			return nil, fmt.Errorf("merge request !%d diff refs changed during state acquisition; regenerate the report for the current MR snapshot", opts.MRIID)
+		}
+		mr = currentMR
 	}
 
 	headSHA := mr.DiffRefs.HeadSHA
@@ -646,6 +673,35 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	}
 
 	return res, nil
+}
+
+func validateReportSnapshot(rep *report.Report, mr *MergeRequest, require bool) error {
+	baseSHA := strings.TrimSpace(rep.BaseSHA)
+	headSHA := strings.TrimSpace(rep.HeadSHA)
+	if require && (baseSHA == "" || headSHA == "") {
+		return fmt.Errorf("report is missing analyzed commit SHAs; regenerate the report from the current Git snapshot before syncing MR notes")
+	}
+	if !require && baseSHA == "" && headSHA == "" {
+		// Legacy reports remain readable and usable by existing callers.
+		return nil
+	}
+	if baseSHA == "" || headSHA == "" {
+		return fmt.Errorf("report has incomplete snapshot provenance (both baseSha and headSha are required); regenerate the report before syncing MR notes")
+	}
+	if mr == nil || strings.TrimSpace(mr.DiffRefs.BaseSHA) == "" || strings.TrimSpace(mr.DiffRefs.HeadSHA) == "" {
+		return fmt.Errorf("GitLab MR diff refs are missing base/head SHAs; refusing to sync snapshot-bound report")
+	}
+	if !strings.EqualFold(baseSHA, strings.TrimSpace(mr.DiffRefs.BaseSHA)) ||
+		!strings.EqualFold(headSHA, strings.TrimSpace(mr.DiffRefs.HeadSHA)) {
+		return fmt.Errorf("report snapshot (%s..%s) does not match current MR diff refs (%s..%s); regenerate the report for the current Git snapshot",
+			baseSHA, headSHA, mr.DiffRefs.BaseSHA, mr.DiffRefs.HeadSHA)
+	}
+	return nil
+}
+
+func sameSnapshotRefs(a, b DiffRefs) bool {
+	return strings.EqualFold(strings.TrimSpace(a.BaseSHA), strings.TrimSpace(b.BaseSHA)) &&
+		strings.EqualFold(strings.TrimSpace(a.HeadSHA), strings.TrimSpace(b.HeadSHA))
 }
 
 // inlineBatcher publishes new and relocated inline threads as GitLab DRAFT

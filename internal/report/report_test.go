@@ -138,6 +138,37 @@ func TestReportBuilderGradationAndFingerprints(t *testing.T) {
 	}
 }
 
+func TestReportSnapshotJSONAndLegacyCompatibility(t *testing.T) {
+	b := NewBuilder(config.Default(), "origin/main", "HEAD")
+	b.SetSnapshot("0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef")
+	rep := b.Build()
+	var buf bytes.Buffer
+	if err := WriteJSON(&buf, rep); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.String()
+	if !strings.Contains(raw, `"baseSha": "0123456789abcdef0123456789abcdef01234567"`) ||
+		!strings.Contains(raw, `"headSha": "89abcdef0123456789abcdef0123456789abcdef"`) {
+		t.Fatalf("snapshot SHA fields missing from report JSON: %s", raw)
+	}
+	parsed, err := ParseJSON(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.BaseSHA != rep.BaseSHA || parsed.HeadSHA != rep.HeadSHA ||
+		parsed.BaseRef != "origin/main" || parsed.HeadRef != "HEAD" || parsed.Version != SchemaVersion {
+		t.Fatalf("round-tripped report metadata = %+v", parsed)
+	}
+
+	legacy, err := ParseJSON([]byte(`{"version":"1","baseRef":"main","headRef":"HEAD","summary":{},"files":[],"findings":[]}`))
+	if err != nil {
+		t.Fatalf("legacy report JSON no longer parses: %v", err)
+	}
+	if legacy.BaseSHA != "" || legacy.HeadSHA != "" || legacy.BaseRef != "main" || legacy.Version != "1" {
+		t.Fatalf("legacy report metadata changed: %+v", legacy)
+	}
+}
+
 func TestShouldFailPolicies(t *testing.T) {
 	repInlineWarn := &Report{
 		Findings: []Finding{
