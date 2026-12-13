@@ -35,6 +35,8 @@ type TargetFile struct {
 	RelPath  string // repo-relative slash path
 	Base     []byte // nil if newly added file
 	Current  []byte
+	Worktree []byte // raw snapshot captured alongside staged Current; nil outside staged mode
+	IndexOID string // staged blob object ID; empty outside staged mode
 }
 
 // RepoRoot returns the absolute root directory of the Git repository containing dir.
@@ -75,8 +77,8 @@ func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 }
 
 // CollectTargets discovers changed .txt files (or filters explicitPaths) and loads Base and Current bytes.
-// When readStagedBlob is true and Mode == ModeStaged, Current is read from the Git index (":path")
-// instead of disk (ideal for 'check --staged').
+// In ModeStaged, Current is always read from the Git index (":path") instead
+// of disk. readStagedBlob is retained for compatibility with existing callers.
 func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) ([]TargetFile, string, error) {
 	startDir := opts.RepoDir
 	if startDir == "" {
@@ -153,6 +155,8 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 		}
 
 		var currBytes []byte
+		var worktreeBytes []byte
+		var indexOID string
 		switch opts.Mode {
 		case ModeCommitRange:
 			currBytes, err = gitShowBlob(root, headRef+":"+rel)
@@ -160,16 +164,18 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 				return nil, root, fmt.Errorf("read %s at %s: %w", rel, headRef, err)
 			}
 		case ModeStaged:
-			if readStagedBlob {
-				currBytes, err = gitShowBlob(root, ":"+rel)
-				if err != nil {
-					return nil, root, fmt.Errorf("read staged %s: %w", rel, err)
-				}
-			} else {
-				currBytes, err = os.ReadFile(diskPath)
-				if err != nil {
-					return nil, root, err
-				}
+			currBytes, err = gitShowBlob(root, ":"+rel)
+			if err != nil {
+				return nil, root, fmt.Errorf("read staged %s: %w", rel, err)
+			}
+			oid, oidErr := runGit(root, "rev-parse", ":"+rel)
+			if oidErr != nil {
+				return nil, root, fmt.Errorf("read staged object ID for %s: %w", rel, oidErr)
+			}
+			indexOID = strings.TrimSpace(string(oid))
+			worktreeBytes, err = os.ReadFile(diskPath)
+			if err != nil {
+				return nil, root, fmt.Errorf("read worktree %s: %w", rel, err)
 			}
 		case ModeWorktree:
 			currBytes, err = os.ReadFile(diskPath)
@@ -183,10 +189,37 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 			RelPath:  rel,
 			Base:     baseBytes,
 			Current:  currBytes,
+			Worktree: worktreeBytes,
+			IndexOID: indexOID,
 		})
 	}
 
 	return targets, root, nil
+}
+
+// ValidateStagedWorktree ensures every selected path still corresponds to its
+// staged blob using Git's configured clean filters, and matches the raw
+// worktree snapshot captured by CollectTargets. This accepts normal checkout
+// EOL conversion (core.autocrlf/.gitattributes) but rejects edits Git considers
+// different from the index, including edits made since collection.
+func ValidateStagedWorktree(repoRoot string, targets []TargetFile) error {
+	for _, tf := range targets {
+		now, err := os.ReadFile(tf.DiskPath)
+		if err != nil {
+			return fmt.Errorf("%s: cannot verify worktree: %w", tf.RelPath, err)
+		}
+		if !bytes.Equal(now, tf.Worktree) {
+			return fmt.Errorf("%s: working file changed while preparing staged fix; no files were written", tf.RelPath)
+		}
+		cleanOID, err := runGitInput(repoRoot, now, "hash-object", "--path="+tf.RelPath, "--stdin")
+		if err != nil {
+			return fmt.Errorf("%s: cannot compare working file with index: %w", tf.RelPath, err)
+		}
+		if strings.TrimSpace(string(cleanOID)) != tf.IndexOID {
+			return fmt.Errorf("%s: working file differs from staged contents; stage or discard the unstaged edits before running fix --staged (no files were written; clean object %s, staged object %s)", tf.RelPath, strings.TrimSpace(string(cleanOID)), tf.IndexOID)
+		}
+	}
+	return nil
 }
 
 func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) ([]string, error) {
@@ -328,10 +361,15 @@ func txtLines(raw []byte) []string {
 }
 
 func runGit(dir string, args ...string) ([]byte, error) {
+	return runGitInput(dir, nil, args...)
+}
+
+func runGitInput(dir string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
+	cmd.Stdin = bytes.NewReader(input)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -275,14 +276,19 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	opts := resolveGitDiffOptions(p)
 	lang := cfg.LanguageValue()
 
-	readStagedBlob := cmd == "check" && opts.Mode == gitdiff.ModeStaged
-	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
+	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, opts.Mode == gitdiff.ModeStaged)
 	if err != nil {
 		fmt.Fprintf(stderr, "git diff error: %v\n", err)
 		return 2
 	}
 	if len(targetFiles) == 0 {
 		return 0
+	}
+	if cmd == "fix" && !p.showDiff && opts.Mode == gitdiff.ModeStaged {
+		if err := gitdiff.ValidateStagedWorktree(root, targetFiles); err != nil {
+			fmt.Fprintf(stderr, "staged fix preflight failed: %v\n", err)
+			return 2
+		}
 	}
 
 	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
@@ -293,7 +299,12 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	var plan *uniqueness.Plan
 	conflictCount := 0
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
+		var planErr error
+		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles)
+		if planErr != nil {
+			fmt.Fprintf(stderr, "error building CAL040 uniqueness baseline: %v\n", planErr)
+			return 2
+		}
 		for _, c := range plan.Conflicts {
 			fmt.Fprintf(stdout, "%s: %s\n", c.RelPath,
 				i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
@@ -324,6 +335,12 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		}
 		outcomes[i] = diffOutcome{renum: renum, res: res, diffText: diffText, err: err}
 	})
+	if cmd == "fix" && !p.showDiff && opts.Mode == gitdiff.ModeStaged {
+		if err := gitdiff.ValidateStagedWorktree(root, targetFiles); err != nil {
+			fmt.Fprintf(stderr, "staged fix preflight failed: %v\n", err)
+			return 2
+		}
+	}
 
 	changedCount := 0
 	warningCount := 0
@@ -364,18 +381,52 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 				fmt.Fprint(stdout, o.diffText)
 			}
 			if cmd == "fix" && !p.showDiff {
+				if opts.Mode == gitdiff.ModeStaged {
+					current, err := os.ReadFile(tf.DiskPath)
+					if err != nil || !bytes.Equal(current, tf.Worktree) {
+						if err == nil {
+							err = fmt.Errorf("working file changed while preparing staged fix")
+						}
+						fmt.Fprintf(stderr, "%s: write error: %v (no write performed)\n", tf.RelPath, err)
+						errorCount++
+						continue
+					}
+				}
 				outPath := tf.DiskPath
 				if renum != nil && renum.NewFileName != "" {
 					outPath = filepath.Join(filepath.Dir(tf.DiskPath), renum.NewFileName)
 				}
-				if err := os.WriteFile(outPath, res.Output, 0o644); err != nil {
+				output := res.Output
+				if opts.Mode == gitdiff.ModeStaged {
+					output = preserveWorktreeEOL(output, tf.Worktree)
+				}
+				if err := writeFileSafely(outPath, output, outPath == tf.DiskPath); err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", tf.RelPath, err)
 					errorCount++
 					continue
 				}
 				if outPath != tf.DiskPath {
+					if opts.Mode == gitdiff.ModeStaged {
+						current, readErr := os.ReadFile(tf.DiskPath)
+						if readErr != nil || !bytes.Equal(current, tf.Worktree) {
+							if readErr == nil {
+								readErr = fmt.Errorf("working file changed before CAL040 source removal")
+							}
+							fmt.Fprintf(stderr, "%s: remove after CAL040 rename: %v\n", tf.RelPath, readErr)
+							if rollbackErr := os.Remove(outPath); rollbackErr != nil {
+								fmt.Fprintf(stderr, "%s: rollback new CAL040 destination %s: %v\n", tf.RelPath, outPath, rollbackErr)
+							}
+							errorCount++
+							continue
+						}
+					}
 					if err := os.Remove(tf.DiskPath); err != nil {
 						fmt.Fprintf(stderr, "%s: remove after CAL040 rename: %v\n", tf.RelPath, err)
+						if rollbackErr := os.Remove(outPath); rollbackErr != nil {
+							fmt.Fprintf(stderr, "%s: rollback new CAL040 destination %s: %v\n", tf.RelPath, outPath, rollbackErr)
+						}
+						errorCount++
+						continue
 					} else {
 						fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIRenamed, tf.RelPath, filepath.ToSlash(filepath.Base(outPath))))
 					}
@@ -427,7 +478,7 @@ func resolveGitDiffOptions(p gitRunParams) gitdiff.Options {
 	return opts
 }
 
-func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targetFiles []gitdiff.TargetFile, stderr io.Writer) *uniqueness.Plan {
+func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targetFiles []gitdiff.TargetFile) (*uniqueness.Plan, error) {
 	priorityRef := priorityOverride
 	if priorityRef == "" {
 		priorityRef = cfg.Uniqueness.PrioritySource
@@ -440,10 +491,9 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 	if priorityRef != "" {
 		bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
 		if err != nil {
-			fmt.Fprintf(stderr, "warning: uniqueness priority ref %q unavailable: %v\n", priorityRef, err)
-		} else {
-			baseline = bl
+			return nil, fmt.Errorf("uniqueness priority ref %q unavailable: %w", priorityRef, err)
 		}
+		baseline = bl
 	} else {
 		baseline = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
 	}
@@ -462,7 +512,7 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 			HeaderLine: 1,
 		})
 	}
-	return uniqueness.BuildPlan(cfg, baseline, incoming)
+	return uniqueness.BuildPlan(cfg, baseline, incoming), nil
 }
 
 func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) (rep *report.Report, errorCount, conflictCount, changedCount, warningCount int) {
@@ -488,7 +538,12 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 
 	var plan *uniqueness.Plan
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
+		var planErr error
+		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles)
+		if planErr != nil {
+			fmt.Fprintf(stderr, "error building CAL040 uniqueness baseline: %v\n", planErr)
+			return nil, 1, 0, 0, 0
+		}
 		for _, c := range plan.Conflicts {
 			src := byRelPath[strings.ToLower(filepath.ToSlash(c.RelPath))]
 			rb.AddConflict(c, src)
@@ -655,7 +710,7 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 				fmt.Fprint(stdout, o.diffText)
 			}
 			if cmd == "fix" && !showDiff {
-				if err := os.WriteFile(path, res.Output, 0o644); err != nil {
+				if err := writeFileSafely(path, res.Output, true); err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", path, err)
 					errorCount++
 					continue
