@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 
@@ -27,6 +28,9 @@ func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdi
 		return nil, fmt.Errorf("read symbols directory snapshot: %w", err)
 	}
 	if !inRepo {
+		if info, statErr := os.Stat(symbolsDir); symbolsDir != "" && (statErr != nil || !info.IsDir()) {
+			return nil, fmt.Errorf("--symbols-dir %q is not a directory", symbolsDir)
+		}
 		sources = append(sources, objectfile.SymbolsDirSources(symbolsDir, cfg.FileNaming)...)
 	}
 	return objectfile.PrepareWorkspaceIndex(cfg.FileNaming, inputs, sources)

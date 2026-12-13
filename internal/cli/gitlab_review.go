@@ -176,11 +176,6 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled (or disable CAL005 / pass --report)")
 			return 2
 		}
-		if info, statErr := os.Stat(symDir); symDir != "" && (statErr != nil || !info.IsDir()) {
-			fmt.Fprintf(stderr, "error: --symbols-dir %q is not a directory\n", symDir)
-			return 2
-		}
-
 		baseRef := *gitBase
 		if baseRef == "" {
 			baseRef = firstNonEmpty(os.Getenv("CI_MERGE_REQUEST_DIFF_BASE_SHA"))

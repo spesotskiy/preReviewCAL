@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -188,7 +189,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object .txt files (or set \"symbolsDir\" in .prereviewcal.json, or disable CAL005).")
 		return 2
 	}
-	if info, statErr := os.Stat(symDir); symDir != "" && (statErr != nil || !info.IsDir()) {
+	if info, statErr := os.Stat(symDir); symDir != "" && !isGitMode && (statErr != nil || !info.IsDir()) {
 		fmt.Fprintf(stderr, "error: --symbols-dir %q is not a directory\n", symDir)
 		return 2
 	}
@@ -275,6 +276,10 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 
 	opts := resolveGitDiffOptions(p)
 	lang := cfg.LanguageValue()
+	diagnostics := stdout
+	if p.showDiff {
+		diagnostics = stderr
+	}
 
 	targetFiles, root, snapshot, err := gitdiff.CollectTargets(opts, p.targets, cmd == "fix" && !p.showDiff)
 	if err != nil {
@@ -304,13 +309,13 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	conflictCount := 0
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
 		var planErr error
-		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles)
+		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, snapshot, opts.Mode, targetFiles)
 		if planErr != nil {
 			fmt.Fprintf(stderr, "error building CAL040 uniqueness baseline: %v\n", planErr)
 			return 2
 		}
 		for _, c := range plan.Conflicts {
-			fmt.Fprintf(stdout, "%s: %s\n", c.RelPath,
+			fmt.Fprintf(diagnostics, "%s: %s\n", c.RelPath,
 				i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
 					i18n.Format(lang, i18n.UICLIStatusError), c.LocalizedMessage(lang)))
 			conflictCount++
@@ -371,11 +376,11 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
+				fmt.Fprintf(diagnostics, "%s: %s\n", tf.RelPath, formatDiag(d))
 			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers, which also rename files)
 				// stay visible without --verbose but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
+				fmt.Fprintf(diagnostics, "%s: %s\n", tf.RelPath, formatDiag(d))
 			}
 		}
 
@@ -482,7 +487,7 @@ func resolveGitDiffOptions(p gitRunParams) gitdiff.Options {
 	return opts
 }
 
-func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targetFiles []gitdiff.TargetFile) (*uniqueness.Plan, error) {
+func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, snapshot gitdiff.Snapshot, mode gitdiff.Mode, targetFiles []gitdiff.TargetFile) (*uniqueness.Plan, error) {
 	priorityRef := priorityOverride
 	if priorityRef == "" {
 		priorityRef = cfg.Uniqueness.PrioritySource
@@ -496,6 +501,12 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 		bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
 		if err != nil {
 			return nil, fmt.Errorf("uniqueness priority ref %q unavailable: %w", priorityRef, err)
+		}
+		baseline = bl
+	} else if mode == gitdiff.ModeCommitRange && snapshot.HeadSHA != "" {
+		bl, err := uniqueness.BaselineFromGitRefExcluding(root, snapshot.HeadSHA, cfg.FileNaming, changedSet)
+		if err != nil {
+			return nil, fmt.Errorf("uniqueness head snapshot %q unavailable: %w", snapshot.HeadSHA, err)
 		}
 		baseline = bl
 	} else {
@@ -549,7 +560,7 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 	var plan *uniqueness.Plan
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
 		var planErr error
-		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles)
+		plan, planErr = buildUniquenessPlan(cfg, root, p.priorityRef, snapshot, opts.Mode, targetFiles)
 		if planErr != nil {
 			fmt.Fprintf(stderr, "error building CAL040 uniqueness baseline: %v\n", planErr)
 			return nil, 1, 0, 0, 0
@@ -619,32 +630,58 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		return 0
 	}
 
-	ws := objectfile.NewWorkspaceIndex(symbolsDir, cfg.FileNaming)
-
 	type fileOutcome struct {
 		source   []byte
+		data     []byte
 		res      *rules.Result
 		diffText string
 		readErr  error
 		parseErr error
 	}
 	outcomes := make([]fileOutcome, len(files))
-	processParallel(len(files), func(i int) {
-		path := files[i]
+	for i, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			outcomes[i] = fileOutcome{readErr: err}
+			continue
+		}
+		outcomes[i].data = data
+	}
+	overlayOrder := make([]int, 0, len(files))
+	for i := range files {
+		if outcomes[i].readErr == nil {
+			overlayOrder = append(overlayOrder, i)
+		}
+	}
+	sort.SliceStable(overlayOrder, func(i, j int) bool {
+		return filepath.ToSlash(files[overlayOrder[i]]) < filepath.ToSlash(files[overlayOrder[j]])
+	})
+	var overlayInputs [][]byte
+	for _, i := range overlayOrder {
+		head, _ := objectfile.SplitRawLayoutTail(outcomes[i].data)
+		if _, parseErr := objectfile.Parse(head); parseErr == nil {
+			overlayInputs = append(overlayInputs, outcomes[i].data)
+		}
+	}
+	ws, err := objectfile.PrepareWorkspaceIndex(cfg.FileNaming, overlayInputs, objectfile.SymbolsDirSources(symbolsDir, cfg.FileNaming))
+	if err != nil {
+		fmt.Fprintf(stderr, "error preparing schema snapshot: %v\n", err)
+		return 2
+	}
+	processParallel(len(files), func(i int) {
+		if outcomes[i].readErr != nil {
 			return
 		}
+		path, data := files[i], outcomes[i].data
 		res, err := rules.ProcessWithOptions(data, cfg, ws, rules.ProcessOptions{FilePath: resolveMatchPath(path, configDir)})
 		if err != nil {
-			outcomes[i] = fileOutcome{parseErr: err}
+			outcomes[i].parseErr = err
 			return
 		}
 		var diffText string
 		if res.Changed {
 			if showDiff && !structured {
-				diffText = UnifiedDiff(path, data, res.Output)
+				diffText = UnifiedDiff(relativePatchPath(path, configDir), data, res.Output)
 			}
 			if cmd != "fix" || showDiff || structured {
 				res.Output = nil
@@ -656,7 +693,7 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		if structured {
 			src = data
 		}
-		outcomes[i] = fileOutcome{source: src, res: res, diffText: diffText}
+		outcomes[i].source, outcomes[i].res, outcomes[i].diffText = src, res, diffText
 	})
 
 	changedCount := 0
@@ -669,6 +706,10 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 	}
 
 	applied := cmd == "fix" && !showDiff
+	diagnostics := stdout
+	if showDiff && !structured {
+		diagnostics = stderr
+	}
 	formatDiag := func(d rules.Diagnostic) string {
 		if applied {
 			return d.Format(lang)
@@ -706,11 +747,11 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		for _, d := range res.Diagnostics {
 			if !d.Fixed {
 				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
-			} else if d.Severity == rules.SeverityWarning || verbose || d.Rule == config.RuleNumericIDUniqueness {
+				fmt.Fprintf(diagnostics, "%s: %s\n", path, formatDiag(d))
+			} else if d.Severity == rules.SeverityWarning || verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
 				// Fixed warnings (and CAL040 renumbers) stay visible without --verbose
 				// but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
+				fmt.Fprintf(diagnostics, "%s: %s\n", path, formatDiag(d))
 			}
 		}
 
@@ -745,6 +786,18 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		return 1
 	}
 	return 0
+}
+
+func relativePatchPath(path, configDir string) string {
+	display := resolveMatchPath(path, configDir)
+	if filepath.IsAbs(display) {
+		if cwd, err := os.Getwd(); err == nil {
+			if rel, err := filepath.Rel(cwd, display); err == nil {
+				display = rel
+			}
+		}
+	}
+	return filepath.ToSlash(display)
 }
 
 func processParallel(n int, fn func(i int)) {

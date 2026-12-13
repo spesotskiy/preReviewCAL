@@ -92,11 +92,17 @@ type claim struct {
 // BaselineFromGitRef builds the baseline ID set from the tree of a git ref:
 // all .txt files matching the fileNaming template, keyed by parsed filename ID.
 func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]BaselineObject, error) {
+	return BaselineFromGitRefExcluding(repoDir, ref, naming, nil)
+}
+
+// BaselineFromGitRefExcluding builds a baseline from a pinned tree while
+// excluding paths whose claims are supplied by the incoming side.
+func BaselineFromGitRefExcluding(repoDir, ref string, naming config.FileNamingConfig, excludeRel map[string]bool) ([]BaselineObject, error) {
 	paths, err := gitdiff.LsTreeTxt(repoDir, ref)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree %s: %w", ref, err)
 	}
-	return baselineFromPaths(repoDir, ref, paths, naming, nil), nil
+	return baselineFromPaths(repoDir, ref, paths, naming, excludeRel), nil
 }
 
 // BaselineFromWorktree builds the baseline from current repo files (git ls-files),
