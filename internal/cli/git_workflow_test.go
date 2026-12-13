@@ -372,9 +372,10 @@ func TestStagedFixUsesIndexAndPreflightsWholeBatch(t *testing.T) {
 	}
 	stagedPath := filepath.Join(repo, "c50100 - All Rules Combined.txt")
 	writeFile(t, stagedPath, string(source))
-	cleanPath := filepath.Join(repo, "clean.txt")
-	writeFile(t, cleanPath, "OBJECT Codeunit 50101 Clean\n{\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n")
-	runGitCmd(t, repo, "add", "c50100 - All Rules Combined.txt", "clean.txt")
+	fixableName := "c50099 - Other Fixable Object.txt"
+	cleanPath := filepath.Join(repo, fixableName)
+	writeFile(t, cleanPath, strings.Replace(string(source), "50100", "50099", 1))
+	runGitCmd(t, repo, "add", fixableName, "c50100 - All Rules Combined.txt")
 
 	worktree := strings.ReplaceAll(string(source), "usedglobal:=1;;", "usedglobal:=999; // unstaged only")
 	writeFile(t, stagedPath, worktree)
@@ -406,6 +407,14 @@ func TestStagedFixUsesIndexAndPreflightsWholeBatch(t *testing.T) {
 	}
 	if got := runGitCmd(t, repo, "diff", "--cached", "--binary"); got != indexBefore {
 		t.Fatal("preflight failure changed index")
+	}
+
+	if err := os.Remove(stagedPath); err != nil {
+		t.Fatal(err)
+	}
+	var withoutDisk, withoutDiskErr bytes.Buffer
+	if code := Run([]string{"fix", "--staged", "--diff", "--only", "CAL001", "--repo", repo}, &withoutDisk, &withoutDiskErr); code != 0 || withoutDisk.String() != diffOut.String() {
+		t.Fatalf("staged preview depends on a working file: exit=%d stdout=%s stderr=%s", code, &withoutDisk, &withoutDiskErr)
 	}
 }
 

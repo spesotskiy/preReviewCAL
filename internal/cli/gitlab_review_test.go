@@ -288,6 +288,19 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 		t.Fatalf("gitlab-review (--warn-exit-code 10 on clean report) exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review", "--report", cleanFile, "--gitlab-url", srv.URL,
+		"--token", "tok-123", "--project-id", "7", "--mr-iid", "15",
+	}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "missing analyzed commit SHAs") {
+		t.Fatalf("publishing legacy report: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	if inlinePosts != 1 || notePosts != 1 {
+		t.Fatalf("legacy report changed notes: inline=%d summary=%d", inlinePosts, notePosts)
+	}
+
 	// Invalid --warn-exit-code (e.g. 2) must exit 2.
 	stdout.Reset()
 	stderr.Reset()
@@ -360,6 +373,9 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 	}
 	if emptyRep.Summary.Total != 0 || emptyRep.Summary.FilesChecked != 0 {
 		t.Fatalf("expected empty summary, got %+v", emptyRep.Summary)
+	}
+	if emptyRep.BaseSHA != baseSHA || emptyRep.HeadSHA != baseSHA {
+		t.Fatalf("empty report lost snapshot metadata: %+v", emptyRep)
 	}
 
 	// Commit 2 on feature branch: add unused var (summary) + bad SETRANGE (inline).

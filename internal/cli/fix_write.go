@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 )
 
-// writeFileSafely replaces an existing regular file atomically, or creates a
-// new file without replacing an existing destination.
+// writeFileSafely replaces an existing regular file using a temporary file, or
+// creates a new file without replacing an existing destination.
 func writeFileSafely(path string, data []byte, replace bool) error {
 	dir := filepath.Dir(path)
 	mode := os.FileMode(0o644)
@@ -64,8 +64,8 @@ func writeFileSafely(path string, data []byte, replace bool) error {
 	return os.Rename(temp, path)
 }
 
-func preserveWorktreeEOL(output, worktree []byte) []byte {
-	if bytes.Contains(worktree, []byte("\r\n")) {
+func preserveWorktreeEOL(output, staged, worktree []byte) []byte {
+	if !bytes.Equal(staged, worktree) && bytes.Contains(worktree, []byte("\r\n")) {
 		output = bytes.ReplaceAll(output, []byte("\r\n"), []byte("\n"))
 		return bytes.ReplaceAll(output, []byte("\n"), []byte("\r\n"))
 	}

@@ -276,7 +276,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	opts := resolveGitDiffOptions(p)
 	lang := cfg.LanguageValue()
 
-	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, opts.Mode == gitdiff.ModeStaged)
+	targetFiles, root, _, err := gitdiff.CollectTargets(opts, p.targets, cmd == "fix" && !p.showDiff)
 	if err != nil {
 		fmt.Fprintf(stderr, "git diff error: %v\n", err)
 		return 2
@@ -397,8 +397,8 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 					outPath = filepath.Join(filepath.Dir(tf.DiskPath), renum.NewFileName)
 				}
 				output := res.Output
-				if opts.Mode == gitdiff.ModeStaged {
-					output = preserveWorktreeEOL(output, tf.Worktree)
+				if opts.Mode == gitdiff.ModeStaged && strings.EqualFold(cfg.LineEnding, "preserve") {
+					output = preserveWorktreeEOL(output, tf.Current, tf.Worktree)
 				}
 				if err := writeFileSafely(outPath, output, outPath == tf.DiskPath); err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", tf.RelPath, err)
@@ -517,14 +517,16 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 
 func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) (rep *report.Report, errorCount, conflictCount, changedCount, warningCount int) {
 	opts := resolveGitDiffOptions(p)
-	readStagedBlob := opts.Mode == gitdiff.ModeStaged
-	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
+	targetFiles, root, snapshot, err := gitdiff.CollectTargets(opts, p.targets, false)
 	if err != nil {
 		fmt.Fprintf(stderr, "git diff error: %v\n", err)
 		return nil, 1, 0, 0, 0
 	}
 
 	rb := report.NewBuilder(cfg, opts.BaseRef, opts.HeadRef)
+	if snapshot.HeadSHA != "" {
+		rb.SetSnapshot(snapshot.BaseSHA, snapshot.HeadSHA)
+	}
 	if len(targetFiles) == 0 {
 		return rb.Build(), 0, 0, 0, 0
 	}

@@ -77,9 +77,9 @@ func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 }
 
 // CollectTargets discovers changed .txt files (or filters explicitPaths) and loads Base and Current bytes.
-// In ModeStaged, Current is always read from the Git index (":path") instead
-// of disk. readStagedBlob is retained for compatibility with existing callers.
-func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) ([]TargetFile, string, error) {
+// In ModeStaged, Current is always read from the Git index. The staged
+// worktree is only read separately for operations preparing to write it.
+func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) ([]TargetFile, string, Snapshot, error) {
 	startDir := opts.RepoDir
 	if startDir == "" {
 		if len(explicitPaths) > 0 {
@@ -91,7 +91,7 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 		} else {
 			wd, err := os.Getwd()
 			if err != nil {
-				return nil, "", err
+				return nil, "", Snapshot{}, err
 			}
 			startDir = wd
 		}
@@ -99,7 +99,7 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 
 	root, err := RepoRoot(startDir)
 	if err != nil {
-		return nil, "", err
+		return nil, "", Snapshot{}, err
 	}
 
 	baseRef := opts.BaseRef
@@ -111,32 +111,31 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 		headRef = "HEAD"
 	}
 
-	var baseCommit string
+	var snapshot Snapshot
 	switch opts.Mode {
 	case ModeStaged:
-		baseCommit, _ = ResolveBaseCommit(root, "HEAD", "HEAD")
+		snapshot.BaseSHA, err = ResolveBaseCommit(root, "HEAD", "HEAD")
 	case ModeWorktree:
-		baseCommit, err = ResolveBaseCommit(root, baseRef, "HEAD")
-		if err != nil {
-			return nil, root, err
-		}
+		snapshot.BaseSHA, err = ResolveBaseCommit(root, baseRef, "HEAD")
 	case ModeCommitRange:
-		baseCommit, err = ResolveBaseCommit(root, baseRef, headRef)
-		if err != nil {
-			return nil, root, err
-		}
+		snapshot, err = resolveCommitRange(root, baseRef, headRef)
+		headRef = snapshot.HeadSHA
 	}
+	if err != nil {
+		return nil, root, Snapshot{}, err
+	}
+	baseCommit := snapshot.BaseSHA
 
 	var relPaths []string
 	if len(explicitPaths) > 0 {
 		relPaths, err = expandExplicitPaths(root, explicitPaths, opts, baseCommit, headRef)
 		if err != nil {
-			return nil, root, err
+			return nil, root, Snapshot{}, err
 		}
 	} else {
 		relPaths, err = listChangedTxtFiles(root, opts, baseCommit, headRef)
 		if err != nil {
-			return nil, root, err
+			return nil, root, Snapshot{}, err
 		}
 	}
 
@@ -161,26 +160,27 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 		case ModeCommitRange:
 			currBytes, err = gitShowBlob(root, headRef+":"+rel)
 			if err != nil {
-				return nil, root, fmt.Errorf("read %s at %s: %w", rel, headRef, err)
+				return nil, root, Snapshot{}, fmt.Errorf("read %s at %s: %w", rel, headRef, err)
 			}
 		case ModeStaged:
-			currBytes, err = gitShowBlob(root, ":"+rel)
+			indexOID, err = stagedObjectID(root, rel)
 			if err != nil {
-				return nil, root, fmt.Errorf("read staged %s: %w", rel, err)
+				return nil, root, Snapshot{}, err
 			}
-			oid, oidErr := runGit(root, "rev-parse", ":"+rel)
-			if oidErr != nil {
-				return nil, root, fmt.Errorf("read staged object ID for %s: %w", rel, oidErr)
-			}
-			indexOID = strings.TrimSpace(string(oid))
-			worktreeBytes, err = os.ReadFile(diskPath)
+			currBytes, err = runGit(root, "cat-file", "blob", indexOID)
 			if err != nil {
-				return nil, root, fmt.Errorf("read worktree %s: %w", rel, err)
+				return nil, root, Snapshot{}, fmt.Errorf("read staged %s: %w", rel, err)
+			}
+			if captureWorktree {
+				worktreeBytes, err = os.ReadFile(diskPath)
+				if err != nil {
+					return nil, root, Snapshot{}, fmt.Errorf("read worktree %s: %w", rel, err)
+				}
 			}
 		case ModeWorktree:
 			currBytes, err = os.ReadFile(diskPath)
 			if err != nil {
-				return nil, root, err
+				return nil, root, Snapshot{}, err
 			}
 		}
 
@@ -194,7 +194,15 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 		})
 	}
 
-	return targets, root, nil
+	return targets, root, snapshot, nil
+}
+
+func stagedObjectID(repoRoot, relPath string) (string, error) {
+	oid, err := runGit(repoRoot, "rev-parse", "--verify", ":"+relPath)
+	if err != nil {
+		return "", fmt.Errorf("read staged object ID for %s: %w", relPath, err)
+	}
+	return strings.TrimSpace(string(oid)), nil
 }
 
 // ValidateStagedWorktree ensures every selected path still corresponds to its
@@ -204,6 +212,13 @@ func CollectTargets(opts Options, explicitPaths []string, readStagedBlob bool) (
 // different from the index, including edits made since collection.
 func ValidateStagedWorktree(repoRoot string, targets []TargetFile) error {
 	for _, tf := range targets {
+		staged, err := stagedObjectID(repoRoot, tf.RelPath)
+		if err != nil {
+			return err
+		}
+		if staged != tf.IndexOID {
+			return fmt.Errorf("%s: Git index changed while preparing staged fix; no files were written", tf.RelPath)
+		}
 		now, err := os.ReadFile(tf.DiskPath)
 		if err != nil {
 			return fmt.Errorf("%s: cannot verify worktree: %w", tf.RelPath, err)
@@ -217,6 +232,9 @@ func ValidateStagedWorktree(repoRoot string, targets []TargetFile) error {
 		}
 		if strings.TrimSpace(string(cleanOID)) != tf.IndexOID {
 			return fmt.Errorf("%s: working file differs from staged contents; stage or discard the unstaged edits before running fix --staged (no files were written; clean object %s, staged object %s)", tf.RelPath, strings.TrimSpace(string(cleanOID)), tf.IndexOID)
+		}
+		if !bytes.Equal(now, tf.Current) && !bytes.Equal(tf.Current, bytes.ReplaceAll(now, []byte("\r\n"), []byte("\n"))) {
+			return fmt.Errorf("%s: checkout conversion is not limited to CRLF; use fix without --staged (no files were written)", tf.RelPath)
 		}
 	}
 	return nil
