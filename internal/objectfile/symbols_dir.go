@@ -2,8 +2,6 @@ package objectfile
 
 import (
 	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
@@ -104,34 +102,8 @@ func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceInd
 		sourceLoads: make(map[schemaKey]*sourceLoad),
 		loaded:      make(map[schemaKey]bool),
 	}
-	if dir == "" {
-		return idx
-	}
-	var paths []string
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if !strings.EqualFold(filepath.Ext(d.Name()), ".txt") {
-			return nil
-		}
-		paths = append(paths, path)
-		return nil
-	})
-	sort.Slice(paths, func(i, j int) bool {
-		ri, _ := filepath.Rel(dir, paths[i])
-		rj, _ := filepath.Rel(dir, paths[j])
-		return filepath.ToSlash(ri) < filepath.ToSlash(rj)
-	})
-	for _, path := range paths {
-		dName := filepath.Base(path)
-		objType, id, _, ok := naming.ParseFilename(dName)
-		if ok && objType != "" {
-			key := schemaKey{indexType(objType), id}
-			if _, exists := idx.byPath[key]; !exists {
-				idx.byPath[key] = path
-			}
-		}
+	for _, source := range SymbolsDirSources(dir, naming) {
+		idx.byPath[schemaKey{indexType(source.ObjectType), source.ID}] = source.Path
 	}
 	return idx
 }
@@ -220,16 +192,12 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 // RegisterObject registers a parsed ObjectFile directly into the index
 // (any object type: fields for tables, public procedures for everything).
 func (idx *WorkspaceIndex) RegisterObject(obj *ObjectFile) {
-	if idx == nil || obj == nil {
+	if idx == nil || idx.frozen || obj == nil {
 		return
 	}
 	key := schemaKey{indexType(obj.ObjectType), obj.ObjectID}
 	ts := SchemaFromObject(obj)
 	idx.mu.Lock()
-	if idx.frozen {
-		idx.mu.Unlock()
-		return
-	}
 	idx.byKey[key] = ts
 	idx.loaded[key] = true
 	idx.mu.Unlock()
@@ -264,16 +232,11 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 		return ts
 	}
 	path, ok := idx.byPath[key]
-	source, hasSource := idx.sources[key]
+	source := idx.sources[key]
+	load := idx.sourceLoads[key]
 	idx.mu.RUnlock()
 
-	if hasSource {
-		idx.mu.RLock()
-		load := idx.sourceLoads[key]
-		idx.mu.RUnlock()
-		if load == nil {
-			return nil
-		}
+	if load != nil {
 		load.once.Do(func() {
 			data, err := source.Read()
 			if err == nil {
@@ -283,7 +246,9 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 		return load.schema
 	}
 	if !ok {
-		idx.cacheMissing(key)
+		if !idx.frozen {
+			idx.cacheMissing(key)
+		}
 		return nil
 	}
 

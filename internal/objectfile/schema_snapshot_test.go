@@ -2,6 +2,7 @@ package objectfile
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -11,22 +12,7 @@ import (
 )
 
 func schemaTable(id int, field string) []byte {
-	return []byte("OBJECT Table " + itoa(id) + " Snapshot\n{\n  FIELDS\n  {\n    { 1 ; ; " + field + " ; Text20 }\n  }\n}\n")
-}
-
-func itoa(n int) string {
-	const digits = "0123456789"
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = digits[n%10]
-		n /= 10
-	}
-	return string(buf[i:])
+	return []byte(fmt.Sprintf("OBJECT Table %d Snapshot\n{\n  FIELDS\n  {\n    { 1 ; ; %s ; Text20 }\n  }\n}\n", id, field))
 }
 
 func TestPreparedWorkspaceOverlayPrecedenceAndImmutability(t *testing.T) {
@@ -106,8 +92,8 @@ func TestPreparedWorkspaceMissingAndInvalidSources(t *testing.T) {
 func TestSymbolsDirSourcesDuplicatePathOrder(t *testing.T) {
 	dir := t.TempDir()
 	for name, field := range map[string]string{
-		"z\\t50130 - Duplicate.txt": "Later",
-		"a\\t50130 - Duplicate.txt": "Earlier",
+		"z/t50130 - Duplicate.txt": "Later",
+		"a/t50130 - Duplicate.txt": "Earlier",
 	} {
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
