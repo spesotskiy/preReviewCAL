@@ -1006,14 +1006,21 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 
 	totalActive := 0
 	errCount := 0
+	warnCount := 0
+	infoCount := 0
 	fixableCount := 0
 	for _, f := range rep.Findings {
 		if f.Placement == config.PlacementIgnore {
 			continue
 		}
 		totalActive++
-		if f.Severity == string(rules.SeverityError) {
+		switch strings.ToLower(f.Severity) {
+		case string(rules.SeverityError):
 			errCount++
+		case string(rules.SeverityInfo):
+			infoCount++
+		default:
+			warnCount++
 		}
 		if f.Fixable {
 			fixableCount++
@@ -1027,6 +1034,15 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryErrors, totalActive))
 	default:
 		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryWarnings, totalActive))
+	}
+
+	if totalActive > 0 {
+		sevLine := []string{
+			i18n.Format(lang, i18n.UIGitLabMetaErrors, errCount),
+			i18n.Format(lang, i18n.UIGitLabMetaWarnings, warnCount),
+			i18n.Format(lang, i18n.UIGitLabMetaInfo, infoCount),
+		}
+		b.WriteString(strings.Join(sevLine, " · ") + "\n\n")
 	}
 
 	// Metadata line.
