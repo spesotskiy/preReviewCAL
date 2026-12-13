@@ -304,38 +304,10 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 
 // ChangedLineNumbers computes the 1-based line numbers in curr that are not matched in the LCS with base.
 func ChangedLineNumbers(base, curr string) map[int]bool {
-	a := splitNormalizedLines(base)
-	b := splitNormalizedLines(curr)
-
 	changed := make(map[int]bool)
-
-	// Trim common prefix and suffix for speed and deterministic anchoring.
-	prefix := 0
-	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
-		prefix++
-	}
-	aEnd := len(a)
-	bEnd := len(b)
-	for aEnd > prefix && bEnd > prefix && a[aEnd-1] == b[bEnd-1] {
-		aEnd--
-		bEnd--
-	}
-
-	aMid := a[prefix:aEnd]
-	bMid := b[prefix:bEnd]
-	if len(bMid) == 0 {
-		return changed
-	}
-	if len(aMid) == 0 {
-		for idx := prefix; idx < bEnd; idx++ {
-			changed[idx+1] = true
-		}
-		return changed
-	}
-
-	for _, edit := range linediff.Diff(aMid, bMid) {
+	for _, edit := range linediff.Diff(splitNormalizedLines(base), splitNormalizedLines(curr)) {
 		if edit.Kind == '+' {
-			changed[prefix+edit.B+1] = true
+			changed[edit.B+1] = true
 		}
 	}
 

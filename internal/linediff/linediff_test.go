@@ -14,7 +14,7 @@ func TestDiffRepeatedLinesDeterministic(t *testing.T) {
 			t.Fatalf("unstable scripts: %v / %v", first, second)
 		}
 	}
-	if len(first) != 3 || first[0].Kind != '-' || first[1].Kind != ' ' || first[2].Kind != ' ' {
+	if len(first) != 3 || first[0].Kind != ' ' || first[1].Kind != '-' || first[2].Kind != ' ' {
 		t.Fatalf("unexpected duplicate matching: %v", first)
 	}
 }

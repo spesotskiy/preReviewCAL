@@ -8,12 +8,23 @@ type Edit struct {
 	A, B int
 }
 
-// Diff computes a shortest insert/delete script using Hirschberg's LCS
-// algorithm. It uses O(len(a)+len(b)) auxiliary memory (and O(m*n) time).
-// On ties it chooses the earliest split in B; matching is stable and
-// deterministic.
-func Diff(a, b []string) []Edit {
-	var out []Edit
+// Diff anchors the common prefix and suffix, then computes a shortest
+// insert/delete script for the remaining portion using Hirschberg's LCS.
+// It uses linear space and quadratic time in the worst case.
+func Diff[T comparable](a, b []T) []Edit {
+	out := make([]Edit, 0, max(len(a), len(b)))
+	start, aEnd, bEnd := 0, len(a), len(b)
+	for start < aEnd && start < bEnd && a[start] == b[start] {
+		out = append(out, Edit{Kind: ' ', A: start, B: start})
+		start++
+	}
+	for aEnd > start && bEnd > start && a[aEnd-1] == b[bEnd-1] {
+		aEnd--
+		bEnd--
+	}
+
+	left := make([]int, bEnd-start+1)
+	right := make([]int, len(left))
 	var walk func(int, int, int, int)
 	walk = func(a0, a1, b0, b1 int) {
 		if a0 == a1 {
@@ -35,9 +46,6 @@ func Diff(a, b []string) []Edit {
 						out = append(out, Edit{Kind: '+', A: a0, B: k})
 					}
 					out = append(out, Edit{Kind: ' ', A: a0, B: j})
-					for k := a0 + 1; k < a1; k++ {
-						out = append(out, Edit{Kind: '-', A: k, B: b1})
-					}
 					for k := j + 1; k < b1; k++ {
 						out = append(out, Edit{Kind: '+', A: a1, B: k})
 					}
@@ -53,11 +61,12 @@ func Diff(a, b []string) []Edit {
 			return
 		}
 		mid := a0 + (a1-a0)/2
-		left := lcsLengths(a[a0:mid], b[b0:b1], false)
-		right := lcsLengths(a[mid:a1], b[b0:b1], true)
+		n := b1 - b0
+		lcsLengths(left[:n+1], a[a0:mid], b[b0:b1], false)
+		lcsLengths(right[:n+1], a[mid:a1], b[b0:b1], true)
 		split, best := 0, -1
-		for j := range left {
-			score := left[j] + right[len(right)-1-j]
+		for j := 0; j <= n; j++ {
+			score := left[j] + right[n-j]
 			if score > best {
 				best, split = score, j
 			}
@@ -65,12 +74,17 @@ func Diff(a, b []string) []Edit {
 		walk(a0, mid, b0, b0+split)
 		walk(mid, a1, b0+split, b1)
 	}
-	walk(0, len(a), 0, len(b))
+	walk(start, aEnd, start, bEnd)
+	for aEnd < len(a) {
+		out = append(out, Edit{Kind: ' ', A: aEnd, B: bEnd})
+		aEnd++
+		bEnd++
+	}
 	return out
 }
 
-func lcsLengths(a, b []string, reverse bool) []int {
-	row := make([]int, len(b)+1)
+func lcsLengths[T comparable](row []int, a, b []T, reverse bool) {
+	clear(row)
 	for i := 0; i < len(a); i++ {
 		oldDiag := 0
 		ai := a[i]
@@ -91,5 +105,4 @@ func lcsLengths(a, b []string, reverse bool) []int {
 			oldDiag = old
 		}
 	}
-	return row
 }

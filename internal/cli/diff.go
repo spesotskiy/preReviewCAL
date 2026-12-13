@@ -2,7 +2,7 @@ package cli
 
 import (
 	"fmt"
-	"strconv"
+	"path/filepath"
 	"strings"
 
 	"prereviewcal/internal/linediff"
@@ -13,64 +13,38 @@ type patchLine struct {
 	nl   bool
 }
 
-// UnifiedDiff produces an applyable unified patch. Line endings are part of
-// line identity, so CRLF/LF and final-newline changes are represented.
+// UnifiedDiff produces a unified patch that preserves CRLF/LF and final-newline changes.
 func UnifiedDiff(filename string, before, after []byte) string {
-	a, ak := patchLines(before)
-	b, bk := patchLines(after)
-	edits := linediff.Diff(ak, bk)
-	changed := false
-	for _, e := range edits {
-		if e.Kind != ' ' {
-			changed = true
-			break
-		}
-	}
-	if !changed {
-		return ""
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- %s\n+++ %s\n", quotePatchPath("a/"+filename), quotePatchPath("b/"+filename))
+	a, b := patchLines(before), patchLines(after)
+	edits := linediff.Diff(a, b)
 	const context = 3
 	type hunk struct{ lo, hi int }
-	hunks := make([]hunk, 0)
-	for i := 0; i < len(edits); {
-		for i < len(edits) && edits[i].Kind == ' ' {
-			i++
+	var hunks []hunk
+	for i, edit := range edits {
+		if edit.Kind == ' ' {
+			continue
 		}
-		if i == len(edits) {
-			break
+		lo, hi := max(0, i-context), min(len(edits), i+context+1)
+		if last := len(hunks) - 1; last >= 0 && lo <= hunks[last].hi {
+			hunks[last].hi = hi
+		} else {
+			hunks = append(hunks, hunk{lo, hi})
 		}
-		lo, hi := i-context, i+context+1
-		if lo < 0 {
-			lo = 0
-		}
-		for hi < len(edits) {
-			j := hi
-			for j < len(edits) && edits[j].Kind == ' ' {
-				j++
-			}
-			if j == len(edits) || j-hi > context*2 {
-				break
-			}
-			hi = j + context + 1
-		}
-		if hi > len(edits) {
-			hi = len(edits)
-		}
-		hunks = append(hunks, hunk{lo, hi})
-		i = hi
 	}
+	if len(hunks) == 0 {
+		return ""
+	}
+
+	var out strings.Builder
+	filename = filepath.ToSlash(filename)
+	fmt.Fprintf(&out, "--- %s\n+++ %s\n", quotePatchPath("a/"+filename), quotePatchPath("b/"+filename))
+	oldStart, newStart := 0, 0
+	endOfPreviousHunk := 0
 	for _, h := range hunks {
-		oldStart, newStart, oldCount, newCount := 0, 0, 0, 0
-		for _, e := range edits[:h.lo] {
-			if e.Kind != '+' {
-				oldStart++
-			}
-			if e.Kind != '-' {
-				newStart++
-			}
-		}
+		// Edits outside hunks are unchanged lines.
+		oldStart += h.lo - endOfPreviousHunk
+		newStart += h.lo - endOfPreviousHunk
+		oldCount, newCount := 0, 0
 		for _, e := range edits[h.lo:h.hi] {
 			if e.Kind != '+' {
 				oldCount++
@@ -80,15 +54,15 @@ func UnifiedDiff(filename string, before, after []byte) string {
 			}
 		}
 		fmt.Fprintf(&out, "@@ -%s +%s @@\n", patchRange(oldStart, oldCount), patchRange(newStart, newCount))
+		oldStart += oldCount
+		newStart += newCount
+		endOfPreviousHunk = h.hi
 		for _, e := range edits[h.lo:h.hi] {
 			var line patchLine
-			switch e.Kind {
-			case ' ':
-				line = a[e.A]
-			case '-':
-				line = a[e.A]
-			case '+':
+			if e.Kind == '+' {
 				line = b[e.B]
+			} else {
+				line = a[e.A]
 			}
 			out.WriteByte(e.Kind)
 			out.WriteString(line.text)
@@ -108,39 +82,41 @@ func patchRange(start, count int) string {
 	return fmt.Sprintf("%d,%d", start+1, count)
 }
 
-func patchLines(data []byte) ([]patchLine, []string) {
+func patchLines(data []byte) []patchLine {
 	if len(data) == 0 {
-		return nil, nil
+		return nil
 	}
 	raw := strings.Split(string(data), "\n")
 	lines := make([]patchLine, 0, len(raw))
-	keys := make([]string, 0, len(raw))
 	for i, s := range raw {
 		nl := i < len(raw)-1
 		if !nl && s == "" {
 			continue
 		}
 		lines = append(lines, patchLine{text: s, nl: nl})
-		key := s
-		if nl {
-			key += "\x00NL"
-		} else {
-			key += "\x00EOF"
-		}
-		keys = append(keys, key)
 	}
-	return lines, keys
+	return lines
 }
 
 func quotePatchPath(path string) string {
-	quote := false
-	for _, r := range path {
-		if r <= ' ' || r >= 0x7f || r == '"' || r == '\\' {
-			quote = true
-		}
-	}
-	if !quote {
+	if !strings.ContainsAny(path, " \"\\") && !strings.ContainsFunc(path, func(r rune) bool { return r < ' ' || r >= 0x7f }) {
 		return path
 	}
-	return strconv.Quote(path)
+	var quoted strings.Builder
+	quoted.WriteByte('"')
+	for i := 0; i < len(path); i++ {
+		b := path[i]
+		switch {
+		case b == '"' || b == '\\':
+			quoted.WriteByte('\\')
+			quoted.WriteByte(b)
+		case b < ' ' || b >= 0x7f:
+			// Git accepts three-digit octal escapes, rather than Go's \x and \u.
+			fmt.Fprintf(&quoted, "\\%03o", b)
+		default:
+			quoted.WriteByte(b)
+		}
+	}
+	quoted.WriteByte('"')
+	return quoted.String()
 }

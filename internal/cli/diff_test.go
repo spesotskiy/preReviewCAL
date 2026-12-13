@@ -53,6 +53,9 @@ func TestUnifiedDiffApplyExact(t *testing.T) {
 			if strings.Contains(patch, "@@ ...") {
 				t.Fatal("fake hunk header")
 			}
+			if tt.name == "separate" && strings.Count(patch, "\n@@ ") != 2 {
+				t.Fatalf("expected two separate hunks:\n%s", patch)
+			}
 			p := filepath.Join(dir, "change.patch")
 			if err := os.WriteFile(p, []byte(patch), 0644); err != nil {
 				t.Fatal(err)
@@ -79,7 +82,7 @@ func TestUnifiedDiffNoopAndSparseLarge(t *testing.T) {
 		t.Fatalf("noop = %q", got)
 	}
 	var before, after strings.Builder
-	for i := 0; i < 12000; i++ {
+	for i := 0; i < 100000; i++ {
 		before.WriteString("line\n")
 		after.WriteString("line\n")
 	}
