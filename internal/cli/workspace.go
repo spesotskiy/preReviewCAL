@@ -1,0 +1,33 @@
+package cli
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/gitdiff"
+	"prereviewcal/internal/objectfile"
+)
+
+func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdiff.Mode, snapshot gitdiff.Snapshot, targets []gitdiff.TargetFile) (*objectfile.WorkspaceIndex, error) {
+	overlays := append([]gitdiff.TargetFile(nil), targets...)
+	sort.SliceStable(overlays, func(i, j int) bool {
+		return filepath.ToSlash(overlays[i].RelPath) < filepath.ToSlash(overlays[j].RelPath)
+	})
+	inputs := make([][]byte, 0, len(overlays))
+	for _, target := range overlays {
+		head, _ := objectfile.SplitRawLayoutTail(target.Current)
+		if _, err := objectfile.Parse(head); err == nil {
+			inputs = append(inputs, target.Current)
+		}
+	}
+	sources, inRepo, err := gitdiff.SymbolsDirSources(root, symbolsDir, mode, snapshot, cfg.FileNaming)
+	if err != nil {
+		return nil, fmt.Errorf("read symbols directory snapshot: %w", err)
+	}
+	if !inRepo {
+		sources = append(sources, objectfile.SymbolsDirSources(symbolsDir, cfg.FileNaming)...)
+	}
+	return objectfile.PrepareWorkspaceIndex(cfg.FileNaming, inputs, sources)
+}

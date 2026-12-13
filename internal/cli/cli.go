@@ -276,7 +276,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	opts := resolveGitDiffOptions(p)
 	lang := cfg.LanguageValue()
 
-	targetFiles, root, _, err := gitdiff.CollectTargets(opts, p.targets, cmd == "fix" && !p.showDiff)
+	targetFiles, root, snapshot, err := gitdiff.CollectTargets(opts, p.targets, cmd == "fix" && !p.showDiff)
 	if err != nil {
 		fmt.Fprintf(stderr, "git diff error: %v\n", err)
 		return 2
@@ -291,7 +291,11 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		}
 	}
 
-	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
+	ws, err := prepareGitWorkspace(cfg, root, p.symbolsDir, opts.Mode, snapshot, targetFiles)
+	if err != nil {
+		fmt.Fprintf(stderr, "error preparing schema snapshot: %v\n", err)
+		return 2
+	}
 
 	// CAL040: build the cross-file object-ID uniqueness plan. The priority-ref
 	// tree (or, without it, the repo files excluding diff-changed ones) is
@@ -531,7 +535,11 @@ func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) 
 		return rb.Build(), 0, 0, 0, 0
 	}
 
-	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
+	ws, prepErr := prepareGitWorkspace(cfg, root, p.symbolsDir, opts.Mode, snapshot, targetFiles)
+	if prepErr != nil {
+		fmt.Fprintf(stderr, "error preparing schema snapshot: %v\n", prepErr)
+		return nil, 1, 0, 0, 0
+	}
 
 	byRelPath := make(map[string][]byte, len(targetFiles))
 	for _, tf := range targetFiles {
