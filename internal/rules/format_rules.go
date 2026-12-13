@@ -539,21 +539,6 @@ func applyKeywordCasingForObject(body string, changedLines map[int]bool, scope *
 	return applyTextEdits(body, edits), true
 }
 
-func lookupObjectSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, objectType string, id int) *objectfile.TableSchema {
-	if id <= 0 {
-		return nil
-	}
-	if obj != nil && obj.ObjectID == id &&
-		(strings.EqualFold(objectType, obj.ObjectType) ||
-			(strings.EqualFold(objectType, "Record") && strings.EqualFold(obj.ObjectType, "Table"))) {
-		return objectfile.SchemaFromObject(obj)
-	}
-	if ws != nil {
-		return ws.LookupObject(objectType, id)
-	}
-	return nil
-}
-
 func uppercaseDeclKeywords(src string) string {
 	tokens := cal.Lex(src)
 	var edits []textEdit

@@ -798,14 +798,23 @@ func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *object
 // ObjectFile first when it is itself that Table (works even when ws == nil),
 // and otherwise falling back to ws.LookupTable(tableID).
 func lookupTableSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, tableID int) *objectfile.TableSchema {
-	if tableID <= 0 {
+	return lookupObjectSchema(obj, ws, "Table", tableID)
+}
+
+func lookupObjectSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, objectType string, id int) *objectfile.TableSchema {
+	if id <= 0 {
 		return nil
 	}
-	if obj != nil && strings.EqualFold(obj.ObjectType, "Table") && obj.ObjectID == tableID {
+	switch strings.ToLower(objectType) {
+	case "record":
+		objectType = "Table"
+	case "port":
+		objectType = "XMLport"
+	}
+	// Use the current parse for self-references; the workspace retains the
+	// input snapshot for references to other objects.
+	if obj != nil && obj.ObjectID == id && strings.EqualFold(obj.ObjectType, objectType) {
 		return objectfile.SchemaFromObject(obj)
 	}
-	if ws != nil {
-		return ws.LookupTable(tableID)
-	}
-	return nil
+	return ws.LookupObject(objectType, id)
 }
