@@ -312,15 +312,16 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 func resolveWithSchema(recExpr string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *objectfile.TableSchema {
 	recKey := strings.ToLower(strings.Trim(recExpr, `"`))
 	if recKey == "rec" || recKey == "xrec" {
+		// Prefer the currently parsed object when it is its own source table.
+		// Frozen workspaces intentionally retain the pre-edit input snapshot.
+		if strings.EqualFold(obj.ObjectType, "Table") && obj.ObjectID == obj.SourceTable {
+			return objectfile.SchemaFromObject(obj)
+		}
 		if obj.SourceTable > 0 {
 			if ws != nil {
 				if ts := ws.LookupTable(obj.SourceTable); ts != nil {
 					return ts
 				}
-			}
-			// Processing the table object itself: its fields/procedures are known directly.
-			if strings.EqualFold(obj.ObjectType, "Table") && obj.ObjectID == obj.SourceTable {
-				return objectfile.SchemaFromObject(obj)
 			}
 		}
 		return nil
