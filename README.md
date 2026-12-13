@@ -35,6 +35,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe fix --diff --symbols-dir "path\to\objects" "path\to\c50000 - My Object.txt"
 ```
 
+При `--diff` в stdout выводится патч для `git apply`, а диагностики — в stderr. Для staged-режима патч строится относительно версии из Git-индекса.
+
 ### Проверка без изменений (exit code 1 при нарушениях/предупреждениях)
 ```powershell
 .\prereviewcal.exe check "path\to\objects"
@@ -69,6 +71,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe check --staged
 ```
 
+`fix --staged` записывает исправления в рабочие файлы, не обновляя Git-индекс. Если в выбранном файле есть незастейдженные правки, команда останавливается до записи. `fix --staged --diff` показывает исправления для версии из индекса.
+
 2. **Преревью:** полировка локальной ветки относительно базовой ветки (например `origin/main`)
 ```powershell
 .\prereviewcal.exe fix --git-base origin/main
@@ -89,9 +93,12 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe check --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
 ```
 
+Если `--symbols-dir` находится в том же Git-репозитории, в staged-режиме схемы берутся из индекса, а при `--git-head` — из указанного коммита. Изменения этих файлов только в рабочей копии на результаты такой проверки не влияют.
+
 ## Интеграция с GitLab (CE v19.5+)
 
-Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4:
+Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4. Для публикации из файла используйте JSON от `check --git-base <ref> --git-head <ref> --format json`: его SHA должны совпадать с текущим diff MR. Отчёт без SHA можно открыть с `--dry-run`.
+
 - **Важные правила (`placement: "inline"`)** публикуются пакетно через GitLab Draft Notes API (`bulk_publish` — **1 сводное письмо** вместо N, с автоматическим fallback на старых версиях GitLab) как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, по умолчанию `7`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
 - **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в одну обновляемую («липкую») resolvable-дискуссию со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix` (включая выборочные `--only` / `--skip`).
 - При новых пушах в MR треды на неизменившихся строках не пересоздаются (даже при смене коммита `head_sha`), исправленные автоматически закрываются (`review.resolvedPolicy`), а оставшиеся некритические предупреждения можно подавить без правки старого кода — нажав **Resolve thread** у inline-тредов и у самой сводки (при `--warn-exit-code` джоба станет зелёной, но при появлении нового предупреждения или ошибки `error` сводка автоматически переоткроется).

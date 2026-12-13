@@ -403,7 +403,9 @@ prereviewcal-mr-review:
       codequality: gl-code-quality-report.json
 ```
 
-> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из `$CI_API_V4_URL`, токен из `$PREREVIEWCAL_GITLAB_TOKEN`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый и текущий коммиты из `$CI_MERGE_REQUEST_DIFF_BASE_SHA` и `$CI_COMMIT_SHA`.
+> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из `$CI_API_V4_URL`, токен из `$PREREVIEWCAL_GITLAB_TOKEN`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый коммит из `$CI_MERGE_REQUEST_DIFF_BASE_SHA`, а коммит исходной ветки из `$CI_MERGE_REQUEST_SOURCE_BRANCH_SHA` (если задан) или `$CI_COMMIT_SHA`.
+
+При публикации из `--report` используйте JSON, полученный через `check --git-base <ref> --git-head <ref> --format json`. Синхронизация проверяет `baseSha` и `headSha` отчёта по текущему diff MR. Если после нового пуша SHA разошлись, нужно заново сформировать отчёт. Старые отчёты без SHA доступны для `--dry-run`.
 
 Если в репозитории уже существуют другие джобы для `merge_request_event`, добавьте в верхнюю часть `.gitlab-ci.yml` защиту от дублирования branch + MR пайплайнов:
 

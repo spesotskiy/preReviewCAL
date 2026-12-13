@@ -307,45 +307,19 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 }
 
 // resolveWithSchema resolves the WITH target to an object schema from the
-// WorkspaceIndex (or from the object being processed itself, for implicit Rec
-// inside its own Table). Returns nil when the schema is unavailable (task 1.3).
+// current object or the WorkspaceIndex. Returns nil when the schema is unavailable.
 func resolveWithSchema(recExpr string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *objectfile.TableSchema {
 	recKey := strings.ToLower(strings.Trim(recExpr, `"`))
 	if recKey == "rec" || recKey == "xrec" {
-		if obj.SourceTable > 0 {
-			if ws != nil {
-				if ts := ws.LookupTable(obj.SourceTable); ts != nil {
-					return ts
-				}
-			}
-			// Processing the table object itself: its fields/procedures are known directly.
-			if strings.EqualFold(obj.ObjectType, "Table") && obj.ObjectID == obj.SourceTable {
-				return objectfile.SchemaFromObject(obj)
-			}
-		}
-		return nil
-	}
-	if vd, ok := scope.lookupVar(recKey); ok && vd.SubtypeID > 0 && strings.EqualFold(vd.BaseType, "Record") {
-		if ws != nil {
-			return ws.LookupObject("Table", vd.SubtypeID)
-		}
-		return nil
+		return lookupTableSchema(obj, ws, obj.SourceTable)
 	}
 	if vd, ok := scope.lookupVar(recKey); ok && vd.SubtypeID > 0 {
 		switch strings.ToLower(vd.BaseType) {
-		case "codeunit", "page", "report", "query", "xmlport", "port":
-			if ws != nil {
-				return ws.LookupObject(vd.BaseType, vd.SubtypeID)
-			}
-			return nil
+		case "record", "codeunit", "page", "report", "query", "xmlport", "port":
+			return lookupObjectSchema(obj, ws, vd.BaseType, vd.SubtypeID)
 		}
 	}
-	if tblID, ok := osym.dataItems[recKey]; ok && tblID > 0 {
-		if ws != nil {
-			return ws.LookupTable(tblID)
-		}
-	}
-	return nil
+	return lookupTableSchema(obj, ws, osym.dataItems[recKey])
 }
 
 // containsWithKeyword reports whether an unqualified WITH keyword occurs between

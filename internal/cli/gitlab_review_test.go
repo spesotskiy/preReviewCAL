@@ -131,6 +131,8 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 	// Write a pre-generated JSON report.
 	rep := &report.Report{
 		Version: report.SchemaVersion,
+		BaseSHA: "b1",
+		HeadSHA: "h1",
 		Summary: report.ReportSummary{FilesChecked: 1, Total: 2, Warnings: 1, Info: 1, Inline: 1, Summary: 1, Fixable: 1},
 		Findings: []report.Finding{
 			{
@@ -286,6 +288,19 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 		t.Fatalf("gitlab-review (--warn-exit-code 10 on clean report) exit=%d, want 0 (stderr=%s)", code, stderr.String())
 	}
 
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review", "--report", cleanFile, "--gitlab-url", srv.URL,
+		"--token", "tok-123", "--project-id", "7", "--mr-iid", "15",
+	}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "missing analyzed commit SHAs") {
+		t.Fatalf("publishing legacy report: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	if inlinePosts != 1 || notePosts != 1 {
+		t.Fatalf("legacy report changed notes: inline=%d summary=%d", inlinePosts, notePosts)
+	}
+
 	// Invalid --warn-exit-code (e.g. 2) must exit 2.
 	stdout.Reset()
 	stderr.Reset()
@@ -358,6 +373,9 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 	}
 	if emptyRep.Summary.Total != 0 || emptyRep.Summary.FilesChecked != 0 {
 		t.Fatalf("expected empty summary, got %+v", emptyRep.Summary)
+	}
+	if emptyRep.BaseSHA != baseSHA || emptyRep.HeadSHA != baseSHA {
+		t.Fatalf("empty report lost snapshot metadata: %+v", emptyRep)
 	}
 
 	// Commit 2 on feature branch: add unused var (summary) + bad SETRANGE (inline).
@@ -681,6 +699,8 @@ func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
 
 	baseRep := &report.Report{
 		Version: report.SchemaVersion,
+		BaseSHA: "b1",
+		HeadSHA: "head-v1",
 		Summary: report.ReportSummary{FilesChecked: 1, Total: 3, Warnings: 2, Info: 1, Inline: 2, Summary: 1, Fixable: 1},
 		Findings: []report.Finding{
 			{
@@ -841,8 +861,19 @@ func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
 		t.Fatalf("run 1: bulkPublishCalls=%d topLevelDiscPosts=%d, want 1 and 1", bulkPublishCalls, topLevelDiscPosts)
 	}
 
-	// Run 2: new commit headSHA on unchanged lines -> 0 new bulk_publish, threads kept, still exit 10.
+	// A stale report must not touch the review after a new push.
 	headSHA = "head-v2"
+	code, out, errOut = runReview(repFile)
+	if code != 2 || !strings.Contains(errOut, "does not match current MR diff refs") {
+		t.Fatalf("stale report exit=%d, want snapshot error (stdout=%s stderr=%s)", code, out, errOut)
+	}
+	if bulkPublishCalls != 1 || topLevelDiscPosts != 1 {
+		t.Fatalf("stale report changed the review: bulk publishes=%d, summary posts=%d", bulkPublishCalls, topLevelDiscPosts)
+	}
+
+	// Run 2: fresh report on the new commit, unchanged lines -> keep threads, still exit 10.
+	baseRep.HeadSHA = headSHA
+	repFile = writeRep("current.json", baseRep)
 	code, out, errOut = runReview(repFile)
 	if code != 10 {
 		t.Fatalf("run 2 exit=%d, want 10 (stdout=%s stderr=%s)", code, out, errOut)

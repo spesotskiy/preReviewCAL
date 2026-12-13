@@ -82,10 +82,14 @@ type ReportSummary struct {
 
 // Report is the top-level structured output for `prereviewcal check --format json`.
 type Report struct {
-	Version  string        `json:"version"`
-	Language string        `json:"language,omitempty"`
-	BaseRef  string        `json:"baseRef,omitempty"`
-	HeadRef  string        `json:"headRef,omitempty"`
+	Version  string `json:"version"`
+	Language string `json:"language,omitempty"`
+	BaseRef  string `json:"baseRef,omitempty"`
+	HeadRef  string `json:"headRef,omitempty"`
+	// BaseSHA and HeadSHA identify the immutable Git snapshot analyzed by this
+	// report. Symbolic refs above are display/input names, not provenance.
+	BaseSHA  string        `json:"baseSha,omitempty"`
+	HeadSHA  string        `json:"headSha,omitempty"`
 	Summary  ReportSummary `json:"summary"`
 	Files    []FileSummary `json:"files"`
 	Findings []Finding     `json:"findings"`
@@ -115,6 +119,12 @@ func NewBuilder(cfg *config.Config, baseRef, headRef string) *Builder {
 		},
 		occCount: make(map[string]int),
 	}
+}
+
+// SetSnapshot records the immutable commits analyzed to produce this report.
+func (b *Builder) SetSnapshot(baseSHA, headSHA string) {
+	b.report.BaseSHA = baseSHA
+	b.report.HeadSHA = headSHA
 }
 
 // AddConflict records a cross-file CAL040 uniqueness conflict.

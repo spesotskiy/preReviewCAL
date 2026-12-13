@@ -1,0 +1,131 @@
+package objectfile
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"prereviewcal/internal/config"
+)
+
+type sourceLoad struct {
+	once   sync.Once
+	schema *TableSchema
+}
+
+// SchemaSource identifies an immutable object-file source by parsed object type
+// and ID. Read is invoked at most once per source key by a prepared workspace.
+// It may read a local path or a pinned Git blob; callers must keep its content
+// immutable for the lifetime of the workspace.
+type SchemaSource struct {
+	ObjectType string
+	ID         int
+	Path       string // optional descriptive path, also used by ListObjects
+	Read       func() ([]byte, error)
+}
+
+// PrepareWorkspaceIndex creates a read-only schema inventory for parallel rule
+// processing. overlayInputs are the selected analyzed bytes, parsed and keyed by
+// their OBJECT header (never by filename). The first overlay for a key wins.
+// Sources are ordered fallbacks; the first source for a duplicate key wins.
+// Place preferred Git-blob sources before SymbolsDirSources to choose a Git
+// snapshot over the local external symbols directory.
+//
+// Example:
+//
+//	ws, err := objectfile.PrepareWorkspaceIndex(naming, analyzedBytes,
+//	    append(gitBlobSources, objectfile.SymbolsDirSources(symbolsDir, naming)...))
+func PrepareWorkspaceIndex(naming config.FileNamingConfig, overlayInputs [][]byte, sources []SchemaSource) (*WorkspaceIndex, error) {
+	idx := NewWorkspaceIndex("", naming)
+	idx.frozen = true
+	for n, input := range overlayInputs {
+		head, _ := SplitRawLayoutTail(input)
+		obj, err := Parse(head)
+		if err != nil {
+			return nil, fmt.Errorf("schema overlay %d: %w", n, err)
+		}
+		key := schemaKey{indexType(obj.ObjectType), obj.ObjectID}
+		if key.id <= 0 {
+			return nil, fmt.Errorf("schema overlay %d has invalid object ID %d", n, obj.ObjectID)
+		}
+		if idx.loaded[key] {
+			continue
+		}
+		idx.byKey[key] = SchemaFromObject(obj)
+		idx.byPath[key] = ""
+		idx.loaded[key] = true
+	}
+	for _, source := range sources {
+		if source.ID <= 0 || source.ObjectType == "" || source.Read == nil {
+			continue
+		}
+		key := schemaKey{indexType(source.ObjectType), source.ID}
+		if idx.loaded[key] {
+			continue
+		}
+		if _, exists := idx.sources[key]; exists {
+			continue
+		}
+		idx.sources[key] = source
+		idx.sourceLoads[key] = &sourceLoad{}
+		idx.byPath[key] = source.Path
+	}
+	return idx, nil
+}
+
+func schemaFromSource(data []byte, want schemaKey) *TableSchema {
+	head, _ := SplitRawLayoutTail(data)
+	obj, err := Parse(head)
+	if err != nil || (schemaKey{indexType(obj.ObjectType), obj.ObjectID}) != want {
+		return nil
+	}
+	return SchemaFromObject(obj)
+}
+
+// SymbolsDirSources returns deterministic lazy sources for object files in a
+// symbols directory. Files sharing a parsed filename key are ordered by
+// slash-normalized relative path; the lexicographically first file is kept.
+func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSource {
+	if dir == "" {
+		return nil
+	}
+	var paths []string
+	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".txt") {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	sort.Slice(paths, func(i, j int) bool {
+		ri, _ := filepath.Rel(dir, paths[i])
+		rj, _ := filepath.Rel(dir, paths[j])
+		return filepath.ToSlash(ri) < filepath.ToSlash(rj)
+	})
+	var sources []SchemaSource
+	seen := make(map[schemaKey]bool)
+	for _, path := range paths {
+		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))
+		if !ok || objType == "" || id <= 0 {
+			continue
+		}
+		key := schemaKey{indexType(objType), id}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		sourcePath := path
+		sources = append(sources, SchemaSource{
+			ObjectType: objType,
+			ID:         id,
+			Path:       sourcePath,
+			Read:       func() ([]byte, error) { return os.ReadFile(sourcePath) },
+		})
+	}
+	return sources
+}

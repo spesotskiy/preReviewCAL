@@ -17,14 +17,16 @@ import (
 )
 
 type mockGitLabServer struct {
-	mu               sync.Mutex
-	mr               MergeRequest
-	diffs            []MRDiff
-	discussions      []Discussion
-	notes            []Note
-	rejectInlineLine map[int]bool // simulate GitLab HTTP 400 on /discussions and HTTP 422 on /draft_notes
-	nextNoteID       int
-	nextDiscID       int
+	mu                sync.Mutex
+	mr                MergeRequest
+	mrGetCount        int
+	changeRefsOnMRGet int
+	diffs             []MRDiff
+	discussions       []Discussion
+	notes             []Note
+	rejectInlineLine  map[int]bool // simulate GitLab HTTP 400 on /discussions and HTTP 422 on /draft_notes
+	nextNoteID        int
+	nextDiscID        int
 
 	// Draft Notes API state (new GitLab). draftAPIStatus != 0 simulates an old
 	// GitLab that answers every draft_notes route with 404/405.
@@ -116,6 +118,11 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 		}
 		switch {
 		case r.Method == http.MethodGet && path == mockMRBase:
+			m.mrGetCount++
+			if m.changeRefsOnMRGet > 0 && m.mrGetCount == m.changeRefsOnMRGet {
+				m.mr.DiffRefs.HeadSHA = "pushed0000000001"
+				m.mr.SHA = m.mr.DiffRefs.HeadSHA
+			}
 			_ = json.NewEncoder(w).Encode(m.mr)
 			return
 		case r.Method == http.MethodGet && path == mockMRBase+"/diffs":

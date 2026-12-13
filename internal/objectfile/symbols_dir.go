@@ -2,7 +2,6 @@ package objectfile
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -82,38 +81,30 @@ type schemaKey struct {
 // directory using FileNamingConfig: tables provide field schemas, all objects
 // provide their public procedure lists (task 1.3).
 type WorkspaceIndex struct {
-	naming config.FileNamingConfig
-	mu     sync.RWMutex
-	byKey  map[schemaKey]*TableSchema
-	byPath map[schemaKey]string
-	loaded map[schemaKey]bool
+	naming      config.FileNamingConfig
+	mu          sync.RWMutex
+	byKey       map[schemaKey]*TableSchema
+	byPath      map[schemaKey]string
+	sources     map[schemaKey]SchemaSource
+	sourceLoads map[schemaKey]*sourceLoad
+	loaded      map[schemaKey]bool
+	frozen      bool
 }
 
 // NewWorkspaceIndex scans dir recursively for object .txt files matching the
 // configured FileNamingConfig.
 func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceIndex {
 	idx := &WorkspaceIndex{
-		naming: naming,
-		byKey:  make(map[schemaKey]*TableSchema),
-		byPath: make(map[schemaKey]string),
-		loaded: make(map[schemaKey]bool),
+		naming:      naming,
+		byKey:       make(map[schemaKey]*TableSchema),
+		byPath:      make(map[schemaKey]string),
+		sources:     make(map[schemaKey]SchemaSource),
+		sourceLoads: make(map[schemaKey]*sourceLoad),
+		loaded:      make(map[schemaKey]bool),
 	}
-	if dir == "" {
-		return idx
+	for _, source := range SymbolsDirSources(dir, naming) {
+		idx.byPath[schemaKey{indexType(source.ObjectType), source.ID}] = source.Path
 	}
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if !strings.EqualFold(filepath.Ext(d.Name()), ".txt") {
-			return nil
-		}
-		objType, id, _, ok := naming.ParseFilename(d.Name())
-		if ok && objType != "" {
-			idx.byPath[schemaKey{indexType(objType), id}] = path
-		}
-		return nil
-	})
 	return idx
 }
 
@@ -201,7 +192,7 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 // RegisterObject registers a parsed ObjectFile directly into the index
 // (any object type: fields for tables, public procedures for everything).
 func (idx *WorkspaceIndex) RegisterObject(obj *ObjectFile) {
-	if idx == nil || obj == nil {
+	if idx == nil || idx.frozen || obj == nil {
 		return
 	}
 	key := schemaKey{indexType(obj.ObjectType), obj.ObjectID}
@@ -241,28 +232,35 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 		return ts
 	}
 	path, ok := idx.byPath[key]
+	source := idx.sources[key]
+	load := idx.sourceLoads[key]
 	idx.mu.RUnlock()
 
+	if load != nil {
+		load.once.Do(func() {
+			data, err := source.Read()
+			if err == nil {
+				load.schema = schemaFromSource(data, key)
+			}
+		})
+		return load.schema
+	}
 	if !ok {
-		idx.mu.Lock()
-		idx.loaded[key] = true
-		idx.mu.Unlock()
+		if !idx.frozen {
+			idx.cacheMissing(key)
+		}
 		return nil
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		idx.mu.Lock()
-		idx.loaded[key] = true
-		idx.mu.Unlock()
+		idx.cacheMissing(key)
 		return nil
 	}
 	head, _ := SplitRawLayoutTail(data)
 	obj, err := Parse(head)
 	if err != nil {
-		idx.mu.Lock()
-		idx.loaded[key] = true
-		idx.mu.Unlock()
+		idx.cacheMissing(key)
 		return nil
 	}
 	ts := SchemaFromObject(obj)
@@ -276,4 +274,10 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 	}
 	idx.mu.Unlock()
 	return ts
+}
+
+func (idx *WorkspaceIndex) cacheMissing(key schemaKey) {
+	idx.mu.Lock()
+	idx.loaded[key] = true
+	idx.mu.Unlock()
 }

@@ -27,7 +27,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	reportPath := fs.String("report", "", "use pre-generated JSON report from 'check --format json' instead of running analysis")
 
 	gitBase := fs.String("git-base", "", "base git ref/commit (default: $CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
-	gitHead := fs.String("git-head", "", "head git ref/commit (default: $CI_COMMIT_SHA or HEAD)")
+	gitHead := fs.String("git-head", "", "head git ref/commit (default: $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA, $CI_COMMIT_SHA or HEAD)")
 	symbolsDir := fs.String("symbols-dir", "", "directory with NAV object .txt files (required when CAL005 is enabled)")
 	priorityRef := fs.String("priority-ref", "", "CAL040 priority git ref with immutable object IDs")
 	repoDir := fs.String("repo", "", "git repository directory")
@@ -176,11 +176,6 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled (or disable CAL005 / pass --report)")
 			return 2
 		}
-		if info, statErr := os.Stat(symDir); symDir != "" && (statErr != nil || !info.IsDir()) {
-			fmt.Fprintf(stderr, "error: --symbols-dir %q is not a directory\n", symDir)
-			return 2
-		}
-
 		baseRef := *gitBase
 		if baseRef == "" {
 			baseRef = firstNonEmpty(os.Getenv("CI_MERGE_REQUEST_DIFF_BASE_SHA"))
@@ -194,19 +189,23 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: --git-base is required (or run in a GitLab MR pipeline with $CI_MERGE_REQUEST_DIFF_BASE_SHA / $CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
 			return 2
 		}
-		headRef := firstNonEmpty(*gitHead, os.Getenv("CI_COMMIT_SHA"), "HEAD")
+		headRef := firstNonEmpty(*gitHead, os.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA"), os.Getenv("CI_COMMIT_SHA"), "HEAD")
 
-		var errCount int
-		rep, errCount, _, _, _ = collectGitDiffReport(cfg, gitRunParams{
+		analysis, err := analyzeGit(cfg, gitRunParams{
 			gitBase:     baseRef,
 			gitHead:     headRef,
 			priorityRef: *priorityRef,
 			repoDir:     *repoDir,
 			symbolsDir:  symDir,
-			format:      "json",
 			targets:     targets,
-		}, stderr)
-		if errCount > 0 {
+		}, false, false)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		var failed bool
+		rep, _, failed = analysis.buildReport(cfg, stderr)
+		if failed {
 			return 2
 		}
 	}
@@ -227,11 +226,12 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 
 	// 3. Synchronize findings with GitLab MR.
 	syncRes, err := gitlab.SyncMR(context.Background(), client, rep, gitlab.SyncOptions{
-		ProjectID: resolvedProject,
-		MRIID:     resolvedMRIID,
-		Review:    reviewCfg,
-		Language:  lang,
-		DryRun:    *dryRun,
+		ProjectID:       resolvedProject,
+		MRIID:           resolvedMRIID,
+		Review:          reviewCfg,
+		Language:        lang,
+		DryRun:          *dryRun,
+		RequireSnapshot: !*dryRun,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "gitlab sync error: %v\n", err)
@@ -320,9 +320,9 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "Review & Analysis Flags:")
 	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json")
 	fmt.Fprintln(w, "  --language <lang>           Output language for GitLab comments and terminal summary: rus (default), enu")
-	fmt.Fprintln(w, "  --report <path>             Use existing JSON report from 'check --format json'")
+	fmt.Fprintln(w, "  --report <path>             Use JSON from 'check --git-base <ref> --git-head <ref> --format json'")
 	fmt.Fprintln(w, "  --git-base <ref>            Base git ref/commit (env: CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
-	fmt.Fprintln(w, "  --git-head <ref>            Head git ref/commit (env: CI_COMMIT_SHA or HEAD)")
+	fmt.Fprintln(w, "  --git-head <ref>            Head git ref/commit (env: CI_MERGE_REQUEST_SOURCE_BRANCH_SHA, CI_COMMIT_SHA, or HEAD)")
 	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt files (for CAL005)")
 	fmt.Fprintln(w, "  --priority-ref <ref>        CAL040 immutable baseline git ref")
 	fmt.Fprintln(w, "  --repo <dir>                Git repository directory")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -187,7 +188,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object .txt files (or set \"symbolsDir\" in .prereviewcal.json, or disable CAL005).")
 		return 2
 	}
-	if info, statErr := os.Stat(symDir); symDir != "" && (statErr != nil || !info.IsDir()) {
+	if info, statErr := os.Stat(symDir); symDir != "" && !isGitMode && (statErr != nil || !info.IsDir()) {
 		fmt.Fprintf(stderr, "error: --symbols-dir %q is not a directory\n", symDir)
 		return 2
 	}
@@ -257,88 +258,45 @@ func emitStructuredReport(w io.Writer, format string, rep *report.Report) error 
 
 func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stderr io.Writer) int {
 	structured := p.format != "" && p.format != "text"
+	applied := cmd == "fix" && !p.showDiff
+	analysis, err := analyzeGit(cfg, p, applied, applied || p.showDiff && !structured)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	if structured {
-		rep, errCount, conflictCount, changedCount, warningCount := collectGitDiffReport(cfg, p, stderr)
-		if errCount > 0 {
+		rep, hasIssues, failed := analysis.buildReport(cfg, stderr)
+		if failed {
 			return 2
 		}
 		if err := emitStructuredReport(stdout, p.format, rep); err != nil {
 			fmt.Fprintf(stderr, "error writing %s report: %v\n", p.format, err)
 			return 2
 		}
-		if conflictCount > 0 || changedCount > 0 || warningCount > 0 {
+		if hasIssues {
 			return 1
 		}
 		return 0
 	}
 
-	opts := resolveGitDiffOptions(p)
 	lang := cfg.LanguageValue()
-
-	readStagedBlob := cmd == "check" && opts.Mode == gitdiff.ModeStaged
-	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
-	if err != nil {
-		fmt.Fprintf(stderr, "git diff error: %v\n", err)
-		return 2
-	}
-	if len(targetFiles) == 0 {
-		return 0
+	diagnostics := stdout
+	if p.showDiff {
+		diagnostics = stderr
 	}
 
-	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
-
-	// CAL040: build the cross-file object-ID uniqueness plan. The priority-ref
-	// tree (or, without it, the repo files excluding diff-changed ones) is
-	// immutable; duplicate IDs among incoming changed files are renumbered.
-	var plan *uniqueness.Plan
-	conflictCount := 0
-	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
-		for _, c := range plan.Conflicts {
-			fmt.Fprintf(stdout, "%s: %s\n", c.RelPath,
-				i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
-					i18n.Format(lang, i18n.UICLIStatusError), c.LocalizedMessage(lang)))
-			conflictCount++
-		}
+	conflicts := analysis.conflicts()
+	for _, c := range conflicts {
+		fmt.Fprintf(diagnostics, "%s: %s\n", c.RelPath,
+			i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
+				i18n.Format(lang, i18n.UICLIStatusError), c.LocalizedMessage(lang)))
 	}
 
-	type diffOutcome struct {
-		renum    *uniqueness.Action
-		res      *rules.Result
-		diffText string
-		err      error
-	}
-	outcomes := make([]diffOutcome, len(targetFiles))
-	processParallel(len(targetFiles), func(i int) {
-		tf := targetFiles[i]
-		renum := plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum})
-		var diffText string
-		if err == nil && res.Changed {
-			if p.showDiff {
-				diffText = UnifiedDiff(tf.RelPath, tf.Current, res.Output)
-			}
-			if cmd != "fix" || p.showDiff {
-				res.Output = nil
-			}
-		}
-		outcomes[i] = diffOutcome{renum: renum, res: res, diffText: diffText, err: err}
-	})
-
-	changedCount := 0
-	warningCount := 0
+	hasIssues := false
 	errorCount := 0
 
-	applied := cmd == "fix" && !p.showDiff
-	formatDiag := func(d rules.Diagnostic) string {
-		if applied {
-			return d.Format(lang)
-		}
-		return d.FormatProblem(lang)
-	}
-
-	for i, tf := range targetFiles {
-		o := outcomes[i]
+	for i, tf := range analysis.targets {
+		o := analysis.outcomes[i]
 		renum := o.renum
 		if o.err != nil {
 			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, o.err)
@@ -347,38 +305,35 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 		}
 		res := o.res
 
-		for _, d := range res.Diagnostics {
-			if !d.Fixed {
-				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
-			} else if d.Severity == rules.SeverityWarning || p.verbose || cmd == "check" || d.Rule == config.RuleNumericIDUniqueness {
-				// Fixed warnings (and CAL040 renumbers, which also rename files)
-				// stay visible without --verbose but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", tf.RelPath, formatDiag(d))
-			}
-		}
+		hasIssues = hasIssues || checkHasIssues(res)
+		writeFileDiagnostics(diagnostics, tf.RelPath, lang, res, cmd == "check", applied, p.verbose)
 
 		if res.Changed {
-			changedCount++
-			if p.showDiff {
-				fmt.Fprint(stdout, o.diffText)
+			filename := ""
+			if renum != nil {
+				filename = renum.NewFileName
 			}
-			if cmd == "fix" && !p.showDiff {
-				outPath := tf.DiskPath
-				if renum != nil && renum.NewFileName != "" {
-					outPath = filepath.Join(filepath.Dir(tf.DiskPath), renum.NewFileName)
+			if p.showDiff {
+				renamedPath, err := renamedObjectPath(tf.RelPath, filename)
+				if err != nil {
+					fmt.Fprintf(stderr, "%s: %v\n", tf.RelPath, err)
+					errorCount++
+					continue
 				}
-				if err := os.WriteFile(outPath, res.Output, 0o644); err != nil {
+				fmt.Fprint(stdout, unifiedDiffPaths(tf.RelPath, renamedPath, tf.Current, res.Output))
+			}
+			if applied {
+				outPath, err := renamedObjectPath(tf.DiskPath, filename)
+				if err == nil {
+					err = applyGitFix(tf, outPath, res.Output, analysis.opts.Mode == gitdiff.ModeStaged, strings.EqualFold(cfg.LineEnding, "preserve"))
+				}
+				if err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", tf.RelPath, err)
 					errorCount++
 					continue
 				}
 				if outPath != tf.DiskPath {
-					if err := os.Remove(tf.DiskPath); err != nil {
-						fmt.Fprintf(stderr, "%s: remove after CAL040 rename: %v\n", tf.RelPath, err)
-					} else {
-						fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIRenamed, tf.RelPath, filepath.ToSlash(filepath.Base(outPath))))
-					}
+					fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIRenamed, tf.RelPath, filepath.ToSlash(filepath.Base(outPath))))
 				}
 				fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIFixed, filepath.ToSlash(outPath)))
 			} else if cmd == "check" && !p.showDiff {
@@ -394,10 +349,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	if errorCount > 0 {
 		return 2
 	}
-	if conflictCount > 0 {
-		return 1
-	}
-	if cmd == "check" && (changedCount > 0 || warningCount > 0) {
+	if len(conflicts) > 0 || cmd == "check" && hasIssues {
 		return 1
 	}
 	return 0
@@ -427,7 +379,7 @@ func resolveGitDiffOptions(p gitRunParams) gitdiff.Options {
 	return opts
 }
 
-func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targetFiles []gitdiff.TargetFile, stderr io.Writer) *uniqueness.Plan {
+func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, snapshot gitdiff.Snapshot, mode gitdiff.Mode, targetFiles []gitdiff.TargetFile) (*uniqueness.Plan, error) {
 	priorityRef := priorityOverride
 	if priorityRef == "" {
 		priorityRef = cfg.Uniqueness.PrioritySource
@@ -440,12 +392,21 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 	if priorityRef != "" {
 		bl, err := uniqueness.BaselineFromGitRef(root, priorityRef, cfg.FileNaming)
 		if err != nil {
-			fmt.Fprintf(stderr, "warning: uniqueness priority ref %q unavailable: %v\n", priorityRef, err)
-		} else {
-			baseline = bl
+			return nil, fmt.Errorf("uniqueness priority ref %q unavailable: %w", priorityRef, err)
 		}
+		baseline = bl
+	} else if mode == gitdiff.ModeCommitRange && snapshot.HeadSHA != "" {
+		bl, err := uniqueness.BaselineFromGitRefExcluding(root, snapshot.HeadSHA, cfg.FileNaming, changedSet)
+		if err != nil {
+			return nil, fmt.Errorf("uniqueness head snapshot %q unavailable: %w", snapshot.HeadSHA, err)
+		}
+		baseline = bl
 	} else {
-		baseline = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
+		var err error
+		baseline, err = uniqueness.BaselineFromWorktree(root, cfg.FileNaming, changedSet)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var incoming []uniqueness.Incoming
 	for _, tf := range targetFiles {
@@ -462,75 +423,7 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, targ
 			HeaderLine: 1,
 		})
 	}
-	return uniqueness.BuildPlan(cfg, baseline, incoming)
-}
-
-func collectGitDiffReport(cfg *config.Config, p gitRunParams, stderr io.Writer) (rep *report.Report, errorCount, conflictCount, changedCount, warningCount int) {
-	opts := resolveGitDiffOptions(p)
-	readStagedBlob := opts.Mode == gitdiff.ModeStaged
-	targetFiles, root, err := gitdiff.CollectTargets(opts, p.targets, readStagedBlob)
-	if err != nil {
-		fmt.Fprintf(stderr, "git diff error: %v\n", err)
-		return nil, 1, 0, 0, 0
-	}
-
-	rb := report.NewBuilder(cfg, opts.BaseRef, opts.HeadRef)
-	if len(targetFiles) == 0 {
-		return rb.Build(), 0, 0, 0, 0
-	}
-
-	ws := objectfile.NewWorkspaceIndex(p.symbolsDir, cfg.FileNaming)
-
-	byRelPath := make(map[string][]byte, len(targetFiles))
-	for _, tf := range targetFiles {
-		byRelPath[strings.ToLower(filepath.ToSlash(tf.RelPath))] = tf.Current
-	}
-
-	var plan *uniqueness.Plan
-	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		plan = buildUniquenessPlan(cfg, root, p.priorityRef, targetFiles, stderr)
-		for _, c := range plan.Conflicts {
-			src := byRelPath[strings.ToLower(filepath.ToSlash(c.RelPath))]
-			rb.AddConflict(c, src)
-			conflictCount++
-		}
-	}
-
-	type diffOutcome struct {
-		renum *uniqueness.Action
-		res   *rules.Result
-		err   error
-	}
-	outcomes := make([]diffOutcome, len(targetFiles))
-	processParallel(len(targetFiles), func(i int) {
-		tf := targetFiles[i]
-		renum := plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum})
-		if err == nil && res != nil {
-			res.Output = nil
-		}
-		outcomes[i] = diffOutcome{renum: renum, res: res, err: err}
-	})
-
-	for i, tf := range targetFiles {
-		o := outcomes[i]
-		if o.err != nil {
-			fmt.Fprintf(stderr, "%s: parse error: %v\n", tf.RelPath, o.err)
-			errorCount++
-			continue
-		}
-		for _, d := range o.res.Diagnostics {
-			if !d.Fixed {
-				warningCount++
-			}
-		}
-		if o.res.Changed {
-			changedCount++
-		}
-		rb.AddFile(tf.RelPath, tf.Current, o.res, o.renum)
-	}
-
-	return rb.Build(), errorCount, conflictCount, changedCount, warningCount
+	return uniqueness.BuildPlan(cfg, baseline, incoming), nil
 }
 
 func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer) int {
@@ -554,32 +447,61 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		return 0
 	}
 
-	ws := objectfile.NewWorkspaceIndex(symbolsDir, cfg.FileNaming)
-
 	type fileOutcome struct {
-		source   []byte
-		res      *rules.Result
-		diffText string
-		readErr  error
-		parseErr error
+		data      []byte
+		res       *rules.Result
+		patchPath string
+		diffText  string
+		readErr   error
+		parseErr  error
 	}
 	outcomes := make([]fileOutcome, len(files))
-	processParallel(len(files), func(i int) {
-		path := files[i]
+	patchRoots := make(map[string]string)
+	for i, path := range files {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			outcomes[i] = fileOutcome{readErr: err}
+			continue
+		}
+		outcomes[i].data = data
+		if showDiff && !structured {
+			outcomes[i].patchPath = relativePatchPath(path, configDir, patchRoots)
+		}
+	}
+	overlayOrder := make([]int, 0, len(files))
+	for i := range files {
+		if outcomes[i].readErr == nil {
+			overlayOrder = append(overlayOrder, i)
+		}
+	}
+	sort.SliceStable(overlayOrder, func(i, j int) bool {
+		return filepath.ToSlash(files[overlayOrder[i]]) < filepath.ToSlash(files[overlayOrder[j]])
+	})
+	var overlayInputs [][]byte
+	for _, i := range overlayOrder {
+		if isSchemaInput(outcomes[i].data) {
+			overlayInputs = append(overlayInputs, outcomes[i].data)
+		}
+	}
+	ws, err := prepareDiskWorkspace(cfg.FileNaming, symbolsDir, overlayInputs)
+	if err != nil {
+		fmt.Fprintf(stderr, "error preparing schema snapshot: %v\n", err)
+		return 2
+	}
+	processParallel(len(files), func(i int) {
+		if outcomes[i].readErr != nil {
 			return
 		}
+		path, data := files[i], outcomes[i].data
 		res, err := rules.ProcessWithOptions(data, cfg, ws, rules.ProcessOptions{FilePath: resolveMatchPath(path, configDir)})
 		if err != nil {
-			outcomes[i] = fileOutcome{parseErr: err}
+			outcomes[i].parseErr = err
 			return
 		}
 		var diffText string
 		if res.Changed {
 			if showDiff && !structured {
-				diffText = UnifiedDiff(path, data, res.Output)
+				diffText = UnifiedDiff(outcomes[i].patchPath, data, res.Output)
 			}
 			if cmd != "fix" || showDiff || structured {
 				res.Output = nil
@@ -587,15 +509,10 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		} else {
 			res.Output = nil
 		}
-		var src []byte
-		if structured {
-			src = data
-		}
-		outcomes[i] = fileOutcome{source: src, res: res, diffText: diffText}
+		outcomes[i].res, outcomes[i].diffText = res, diffText
 	})
 
-	changedCount := 0
-	warningCount := 0
+	hasIssues := false
 	errorCount := 0
 
 	var rb *report.Builder
@@ -604,13 +521,10 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 	}
 
 	applied := cmd == "fix" && !showDiff
-	formatDiag := func(d rules.Diagnostic) string {
-		if applied {
-			return d.Format(lang)
-		}
-		return d.FormatProblem(lang)
+	diagnostics := stdout
+	if showDiff && !structured {
+		diagnostics = stderr
 	}
-
 	for i, path := range files {
 		o := outcomes[i]
 		if o.readErr != nil {
@@ -624,38 +538,25 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 			continue
 		}
 		res := o.res
+		hasIssues = hasIssues || checkHasIssues(res)
 
 		if structured {
-			for _, d := range res.Diagnostics {
-				if !d.Fixed {
-					warningCount++
-				}
-			}
-			if res.Changed {
-				changedCount++
-			}
-			rb.AddFile(path, o.source, res, nil)
+			rb.AddFile(path, o.data, res, nil)
 			continue
 		}
 
-		for _, d := range res.Diagnostics {
-			if !d.Fixed {
-				warningCount++
-				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
-			} else if d.Severity == rules.SeverityWarning || verbose || d.Rule == config.RuleNumericIDUniqueness {
-				// Fixed warnings (and CAL040 renumbers) stay visible without --verbose
-				// but do not affect the exit code.
-				fmt.Fprintf(stdout, "%s: %s\n", path, formatDiag(d))
-			}
-		}
+		writeFileDiagnostics(diagnostics, path, lang, res, cmd == "check", applied, verbose)
 
 		if res.Changed {
-			changedCount++
 			if showDiff {
 				fmt.Fprint(stdout, o.diffText)
 			}
 			if cmd == "fix" && !showDiff {
-				if err := os.WriteFile(path, res.Output, 0o644); err != nil {
+				err := verifyWorkingFile(path, o.data)
+				if err == nil {
+					err = writeFileSafely(path, res.Output, true)
+				}
+				if err != nil {
 					fmt.Fprintf(stderr, "%s: write error: %v\n", path, err)
 					errorCount++
 					continue
@@ -676,10 +577,34 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 			return 2
 		}
 	}
-	if cmd == "check" && (changedCount > 0 || warningCount > 0) {
+	if cmd == "check" && hasIssues {
 		return 1
 	}
 	return 0
+}
+
+func relativePatchPath(path, configDir string, repoRoots map[string]string) string {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Base(path)
+	}
+	dir := filepath.Dir(absolute)
+	root, seen := repoRoots[dir]
+	if !seen {
+		root, _ = gitdiff.RepoRoot(dir)
+		repoRoots[dir] = root
+	}
+	if display := resolveMatchPath(absolute, root); !filepath.IsAbs(display) {
+		return display
+	}
+	cwd, _ := os.Getwd()
+	if display := resolveMatchPath(absolute, cwd); !filepath.IsAbs(display) {
+		return display
+	}
+	if display := resolveMatchPath(absolute, configDir); !filepath.IsAbs(display) {
+		return display
+	}
+	return filepath.Base(absolute)
 }
 
 func processParallel(n int, fn func(i int)) {

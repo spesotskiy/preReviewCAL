@@ -49,6 +49,7 @@ func TestGitWorkflowsThreeModes(t *testing.T) {
 	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
   "diff": { "maxOldFunctionLines": 8 }
 }
+
 `)
 
 	// Commit 1 (main): Table 32 + legacy Codeunit with untouched, small, and large procedures.
@@ -351,4 +352,111 @@ func TestGitWorkflowsThreeModes(t *testing.T) {
 			t.Fatalf("CI check modified working tree on disk!")
 		}
 	})
+}
+
+func TestStagedFixUsesIndexAndPreflightsWholeBatch(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+	writeFile(t, filepath.Join(repo, "base.txt"), "base\n")
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+
+	fixture := filepath.Join(repoRootForTest(t), "testdata", "cases", "all_rules_codeunit", "input", "c50100 - All Rules Combined.txt")
+	source, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagedPath := filepath.Join(repo, "c50100 - All Rules Combined.txt")
+	writeFile(t, stagedPath, string(source))
+	fixableName := "c50099 - Other Fixable Object.txt"
+	cleanPath := filepath.Join(repo, fixableName)
+	writeFile(t, cleanPath, strings.Replace(string(source), "50100", "50099", 1))
+	runGitCmd(t, repo, "add", fixableName, "c50100 - All Rules Combined.txt")
+
+	worktree := strings.ReplaceAll(string(source), "usedglobal:=1;;", "usedglobal:=999; // unstaged only")
+	writeFile(t, stagedPath, worktree)
+	var checkOut, checkErr, diffOut, diffErr bytes.Buffer
+	checkCode := Run([]string{"check", "--staged", "--only", "CAL001", "--repo", repo}, &checkOut, &checkErr)
+	diffCode := Run([]string{"fix", "--staged", "--diff", "--only", "CAL001", "--repo", repo}, &diffOut, &diffErr)
+	if checkCode != 1 || diffCode != 0 {
+		t.Fatalf("check=%d (%s), diff=%d (%s)", checkCode, checkErr.String(), diffCode, diffErr.String())
+	}
+	if !strings.Contains(diffOut.String(), "UnusedRunVar") || strings.Contains(diffOut.String(), "999") {
+		t.Fatalf("preview did not use staged contents:\n%s", diffOut.String())
+	}
+	if !strings.Contains(checkOut.String(), "CAL001") {
+		t.Fatalf("check did not report staged violation: %s", checkOut.String())
+	}
+	if got := readFile(t, stagedPath); got != worktree {
+		t.Fatal("staged preview mutated working file")
+	}
+
+	indexBefore := runGitCmd(t, repo, "diff", "--cached", "--binary")
+	cleanBefore := readFile(t, cleanPath)
+	var fixOut, fixErr bytes.Buffer
+	code := Run([]string{"fix", "--staged", "--only", "CAL001", "--repo", repo}, &fixOut, &fixErr)
+	if code != 2 || !strings.Contains(fixErr.String(), "stage or discard") {
+		t.Fatalf("fix exit=%d stdout=%s stderr=%s; want preflight failure", code, fixOut.String(), fixErr.String())
+	}
+	if got := readFile(t, cleanPath); got != cleanBefore {
+		t.Fatalf("preflight failure partially wrote clean selected target: %q", got)
+	}
+	if got := runGitCmd(t, repo, "diff", "--cached", "--binary"); got != indexBefore {
+		t.Fatal("preflight failure changed index")
+	}
+
+	if err := os.Remove(stagedPath); err != nil {
+		t.Fatal(err)
+	}
+	var withoutDisk, withoutDiskErr bytes.Buffer
+	if code := Run([]string{"fix", "--staged", "--diff", "--only", "CAL001", "--repo", repo}, &withoutDisk, &withoutDiskErr); code != 0 || withoutDisk.String() != diffOut.String() {
+		t.Fatalf("staged preview depends on a working file: exit=%d stdout=%s stderr=%s", code, &withoutDisk, &withoutDiskErr)
+	}
+}
+
+func TestStagedFixPreservesCRLFCheckout(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+	writeFile(t, filepath.Join(repo, ".gitattributes"), "*.txt text eol=crlf\n")
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+	writeFile(t, filepath.Join(repo, "base.txt"), "base\n")
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+
+	fixture := filepath.Join(repoRootForTest(t), "testdata", "cases", "all_rules_codeunit", "input", "c50100 - All Rules Combined.txt")
+	source, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source = bytes.ReplaceAll(source, []byte("\r\n"), []byte("\n"))
+	source = bytes.ReplaceAll(source, []byte("\n"), []byte("\r\n"))
+	target := filepath.Join(repo, "c50100 - All Rules Combined.txt")
+	if err := os.WriteFile(target, source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repo, "add", "c50100 - All Rules Combined.txt")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--staged", "--only", "CAL001", "--repo", repo}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("fix exit=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range got {
+		if b == '\n' && (i == 0 || got[i-1] != '\r') {
+			t.Fatal("fix converted CRLF worktree file to LF")
+		}
+	}
+	if !bytes.Contains(got, []byte("\r\n")) {
+		t.Fatal("expected CRLF output")
+	}
 }

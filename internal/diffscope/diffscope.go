@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"prereviewcal/internal/cal"
+	"prereviewcal/internal/linediff"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -87,7 +88,7 @@ type FileScope struct {
 	// ChangedLines holds 1-based line numbers of the CURRENT file that differ
 	// from the base version (nil in full-file / new-file mode = everything changed).
 	// Used by CAL040 to never renumber IDs in untouched code.
-	ChangedLines map[int]bool
+	ChangedLines  map[int]bool
 	procScopes    map[string]*UnitScope
 	triggerScopes map[string]*UnitScope
 	// oldGlobals / oldProcs hold the normalized declaration texts of the base
@@ -303,67 +304,11 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 
 // ChangedLineNumbers computes the 1-based line numbers in curr that are not matched in the LCS with base.
 func ChangedLineNumbers(base, curr string) map[int]bool {
-	a := splitNormalizedLines(base)
-	b := splitNormalizedLines(curr)
-
 	changed := make(map[int]bool)
-
-	// Trim common prefix and suffix for speed and deterministic anchoring.
-	prefix := 0
-	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
-		prefix++
-	}
-	aEnd := len(a)
-	bEnd := len(b)
-	for aEnd > prefix && bEnd > prefix && a[aEnd-1] == b[bEnd-1] {
-		aEnd--
-		bEnd--
-	}
-
-	aMid := a[prefix:aEnd]
-	bMid := b[prefix:bEnd]
-	if len(bMid) == 0 {
-		return changed
-	}
-	if len(aMid) == 0 {
-		for idx := prefix; idx < bEnd; idx++ {
-			changed[idx+1] = true
+	for _, edit := range linediff.Diff(splitNormalizedLines(base), splitNormalizedLines(curr)) {
+		if edit.Kind == '+' {
+			changed[edit.B+1] = true
 		}
-		return changed
-	}
-
-	// LCS DP on the differing middle slices.
-	m, n := len(aMid), len(bMid)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if aMid[i] == bMid[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-
-	i, j := 0, 0
-	for i < m && j < n {
-		if aMid[i] == bMid[j] {
-			i++
-			j++
-		} else if dp[i+1][j] >= dp[i][j+1] {
-			i++
-		} else {
-			changed[prefix+j+1] = true
-			j++
-		}
-	}
-	for ; j < n; j++ {
-		changed[prefix+j+1] = true
 	}
 
 	return changed

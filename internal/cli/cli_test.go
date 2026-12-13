@@ -282,10 +282,10 @@ func TestCLILanguageFlagAndConfig(t *testing.T) {
 	}
 
 	scenarios := []struct {
-		name     string
-		cfgLang  string // "" -> no "language" key in config at all
-		cliArgs  []string
-		wantRUS  bool
+		name    string
+		cfgLang string // "" -> no "language" key in config at all
+		cliArgs []string
+		wantRUS bool
 	}{
 		{"default_no_config_language", "", nil, true},
 		{"config_enu", "enu", nil, false},
@@ -400,12 +400,12 @@ func TestCLIProblemVsFixWordingAndStatusTags(t *testing.T) {
 	}
 
 	type expectation struct {
-		lang            string
-		langArgs        []string
-		fixableTag      string
-		fixedTag        string
-		problemSubstrs  []string
-		appliedSubstrs  []string
+		lang           string
+		langArgs       []string
+		fixableTag     string
+		fixedTag       string
+		problemSubstrs []string
+		appliedSubstrs []string
 	}
 	cases := []expectation{
 		{
@@ -477,9 +477,12 @@ func TestCLIProblemVsFixWordingAndStatusTags(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("fix --diff exit=%d want 0 (stderr=%s)", code, stderr.String())
 			}
-			diffOut := stdout.String()
+			diffOut := stderr.String()
 			if !strings.Contains(diffOut, tc.fixableTag) || strings.Contains(diffOut, tc.fixedTag) {
 				t.Fatalf("fix --diff must use %q and not %q, got:\n%s", tc.fixableTag, tc.fixedTag, diffOut)
+			}
+			if !strings.HasPrefix(stdout.String(), "--- ") || strings.Contains(stdout.String(), tc.fixableTag) {
+				t.Fatalf("fix --diff stdout must be patch-only, got:\n%s", stdout.String())
 			}
 			for _, sub := range tc.problemSubstrs {
 				want := tc.fixableTag + " " + sub

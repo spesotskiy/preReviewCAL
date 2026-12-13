@@ -2,103 +2,129 @@ package cli
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
+
+	"prereviewcal/internal/linediff"
 )
 
-// UnifiedDiff produces a simple readable unified diff between before and after.
+type patchLine struct {
+	text string // includes any CR byte before LF
+	nl   bool
+}
+
+// UnifiedDiff produces a unified patch that preserves CRLF/LF and final-newline changes.
 func UnifiedDiff(filename string, before, after []byte) string {
-	a := splitNormLines(string(before))
-	b := splitNormLines(string(after))
+	return unifiedDiffPaths(filename, filename, before, after)
+}
 
-	// LCS dynamic programming for clean line diffs.
-	m, n := len(a), len(b)
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-
-	type op struct {
-		kind byte // ' ', '-', '+'
-		line string
-	}
-	var ops []op
-	i, j := 0, 0
-	for i < m && j < n {
-		if a[i] == b[j] {
-			ops = append(ops, op{' ', a[i]})
-			i++
-			j++
-		} else if dp[i+1][j] >= dp[i][j+1] {
-			ops = append(ops, op{'-', a[i]})
-			i++
-		} else {
-			ops = append(ops, op{'+', b[j]})
-			j++
-		}
-	}
-	for ; i < m; i++ {
-		ops = append(ops, op{'-', a[i]})
-	}
-	for ; j < n; j++ {
-		ops = append(ops, op{'+', b[j]})
-	}
-
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- a/%s\n+++ b/%s\n", filename, filename)
-
-	const ctx = 3
-	// Mark indices to include (changes + ctx lines around changes).
-	keep := make([]bool, len(ops))
-	for idx, o := range ops {
-		if o.kind != ' ' {
-			lo := idx - ctx
-			if lo < 0 {
-				lo = 0
-			}
-			hi := idx + ctx
-			if hi >= len(ops) {
-				hi = len(ops) - 1
-			}
-			for k := lo; k <= hi; k++ {
-				keep[k] = true
-			}
-		}
-	}
-
-	inHunk := false
-	for idx, o := range ops {
-		if !keep[idx] {
-			inHunk = false
+func unifiedDiffPaths(oldPath, newPath string, before, after []byte) string {
+	a, b := patchLines(before), patchLines(after)
+	edits := linediff.Diff(a, b)
+	const context = 3
+	type hunk struct{ lo, hi int }
+	var hunks []hunk
+	for i, edit := range edits {
+		if edit.Kind == ' ' {
 			continue
 		}
-		if !inHunk {
-			out.WriteString("@@ ...\n")
-			inHunk = true
+		lo, hi := max(0, i-context), min(len(edits), i+context+1)
+		if last := len(hunks) - 1; last >= 0 && lo <= hunks[last].hi {
+			hunks[last].hi = hi
+		} else {
+			hunks = append(hunks, hunk{lo, hi})
 		}
-		out.WriteByte(o.kind)
-		out.WriteString(o.line)
-		out.WriteByte('\n')
 	}
-
+	var out strings.Builder
+	oldPath, newPath = filepath.ToSlash(oldPath), filepath.ToSlash(newPath)
+	oldHeader, newHeader := quotePatchPath("a/"+oldPath), quotePatchPath("b/"+newPath)
+	if oldPath != newPath {
+		fmt.Fprintf(&out, "diff --git %s %s\nrename from %s\nrename to %s\n",
+			oldHeader, newHeader, quotePatchPath(oldPath), quotePatchPath(newPath))
+	}
+	if len(hunks) == 0 {
+		return out.String()
+	}
+	fmt.Fprintf(&out, "--- %s\n+++ %s\n", oldHeader, newHeader)
+	oldStart, newStart := 0, 0
+	endOfPreviousHunk := 0
+	for _, h := range hunks {
+		// Edits outside hunks are unchanged lines.
+		oldStart += h.lo - endOfPreviousHunk
+		newStart += h.lo - endOfPreviousHunk
+		oldCount, newCount := 0, 0
+		for _, e := range edits[h.lo:h.hi] {
+			if e.Kind != '+' {
+				oldCount++
+			}
+			if e.Kind != '-' {
+				newCount++
+			}
+		}
+		fmt.Fprintf(&out, "@@ -%s +%s @@\n", patchRange(oldStart, oldCount), patchRange(newStart, newCount))
+		oldStart += oldCount
+		newStart += newCount
+		endOfPreviousHunk = h.hi
+		for _, e := range edits[h.lo:h.hi] {
+			var line patchLine
+			if e.Kind == '+' {
+				line = b[e.B]
+			} else {
+				line = a[e.A]
+			}
+			out.WriteByte(e.Kind)
+			out.WriteString(line.text)
+			out.WriteByte('\n')
+			if !line.nl {
+				out.WriteString("\\ No newline at end of file\n")
+			}
+		}
+	}
 	return out.String()
 }
 
-func splitNormLines(s string) []string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.TrimSuffix(s, "\n")
-	if s == "" {
+func patchRange(start, count int) string {
+	if count == 0 {
+		return fmt.Sprintf("%d,0", start)
+	}
+	return fmt.Sprintf("%d,%d", start+1, count)
+}
+
+func patchLines(data []byte) []patchLine {
+	if len(data) == 0 {
 		return nil
 	}
-	return strings.Split(s, "\n")
+	raw := strings.Split(string(data), "\n")
+	lines := make([]patchLine, 0, len(raw))
+	for i, s := range raw {
+		nl := i < len(raw)-1
+		if !nl && s == "" {
+			continue
+		}
+		lines = append(lines, patchLine{text: s, nl: nl})
+	}
+	return lines
+}
+
+func quotePatchPath(path string) string {
+	if !strings.ContainsAny(path, " \"\\") && !strings.ContainsFunc(path, func(r rune) bool { return r < ' ' || r >= 0x7f }) {
+		return path
+	}
+	var quoted strings.Builder
+	quoted.WriteByte('"')
+	for i := 0; i < len(path); i++ {
+		b := path[i]
+		switch {
+		case b == '"' || b == '\\':
+			quoted.WriteByte('\\')
+			quoted.WriteByte(b)
+		case b < ' ' || b >= 0x7f:
+			// Git accepts three-digit octal escapes, rather than Go's \x and \u.
+			fmt.Fprintf(&quoted, "\\%03o", b)
+		default:
+			quoted.WriteByte(b)
+		}
+	}
+	quoted.WriteByte('"')
+	return quoted.String()
 }

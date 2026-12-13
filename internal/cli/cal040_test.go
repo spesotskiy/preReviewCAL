@@ -52,7 +52,7 @@ func initTestRepo(t *testing.T) string {
 // fix must renumber the second one (path order) to max+1 and rename its file.
 func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, filepath.Join("cal040_object_id_dup","input"), repo)
+	copyFixture(t, filepath.Join("cal040_object_id_dup", "input"), repo)
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"fix", "--git-base", "HEAD", "--repo", repo}, &stdout, &stderr)
@@ -83,16 +83,51 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 	}
 }
 
+func TestCAL040PreviewIsApplicableRenamePatch(t *testing.T) {
+	repo, fixed := initTestRepo(t), initTestRepo(t)
+	fixture := filepath.Join("cal040_object_id_dup", "input")
+	copyFixture(t, fixture, repo)
+	copyFixture(t, fixture, fixed)
+	const oldName = "t50050 - Incoming Beta.txt"
+	const newName = "t50051 - Incoming Beta.txt"
+	before := readFile(t, filepath.Join(repo, oldName))
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"fix", "--diff", "--git-diff", "--repo", repo}, &stdout, &stderr); code != 0 {
+		t.Fatalf("preview exit=%d stderr=%s", code, &stderr)
+	}
+	if !strings.Contains(stderr.String(), "[CAL040]") || strings.Contains(stdout.String(), "[CAL040]") {
+		t.Fatalf("diagnostic and patch streams mixed: stdout=%s stderr=%s", &stdout, &stderr)
+	}
+	if got := readFile(t, filepath.Join(repo, oldName)); got != before {
+		t.Fatal("preview changed input")
+	}
+	p := filepath.Join(t.TempDir(), "rename.patch")
+	writeFile(t, p, stdout.String())
+	runGitCmd(t, repo, "apply", "--check", p)
+	runGitCmd(t, repo, "apply", p)
+	if _, err := os.Stat(filepath.Join(repo, oldName)); !os.IsNotExist(err) {
+		t.Fatalf("patch left source path in place: %v", err)
+	}
+	if code := Run([]string{"fix", "--git-diff", "--repo", fixed}, &stdout, &stderr); code != 0 {
+		t.Fatalf("fix exit=%d stderr=%s", code, &stderr)
+	}
+	for _, name := range []string{"t50050 - Incoming Alpha.txt", newName} {
+		if readFile(t, filepath.Join(repo, name)) != readFile(t, filepath.Join(fixed, name)) {
+			t.Fatalf("applied patch differs from fix for %s", name)
+		}
+	}
+}
+
 // cal040_baseline_immutable: an ID present in the --priority-ref tree is never
 // changed; the incoming duplicate gets renumbered instead.
 func TestCAL040PriorityBaselineImmutable(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, filepath.Join("cal040_baseline_immutable","baseline"), repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "baseline"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "priority baseline")
 	priorityAlpha := readFile(t, filepath.Join(repo, "t50050 - Priority Alpha.txt"))
 
-	copyFixture(t, filepath.Join("cal040_baseline_immutable","input"), repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "input"), repo)
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
@@ -128,7 +163,7 @@ func TestCAL040PriorityBaselineImmutable(t *testing.T) {
 // same ID - not auto-resolvable, check must exit 1 with a CONFLICT diagnostic.
 func TestCAL040DuplicateConflict(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, filepath.Join("cal040_conflict","input"), repo)
+	copyFixture(t, filepath.Join("cal040_conflict", "input"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "merge brought duplicate ids")
 
@@ -167,14 +202,13 @@ func TestCAL040DuplicateConflict(t *testing.T) {
 // duplicate: the merge-into-TEST workflow must not flag every edited file.
 func TestCAL040ModifiedSamePathNoConflict(t *testing.T) {
 	repo := initTestRepo(t)
-	copyFixture(t, filepath.Join("cal040_baseline_immutable","baseline"), repo)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "baseline"), repo)
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "priority baseline")
 
 	// Edit the shipped object without touching its ID.
 	p := filepath.Join(repo, "t50050 - Priority Alpha.txt")
 	writeFile(t, p, strings.Replace(readFile(t, p), "Version List=TEST;", "Version List=MERGE;", 1))
-
 
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
@@ -183,6 +217,48 @@ func TestCAL040ModifiedSamePathNoConflict(t *testing.T) {
 	}
 	if code != 0 {
 		t.Fatalf("check exit code = %d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestCAL040UnavailablePriorityRefPreventsFix(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "input"), repo)
+	path := filepath.Join(repo, "t50050 - Incoming Beta.txt")
+	before := readFile(t, path)
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"check", "--git-base", "HEAD", "--priority-ref", "no-such-priority-ref", "--repo", repo}, &stdout, &stderr)
+	if code != 2 || strings.Contains(stdout.String(), "needs fix") || !strings.Contains(stderr.String(), "priority ref") {
+		t.Fatalf("check exit=%d stdout=%q stderr=%q; expected operational failure", code, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"fix", "--git-base", "HEAD", "--priority-ref", "no-such-priority-ref", "--repo", repo}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("fix exit=%d, want 2 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if got := readFile(t, path); got != before {
+		t.Fatalf("unavailable priority ref permitted rewrite:\n%s", got)
+	}
+}
+
+func TestCAL040RenameCollisionDoesNotOverwriteDestination(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "baseline"), repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "priority baseline")
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "input"), repo)
+
+	destination := filepath.Join(repo, "t50051 - Incoming Beta.txt")
+	const sentinel = "pre-existing destination must survive\n"
+	writeFile(t, destination, sentinel)
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"fix", "--git-base", "HEAD", "--priority-ref", "HEAD", "--repo", repo}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "write error") {
+		t.Fatalf("fix exit=%d stdout=%q stderr=%q; want collision failure", code, stdout.String(), stderr.String())
+	}
+	if got := readFile(t, destination); got != sentinel {
+		t.Fatalf("CAL040 overwrote existing destination: %q", got)
 	}
 }
 

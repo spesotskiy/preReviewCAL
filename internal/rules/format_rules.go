@@ -309,7 +309,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 
 	// 1. CAL033: Keyword casing (UPPERCASE).
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		next, changed := applyKeywordCasing(cur, getChanged(cur), scope, osym, ws)
+		next, changed := applyKeywordCasingForObject(cur, getChanged(cur), scope, osym, obj, ws)
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -459,6 +459,10 @@ var pascalCaseBuiltinObjects = map[string]bool{
 }
 
 func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, ws *objectfile.WorkspaceIndex) (string, bool) {
+	return applyKeywordCasingForObject(body, changedLines, scope, osym, nil, ws)
+}
+
+func applyKeywordCasingForObject(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) (string, bool) {
 	tokens := cal.Lex(body)
 	var edits []textEdit
 	for i, tok := range tokens {
@@ -486,10 +490,8 @@ func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScop
 			if next != -1 && tokens[next].Kind == cal.TokLParen {
 				if baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym); ok {
 					customProc := false
-					if ws != nil && subtypeID > 0 {
-						if schema := ws.LookupObject(baseType, subtypeID); schema != nil && schema.HasProc(tok.Text) {
-							customProc = true
-						}
+					if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil && schema.HasProc(tok.Text) {
+						customProc = true
 					}
 					if !customProc && cal.IsBuiltinMethodForType(baseType, tok.Text) {
 						upper := strings.ToUpper(tok.Text)
