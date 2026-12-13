@@ -35,6 +35,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe fix --diff --symbols-dir "path\to\objects" "path\to\c50000 - My Object.txt"
 ```
 
+При `--diff` в stdout выводится патч для `git apply`, а диагностики — в stderr. Для staged-режима патч строится относительно версии из Git-индекса.
+
 ### Проверка без изменений (exit code 1 при нарушениях/предупреждениях)
 ```powershell
 .\prereviewcal.exe check "path\to\objects"
@@ -90,6 +92,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe check --git-base origin/main --git-head HEAD --format json --output review.json
 .\prereviewcal.exe check --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
 ```
+
+Если `--symbols-dir` находится в том же Git-репозитории, в staged-режиме схемы берутся из индекса, а при `--git-head` — из указанного коммита. Изменения этих файлов только в рабочей копии на результаты такой проверки не влияют.
 
 ## Интеграция с GitLab (CE v19.5+)
 

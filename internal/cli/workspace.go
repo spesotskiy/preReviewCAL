@@ -18,8 +18,7 @@ func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdi
 	})
 	inputs := make([][]byte, 0, len(overlays))
 	for _, target := range overlays {
-		head, _ := objectfile.SplitRawLayoutTail(target.Current)
-		if _, err := objectfile.Parse(head); err == nil {
+		if isSchemaInput(target.Current) {
 			inputs = append(inputs, target.Current)
 		}
 	}
@@ -31,7 +30,26 @@ func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdi
 		if info, statErr := os.Stat(symbolsDir); symbolsDir != "" && (statErr != nil || !info.IsDir()) {
 			return nil, fmt.Errorf("--symbols-dir %q is not a directory", symbolsDir)
 		}
-		sources = append(sources, objectfile.SymbolsDirSources(symbolsDir, cfg.FileNaming)...)
+		return prepareDiskWorkspace(cfg.FileNaming, symbolsDir, inputs)
 	}
 	return objectfile.PrepareWorkspaceIndex(cfg.FileNaming, inputs, sources)
+}
+
+func isSchemaInput(input []byte) bool {
+	_, id, _, ok := objectfile.ParseHeader(input)
+	return ok && id > 0
+}
+
+func prepareDiskWorkspace(naming config.FileNamingConfig, symbolsDir string, inputs [][]byte) (*objectfile.WorkspaceIndex, error) {
+	sources := objectfile.SymbolsDirSources(symbolsDir, naming)
+	ws, err := objectfile.PrepareWorkspaceIndex(naming, inputs, sources)
+	if err != nil {
+		return nil, err
+	}
+	// Pin disk schemas before starting workers. Git sources can be loaded
+	// lazily because their object IDs already identify immutable bytes.
+	for _, source := range sources {
+		ws.LookupObject(source.ObjectType, source.ID)
+	}
+	return ws, nil
 }

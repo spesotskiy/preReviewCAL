@@ -191,17 +191,21 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		}
 		headRef := firstNonEmpty(*gitHead, os.Getenv("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA"), os.Getenv("CI_COMMIT_SHA"), "HEAD")
 
-		var errCount int
-		rep, errCount, _, _, _ = collectGitDiffReport(cfg, gitRunParams{
+		analysis, err := analyzeGit(cfg, gitRunParams{
 			gitBase:     baseRef,
 			gitHead:     headRef,
 			priorityRef: *priorityRef,
 			repoDir:     *repoDir,
 			symbolsDir:  symDir,
-			format:      "json",
 			targets:     targets,
-		}, stderr)
-		if errCount > 0 {
+		}, false, false)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
+		var failed bool
+		rep, _, failed = analysis.buildReport(cfg, stderr)
+		if failed {
 			return 2
 		}
 	}

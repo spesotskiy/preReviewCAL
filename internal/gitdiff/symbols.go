@@ -13,6 +13,9 @@ import (
 // commit-range head when dir is inside the repository. A nil result means the
 // directory is external and should be read from disk as an explicit fallback.
 func SymbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming config.FileNamingConfig) ([]objectfile.SchemaSource, bool, error) {
+	if dir == "" {
+		return nil, false, nil
+	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, false, err

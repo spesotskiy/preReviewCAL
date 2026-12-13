@@ -107,12 +107,12 @@ func BaselineFromGitRefExcluding(repoDir, ref string, naming config.FileNamingCo
 
 // BaselineFromWorktree builds the baseline from current repo files (git ls-files),
 // excluding the diff-changed paths (their claims come from the incoming side).
-func BaselineFromWorktree(repoDir string, naming config.FileNamingConfig, excludeRel map[string]bool) []BaselineObject {
+func BaselineFromWorktree(repoDir string, naming config.FileNamingConfig, excludeRel map[string]bool) ([]BaselineObject, error) {
 	paths, err := gitdiff.LsFilesTxt(repoDir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return baselineFromPaths(repoDir, "", paths, naming, excludeRel)
+	return baselineFromPaths(repoDir, "", paths, naming, excludeRel), nil
 }
 
 func baselineFromPaths(repoDir, ref string, paths []string, naming config.FileNamingConfig, exclude map[string]bool) []BaselineObject {

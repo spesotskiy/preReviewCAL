@@ -244,19 +244,18 @@ func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) 
 	var args []string
 	switch opts.Mode {
 	case ModeStaged:
-		args = []string{"-c", "core.quotepath=false", "diff", "--cached", "--name-only", "--diff-filter=ACMR"}
+		args = []string{"diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"}
+		if baseCommit != "" {
+			args = append(args, baseCommit)
+		}
 	case ModeWorktree:
 		if baseCommit == "" {
-			args = []string{"-c", "core.quotepath=false", "ls-files", "--others", "--cached", "--exclude-standard"}
+			args = []string{"ls-files", "-z", "--others", "--cached", "--exclude-standard"}
 		} else {
-			args = []string{"-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", baseCommit}
+			args = []string{"diff", "--name-only", "-z", "--diff-filter=ACMR", baseCommit, "--"}
 		}
 	case ModeCommitRange:
-		if baseCommit == "" {
-			args = []string{"-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", headRef}
-		} else {
-			args = []string{"-c", "core.quotepath=false", "diff", "--name-only", "--diff-filter=ACMR", baseCommit, headRef}
-		}
+		args = []string{"diff", "--name-only", "-z", "--diff-filter=ACMR", baseCommit, headRef, "--"}
 	}
 
 	out, err := runGit(root, args...)
@@ -266,11 +265,7 @@ func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) 
 	seen := make(map[string]bool)
 	var files []string
 	addLines := func(raw []byte) {
-		for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" || !strings.EqualFold(filepath.Ext(p), ".txt") {
-				continue
-			}
+		for _, p := range txtPaths(raw) {
 			if !seen[p] {
 				seen[p] = true
 				files = append(files, p)
@@ -281,22 +276,19 @@ func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) 
 
 	// In ModeWorktree also include untracked new .txt files in the working tree.
 	if opts.Mode == ModeWorktree && baseCommit != "" {
-		if untracked, err := runGit(root, "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"); err == nil {
-			addLines(untracked)
+		untracked, err := runGit(root, "ls-files", "-z", "--others", "--exclude-standard")
+		if err != nil {
+			return nil, fmt.Errorf("git untracked file list: %w", err)
 		}
+		addLines(untracked)
 	}
 
 	return files, nil
 }
 
 func expandExplicitPaths(root string, explicitPaths []string, opts Options, baseCommit, headRef string) ([]string, error) {
-	changedSet := make(map[string]bool)
-	if changed, err := listChangedTxtFiles(root, opts, baseCommit, headRef); err == nil {
-		for _, c := range changed {
-			changedSet[strings.ToLower(c)] = true
-		}
-	}
-
+	var changed []string
+	listed := false
 	seen := make(map[string]bool)
 	var out []string
 	addRel := func(rel string) {
@@ -319,15 +311,25 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 		if err != nil {
 			return nil, err
 		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("path %q is outside Git repository %q", p, root)
+		}
 		info, statErr := os.Stat(abs)
 		if statErr == nil && info.IsDir() {
+			if !listed {
+				changed, err = listChangedTxtFiles(root, opts, baseCommit, headRef)
+				if err != nil {
+					return nil, err
+				}
+				listed = true
+			}
 			prefix := filepath.ToSlash(rel)
 			if prefix == "." {
 				prefix = ""
 			} else {
 				prefix += "/"
 			}
-			for _, c := range mustSortedKeys(changedSet, root, opts, baseCommit, headRef) {
+			for _, c := range changed {
 				if prefix == "" || strings.HasPrefix(c, prefix) {
 					addRel(c)
 				}
@@ -339,37 +341,31 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 	return out, nil
 }
 
-func mustSortedKeys(_ map[string]bool, root string, opts Options, baseCommit, headRef string) []string {
-	files, _ := listChangedTxtFiles(root, opts, baseCommit, headRef)
-	return files
-}
-
 func gitShowBlob(repoRoot, spec string) ([]byte, error) {
 	return runGit(repoRoot, "show", spec)
 }
 
 // LsTreeTxt lists repo-relative paths of all .txt files in the tree of a git ref.
 func LsTreeTxt(repoDir, ref string) ([]string, error) {
-	out, err := runGit(repoDir, "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", ref)
+	out, err := runGit(repoDir, "ls-tree", "-r", "--name-only", "-z", ref)
 	if err != nil {
 		return nil, err
 	}
-	return txtLines(out), nil
+	return txtPaths(out), nil
 }
 
 // LsFilesTxt lists tracked .txt files in the repository index/worktree.
 func LsFilesTxt(repoDir string) ([]string, error) {
-	out, err := runGit(repoDir, "-c", "core.quotepath=false", "ls-files", "--cached")
+	out, err := runGit(repoDir, "ls-files", "-z", "--cached")
 	if err != nil {
 		return nil, err
 	}
-	return txtLines(out), nil
+	return txtPaths(out), nil
 }
 
-func txtLines(raw []byte) []string {
+func txtPaths(raw []byte) []string {
 	var files []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		p := strings.TrimSpace(line)
+	for _, p := range strings.Split(string(raw), "\x00") {
 		if p == "" || !strings.EqualFold(filepath.Ext(p), ".txt") {
 			continue
 		}

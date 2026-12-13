@@ -92,3 +92,28 @@ func TestUnifiedDiffNoopAndSparseLarge(t *testing.T) {
 		t.Fatal("invalid hunk")
 	}
 }
+
+func TestFullFilePreviewUsesRepositoryRelativePaths(t *testing.T) {
+	repo := initTestRepo(t)
+	sub := filepath.Join(repo, "objects")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(sub, "rules.json")
+	writeFile(t, cfg, "{}")
+	copyFixture(t, filepath.Join("cal001_unused_local", "input"), sub)
+	const name = "c50001 - Unused Local Var.txt"
+	var stdout, stderr bytes.Buffer
+	args := []string{"fix", "--diff", "--config", cfg, "--only", "CAL001", filepath.Join(sub, name)}
+	if code := Run(args, &stdout, &stderr); code != 0 {
+		t.Fatalf("preview exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	p := filepath.Join(t.TempDir(), "full.patch")
+	writeFile(t, p, stdout.String())
+	runGitCmd(t, repo, "apply", "--check", p)
+	runGitCmd(t, repo, "apply", p)
+	var checkOut bytes.Buffer
+	if code := Run([]string{"check", "--config", cfg, "--only", "CAL001", filepath.Join(sub, name)}, &checkOut, &stderr); code != 0 {
+		t.Fatalf("patch didn't apply the fix: exit=%d stdout=%s stderr=%s", code, &checkOut, &stderr)
+	}
+}

@@ -15,6 +15,10 @@ type patchLine struct {
 
 // UnifiedDiff produces a unified patch that preserves CRLF/LF and final-newline changes.
 func UnifiedDiff(filename string, before, after []byte) string {
+	return unifiedDiffPaths(filename, filename, before, after)
+}
+
+func unifiedDiffPaths(oldPath, newPath string, before, after []byte) string {
 	a, b := patchLines(before), patchLines(after)
 	edits := linediff.Diff(a, b)
 	const context = 3
@@ -31,13 +35,17 @@ func UnifiedDiff(filename string, before, after []byte) string {
 			hunks = append(hunks, hunk{lo, hi})
 		}
 	}
-	if len(hunks) == 0 {
-		return ""
-	}
-
 	var out strings.Builder
-	filename = filepath.ToSlash(filename)
-	fmt.Fprintf(&out, "--- %s\n+++ %s\n", quotePatchPath("a/"+filename), quotePatchPath("b/"+filename))
+	oldPath, newPath = filepath.ToSlash(oldPath), filepath.ToSlash(newPath)
+	oldHeader, newHeader := quotePatchPath("a/"+oldPath), quotePatchPath("b/"+newPath)
+	if oldPath != newPath {
+		fmt.Fprintf(&out, "diff --git %s %s\nrename from %s\nrename to %s\n",
+			oldHeader, newHeader, quotePatchPath(oldPath), quotePatchPath(newPath))
+	}
+	if len(hunks) == 0 {
+		return out.String()
+	}
+	fmt.Fprintf(&out, "--- %s\n+++ %s\n", oldHeader, newHeader)
 	oldStart, newStart := 0, 0
 	endOfPreviousHunk := 0
 	for _, h := range hunks {
