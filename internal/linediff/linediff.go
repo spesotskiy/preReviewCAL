@@ -8,101 +8,141 @@ type Edit struct {
 	A, B int
 }
 
-// Diff anchors the common prefix and suffix, then computes a shortest
-// insert/delete script for the remaining portion using Hirschberg's LCS.
-// It uses linear space and quadratic time in the worst case.
+// Diff anchors common prefixes and suffixes, then computes a shortest
+// insert/delete script with Myers' linear-space divide-and-conquer algorithm.
 func Diff[T comparable](a, b []T) []Edit {
 	out := make([]Edit, 0, max(len(a), len(b)))
-	start, aEnd, bEnd := 0, len(a), len(b)
-	for start < aEnd && start < bEnd && a[start] == b[start] {
-		out = append(out, Edit{Kind: ' ', A: start, B: start})
-		start++
-	}
-	for aEnd > start && bEnd > start && a[aEnd-1] == b[bEnd-1] {
-		aEnd--
-		bEnd--
-	}
-
-	left := make([]int, bEnd-start+1)
-	right := make([]int, len(left))
-	var walk func(int, int, int, int)
-	walk = func(a0, a1, b0, b1 int) {
-		if a0 == a1 {
+	maxD := (len(a) + len(b) + 1) / 2
+	vf, vb := make([]int, 2*maxD+3), make([]int, 2*maxD+3)
+	var solve func(int, int, int, int)
+	solve = func(a0, a1, b0, b1 int) {
+		for a0 < a1 && b0 < b1 && a[a0] == b[b0] {
+			out = append(out, Edit{Kind: ' ', A: a0, B: b0})
+			a0++
+			b0++
+		}
+		suffix := 0
+		for a0 < a1 && b0 < b1 && a[a1-1] == b[b1-1] {
+			a1--
+			b1--
+			suffix++
+		}
+		n, m := a1-a0, b1-b0
+		switch {
+		case n == 0:
 			for j := b0; j < b1; j++ {
 				out = append(out, Edit{Kind: '+', A: a0, B: j})
 			}
-			return
-		}
-		if b0 == b1 {
+		case m == 0:
 			for i := a0; i < a1; i++ {
 				out = append(out, Edit{Kind: '-', A: i, B: b0})
 			}
-			return
-		}
-		if a1-a0 == 1 {
+		case n == 1:
+			match := -1
 			for j := b0; j < b1; j++ {
 				if a[a0] == b[j] {
-					for k := b0; k < j; k++ {
-						out = append(out, Edit{Kind: '+', A: a0, B: k})
-					}
-					out = append(out, Edit{Kind: ' ', A: a0, B: j})
-					for k := j + 1; k < b1; k++ {
-						out = append(out, Edit{Kind: '+', A: a1, B: k})
-					}
-					return
+					match = j
+					break
 				}
 			}
-			for i := a0; i < a1; i++ {
-				out = append(out, Edit{Kind: '-', A: i, B: b0})
+			if match < 0 {
+				out = append(out, Edit{Kind: '-', A: a0, B: b0})
+				for j := b0; j < b1; j++ {
+					out = append(out, Edit{Kind: '+', A: a1, B: j})
+				}
+			} else {
+				for j := b0; j < match; j++ {
+					out = append(out, Edit{Kind: '+', A: a0, B: j})
+				}
+				out = append(out, Edit{Kind: ' ', A: a0, B: match})
+				for j := match + 1; j < b1; j++ {
+					out = append(out, Edit{Kind: '+', A: a1, B: j})
+				}
 			}
-			for j := b0; j < b1; j++ {
-				out = append(out, Edit{Kind: '+', A: a1, B: j})
+		default:
+			x, y := bisect(a[a0:a1], b[b0:b1], vf, vb)
+			// The one-element cases above guarantee that any valid split of
+			// larger inputs makes progress. Keep a defensive shortest fallback.
+			if (x == 0 && y == 0) || (x == n && y == m) {
+				for i := a0; i < a1; i++ {
+					out = append(out, Edit{Kind: '-', A: i, B: b0})
+				}
+				for j := b0; j < b1; j++ {
+					out = append(out, Edit{Kind: '+', A: a1, B: j})
+				}
+			} else {
+				solve(a0, a0+x, b0, b0+y)
+				solve(a0+x, a1, b0+y, b1)
 			}
-			return
 		}
-		mid := a0 + (a1-a0)/2
-		n := b1 - b0
-		lcsLengths(left[:n+1], a[a0:mid], b[b0:b1], false)
-		lcsLengths(right[:n+1], a[mid:a1], b[b0:b1], true)
-		split, best := 0, -1
-		for j := 0; j <= n; j++ {
-			score := left[j] + right[n-j]
-			if score > best {
-				best, split = score, j
-			}
+		for i := 0; i < suffix; i++ {
+			out = append(out, Edit{Kind: ' ', A: a1 + i, B: b1 + i})
 		}
-		walk(a0, mid, b0, b0+split)
-		walk(mid, a1, b0+split, b1)
 	}
-	walk(start, aEnd, start, bEnd)
-	for aEnd < len(a) {
-		out = append(out, Edit{Kind: ' ', A: aEnd, B: bEnd})
-		aEnd++
-		bEnd++
-	}
+	solve(0, len(a), 0, len(b))
 	return out
 }
 
-func lcsLengths[T comparable](row []int, a, b []T, reverse bool) {
-	clear(row)
-	for i := 0; i < len(a); i++ {
-		oldDiag := 0
-		ai := a[i]
-		if reverse {
-			ai = a[len(a)-1-i]
+// bisect returns the overlap point of the forward and reverse Myers searches.
+func bisect[T comparable](a, b []T, vf, vb []int) (int, int) {
+	n, m := len(a), len(b)
+	maxD := (n + m + 1) / 2
+	offset := maxD + 1
+	for i := offset - maxD - 1; i <= offset+maxD+1; i++ {
+		vf[i], vb[i] = -1, -1
+	}
+	vf[offset+1], vb[offset+1] = 0, 0
+	delta := n - m
+	odd := delta%2 != 0
+	for d := 0; d <= maxD; d++ {
+		for k := -d; k <= d; k += 2 {
+			idx := offset + k
+			x := 0
+			if k == -d || (k != d && vf[idx-1] < vf[idx+1]) {
+				x = vf[idx+1]
+			} else {
+				x = vf[idx-1] + 1
+			}
+			y := x - k
+			for x < n && y < m && x >= 0 && y >= 0 && a[x] == b[y] {
+				x++
+				y++
+			}
+			vf[idx] = x
+			if odd {
+				kr := delta - k
+				ridx := offset + kr
+				if kr >= -(d-1) && kr <= d-1 && ridx >= 0 && ridx < len(vb) && vb[ridx] >= 0 && x >= n-vb[ridx] && x >= 0 && x <= n && y >= 0 && y <= m {
+					return x, y
+				}
+			}
 		}
-		for j := 1; j <= len(b); j++ {
-			old := row[j]
-			bj := b[j-1]
-			if reverse {
-				bj = b[len(b)-j]
+		for k := -d; k <= d; k += 2 {
+			idx := offset + k
+			x := 0
+			if k == -d || (k != d && vb[idx-1] < vb[idx+1]) {
+				x = vb[idx+1]
+			} else {
+				x = vb[idx-1] + 1
 			}
-			if ai == bj {
-				row[j] = oldDiag + 1
-			} else if row[j-1] > row[j] {
-				row[j] = row[j-1]
+			y := x - k
+			for x < n && y < m && x >= 0 && y >= 0 && a[n-x-1] == b[m-y-1] {
+				x++
+				y++
 			}
-			oldDiag = old
+			vb[idx] = x
+			if !odd {
+				kf := delta - k
+				fidx := offset + kf
+				if kf >= -d && kf <= d && fidx >= 0 && fidx < len(vf) && vf[fidx] >= 0 && vf[fidx] >= n-x {
+					fx := vf[fidx]
+					fy := fx - kf
+					if fx >= 0 && fx <= n && fy >= 0 && fy <= m {
+						return fx, fy
+					}
+				}
+			}
 		}
 	}
+	return n, m
 }

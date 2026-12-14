@@ -33,6 +33,8 @@ func analyzeGit(cfg *config.Config, p gitRunParams, apply, keepOutput bool) (*gi
 	if err != nil {
 		return nil, fmt.Errorf("git diff error: %w", err)
 	}
+	reader := gitdiff.NewBlobReader(root)
+	defer reader.Close()
 	analysis := &gitAnalysis{opts: opts, snapshot: snapshot, targets: targets}
 	if len(targets) == 0 {
 		return analysis, nil
@@ -43,7 +45,7 @@ func analyzeGit(cfg *config.Config, p gitRunParams, apply, keepOutput bool) (*gi
 			return nil, fmt.Errorf("staged fix preflight failed: %w", err)
 		}
 	}
-	ws, err := prepareGitWorkspace(cfg, root, p.symbolsDir, opts.Mode, snapshot, targets)
+	ws, err := prepareGitWorkspace(cfg, root, p.symbolsDir, opts.Mode, snapshot, targets, reader)
 	if err != nil {
 		return nil, fmt.Errorf("error preparing schema snapshot: %w", err)
 	}

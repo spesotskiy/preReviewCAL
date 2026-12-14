@@ -11,7 +11,7 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdiff.Mode, snapshot gitdiff.Snapshot, targets []gitdiff.TargetFile) (*objectfile.WorkspaceIndex, error) {
+func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdiff.Mode, snapshot gitdiff.Snapshot, targets []gitdiff.TargetFile, reader *gitdiff.BlobReader) (*objectfile.WorkspaceIndex, error) {
 	overlays := append([]gitdiff.TargetFile(nil), targets...)
 	sort.SliceStable(overlays, func(i, j int) bool {
 		return filepath.ToSlash(overlays[i].RelPath) < filepath.ToSlash(overlays[j].RelPath)
@@ -22,7 +22,7 @@ func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdi
 			inputs = append(inputs, target.Current)
 		}
 	}
-	sources, inRepo, err := gitdiff.SymbolsDirSources(root, symbolsDir, mode, snapshot, cfg.FileNaming)
+	sources, inRepo, err := gitdiff.SymbolsDirSourcesWithReader(root, symbolsDir, mode, snapshot, cfg.FileNaming, reader)
 	if err != nil {
 		return nil, fmt.Errorf("read symbols directory snapshot: %w", err)
 	}
@@ -45,11 +45,6 @@ func prepareDiskWorkspace(naming config.FileNamingConfig, symbolsDir string, inp
 	ws, err := objectfile.PrepareWorkspaceIndex(naming, inputs, sources)
 	if err != nil {
 		return nil, err
-	}
-	// Pin disk schemas before starting workers. Git sources can be loaded
-	// lazily because their object IDs already identify immutable bytes.
-	for _, source := range sources {
-		ws.LookupObject(source.ObjectType, source.ID)
 	}
 	return ws, nil
 }
