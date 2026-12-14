@@ -38,6 +38,9 @@ type SyncOptions struct {
 	// Language is the output language for MR comment bodies ("rus"/"enu");
 	// empty or unknown values fall back to the default language (rus).
 	Language string
+	// NotifyUser enables one summary mentioning this GitLab login per pipeline.
+	NotifyUser string
+	PipelineID string
 	// RequireSnapshot rejects reports without both analyzed commit SHAs and
 	// requires them to match the MR's DiffRefs. Mutating CLI commands should
 	// set this; false preserves compatibility for legacy report callers/dry-runs.
@@ -61,8 +64,9 @@ type SyncResult struct {
 	SummaryFindings  int
 	SummaryAction    string // "created" | "updated" | "skipped" | "dry-run"
 	SummaryBody      string
+	PipelineSummary  string // empty if disabled or already posted for this pipeline
 
-	InlineDraftsPublished int // inline draft notes materialized via one bulk_publish call (one consolidated notification)
+	InlineDraftsPublished int // inline draft notes materialized via one bulk_publish call
 	SummarySuppressed     int // non-error summary/demoted findings suppressed via resolved summary discussion
 	ActiveWarnings        int // unsuppressed non-ignored warning/info findings remaining
 	ActiveErrors          int // unsuppressed non-ignored error findings remaining
@@ -164,6 +168,10 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	}
 	if opts.MRIID <= 0 {
 		return nil, fmt.Errorf("gitlab merge request IID must be > 0, got %d", opts.MRIID)
+	}
+	pipelineID, err := validatePipelineNotification(opts.NotifyUser, opts.PipelineID)
+	if err != nil {
+		return nil, err
 	}
 
 	// Output language for MR comment bodies (empty / unknown -> default rus).
@@ -523,14 +531,6 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		activeOpenCount++
 	}
 
-	// Publish all staged inline draft notes with exactly one bulk_publish call
-	// (one consolidated e-mail for N threads), then retire relocated ghosts.
-	if !opts.DryRun {
-		if err := batch.finish(ctx, res, resolvedPolicy); err != nil {
-			return nil, err
-		}
-	}
-
 	res.SummaryFindings = len(summaryFindings)
 
 	// 6. Summary accounting: split summary-tier and demoted findings into
@@ -590,12 +590,32 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		}
 	}
 
+	// Include the final active counts in the same review as the new threads.
+	if opts.NotifyUser != "" && !hasPipelineSummary(notes, pipelineID) {
+		res.PipelineSummary = renderPipelineSummary(opts.NotifyUser, pipelineID, lang, rep, opts.Review, res)
+	}
+	if !opts.DryRun {
+		if err := batch.finish(ctx, res, resolvedPolicy); err != nil {
+			return nil, err
+		}
+	}
+	// Without new drafts the sticky edit alone would not notify the recipient.
+	// Post a regular, non-blocking comment after the sticky sync succeeds.
+	finishSummary := func() (*SyncResult, error) {
+		if !opts.DryRun && res.PipelineSummary != "" && res.InlineDraftsPublished == 0 {
+			if _, err := client.CreateNote(ctx, opts.ProjectID, opts.MRIID, res.PipelineSummary); err != nil {
+				return nil, fmt.Errorf("create pipeline summary note: %w", err)
+			}
+		}
+		return res, nil
+	}
+
 	// 8. Upsert the single sticky summary: resolvable discussion (modern
 	// servers) or legacy plain note, respecting the human Resolve-thread ack.
 	nonIgnoredCount := len(inlineCandidates) + len(summaryFindings)
 	if nonIgnoredCount == 0 && existingSummary == nil && !opts.Review.ShouldPostSummaryWhenClean() {
 		res.SummaryAction = "skipped"
-		return res, nil
+		return finishSummary()
 	}
 
 	summaryKeptResolved := false
@@ -672,7 +692,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		res.SummaryAction = "updated"
 	}
 
-	return res, nil
+	return finishSummary()
 }
 
 func validateReportSnapshot(rep *report.Report, mr *MergeRequest, require bool) error {
@@ -710,15 +730,14 @@ func sameSnapshotRefs(a, b DiffRefs) bool {
 }
 
 // inlineBatcher publishes new and relocated inline threads as GitLab DRAFT
-// notes and materializes the whole batch with a single bulk_publish call, so
-// MR participants receive exactly one consolidated notification e-mail instead
-// of one per thread. Servers without the Draft Notes API (HTTP 404/405) fall
-// back transparently to direct CreateInlineDiscussion calls.
+// notes and materializes the whole batch with a single bulk_publish call.
+// GitLab decides which notifications to send. Servers without the Draft Notes
+// API (HTTP 404/405) fall back to direct CreateInlineDiscussion calls.
 type inlineBatcher struct {
 	client *Client
 	opts   SyncOptions
 
-	staged   int         // draft notes successfully staged this run
+	draftIDs []int       // draft notes successfully staged this run
 	fallback bool        // Draft Notes API unavailable: create discussions directly
 	probed   bool        // ListDraftNotes availability probe + stale bot draft cleanup already done
 	retire   []botThread // stale ghost threads to retire once the batch publishes
@@ -787,9 +806,12 @@ func (b *inlineBatcher) stage(ctx context.Context, f report.Finding, body string
 	if b.fallback {
 		return b.createDirect(ctx, f, body, pos)
 	}
-	_, err := b.client.CreateDraftNote(ctx, b.opts.ProjectID, b.opts.MRIID, body, &pos)
+	draft, err := b.client.CreateDraftNote(ctx, b.opts.ProjectID, b.opts.MRIID, body, &pos)
 	if err == nil {
-		b.staged++
+		if b.opts.NotifyUser != "" && draft.ID <= 0 {
+			return 0, fmt.Errorf("GitLab returned no ID for inline draft at %s:%d", f.File, f.Line)
+		}
+		b.draftIDs = append(b.draftIDs, draft.ID)
 		return inlineStageStaged, nil
 	}
 	var apiErr *APIError
@@ -822,11 +844,17 @@ func (b *inlineBatcher) createDirect(ctx context.Context, f report.Finding, body
 // a failed publish must never leave the MR without the old thread AND without
 // the new one.
 func (b *inlineBatcher) finish(ctx context.Context, res *SyncResult, resolvedPolicy string) error {
-	if b.staged > 0 {
-		if err := b.client.BulkPublishDraftNotes(ctx, b.opts.ProjectID, b.opts.MRIID); err != nil {
-			return fmt.Errorf("bulk publish %d draft notes: %w", b.staged, err)
+	if n := len(b.draftIDs); n > 0 {
+		var err error
+		if b.opts.NotifyUser != "" {
+			err = b.client.publishReview(ctx, b.opts.ProjectID, b.opts.MRIID, res.PipelineSummary, b.draftIDs)
+		} else {
+			err = b.client.BulkPublishDraftNotes(ctx, b.opts.ProjectID, b.opts.MRIID)
 		}
-		res.InlineDraftsPublished = b.staged
+		if err != nil {
+			return fmt.Errorf("bulk publish %d draft notes: %w", n, err)
+		}
+		res.InlineDraftsPublished = n
 	}
 	for _, bt := range b.retire {
 		if err := retireStaleBotThread(ctx, b.client, b.opts, resolvedPolicy, bt); err != nil {

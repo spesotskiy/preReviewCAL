@@ -35,6 +35,8 @@ type mockGitLabServer struct {
 	nextDraftID       int
 	draftAPIStatus    int
 	bulkPublishCalls  int
+	bulkPublishStatus int
+	bulkDraftIDs      []int
 	deletedDraftIDs   []int
 	createdDraftNotes []string
 
@@ -170,6 +172,25 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 				return
 			}
 			m.bulkPublishCalls++
+			if m.bulkPublishStatus != 0 {
+				http.Error(w, "publish failure", m.bulkPublishStatus)
+				return
+			}
+			if r.ContentLength > 0 {
+				var req struct {
+					Note string `json:"note"`
+					IDs  []int  `json:"ids"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				m.bulkDraftIDs = req.IDs
+				if req.Note != "" {
+					m.nextNoteID++
+					m.notes = append(m.notes, Note{ID: m.nextNoteID, Body: req.Note})
+				}
+			}
 			var stillPending []DraftNote
 			for _, d := range m.draftNotes {
 				if !m.ownDraftIDs[d.ID] {
@@ -1627,7 +1648,7 @@ func summaryWarnFinding(line int, fp string) report.Finding {
 }
 
 // TestSyncMRBatchPublishesInlineThreadsAsDraftNotes proves N new inline threads
-// cost exactly ONE bulk_publish call (=> one consolidated notification email).
+// cost exactly ONE bulk_publish call.
 func TestSyncMRBatchPublishesInlineThreadsAsDraftNotes(t *testing.T) {
 	mock, srv := newMockGitLabServer(t)
 	mock.diffs = relocMRDiff()

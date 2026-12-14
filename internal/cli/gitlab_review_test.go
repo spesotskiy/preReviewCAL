@@ -126,6 +126,7 @@ func TestCLICheckFormatJSONAndCodeQuality(t *testing.T) {
 }
 
 func TestCLIGitLabReviewFromReport(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	tmp := t.TempDir()
 
 	// Write a pre-generated JSON report.
@@ -320,6 +321,7 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 }
 
 func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	repo := t.TempDir()
 	runGitCmd(t, repo, "init", "-b", "main")
 	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
@@ -466,6 +468,7 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 // --codequality-out descriptions — including when --report was pre-generated
 // with the OTHER language.
 func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	repo := t.TempDir()
 	runGitCmd(t, repo, "init", "-b", "main")
 	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
@@ -683,6 +686,7 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 }
 
 func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	tmp := t.TempDir()
 
 	writeRep := func(name string, rep *report.Report) string {

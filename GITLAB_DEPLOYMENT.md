@@ -116,7 +116,7 @@ before_script:
    - `"language": "rus"` (`"rus"` или `"enu"`);
    - `"symbolsDir": "./Store"` (путь к папке со схемами таблиц — обходится **рекурсивно**, поэтому достаточно указать родительскую папку, например `./Store` для `./Store/NAV` и `./Store/TEST`; обязателен, если включено правило `CAL005`);
    - `"review"`:
-     - `"maxInlineComments": 7` — лимит открытых inline-дискуссий (по умолчанию `7`, сверх лимита уходит в сводный комментарий; новые inline-треды публикуются батчем через GitLab Draft Notes API — 1 сводное письмо вместо N, а треды на неизменившихся строках не пересоздаются при новых пушах);
+     - `"maxInlineComments": 7` — лимит открытых inline-дискуссий (по умолчанию `7`, сверх лимита уходит в сводный комментарий; новые inline-треды публикуются пакетно через GitLab Draft Notes API, а треды на неизменившихся строках не пересоздаются при новых пушах);
      - `"resolvedPolicy": "auto-resolve"` — исправленные треды автоматически закрываются (`"delete-empty"` удаляет пустые, `"keep"` не трогает);
      - `"failOn": "error"` — политика красного стопа (`exit 1`): `"error"` (по умолчанию), `"inline"`, `"any"`, `"never"`;
      - `"warnExitCode": 10` — отдельный код возврата (`3..125`, `0` = выключено) при наличии неподавленных замечаний без срабатывания `failOn` (для жёлтого статуса пайплайна в GitLab через `allow_failure: { exit_codes: [10] }`; если разработчик выборочно поправил часть через `fix --only`/`--skip`, а оставшиеся не-error предупреждения закрыл кнопкой **Resolve thread** на inline-тредах и сводке, джоба вернёт `exit 0`);
@@ -330,14 +330,13 @@ prereviewcal-mr-review:
     exit_codes:
       - 10 # жёлтый статус (Passed with warnings) для некритических замечаний
   rules:
-    # На время пилота: запускать только для пользователей из PREREVIEW_PILOT_USERS
-    # (значение переменной в GitLab CI/CD Variables: /^(ivanov|petrov)$/)
-    # Чтобы включить для всех — удалите часть про $PREREVIEW_PILOT_USERS и $GITLAB_USER_LOGIN.
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $PREREVIEW_PILOT_USERS != "" && $GITLAB_USER_LOGIN =~ $PREREVIEW_PILOT_USERS'
+    # Для пилота замените условие на одно из условий раздела 4.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - when: never
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - prereviewcal gitlab-review
+        --notify-user "$GITLAB_USER_LOGIN"
         --symbols-dir ./Store
         --language rus
         --fail-on error
@@ -353,7 +352,7 @@ prereviewcal-mr-review:
       codequality: gl-code-quality-report.json
 ```
 
-### Вариант 2: Windows-раннер (PowerShell, локальный `prereviewcal.exe`, фильтр по `GITLAB_USER_ID`)
+### Вариант 2: Windows-раннер (PowerShell, локальный `prereviewcal.exe`)
 
 ```yaml
 stages:
@@ -381,13 +380,14 @@ prereviewcal-mr-review:
     exit_codes:
       - 10
   rules:
-    # Замените 42|105|218 на числовые GITLAB_USER_ID пилотных пользователей
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $GITLAB_USER_ID =~ /^(42|105|218)$/'
+    # Для пилота замените условие на одно из условий раздела 4.
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - when: never
   script:
     - git fetch origin "$env:CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       C:\Tools\prereviewcal\prereviewcal.exe gitlab-review
+      --notify-user "$env:GITLAB_USER_LOGIN"
       --symbols-dir .\Store
       --language rus
       --fail-on error
@@ -420,12 +420,32 @@ workflow:
 
 ---
 
+<a id="review-notifications"></a>
+
+## Итог ревью по почте через GitLab
+
+Всплывающее уведомление браузера о запуске пайплайна не подтверждает отправку письма. По умолчанию бот обновляет сводку в MR, а редактирование старого комментария не создаёт событие **New comment**. Для уведомления о каждом завершённом ревью можно включить короткий комментарий с персональным `@упоминанием`.
+
+1. Обновите `prereviewcal` на раннере и используйте токен отдельного бота. **Для всей команды** один раз добавьте к команде `gitlab-review` аргумент `--notify-user "$GITLAB_USER_LOGIN"` (Linux) или `--notify-user "$env:GITLAB_USER_LOGIN"` (PowerShell). В `rules` оставьте условие `$CI_PIPELINE_SOURCE == "merge_request_event"` без фильтра пользователей. Оба шаблона раздела 6 уже настроены так. Переменную `PREREVIEWCAL_NOTIFY_USER` создавать не нужно.
+2. В **Preferences → Notifications** проверьте **Global notification email** и адрес для группы. На странице проекта у колокольчика выберите **On mention**, если хотите получать письма об упоминаниях без отдельных писем о каждом комментарии. Подписка на конкретный MR и уведомления о статусе пайплайна могут давать дополнительные письма.
+3. Запустите MR-пайплайн и проверьте вкладку **Overview**. Найдите новый комментарий PreReviewCAL с вашим активным `@упоминанием`, номером пайплайна, результатом проверки и счётчиками замечаний. Если комментарий есть, а письма нет, проверьте подтверждение адреса, спам и доставку уведомлений у администратора GitLab. Если бот использует ваш личный токен, GitLab по умолчанию не уведомляет о ваших собственных действиях.
+
+**Кого упомянет бот.** GitLab подставляет `GITLAB_USER_LOGIN` для каждой задачи. Иванов запушил изменения в открытый MR — итог адресован `@ivanov`. Петров запушил следующий коммит в тот же MR — следующий итог адресован `@petrov`. Если один человек отправил коммиты нескольких авторов, упоминание получит только отправивший их. При создании MR или ручном запуске получателем может стать инициатор этого действия, в том числе служебная учётная запись.
+
+Для одного постоянного получателя вместо флага задайте `PREREVIEWCAL_NOTIFY_USER` в CI/CD Variables. Явный `--notify-user` имеет приоритет. Без логина режим выключен. Для включённого режима обязателен `CI_PIPELINE_ID`; `--dry-run` показывает запланированный итог без публикации.
+
+Подробная сводка с **Resolve thread** остаётся на месте. Краткий итог публикуется вместе с новыми inline-замечаниями через `bulk_publish` или как обычный комментарий, если новых черновиков нет. Даже при `postSummaryWhenClean: false` чистое ревью получит краткий итог. При **Retry** в том же пайплайне бот найдёт скрытую метку и не продублирует комментарий; новый пайплайн получит новый итог. Для параллельных запусков на одном MR задайте в задаче ревью `resource_group: "prereviewcal-$CI_MERGE_REQUEST_IID"`.
+
+Итог появляется при завершении `gitlab-review`, включая красный результат по `failOn`. Если в проекте есть другие стадии, поместите ревью в последнюю стадию, чтобы уведомление приходило в конце пайплайна. Сбой анализа или несовпадение SHA не являются результатом ревью. За рассылку и количество писем отвечает [GitLab](https://docs.gitlab.com/user/profile/notifications/); почтовые настройки на раннере не нужны.
+
+---
+
 ## 7. Рекомендуемый поэтапный запуск (чеклист)
 
 1. **Этап 0 — Инфраструктура:**
    - Доставить бинарник (Docker-образ или файл на раннере).
    - Выпустить `Project Access Token` (`PreReviewCAL Bot`, scope `api`) и положить в `PREREVIEWCAL_GITLAB_TOKEN` (*Masked = true*, *Protected = false*).
-   - Задать переменную `PREREVIEW_PILOT_USERS = /^(ваш_логин)$/`.
+   - Для пилота задать переменную `PREREVIEW_PILOT_USERS = /^(ваш_логин)$/` и применить фильтр из раздела 4, способ А.
 2. **Этап 1 — «Тихий» прогон (`--dry-run`):**
    - Добавить `.prereviewcal.json` и `.gitlab-ci.yml` с флагом `--dry-run`.
    - Открыть тестовый MR, убедиться по логу джобы, что `git fetch`, парсинг `.txt`, кодировка UTF-8/кириллица и чтение MR через API работают без ошибок.

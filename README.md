@@ -99,9 +99,11 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 
 Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4. Для публикации из файла используйте JSON от `check --git-base <ref> --git-head <ref> --format json`: его SHA должны совпадать с текущим diff MR. Отчёт без SHA можно открыть с `--dry-run`.
 
-- **Важные правила (`placement: "inline"`)** публикуются пакетно через GitLab Draft Notes API (`bulk_publish` — **1 сводное письмо** вместо N, с автоматическим fallback на старых версиях GitLab) как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, по умолчанию `7`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
+- **Важные правила (`placement: "inline"`)** публикуются пакетно через GitLab Draft Notes API (`bulk_publish`, на старых версиях GitLab — по отдельности) как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, по умолчанию `7`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
 - **Мелкие и автоисправимые правила (`placement: "summary"`)** собираются в одну обновляемую («липкую») resolvable-дискуссию со сворачиваемыми таблицами по файлам и подсказкой `prereviewcal fix` (включая выборочные `--only` / `--skip`).
 - При новых пушах в MR треды на неизменившихся строках не пересоздаются (даже при смене коммита `head_sha`), исправленные автоматически закрываются (`review.resolvedPolicy`), а оставшиеся некритические предупреждения можно подавить без правки старого кода — нажав **Resolve thread** у inline-тредов и у самой сводки (при `--warn-exit-code` джоба станет зелёной, но при появлении нового предупреждения или ошибки `error` сводка автоматически переоткроется).
+
+**Итог ревью по почте через GitLab.** Один раз добавьте `--notify-user "$GITLAB_USER_LOGIN"` к команде `gitlab-review` в CI, как в примере ниже. При пуше в открытый MR бот упомянет разработчика, который сделал пуш, в одном кратком итоге на каждый `CI_PIPELINE_ID`. Это работает и без новых замечаний. Логины команды перечислять не нужно. Письма отправляет GitLab с учётом личных настроек уведомлений. [Настройка для всей команды, включая PowerShell](GITLAB_DEPLOYMENT.md#review-notifications).
 
 Настройка градации и языка в `.prereviewcal.json`:
 ```json
@@ -133,6 +135,7 @@ prereviewcal:
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - prereviewcal gitlab-review
+        --notify-user "$GITLAB_USER_LOGIN"
         --symbols-dir ./objects
         --codequality-out gl-code-quality-report.json
   artifacts:

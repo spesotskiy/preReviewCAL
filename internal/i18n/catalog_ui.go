@@ -48,6 +48,7 @@ const (
 	UICLIGitLabReviewModeSynced     = "ui.cli.gitlab-review.mode.synced"
 	UICLIGitLabReviewModeDryRun     = "ui.cli.gitlab-review.mode.dry-run"
 	UICLIGitLabReviewSummary        = "ui.cli.gitlab-review.summary"
+	UICLIPipelineAlreadyPosted      = "ui.cli.gitlab-review.pipeline-already-posted"
 
 	UICLIGitLabSummaryActionCreated = "ui.cli.gitlab-review.summary-action.created"
 	UICLIGitLabSummaryActionUpdated = "ui.cli.gitlab-review.summary-action.updated"
@@ -57,6 +58,10 @@ const (
 
 func init() {
 	registerCatalog(map[string]Entry{
+		UICLIPipelineAlreadyPosted: {
+			ENU: "Review summary already posted for this pipeline.",
+			RUS: "Итог ревью для этого пайплайна уже опубликован.",
+		},
 		UIGitLabInlineFixHint: {
 			ENU: "_Can be fixed automatically with `prereviewcal fix`._",
 			RUS: "_Может быть исправлено автоматически через `prereviewcal fix`._",

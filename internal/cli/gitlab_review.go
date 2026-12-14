@@ -38,6 +38,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	token := fs.String("token", "", "GitLab Project/Personal Access Token with 'api' scope (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
 	projectID := fs.String("project-id", "", "GitLab project ID or URL path (default: $CI_PROJECT_ID)")
 	mrIID := fs.Int("mr-iid", 0, "GitLab Merge Request IID (default: $CI_MERGE_REQUEST_IID)")
+	notifyUser := fs.String("notify-user", os.Getenv("PREREVIEWCAL_NOTIFY_USER"), "mention one GitLab username in a summary per CI_PIPELINE_ID")
 
 	failOn := fs.String("fail-on", "", "exit code 1 policy: error, inline, any, never (overrides config review.failOn)")
 	warnExitCode := fs.Int("warn-exit-code", -1, "custom exit code (3..125, e.g. 10; 0 disables) when non-ignored findings exist without failing (overrides config review.warnExitCode)")
@@ -143,6 +144,11 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "error: --mr-iid (or $CI_MERGE_REQUEST_IID) is required")
 		return 2
 	}
+	login := strings.TrimPrefix(strings.TrimSpace(*notifyUser), "@")
+	if login == "" && strings.TrimSpace(*notifyUser) != "" {
+		fmt.Fprintln(stderr, "error: --notify-user requires a GitLab username")
+		return 2
+	}
 
 	client, err := gitlab.NewClient(gitlab.ClientOptions{
 		BaseURL:            resolvedURL,
@@ -228,6 +234,8 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	syncRes, err := gitlab.SyncMR(context.Background(), client, rep, gitlab.SyncOptions{
 		ProjectID:       resolvedProject,
 		MRIID:           resolvedMRIID,
+		NotifyUser:      login,
+		PipelineID:      strings.TrimSpace(os.Getenv("CI_PIPELINE_ID")),
 		Review:          reviewCfg,
 		Language:        lang,
 		DryRun:          *dryRun,
@@ -263,14 +271,15 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "")
 		fmt.Fprintln(stdout, syncRes.SummaryBody)
 	}
+	if login != "" {
+		if syncRes.PipelineSummary == "" {
+			fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIPipelineAlreadyPosted))
+		} else {
+			fmt.Fprintln(stdout, syncRes.PipelineSummary)
+		}
+	}
 
-	if report.ShouldFail(rep, reviewCfg.FailOn) {
-		return 1
-	}
-	if reviewCfg.WarnExitCode > 0 && (syncRes.ActiveWarnings > 0 || syncRes.ActiveErrors > 0) {
-		return reviewCfg.WarnExitCode
-	}
-	return 0
+	return syncRes.ReviewExitCode(rep, reviewCfg)
 }
 
 // writeReportFile saves rep to path in "json" or "codequality" format. Code
@@ -314,6 +323,8 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --token <token>             Project/Personal Access Token with 'api' scope (env: PREREVIEWCAL_GITLAB_TOKEN, GITLAB_TOKEN)")
 	fmt.Fprintln(w, "  --project-id <id>           GitLab project ID or namespace/path (env: CI_PROJECT_ID)")
 	fmt.Fprintln(w, "  --mr-iid <iid>              Merge Request IID (env: CI_MERGE_REQUEST_IID)")
+	fmt.Fprintln(w, "  --notify-user <username>    Mention one GitLab user in a short review summary per CI_PIPELINE_ID")
+	fmt.Fprintln(w, "                              (env: PREREVIEWCAL_NOTIFY_USER; disabled by default)")
 	fmt.Fprintln(w, "  --insecure                  Skip TLS certificate verification")
 	fmt.Fprintln(w, "  --dry-run                   Fetch MR state and preview actions without posting comments")
 	fmt.Fprintln(w, "")
