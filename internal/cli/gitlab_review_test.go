@@ -320,6 +320,20 @@ func TestCLIGitLabReviewFromReport(t *testing.T) {
 	}
 }
 
+func TestCLIGitLabReviewRuleFilterValidation(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"gitlab-review", "--report", "review.json", "--only", "CAL053"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "--only and --skip cannot be used with --report") {
+		t.Fatalf("--report with --only: exit=%d stderr=%q", code, stderr.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{"gitlab-review", "--only", "CAL999"}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "unknown rule code") {
+		t.Fatalf("unknown --only code: exit=%d stderr=%q", code, stderr.String())
+	}
+}
+
 func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	repo := t.TempDir()
@@ -894,6 +908,24 @@ func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("run 3 (all warnings suppressed) exit=%d, want 0 (stdout=%s stderr=%s)", code, out, errOut)
 	}
+	// Suppressed warnings must also clear --fail-on inline and --fail-on any.
+	for _, policy := range []string{config.FailOnInline, config.FailOnAny} {
+		var stdout, stderr bytes.Buffer
+		pCode := Run([]string{
+			"gitlab-review",
+			"--report", repFile,
+			"--gitlab-url", srv.URL,
+			"--token", "tok-123",
+			"--project-id", "7",
+			"--mr-iid", "15",
+			"--language", "enu",
+			"--fail-on", policy,
+			"--warn-exit-code", "10",
+		}, &stdout, &stderr)
+		if pCode != 0 {
+			t.Fatalf("run 3 (--fail-on %s with all warnings suppressed) exit=%d, want 0 (stdout=%s stderr=%s)", policy, pCode, stdout.String(), stderr.String())
+		}
+	}
 	if bulkPublishCalls != 1 {
 		t.Fatalf("run 3 must not publish new threads: bulkPublishCalls=%d", bulkPublishCalls)
 	}
@@ -939,5 +971,116 @@ func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
 	code, out, errOut = runReview(errFile)
 	if code != 1 {
 		t.Fatalf("run 5 (error with resolved summary) exit=%d, want 1 (stdout=%s stderr=%s)", code, out, errOut)
+	}
+}
+
+func TestCLIGitLabReviewOnlyAndSkipRuleFilters(t *testing.T) {
+	repo := t.TempDir()
+	runGitCmd(t, repo, "init", "-b", "main")
+	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
+	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
+	runGitCmd(t, repo, "config", "core.autocrlf", "false")
+
+	// Default config keeps CAL005 enabled (normally requires --symbols-dir).
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{}`)
+	objName := "c50940 - Filter Review.txt"
+	baseObj := strings.Join([]string{
+		"OBJECT Codeunit 50940 Filter Review",
+		"{",
+		"  CODE",
+		"  {",
+		"    PROCEDURE RunTest@1();",
+		"    VAR",
+		"      ItemL@1001 : Record 27;",
+		"    BEGIN",
+		"      ItemL.SETRANGE(\"No.\", '1000');",
+		"    END;",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	}, "\r\n") + "\r\n"
+	writeFile(t, filepath.Join(repo, objName), baseObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "base")
+	baseSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+
+	runGitCmd(t, repo, "checkout", "-b", "feature/filter")
+	headObj := strings.Replace(baseObj,
+		"      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", '1000');",
+		"      UnusedL@1000 : Integer;\r\n      ItemL@1001 : Record 27;\r\n    BEGIN\r\n      ItemL.SETRANGE(\"No.\", 'A..Z');",
+		1)
+	writeFile(t, filepath.Join(repo, objName), headObj)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "mr change")
+	headSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
+	diffOut := runGitCmd(t, repo, "diff", "-U3", baseSHA, headSHA, "--", objName)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/30/merge_requests/9":
+			_ = json.NewEncoder(w).Encode(gitlab.MergeRequest{
+				IID: 9, TargetBranch: "main", SHA: headSHA,
+				DiffRefs: gitlab.DiffRefs{BaseSHA: baseSHA, StartSHA: baseSHA, HeadSHA: headSHA},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/30/merge_requests/9/diffs":
+			_ = json.NewEncoder(w).Encode([]gitlab.MRDiff{{OldPath: objName, NewPath: objName, Diff: diffOut}})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/30/merge_requests/9/discussions":
+			_, _ = w.Write([]byte(`[]`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v4/projects/30/merge_requests/9/notes":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// --skip CAL005 bypasses the --symbols-dir requirement; --only CAL053 runs only CAL053.
+	jsonOut := filepath.Join(t.TempDir(), "filtered.json")
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{
+		"gitlab-review",
+		"--repo", repo,
+		"--git-base", baseSHA,
+		"--git-head", headSHA,
+		"--only", "CAL053",
+		"--dry-run",
+		"--json-out", jsonOut,
+		"--gitlab-url", srv.URL,
+		"--token", "tok",
+		"--project-id", "30",
+		"--mr-iid", "9",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("gitlab-review --only CAL053 exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	raw, err := os.ReadFile(jsonOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := report.ParseJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Findings) != 1 || rep.Findings[0].Rule != config.RuleSetRangeFilter {
+		t.Fatalf("expected only CAL053 finding, got %+v", rep.Findings)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"gitlab-review",
+		"--repo", repo,
+		"--git-base", baseSHA,
+		"--git-head", headSHA,
+		"--skip", "CAL005",
+		"--dry-run",
+		"--gitlab-url", srv.URL,
+		"--token", "tok",
+		"--project-id", "30",
+		"--mr-iid", "9",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("gitlab-review --skip CAL005 without --symbols-dir exit=%d, want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 	}
 }

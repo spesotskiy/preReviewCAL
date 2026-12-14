@@ -17,16 +17,17 @@ import (
 )
 
 type mockGitLabServer struct {
-	mu                sync.Mutex
-	mr                MergeRequest
-	mrGetCount        int
-	changeRefsOnMRGet int
-	diffs             []MRDiff
-	discussions       []Discussion
-	notes             []Note
-	rejectInlineLine  map[int]bool // simulate GitLab HTTP 400 on /discussions and HTTP 422 on /draft_notes
-	nextNoteID        int
-	nextDiscID        int
+	mu                    sync.Mutex
+	mr                    MergeRequest
+	mrGetCount            int
+	changeRefsOnMRGet     int
+	updateDiffRefsOnMRGet int
+	diffs                 []MRDiff
+	discussions           []Discussion
+	notes                 []Note
+	rejectInlineLine      map[int]bool // simulate GitLab HTTP 400 on /discussions and HTTP 422 on /draft_notes
+	nextNoteID            int
+	nextDiscID            int
 
 	// Draft Notes API state (new GitLab). draftAPIStatus != 0 simulates an old
 	// GitLab that answers every draft_notes route with 404/405.
@@ -123,6 +124,9 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 		switch {
 		case r.Method == http.MethodGet && path == mockMRBase:
 			m.mrGetCount++
+			if m.updateDiffRefsOnMRGet > 0 && m.mrGetCount >= m.updateDiffRefsOnMRGet {
+				m.mr.DiffRefs.HeadSHA = m.mr.SHA
+			}
 			if m.changeRefsOnMRGet > 0 && m.mrGetCount == m.changeRefsOnMRGet {
 				m.mr.DiffRefs.HeadSHA = "pushed0000000001"
 				m.mr.SHA = m.mr.DiffRefs.HeadSHA
@@ -1478,6 +1482,9 @@ func TestSyncMRSeverityEscalationReopensResolvedFreshThread(t *testing.T) {
 	if res3.InlineSuppressed != 1 || res3.InlineRelocated != 0 || len(mock.reopenedDiscIDs) != 0 {
 		t.Fatalf("re-resolved error thread must stay suppressed: suppressed=%d relocated=%d reopened=%v", res3.InlineSuppressed, res3.InlineRelocated, mock.reopenedDiscIDs)
 	}
+	if res3.ActiveErrors != 1 || res3.SuppressedFingerprints[strings.ToLower(rep.Findings[0].Fingerprint)] {
+		t.Fatalf("resolved error must stay active and unsuppressed: activeErrors=%d suppressed=%v", res3.ActiveErrors, res3.SuppressedFingerprints)
+	}
 }
 
 func TestSyncMRSeverityEscalationOnStaleResolvedThreadCreatesFresh(t *testing.T) {
@@ -1949,6 +1956,10 @@ func TestSyncMRSummaryResolveSuppressesWarnings(t *testing.T) {
 	}
 	if !strings.Contains(res2.SummaryBody, i18n.Format("enu", i18n.UIGitLabMetaTriage, 0, 7, 3, 0)) {
 		t.Fatalf("run 2: meta line must count all suppressed findings and closed pins:\n%s", res2.SummaryBody)
+	}
+	if !strings.Contains(res2.SummaryBody, i18n.Format("enu", i18n.UIGitLabSummaryAllSuppressed, 7)) ||
+		strings.Contains(res2.SummaryBody, "issues found:") {
+		t.Fatalf("run 2: summary header should report all findings suppressed:\n%s", res2.SummaryBody)
 	}
 	postedBody, ok := mock.updatedDiscNotes[sumNoteID]
 	if !ok {
