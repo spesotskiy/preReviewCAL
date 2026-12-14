@@ -23,7 +23,7 @@ import (
 //     warning instead of an edit.
 //  2. Intra-object: duplicate numeric element IDs (FIELDS, PAGE CONTROLS /
 //     ACTIONS "N" column and ID= property, REPORT DATASET, XMLPORT elements,
-//     MENU items) and TextConst @anchors within the same declaration scope are
+//     MENU items) and parameter/variable @anchors within the same scope are
 //     renumbered to max(group)+1 upward, again only on diff-changed lines.
 
 var (
@@ -60,7 +60,7 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 		}
 		key := e.OwnerPath + "\x00" + e.Kind
 		if e.Kind == "Anchor" {
-			// Declaration anchors (TextConst and other vars) share one counter
+			// Declaration anchors (parameters, TextConst and other vars) share one counter
 			// per scope.
 			key = e.OwnerPath + "\x00TextConst"
 		}
@@ -74,25 +74,32 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 
 	for _, k := range keys {
 		ids := groups[k]
+		if len(ids) < 2 {
+			continue
+		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i].Start < ids[j].Start })
 
+		kind := ids[0].Kind
+		declarations := kind == "Anchor" || kind == "TextConst"
+		seen := make(map[int]bool)
 		maxVal := 0
 		for _, e := range ids {
 			if e.Value > maxVal {
 				maxVal = e.Value
 			}
+			// Reserve unchanged declarations first: a changed parameter can
+			// precede the local variable that already owns its ID.
+			if declarations && !fscope.LineChanged(obj.LineOfOffset(e.Start)) {
+				seen[e.Value] = true
+			}
 		}
-		seen := make(map[int]bool)
 		next := maxVal + 1
-		kind := ids[0].Kind
 		for _, e := range ids {
 			if !seen[e.Value] {
 				seen[e.Value] = true
 				continue
 			}
 			line := obj.LineOfOffset(e.Start)
-			// Duplicate: the later occurrence is the incoming one. Never touch
-			// pre-existing untouched code (git-merge legacy dups).
 			if !fscope.LineChanged(line) {
 				continue
 			}

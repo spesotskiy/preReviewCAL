@@ -854,6 +854,8 @@
 - При слиянии в `TEST` используется `--priority-ref origin/TEST`, при подтягивании `master` — `--priority-ref origin/master`. Без флага базой считаются файлы репозитория за вычетом diff-изменённых.
 - Дубликат нового входящего объекта перенумеровывается в `max(диапазона) + 1`, заголовок `OBJECT` и имя файла (по шаблону `fileNaming`) обновляются; перекрёстные ссылки правятся только в diff-изменённых строках (иначе `warning`).
 - Внутри объекта дубликаты ID секций и `@anchor` в одной области видимости перенумеровываются в `max(группы) + 1` на изменённых строках.
+- Параметры процедуры (включая `VAR`) и её локальные переменные используют общий набор `@ID`. ID самой процедуры в этот набор не входит. В разных процедурах одинаковые `@ID` допустимы.
+- При совпадении `@ID` объявление вне diff сохраняет свой номер, даже если оно стоит ниже изменённого. Если все объявления с этим номером изменены, номер сохраняет первое из них.
 - Дубликат уже существующего объекта при `onConflict: "error"` завершает `check`/`fix` с ошибкой `CONFLICT, resolve manually`.
 
 **Пример (два новых объекта с Table 50050):**
@@ -865,7 +867,17 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
         t50051 - Incoming Beta.txt  (OBJECT Table 50051, файл переименован)
 ```
 
-**Тесты:** [cal040_test.go](internal/cli/cal040_test.go), [uniqueness_test.go](internal/uniqueness/uniqueness_test.go), [cal040_section_ids](testdata/cases/cal040_section_ids/input/p50060%20-%20CAL040%20Section%20IDs.txt)
+**Пример исправления (локальной переменной присвоили ID параметра):**
+
+```diff
+     PROCEDURE CheckSetupDetail@2(OSynchUserSetup1@1002 : Record 5305) : Boolean;
+     VAR
+-      OSynchDependency@1002 : Record 5311;
++      OSynchDependency@1003 : Record 5311;
+     BEGIN
+```
+
+**Тесты:** [правило CAL040](internal/rules/cal040_test.go), [CLI](internal/cli/cal040_test.go), [uniqueness_test.go](internal/uniqueness/uniqueness_test.go), [cal040_section_ids](testdata/cases/cal040_section_ids/input/p50060%20-%20CAL040%20Section%20IDs.txt)
 
 ---
 

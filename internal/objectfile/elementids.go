@@ -13,7 +13,7 @@ var idPropertySections = map[string]bool{
 }
 
 // AllElementIDs returns all numeric element IDs in the object, lazily
-// collecting variable/TextConst @anchors from CODE and triggers on first call.
+// collecting parameter and variable @anchors from CODE and triggers on first call.
 func (o *ObjectFile) AllElementIDs() []ElementID {
 	if o == nil {
 		return nil
@@ -78,20 +78,21 @@ func collectIDProperties(obj *ObjectFile, sectionName string, cleaned string, bo
 // collectTextConstAnchors records the @<id> declaration anchors of variable
 // declarations (TextConst and others: C/SIDE numbers every declaration in a
 // scope with a shared counter, so anchors must be unique per scope). Scopes:
-// global VAR, each procedure's local VAR, and each embedded trigger's VAR.
+// global VAR, each procedure's parameters and locals, and each embedded trigger's VAR.
 func collectTextConstAnchors(obj *ObjectFile) {
 	if obj.Code != nil {
 		cs := obj.CodeSection()
 		base := obj.Code.StartOffset
 		if cs.GlobalVars != nil {
-			obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, cs.GlobalVars, base, "CODE")
+			obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, cs.GlobalVars.Decls, base, "CODE")
 		}
 		for _, p := range cs.Procedures {
-			if p.LocalVars == nil {
-				continue
+			// Merged procedures may share a name, but not a declaration scope.
+			scope := "CODE:" + strings.ToLower(p.Name) + ":" + strconv.Itoa(p.HeaderStart)
+			obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, p.Params, base, scope)
+			if p.LocalVars != nil {
+				obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, p.LocalVars.Decls, base, scope)
 			}
-			scope := "CODE:" + strings.ToLower(p.Name)
-			obj.ElementIDs = appendVarAnchors(obj.ElementIDs, obj.Code.Raw, p.LocalVars, base, scope)
 		}
 	}
 	for _, tr := range obj.Triggers {
@@ -106,12 +107,12 @@ func collectTextConstAnchors(obj *ObjectFile) {
 		// Nested triggers can share an OwnerKey. Their VAR blocks are separate
 		// scopes, so distinguish them by their offsets within this file.
 		scope += ":" + strconv.Itoa(tr.StartOffset)
-		obj.ElementIDs = appendVarAnchors(obj.ElementIDs, tr.Raw, td.LocalVars, tr.StartOffset, scope)
+		obj.ElementIDs = appendVarAnchors(obj.ElementIDs, tr.Raw, td.LocalVars.Decls, tr.StartOffset, scope)
 	}
 }
 
-func appendVarAnchors(dst []ElementID, raw string, vs *cal.VarSection, absBase int, scope string) []ElementID {
-	for _, vd := range vs.Decls {
+func appendVarAnchors(dst []ElementID, raw string, decls []*cal.VarDecl, absBase int, scope string) []ElementID {
+	for _, vd := range decls {
 		if vd.ID == "" {
 			continue
 		}
