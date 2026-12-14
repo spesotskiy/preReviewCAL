@@ -178,7 +178,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 			if len(renames) > 0 {
 				body := tr.Raw[td.BodyStart:td.BodyEnd]
-				newBody := applyIdentifierRenames(body, renames)
+				newBody := applyIdentifierRenames(body, renames, buildLocalScope(nil, nil, td.LocalVars, osym))
 				if newBody != body {
 					edits = append(edits, textEdit{
 						start:   td.BodyStart,
@@ -344,7 +344,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 			if len(renames) > 0 && proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
 				body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-				newBody := applyIdentifierRenames(body, renames)
+				newBody := applyIdentifierRenames(body, renames, buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym))
 				if newBody != body {
 					codeEdits = append(codeEdits, textEdit{
 						start:   proc.BodyStart,
@@ -389,13 +389,13 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 			continue
 		}
-		canon := buildCanonicalMap(nil, nil, td.LocalVars, osym)
+		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		newBody, d := fixIdentifierCasing(body, canon, changedLines, obj, tr.StartOffset+td.BodyStart)
+		newBody, d := fixIdentifierCasing(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
 		if newBody != body {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
@@ -417,13 +417,13 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
 				continue
 			}
-			canon := buildCanonicalMap(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			newBody, d := fixIdentifierCasing(body, canon, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			newBody, d := fixIdentifierCasing(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
 			if newBody != body {
 				codeEdits = append(codeEdits, textEdit{
@@ -470,37 +470,25 @@ func buildOccupiedNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *c
 	return occ
 }
 
-func buildCanonicalMap(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) map[string]string {
-	m := make(map[string]string)
-	// Lower priority first, higher priority overrides.
-	for k, p := range osym.procs {
-		m[k] = p.Name
+func (s *localScope) canonicalName(lower string) (string, bool) {
+	if v, ok := s.lookupVar(lower); ok {
+		return v.Name, true
 	}
-	for k, g := range osym.globals {
-		m[k] = g.Name
+	if p, ok := s.osym.procs[lower]; ok {
+		return p.Name, true
 	}
-	for _, p := range params {
-		m[strings.ToLower(p.Name)] = p.Name
-	}
-	if retVar != nil {
-		m[strings.ToLower(retVar.Name)] = retVar.Name
-	}
-	if localVars != nil {
-		for _, v := range localVars.Decls {
-			m[strings.ToLower(v.Name)] = v.Name
-		}
-	}
-	return m
+	return "", false
 }
 
-func applyIdentifierRenames(body string, renames map[string]string) string {
+func applyIdentifierRenames(body string, renames map[string]string, scope *localScope) string {
 	tokens := cal.Lex(body)
+	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
 	for i, tok := range tokens {
 		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
 			continue
 		}
-		if isMemberAccess(tokens, i) {
+		if fieldArgs[i] || isMemberAccess(tokens, i) {
 			continue
 		}
 		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
@@ -535,8 +523,9 @@ func applyIdentifierRenames(body string, renames map[string]string) string {
 	return applyTextEdits(body, edits)
 }
 
-func fixIdentifierCasing(body string, canon map[string]string, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+func fixIdentifierCasing(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
 	tokens := cal.Lex(body)
+	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
 	var diags []Diagnostic
 
@@ -547,14 +536,14 @@ func fixIdentifierCasing(body string, canon map[string]string, changedLines map[
 		if changedLines != nil && !changedLines[tok.Line] {
 			continue
 		}
-		if isMemberAccess(tokens, i) {
+		if fieldArgs[i] || isMemberAccess(tokens, i) {
 			continue
 		}
 		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
 			continue
 		}
 		curName := tok.IdentName()
-		if expected, ok := canon[strings.ToLower(curName)]; ok && curName != expected {
+		if expected, ok := scope.canonicalName(strings.ToLower(curName)); ok && curName != expected {
 			edits = append(edits, textEdit{
 				start:   tok.Start,
 				end:     tok.End,
