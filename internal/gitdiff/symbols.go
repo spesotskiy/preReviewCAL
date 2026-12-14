@@ -26,11 +26,11 @@ func symbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming co
 	if dir == "" {
 		return nil, false, nil
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := canonicalPath(root)
 	if err != nil {
 		return nil, false, err
 	}
-	absDir, err := filepath.Abs(dir)
+	absDir, err := canonicalPath(dir)
 	if err != nil {
 		return nil, false, err
 	}

@@ -708,12 +708,28 @@ func configDirFor(configPath string) string {
 func resolveMatchPath(filePath, configDir string) string {
 	if configDir != "" {
 		if abs, err := filepath.Abs(filePath); err == nil {
-			if rel, err := filepath.Rel(configDir, abs); err == nil && rel != "" && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return filepath.ToSlash(rel)
+			if rel, ok := relWithin(configDir, abs); ok {
+				return rel
+			}
+			// Retry after resolving symlinks and Windows 8.3 short paths (e.g. RUNNER~1).
+			if canonBase, err := filepath.EvalSymlinks(configDir); err == nil {
+				if canonTarget, err := filepath.EvalSymlinks(abs); err == nil {
+					if rel, ok := relWithin(canonBase, canonTarget); ok {
+						return rel
+					}
+				}
 			}
 		}
 	}
 	return filepath.ToSlash(filepath.Clean(filePath))
+}
+
+func relWithin(base, target string) (string, bool) {
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == "" || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
 }
 
 // resolveSymbolsDir makes a relative "symbolsDir" config value absolute against

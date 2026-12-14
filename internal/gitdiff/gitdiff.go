@@ -48,6 +48,37 @@ func RepoRoot(dir string) (string, error) {
 	return filepath.Clean(strings.TrimSpace(string(out))), nil
 }
 
+// canonicalPath resolves symlinks and Windows 8.3 short paths (e.g. RUNNER~1)
+// so filepath.Rel matches Git's canonical --show-toplevel output.
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	// If the leaf does not exist yet (e.g. deleted file in a commit-range check),
+	// resolve the nearest existing ancestor directory and rejoin the tail.
+	tail := ""
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+	}
+}
+
 // ResolveBaseCommit computes the merge-base between baseRef and headRef (falling back to baseRef).
 func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 	if baseRef == "" {
@@ -346,12 +377,16 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 		}
 	}
 
+	canonRoot, err := canonicalPath(root)
+	if err != nil {
+		canonRoot = root
+	}
 	for _, p := range explicitPaths {
-		abs, err := filepath.Abs(p)
+		abs, err := canonicalPath(p)
 		if err != nil {
 			return nil, err
 		}
-		rel, err := filepath.Rel(root, abs)
+		rel, err := filepath.Rel(canonRoot, abs)
 		if err != nil {
 			return nil, err
 		}
