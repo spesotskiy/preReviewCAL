@@ -103,6 +103,9 @@ func collectTextConstAnchors(obj *ObjectFile) {
 		if scope == "TRIG:" {
 			scope = "TRIG:" + tr.SectionName + ":" + tr.Name
 		}
+		// Nested triggers can share an OwnerKey. Their VAR blocks are separate
+		// scopes, so distinguish them by their offsets within this file.
+		scope += ":" + strconv.Itoa(tr.StartOffset)
 		obj.ElementIDs = appendVarAnchors(obj.ElementIDs, tr.Raw, td.LocalVars, tr.StartOffset, scope)
 	}
 }
