@@ -71,18 +71,18 @@
     "CAL040": { "enabled": true, "placement": "inline" },
     "CAL041": { "enabled": true, "renameSuffix": "", "placement": "inline" },
     "CAL050": { "enabled": true, "placement": "inline" },
-    "CAL051": { "enabled": true, "placement": "inline" },
+    "CAL051": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL052": { "enabled": true, "placement": "inline" },
     "CAL053": { "enabled": true, "placement": "inline" },
-    "CAL054": { "enabled": true, "placement": "inline" },
+    "CAL054": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL055": { "enabled": true, "placement": "inline" },
     "CAL056": { "enabled": true, "placement": "summary" },
     "CAL057": { "enabled": true, "placement": "summary" },
     "CAL058": { "enabled": true, "placement": "inline" },
     "CAL059": { "enabled": true, "placement": "inline" },
     "CAL060": { "enabled": true, "placement": "inline" },
-    "CAL061": { "enabled": true, "placement": "inline" },
+    "CAL061": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL062": { "enabled": true, "placement": "inline" },
-    "CAL063": { "enabled": true, "placement": "inline" }
+    "CAL063": { "enabled": true, "placement": "inline", "severity": "error" }
   }
 }
