@@ -384,6 +384,16 @@ func (c *Client) BulkPublishDraftNotes(ctx context.Context, projectID string, mr
 	return err
 }
 
+// publishReview submits this run's draft notes and an optional summary together.
+func (c *Client) publishReview(ctx context.Context, projectID string, mrIID int, note string, ids []int) error {
+	payload := struct {
+		Note string `json:"note,omitempty"`
+		IDs  []int  `json:"ids"`
+	}{Note: note, IDs: ids}
+	_, err := c.doJSON(ctx, http.MethodPost, c.mrPath(projectID, mrIID, "/draft_notes/bulk_publish"), payload, nil)
+	return err
+}
+
 // CreateDiscussion creates a new top-level resolvable discussion thread on the MR
 // (no diff position, so GitLab renders it with a Resolve button).
 func (c *Client) CreateDiscussion(ctx context.Context, projectID string, mrIID int, body string) (*Discussion, error) {
