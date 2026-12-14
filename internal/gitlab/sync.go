@@ -1195,7 +1195,7 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 
 	// Summary-tier findings grouped by file in collapsible <details> blocks.
 	if len(summaryFindings) > 0 {
-		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabStyleHeader, len(summaryFindings)))
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabStyleHeader, formatStyleSeverityCounts(summaryFindings)))
 
 		byFile := make(map[string][]report.Finding)
 		var fileOrder []string
@@ -1209,7 +1209,8 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 
 		for _, file := range fileOrder {
 			items := byFile[file]
-			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%d)</summary>\n\n", escapeHTML(file), len(items))
+			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%s)</summary>\n\n",
+				escapeHTML(file), formatStyleSeverityCounts(items))
 			b.WriteString(i18n.Format(lang, i18n.UIGitLabStyleTableHeader) + "\n")
 			b.WriteString("| ---: | --- | --- | :---: | --- |\n")
 			for _, f := range items {
@@ -1229,6 +1230,22 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		fmt.Fprintf(&b, "\n%s%s -->", summaryAckMarkerPrefix, strings.Join(ackFPs, ","))
 	}
 	return b.String()
+}
+
+func formatStyleSeverityCounts(findings []report.Finding) string {
+	counts := make(map[string]int)
+	for _, f := range findings {
+		counts[severityIcon(f.Severity)]++
+	}
+
+	var parts []string
+	for _, severity := range []rules.Severity{rules.SeverityError, rules.SeverityWarning, rules.SeverityInfo} {
+		icon := severityIcon(string(severity))
+		if count := counts[icon]; count > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", icon, count))
+		}
+	}
+	return strings.Join(parts, " ")
 }
 
 func severityIcon(sev string) string {

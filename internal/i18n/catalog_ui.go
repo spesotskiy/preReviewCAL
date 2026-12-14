@@ -150,8 +150,8 @@ func init() {
 			RUS: "позиция diff",
 		},
 		UIGitLabStyleHeader: {
-			ENU: "#### Style and formatting findings (%d)",
-			RUS: "#### Замечания по стилю и оформлению (%d)",
+			ENU: "#### Style and formatting findings (%s)",
+			RUS: "#### Замечания по стилю и оформлению (%s)",
 		},
 		UIGitLabStyleTableHeader: {
 			ENU: "| Line | Rule | Severity | Auto-fix | Description |",
