@@ -31,6 +31,22 @@ jobs:
     - name: Test
       run: go test -v ./...
 
+    - name: Generate Windows version resource
+      run: |
+        version=0.0.0-dev
+        if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+          version="${GITHUB_REF_NAME#v}"
+        fi
+        go run github.com/tc-hib/go-winres@v0.3.3 simply \
+          --arch amd64 \
+          --out cmd/prereviewcal/rsrc \
+          --manifest none \
+          --product-name PreReviewCAL \
+          --file-description "PreReviewCAL - C/AL code review tool" \
+          --original-filename prereviewcal.exe \
+          --file-version "$version" \
+          --product-version "$version"
+
     - name: Build Windows binary
       env:
         GOOS: windows
