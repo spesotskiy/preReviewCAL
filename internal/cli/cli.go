@@ -19,6 +19,7 @@ import (
 	"prereviewcal/internal/report"
 	"prereviewcal/internal/rules"
 	"prereviewcal/internal/uniqueness"
+	"prereviewcal/internal/version"
 )
 
 // Run executes the CLI with the given arguments and returns a process exit code.
@@ -30,6 +31,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	cmd := args[0]
 	switch cmd {
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, version.String())
+		return 0
 	case "fix", "check":
 		return runCommand(cmd, args[1:], stdout, stderr)
 	case "gitlab-review":
@@ -51,6 +55,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal fix [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal check [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  prereviewcal version (or --version)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json configuration file")
