@@ -807,6 +807,61 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 	}
 }
 
+func TestRenderSummaryStyleSeverityCounts(t *testing.T) {
+	findings := []report.Finding{
+		{File: "a.txt", Line: 1, Rule: "CAL001", Severity: "ERROR"},
+		{File: "a.txt", Line: 2, Rule: "CAL002", Severity: "Warning"},
+		{File: "a.txt", Line: 3, Rule: "CAL003", Severity: "info"},
+		{File: "b.txt", Line: 1, Rule: "CAL004", Severity: "warning"},
+		{File: "b.txt", Line: 2, Rule: "CAL005", Severity: ""},
+		{File: "c.txt", Line: 1, Rule: "CAL006", Severity: "INFO"},
+	}
+	demoted := []demotedFinding{{
+		finding: report.Finding{File: "outside.txt", Severity: "error"},
+		reason:  "outside diff",
+	}}
+	rep := &report.Report{
+		Summary:  report.ReportSummary{FilesChecked: 4},
+		Findings: append([]report.Finding{demoted[0].finding}, findings...),
+	}
+	want := map[string][]string{
+		"rus": {
+			"#### Замечания по стилю и оформлению (🔴 1 🟡 2 🔵 3)",
+			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
+			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
+			"<summary><code>c.txt</code> (🔵 1)</summary>",
+		},
+		"enu": {
+			"#### Style and formatting findings (🔴 1 🟡 2 🔵 3)",
+			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
+			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
+			"<summary><code>c.txt</code> (🔵 1)</summary>",
+		},
+	}
+	for lang, expected := range want {
+		t.Run(lang, func(t *testing.T) {
+			body := renderSummaryBody(
+				rep,
+				nil,
+				&SyncResult{},
+				demoted,
+				findings,
+				lang,
+				nil,
+				false,
+			)
+			for _, text := range expected {
+				if !strings.Contains(body, text) {
+					t.Errorf("summary missing %q:\n%s", text, body)
+				}
+			}
+			if !strings.Contains(body, "| `outside.txt` |") || strings.Contains(body, "<summary><code>outside.txt</code>") {
+				t.Errorf("demoted finding should remain outside the style section:\n%s", body)
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Relocation of stale/drifted open inline threads.
 // ---------------------------------------------------------------------------
