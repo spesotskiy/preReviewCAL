@@ -8,6 +8,7 @@ const (
 	UIGitLabSummaryClean            = "ui.gitlab.summary.clean"
 	UIGitLabSummaryErrors           = "ui.gitlab.summary.errors"
 	UIGitLabSummaryWarnings         = "ui.gitlab.summary.warnings"
+	UIGitLabSummaryAllSuppressed    = "ui.gitlab.summary.all-suppressed"
 	UIGitLabMetaCommit              = "ui.gitlab.meta.commit"
 	UIGitLabMetaFiles               = "ui.gitlab.meta.files"
 	UIGitLabMetaResolved            = "ui.gitlab.meta.resolved"
@@ -68,6 +69,10 @@ func init() {
 		UIGitLabSummaryWarnings: {
 			ENU: "### ⚠️ PreReviewCAL — issues found: %d",
 			RUS: "### ⚠️ PreReviewCAL — найдено замечаний: %d",
+		},
+		UIGitLabSummaryAllSuppressed: {
+			ENU: "### ✅ PreReviewCAL — all warnings suppressed (%d)",
+			RUS: "### ✅ PreReviewCAL — все предупреждения подавлены (%d)",
 		},
 		UIGitLabMetaCommit: {
 			ENU: "commit `%s`",

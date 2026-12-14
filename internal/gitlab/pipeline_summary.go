@@ -102,7 +102,7 @@ func renderNotificationLine(user, id, lang string, rep *report.Report, review co
 
 // ReviewExitCode keeps the GitLab notification and the CI job status in sync.
 func (res *SyncResult) ReviewExitCode(rep *report.Report, review config.ReviewConfig) int {
-	if report.ShouldFail(rep, review.FailOn) {
+	if report.ShouldFailFiltered(rep, review.FailOn, res.SuppressedFingerprints) {
 		return 1
 	}
 	if review.WarnExitCode > 0 && (res.ActiveWarnings > 0 || res.ActiveErrors > 0) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/report"
 )
 
@@ -132,5 +133,39 @@ func TestCLICheckTextAndJSONUseSameFindings(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPrepareDiskWorkspaceIsLazy(t *testing.T) {
+	symbols := t.TempDir()
+	usedPath := filepath.Join(symbols, "t50123 - Used Table.txt")
+	unusedPath := filepath.Join(symbols, "t50124 - Unused Table.txt")
+	writeFile(t, usedPath, snapshotTable("Quantity"))
+	writeFile(t, unusedPath, "OBJECT Table 50124 Unused Table\n{\n  FIELDS\n  {\n    { 1 ; ; Amount ; Decimal }\n  }\n}\n")
+
+	ws, err := prepareDiskWorkspace(config.Default().FileNaming, symbols, nil)
+	if err != nil {
+		t.Fatalf("prepareDiskWorkspace: %v", err)
+	}
+
+	// Remove the unreferenced table BEFORE any lookup: an eager workspace would
+	// have already read and parsed it; a lazy workspace must not have touched it.
+	if err := os.Remove(unusedPath); err != nil {
+		t.Fatal(err)
+	}
+	if got := ws.LookupTable(50124); got != nil {
+		t.Fatalf("unreferenced table was eagerly parsed during prepareDiskWorkspace: %+v", got)
+	}
+
+	// Referenced table is parsed lazily on first lookup and cached thereafter.
+	used := ws.LookupTable(50123)
+	if used == nil || !used.HasField("Quantity") {
+		t.Fatalf("referenced table failed lazy lookup: %+v", used)
+	}
+	if err := os.Remove(usedPath); err != nil {
+		t.Fatal(err)
+	}
+	if cached := ws.LookupTable(50123); cached != used {
+		t.Fatalf("expected cached schema after first lookup, got %+v", cached)
 	}
 }

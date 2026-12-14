@@ -19,6 +19,9 @@ type Client struct {
 	apiBaseURL string
 	token      string
 	httpClient *http.Client
+	maxRetries int
+	retryDelay time.Duration
+	sleep      func(context.Context, time.Duration) error
 }
 
 // ClientOptions configures a GitLab API client.
@@ -28,6 +31,9 @@ type ClientOptions struct {
 	InsecureSkipVerify bool
 	Timeout            time.Duration
 	HTTPClient         *http.Client // optional override for tests
+	MaxRetries         int
+	RetryBaseDelay     time.Duration
+	Sleep              func(context.Context, time.Duration) error
 }
 
 // APIError represents a non-2xx HTTP response from GitLab.
@@ -69,10 +75,27 @@ func NewClient(opts ClientOptions) (*Client, error) {
 			Transport: tr,
 		}
 	}
+	maxRetries := opts.MaxRetries
+	if maxRetries == 0 {
+		maxRetries = 3
+	} else if maxRetries < 0 {
+		maxRetries = 0
+	}
+	retryDelay := opts.RetryBaseDelay
+	if retryDelay <= 0 {
+		retryDelay = 500 * time.Millisecond
+	}
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = contextSleep
+	}
 	return &Client{
 		apiBaseURL: base,
 		token:      strings.TrimSpace(opts.Token),
 		httpClient: hc,
+		maxRetries: maxRetries,
+		retryDelay: retryDelay,
+		sleep:      sleep,
 	}, nil
 }
 
@@ -145,48 +168,98 @@ func (c *Client) mrPath(projectID string, mrIID int, suffix string) string {
 }
 
 func (c *Client) doJSON(ctx context.Context, method, rawURL string, reqBody any, out any) (http.Header, error) {
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if reqBody != nil {
 		b, err := json.Marshal(reqBody)
 		if err != nil {
 			return nil, fmt.Errorf("marshal request: %w", err)
 		}
-		bodyReader = bytes.NewReader(b)
+		bodyBytes = b
 	}
-	req, err := http.NewRequestWithContext(ctx, method, rawURL, bodyReader)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("PRIVATE-TOKEN", c.token)
-	req.Header.Set("Accept", "application/json")
-	if reqBody != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return resp.Header, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.Header, &APIError{
-			Method:     method,
-			URL:        rawURL,
-			StatusCode: resp.StatusCode,
-			Body:       string(respBytes),
+	for attempt := 0; ; attempt++ {
+		var reqBodyReader io.Reader
+		if bodyBytes != nil {
+			reqBodyReader = bytes.NewReader(bodyBytes)
 		}
-	}
-	if out != nil && len(respBytes) > 0 {
-		if err := json.Unmarshal(respBytes, out); err != nil {
-			return resp.Header, fmt.Errorf("decode response from %s %s: %w", method, rawURL, err)
+		req, err := http.NewRequestWithContext(ctx, method, rawURL, reqBodyReader)
+		if err != nil {
+			return nil, err
 		}
+		req.Header.Set("PRIVATE-TOKEN", c.token)
+		req.Header.Set("Accept", "application/json")
+		if reqBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if method == http.MethodGet && attempt < c.maxRetries && ctx.Err() == nil {
+				if sleepErr := c.sleep(ctx, c.retryDelay*time.Duration(1<<attempt)); sleepErr != nil {
+					return nil, sleepErr
+				}
+				continue
+			}
+			return nil, err
+		}
+		respBytes, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			if method == http.MethodGet && attempt < c.maxRetries && ctx.Err() == nil {
+				if sleepErr := c.sleep(ctx, c.retryDelay*time.Duration(1<<attempt)); sleepErr != nil {
+					return resp.Header, sleepErr
+				}
+				continue
+			}
+			return resp.Header, readErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			apiErr := &APIError{Method: method, URL: rawURL, StatusCode: resp.StatusCode, Body: string(respBytes)}
+			if method == http.MethodGet && attempt < c.maxRetries && retryableStatus(resp.StatusCode) && ctx.Err() == nil {
+				delay := c.retryDelay * time.Duration(1<<attempt)
+				if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+					if seconds, parseErr := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); parseErr == nil && seconds >= 0 {
+						after := time.Duration(seconds) * time.Second
+						if after > 10*time.Second {
+							after = 10 * time.Second
+						}
+						if after > delay {
+							delay = after
+						}
+					}
+				}
+				if sleepErr := c.sleep(ctx, delay); sleepErr != nil {
+					return resp.Header, sleepErr
+				}
+				continue
+			}
+			return resp.Header, apiErr
+		}
+		if out != nil && len(respBytes) > 0 {
+			if err := json.Unmarshal(respBytes, out); err != nil {
+				return resp.Header, fmt.Errorf("decode response from %s %s: %w", method, rawURL, err)
+			}
+		}
+		return resp.Header, nil
 	}
-	return resp.Header, nil
+}
+
+func retryableStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func contextSleep(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 // GetMergeRequest fetches MR metadata including diff_refs.

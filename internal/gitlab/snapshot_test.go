@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/report"
@@ -62,7 +63,10 @@ func TestSyncMRSnapshotGuardRejectsMismatchesAndIncompleteIdentity(t *testing.T)
 		}
 		_, err = SyncMR(context.Background(), client, &report.Report{
 			BaseSHA: "base0000", HeadSHA: "head111122223333",
-		}, SyncOptions{ProjectID: "99", MRIID: 42, RequireSnapshot: true})
+		}, SyncOptions{
+			ProjectID: "99", MRIID: 42, RequireSnapshot: true,
+			Sleep: func(context.Context, time.Duration) error { return nil },
+		})
 		if err == nil || !strings.Contains(err.Error(), "diff refs are missing") {
 			t.Fatalf("error = %v, want fail-closed missing refs error", err)
 		}
@@ -87,6 +91,9 @@ func TestSyncMRSnapshotGuardRejectsMismatchesAndIncompleteIdentity(t *testing.T)
 		}
 		if len(mock.mutatingCalls) != 0 {
 			t.Fatalf("outdated refs caused mutations: %v", mock.mutatingCalls)
+		}
+		if mock.mrGetCount != 1 {
+			t.Fatalf("stale report triggered %d MR reads, want one (no retry)", mock.mrGetCount)
 		}
 	})
 }
@@ -114,6 +121,57 @@ func TestSyncMRSnapshotMatchingReportMutatesNormally(t *testing.T) {
 	}
 	if res.InlineCreated != 1 || mock.bulkPublishCalls != 1 || len(mock.mutatingCalls) == 0 {
 		t.Fatalf("matching report did not sync normally: result=%+v calls=%v", res, mock.mutatingCalls)
+	}
+}
+
+func TestSyncMRSnapshotRetriesDiffRefsLag(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	defer srv.Close()
+	mock.mr.DiffRefs.HeadSHA = "old-head"
+	mock.updateDiffRefsOnMRGet = 3 // first two reads are stale; third catches up
+	mock.diffs = []MRDiff{{OldPath: "a.txt", NewPath: "a.txt", Diff: "@@ -1,1 +1,2 @@\n old\n+new\n"}}
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := &report.Report{
+		BaseSHA: "base0000", HeadSHA: "head111122223333",
+		Findings: []report.Finding{{
+			File: "a.txt", Line: 2, Rule: "CAL053", Severity: "warning",
+			Placement: config.PlacementInline, Message: "finding", Fingerprint: "aaaaaaaaaaaaaaaa",
+		}},
+	}
+	res, err := SyncMR(context.Background(), client, rep, SyncOptions{
+		ProjectID: "99", MRIID: 42, Review: config.Default().Review, RequireSnapshot: true,
+		SnapshotRetryAttempts: 3, Sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("SyncMR failed after diff refs caught up: %v", err)
+	}
+	if mock.mrGetCount != 4 || res.InlineCreated != 1 || len(mock.mutatingCalls) == 0 {
+		t.Fatalf("unexpected result/get count: result=%+v gets=%d mutations=%v", res, mock.mrGetCount, mock.mutatingCalls)
+	}
+}
+
+func TestSyncMRSnapshotLagExhaustionDoesNotMutate(t *testing.T) {
+	mock, srv := newMockGitLabServer(t)
+	defer srv.Close()
+	mock.mr.DiffRefs.HeadSHA = "old-head"
+	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = SyncMR(context.Background(), client, &report.Report{
+		BaseSHA: "base0000", HeadSHA: "head111122223333",
+	}, SyncOptions{
+		ProjectID: "99", MRIID: 42, RequireSnapshot: true, SnapshotRetryAttempts: 2,
+		Sleep: func(context.Context, time.Duration) error { return nil },
+	})
+	if err == nil || !strings.Contains(err.Error(), "diff refs are not current") {
+		t.Fatalf("error = %v, want outdated diff refs error", err)
+	}
+	if mock.mrGetCount != 3 || len(mock.mutatingCalls) != 0 {
+		t.Fatalf("unexpected GET/mutation count: gets=%d mutations=%v", mock.mrGetCount, mock.mutatingCalls)
 	}
 }
 

@@ -226,6 +226,39 @@ func TestShouldFailPolicies(t *testing.T) {
 	}
 }
 
+func TestShouldFailFilteredPolicies(t *testing.T) {
+	rep := &Report{Findings: []Finding{
+		{Severity: "warning", Placement: config.PlacementInline, Fingerprint: "ABC"},
+		{Severity: "error", Placement: config.PlacementInline, Fingerprint: "ERR"},
+		{Severity: "warning", Placement: config.PlacementSummary, Fingerprint: "SUM"},
+		{Severity: "error", Placement: config.PlacementIgnore, Fingerprint: "IGN"},
+	}}
+	suppressed := map[string]bool{"abc": true, "sum": true}
+	tests := []struct {
+		policy string
+		want   bool
+	}{
+		{config.FailOnError, true},
+		{config.FailOnInline, true}, // the error remains active
+		{config.FailOnAny, true},    // the error remains active
+		{config.FailOnNever, false},
+	}
+	for _, tc := range tests {
+		if got := ShouldFailFiltered(rep, tc.policy, suppressed); got != tc.want {
+			t.Errorf("ShouldFailFiltered(%q) = %v, want %v", tc.policy, got, tc.want)
+		}
+	}
+	warningsOnly := &Report{Findings: []Finding{
+		{Severity: "warning", Placement: config.PlacementInline, Fingerprint: "ABC"},
+		{Severity: "warning", Placement: config.PlacementSummary, Fingerprint: "SUM"},
+	}}
+	if ShouldFailFiltered(warningsOnly, config.FailOnInline, suppressed) ||
+		ShouldFailFiltered(warningsOnly, config.FailOnAny, suppressed) ||
+		ShouldFailFiltered(warningsOnly, config.FailOnError, suppressed) {
+		t.Fatal("suppressed warnings should not fail inline/any/error policies")
+	}
+}
+
 func TestReportLanguageAndFingerprintStability(t *testing.T) {
 	args := []any{"codeunit", 50002, "objects/c50002 - Dup.txt", 1, "objects/c50001 - Demo.txt"}
 	enuMsg := i18n.FormatENU(i18n.MsgCAL040ConflictClaimed, args...)

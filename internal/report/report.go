@@ -484,6 +484,46 @@ func ShouldFail(r *Report, failOn string) bool {
 	}
 }
 
+// ShouldFailFiltered applies the failOn policy while treating acknowledged
+// non-error findings as suppressed. Errors remain fail-worthy regardless of
+// manual thread resolution.
+func ShouldFailFiltered(r *Report, failOn string, suppressed map[string]bool) bool {
+	if r == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(failOn)) {
+	case config.FailOnNever:
+		return false
+	case config.FailOnError, "":
+		for _, f := range r.Findings {
+			if f.Placement != config.PlacementIgnore && strings.EqualFold(strings.TrimSpace(f.Severity), string(rules.SeverityError)) {
+				return true
+			}
+		}
+	case config.FailOnInline:
+		for _, f := range r.Findings {
+			if f.Placement == config.PlacementInline &&
+				(strings.EqualFold(strings.TrimSpace(f.Severity), string(rules.SeverityError)) || !suppressed[strings.ToLower(f.Fingerprint)]) {
+				return true
+			}
+		}
+	case config.FailOnAny:
+		for _, f := range r.Findings {
+			if f.Placement != config.PlacementIgnore &&
+				(strings.EqualFold(strings.TrimSpace(f.Severity), string(rules.SeverityError)) || !suppressed[strings.ToLower(f.Fingerprint)]) {
+				return true
+			}
+		}
+	default:
+		for _, f := range r.Findings {
+			if f.Placement != config.PlacementIgnore && strings.EqualFold(strings.TrimSpace(f.Severity), string(rules.SeverityError)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func splitLines1Based(b []byte) []string {
 	if len(b) == 0 {
 		return nil

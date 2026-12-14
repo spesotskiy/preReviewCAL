@@ -48,6 +48,37 @@ func RepoRoot(dir string) (string, error) {
 	return filepath.Clean(strings.TrimSpace(string(out))), nil
 }
 
+// canonicalPath resolves symlinks and Windows 8.3 short paths (e.g. RUNNER~1)
+// so filepath.Rel matches Git's canonical --show-toplevel output.
+func canonicalPath(p string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved, nil
+	}
+	// If the leaf does not exist yet (e.g. deleted file in a commit-range check),
+	// resolve the nearest existing ancestor directory and rejoin the tail.
+	tail := ""
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		if tail == "" {
+			tail = filepath.Base(cur)
+		} else {
+			tail = filepath.Join(filepath.Base(cur), tail)
+		}
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(resolved, tail), nil
+		}
+	}
+}
+
 // ResolveBaseCommit computes the merge-base between baseRef and headRef (falling back to baseRef).
 func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 	if baseRef == "" {
@@ -140,6 +171,15 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 	}
 
 	var targets []TargetFile
+	reader := NewBlobReader(root)
+	defer reader.Close()
+	stagedOIDs := map[string]string{}
+	if opts.Mode == ModeStaged && len(relPaths) > 0 {
+		stagedOIDs, err = stagedObjectIDs(root, relPaths)
+		if err != nil {
+			return nil, root, Snapshot{}, err
+		}
+	}
 	for _, rel := range relPaths {
 		if !strings.EqualFold(filepath.Ext(rel), ".txt") {
 			continue
@@ -148,7 +188,7 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 
 		var baseBytes []byte
 		if baseCommit != "" {
-			if b, err := gitShowBlob(root, baseCommit+":"+rel); err == nil {
+			if b, err := reader.Read(baseCommit + ":" + rel); err == nil {
 				baseBytes = b
 			}
 		}
@@ -158,16 +198,16 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 		var indexOID string
 		switch opts.Mode {
 		case ModeCommitRange:
-			currBytes, err = gitShowBlob(root, headRef+":"+rel)
+			currBytes, err = reader.Read(headRef + ":" + rel)
 			if err != nil {
 				return nil, root, Snapshot{}, fmt.Errorf("read %s at %s: %w", rel, headRef, err)
 			}
 		case ModeStaged:
-			indexOID, err = stagedObjectID(root, rel)
-			if err != nil {
-				return nil, root, Snapshot{}, err
+			indexOID = stagedOIDs[rel]
+			if indexOID == "" {
+				return nil, root, Snapshot{}, fmt.Errorf("read staged object ID for %s: path is missing or has unmerged index stages", rel)
 			}
-			currBytes, err = runGit(root, "cat-file", "blob", indexOID)
+			currBytes, err = reader.Read(indexOID)
 			if err != nil {
 				return nil, root, Snapshot{}, fmt.Errorf("read staged %s: %w", rel, err)
 			}
@@ -198,11 +238,38 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 }
 
 func stagedObjectID(repoRoot, relPath string) (string, error) {
-	oid, err := runGit(repoRoot, "rev-parse", "--verify", ":"+relPath)
+	oids, err := stagedObjectIDs(repoRoot, []string{relPath})
 	if err != nil {
-		return "", fmt.Errorf("read staged object ID for %s: %w", relPath, err)
+		return "", err
 	}
-	return strings.TrimSpace(string(oid)), nil
+	if oids[relPath] == "" {
+		return "", fmt.Errorf("read staged object ID for %s: path is missing or has unmerged index stages", relPath)
+	}
+	return oids[relPath], nil
+}
+
+func stagedObjectIDs(repoRoot string, paths []string) (map[string]string, error) {
+	result := make(map[string]string, len(paths))
+	if len(paths) == 0 {
+		return result, nil
+	}
+	args := []string{"--literal-pathspecs", "ls-files", "--stage", "-z", "--"}
+	args = append(args, paths...)
+	out, err := runGit(repoRoot, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read staged object IDs: %w", err)
+	}
+	for _, record := range strings.Split(string(out), "\x00") {
+		meta, path, ok := strings.Cut(record, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(meta)
+		if len(fields) == 3 && fields[2] == "0" {
+			result[path] = fields[1]
+		}
+	}
+	return result, nil
 }
 
 // ValidateStagedWorktree ensures every selected path still corresponds to its
@@ -211,10 +278,18 @@ func stagedObjectID(repoRoot, relPath string) (string, error) {
 // EOL conversion (core.autocrlf/.gitattributes) but rejects edits Git considers
 // different from the index, including edits made since collection.
 func ValidateStagedWorktree(repoRoot string, targets []TargetFile) error {
+	paths := make([]string, len(targets))
+	for i := range targets {
+		paths[i] = targets[i].RelPath
+	}
+	stagedOIDs, err := stagedObjectIDs(repoRoot, paths)
+	if err != nil {
+		return err
+	}
 	for _, tf := range targets {
-		staged, err := stagedObjectID(repoRoot, tf.RelPath)
-		if err != nil {
-			return err
+		staged := stagedOIDs[tf.RelPath]
+		if staged == "" {
+			return fmt.Errorf("read staged object ID for %s: path is missing or has unmerged index stages", tf.RelPath)
 		}
 		if staged != tf.IndexOID {
 			return fmt.Errorf("%s: Git index changed while preparing staged fix; no files were written", tf.RelPath)
@@ -302,12 +377,16 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 		}
 	}
 
+	canonRoot, err := canonicalPath(root)
+	if err != nil {
+		canonRoot = root
+	}
 	for _, p := range explicitPaths {
-		abs, err := filepath.Abs(p)
+		abs, err := canonicalPath(p)
 		if err != nil {
 			return nil, err
 		}
-		rel, err := filepath.Rel(root, abs)
+		rel, err := filepath.Rel(canonRoot, abs)
 		if err != nil {
 			return nil, err
 		}

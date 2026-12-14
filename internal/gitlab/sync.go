@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/i18n"
@@ -44,7 +45,10 @@ type SyncOptions struct {
 	// RequireSnapshot rejects reports without both analyzed commit SHAs and
 	// requires them to match the MR's DiffRefs. Mutating CLI commands should
 	// set this; false preserves compatibility for legacy report callers/dry-runs.
-	RequireSnapshot bool
+	RequireSnapshot       bool
+	SnapshotRetryAttempts int
+	SnapshotRetryDelay    time.Duration
+	Sleep                 func(context.Context, time.Duration) error
 }
 
 // SyncResult summarizes every action performed (or planned in DryRun) on the MR.
@@ -68,10 +72,11 @@ type SyncResult struct {
 	inlineNoteIDs    map[string]int
 	suppressedFPs    map[string]bool
 
-	InlineDraftsPublished int // inline draft notes materialized via one bulk_publish call
-	SummarySuppressed     int // non-error summary/demoted findings suppressed via resolved summary discussion
-	ActiveWarnings        int // unsuppressed non-ignored warning/info findings remaining
-	ActiveErrors          int // unsuppressed non-ignored error findings remaining
+	InlineDraftsPublished  int // inline draft notes materialized via one bulk_publish call (one consolidated notification)
+	SummarySuppressed      int // non-error summary/demoted findings suppressed via resolved summary discussion
+	ActiveWarnings         int // unsuppressed non-ignored warning/info findings remaining
+	ActiveErrors           int // unsuppressed non-ignored error findings remaining
+	SuppressedFingerprints map[string]bool
 }
 
 type botThread struct {
@@ -178,11 +183,42 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	// Output language for MR comment bodies (empty / unknown -> default rus).
 	lang := i18n.Normalize(opts.Language)
 
+	snapshotGuard := opts.RequireSnapshot || rep.BaseSHA != "" || rep.HeadSHA != ""
 	mr, err := client.GetMergeRequest(ctx, opts.ProjectID, opts.MRIID)
 	if err != nil {
 		return nil, fmt.Errorf("fetch merge request !%d: %w", opts.MRIID, err)
 	}
-	snapshotGuard := opts.RequireSnapshot || rep.BaseSHA != "" || rep.HeadSHA != ""
+	if snapshotGuard && strings.TrimSpace(mr.SHA) != "" &&
+		strings.EqualFold(strings.TrimSpace(mr.SHA), strings.TrimSpace(rep.HeadSHA)) &&
+		!strings.EqualFold(strings.TrimSpace(mr.SHA), strings.TrimSpace(mr.DiffRefs.HeadSHA)) {
+		attempts := opts.SnapshotRetryAttempts
+		if attempts == 0 {
+			attempts = 4
+		}
+		delay := opts.SnapshotRetryDelay
+		if delay <= 0 {
+			delay = 1500 * time.Millisecond
+		}
+		sleep := opts.Sleep
+		if sleep == nil {
+			sleep = contextSleep
+		}
+		for attempt := 0; attempts > 0 && attempt < attempts; attempt++ {
+			if err := sleep(ctx, delay); err != nil {
+				return nil, fmt.Errorf("wait for GitLab MR diff refs: %w", err)
+			}
+			mr, err = client.GetMergeRequest(ctx, opts.ProjectID, opts.MRIID)
+			if err != nil {
+				return nil, fmt.Errorf("fetch merge request !%d: %w", opts.MRIID, err)
+			}
+			// Only wait for Sidekiq when this report still describes the current
+			// source head. A newer source head means the report is stale.
+			if !strings.EqualFold(strings.TrimSpace(mr.SHA), strings.TrimSpace(rep.HeadSHA)) ||
+				strings.EqualFold(strings.TrimSpace(mr.SHA), strings.TrimSpace(mr.DiffRefs.HeadSHA)) {
+				break
+			}
+		}
+	}
 	if err := validateReportSnapshot(rep, mr, opts.RequireSnapshot); err != nil {
 		return nil, err
 	}
@@ -227,9 +263,10 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		headSHA = mr.SHA
 	}
 	res := &SyncResult{
-		MRWebURL:     mr.WebURL,
-		TargetBranch: mr.TargetBranch,
-		HeadSHA:      headSHA,
+		MRWebURL:               mr.WebURL,
+		TargetBranch:           mr.TargetBranch,
+		HeadSHA:                headSHA,
+		SuppressedFingerprints: make(map[string]bool),
 	}
 
 	// 0. Locate the sticky summary BEFORE reconciling inline threads: when a
@@ -364,7 +401,9 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			res.inlineNoteIDs[latestResolved.fingerprint] = latestResolved.rootNoteID
 			if !isSeverityChanged(latestResolved.severity, f.Severity) {
 				res.InlineSuppressed++
-				suppressedFPs[strings.ToLower(f.Fingerprint)] = true
+				if !isErrorFinding(f) {
+					suppressedFPs[strings.ToLower(f.Fingerprint)] = true
+				}
 				continue
 			}
 			// Severity changed on a previously resolved thread:
@@ -382,7 +421,9 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 					}
 				}
 				res.InlineSuppressed++
-				suppressedFPs[strings.ToLower(f.Fingerprint)] = true
+				if !isErrorFinding(f) {
+					suppressedFPs[strings.ToLower(f.Fingerprint)] = true
+				}
 				continue
 			}
 			if !isThreadPositionStale(latestResolved, f, headSHA) {
@@ -596,6 +637,9 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		} else {
 			res.ActiveWarnings++
 		}
+	}
+	for fp := range suppressedFPs {
+		res.SuppressedFingerprints[fp] = true
 	}
 
 	if !opts.DryRun {
@@ -1126,7 +1170,7 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 			continue
 		}
 		fp := strings.ToLower(f.Fingerprint)
-		if res.suppressedFPs[fp] {
+		if res.suppressedFPs[fp] && !isErrorFinding(f) {
 			suppressedCount++
 		}
 		if _, attached := res.inlineNoteIDs[fp]; attached {
@@ -1136,7 +1180,7 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		if isErrorFinding(f) {
 			hasErrors = true
 		}
-		if f.Fixable {
+		if f.Fixable && !(res.suppressedFPs[fp] && !isErrorFinding(f)) {
 			fixableCount++
 		}
 	}
@@ -1155,9 +1199,12 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 	for _, df := range demoted {
 		reasons[strings.ToLower(df.finding.Fingerprint)] = df.reason
 	}
-	if total == 0 {
+	switch {
+	case total == 0:
 		b.WriteString(i18n.Format(lang, i18n.UIGitLabSummaryClean) + "\n\n")
-	} else {
+	case !hasErrors && suppressedCount == total:
+		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryAllSuppressed, total))
+	default:
 		title := i18n.UIGitLabSummaryWarnings
 		if hasErrors {
 			title = i18n.UIGitLabSummaryErrors

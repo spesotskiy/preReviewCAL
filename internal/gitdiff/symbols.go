@@ -14,14 +14,23 @@ import (
 // commit-range head when dir is inside the repository. A nil result means the
 // directory is external and should be read from disk as an explicit fallback.
 func SymbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming config.FileNamingConfig) ([]objectfile.SchemaSource, bool, error) {
+	return symbolsDirSources(root, dir, mode, snapshot, naming, nil)
+}
+
+// SymbolsDirSourcesWithReader uses a caller-owned persistent cat-file reader.
+func SymbolsDirSourcesWithReader(root, dir string, mode Mode, snapshot Snapshot, naming config.FileNamingConfig, reader *BlobReader) ([]objectfile.SchemaSource, bool, error) {
+	return symbolsDirSources(root, dir, mode, snapshot, naming, reader)
+}
+
+func symbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming config.FileNamingConfig, reader *BlobReader) ([]objectfile.SchemaSource, bool, error) {
 	if dir == "" {
 		return nil, false, nil
 	}
-	absRoot, err := filepath.Abs(root)
+	absRoot, err := canonicalPath(root)
 	if err != nil {
 		return nil, false, err
 	}
-	absDir, err := filepath.Abs(dir)
+	absDir, err := canonicalPath(dir)
 	if err != nil {
 		return nil, false, err
 	}
@@ -81,9 +90,15 @@ func SymbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming co
 		if !ok || id <= 0 {
 			continue
 		}
+		read := func() ([]byte, error) {
+			if reader != nil {
+				return reader.Read(oid)
+			}
+			return runGit(root, "cat-file", "blob", oid)
+		}
 		sources = append(sources, objectfile.SchemaSource{
 			ObjectType: objType, ID: id, Path: path,
-			Read: func() ([]byte, error) { return runGit(root, "cat-file", "blob", oid) },
+			Read: read,
 		})
 	}
 	if !hasEntries {

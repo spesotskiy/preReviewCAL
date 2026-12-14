@@ -29,6 +29,8 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	gitBase := fs.String("git-base", "", "base git ref/commit (default: $CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
 	gitHead := fs.String("git-head", "", "head git ref/commit (default: $CI_MERGE_REQUEST_SOURCE_BRANCH_SHA, $CI_COMMIT_SHA or HEAD)")
 	symbolsDir := fs.String("symbols-dir", "", "directory with NAV object .txt files (required when CAL005 is enabled)")
+	onlyRules := fs.String("only", "", "comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
+	skipRules := fs.String("skip", "", "comma-separated rule codes to skip (e.g. CAL005,CAL010)")
 	priorityRef := fs.String("priority-ref", "", "CAL040 priority git ref with immutable object IDs")
 	repoDir := fs.String("repo", "", "git repository directory")
 	maxOldFuncLines := fs.Int("max-old-func-lines", -1, "override diff.maxOldFunctionLines (0 = unlimited)")
@@ -57,6 +59,10 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	targets := fs.Args()
+	if *reportPath != "" && (*onlyRules != "" || *skipRules != "") {
+		fmt.Fprintln(stderr, "error: --only and --skip cannot be used with --report")
+		return 2
+	}
 
 	if *maxOldFuncLines < -1 {
 		fmt.Fprintf(stderr, "error: --max-old-func-lines must be >= 0, got %d\n", *maxOldFuncLines)
@@ -80,6 +86,20 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	cfg, _, err := loadConfig(*configPath, configSearchDir)
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
+		return 2
+	}
+	onlyList := config.ParseRuleList(*onlyRules)
+	if *onlyRules != "" && len(onlyList) == 0 {
+		fmt.Fprintln(stderr, "error: --only requires at least one rule code")
+		return 2
+	}
+	skipList := config.ParseRuleList(*skipRules)
+	if *skipRules != "" && len(skipList) == 0 {
+		fmt.Fprintln(stderr, "error: --skip requires at least one rule code")
+		return 2
+	}
+	if err := cfg.ApplyRuleFilter(onlyList, skipList); err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 2
 	}
 	if *langFlag != "" {
@@ -334,6 +354,8 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --git-base <ref>            Base git ref/commit (env: CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
 	fmt.Fprintln(w, "  --git-head <ref>            Head git ref/commit (env: CI_MERGE_REQUEST_SOURCE_BRANCH_SHA, CI_COMMIT_SHA, or HEAD)")
 	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt files (for CAL005)")
+	fmt.Fprintln(w, "  --only <codes>              Run only comma-separated rule codes (e.g. CAL001,CAL032)")
+	fmt.Fprintln(w, "  --skip <codes>              Skip comma-separated rule codes (e.g. CAL005,CAL010)")
 	fmt.Fprintln(w, "  --priority-ref <ref>        CAL040 immutable baseline git ref")
 	fmt.Fprintln(w, "  --repo <dir>                Git repository directory")
 	fmt.Fprintln(w, "  --max-old-func-lines <N>    Override diff.maxOldFunctionLines")
