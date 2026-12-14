@@ -216,7 +216,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 	var codeEdits []textEdit
 	var diags []Diagnostic
 
-	promoteFromVarSection := func(raw string, vs *cal.VarSection, us *diffscope.UnitScope, isTrigger bool, baseIndent int, fileBaseOffset int, bodyStart, bodyEnd int, localNames map[string]bool) []textEdit {
+	promoteFromVarSection := func(raw string, vs *cal.VarSection, us *diffscope.UnitScope, isTrigger bool, baseIndent int, fileBaseOffset int, bodyStart, bodyEnd int, scope *localScope) []textEdit {
 		if us.Mode == diffscope.ModeSkip || vs == nil || len(vs.Decls) == 0 {
 			return nil
 		}
@@ -253,7 +253,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 				_, procConflict := osym.procs[newLower]
 				_, fieldConflict := osym.ownFields[newLower]
 				_, diConflict := osym.dataItems[newLower]
-				if procConflict || fieldConflict || diConflict || obj.ExternalRefs[newLower] || localNames[newLower] {
+				if procConflict || fieldConflict || diConflict || obj.ExternalRefs[newLower] || scope.vars[newLower] != nil {
 					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
 						i18n.MsgCAL004SymbolConflict, vd.Name, stripped, localSuffix))
 					continue
@@ -297,26 +297,10 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		}
 		edits := buildVarRemovalEdits(raw, vs, toRemove, isTrigger, baseIndent)
 		if len(renames) > 0 && bodyStart >= 0 && bodyEnd > bodyStart {
-			newBody := applyIdentifierRenames(raw[bodyStart:bodyEnd], renames)
+			newBody := applyIdentifierRenames(raw[bodyStart:bodyEnd], renames, scope)
 			edits = append(edits, textEdit{start: bodyStart, end: bodyEnd, newText: newBody})
 		}
 		return edits
-	}
-
-	unitLocalNames := func(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection) map[string]bool {
-		names := make(map[string]bool)
-		for _, p := range params {
-			names[strings.ToLower(p.Name)] = true
-		}
-		if retVar != nil {
-			names[strings.ToLower(retVar.Name)] = true
-		}
-		if localVars != nil {
-			for _, lv := range localVars.Decls {
-				names[strings.ToLower(lv.Name)] = true
-			}
-		}
-		return names
 	}
 
 	// Embedded triggers.
@@ -326,7 +310,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset, td.BodyStart, td.BodyEnd, unitLocalNames(nil, nil, td.LocalVars))
+		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset, td.BodyStart, td.BodyEnd, buildLocalScope(nil, nil, td.LocalVars, osym))
 		if len(edits) > 0 {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
 				Start:   tr.StartOffset,
@@ -342,7 +326,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		edits := promoteFromVarSection(obj.Code.Raw, proc.LocalVars, us, false, 4, obj.Code.StartOffset, proc.BodyStart, proc.BodyEnd, unitLocalNames(proc.Params, proc.ReturnVar, proc.LocalVars))
+		edits := promoteFromVarSection(obj.Code.Raw, proc.LocalVars, us, false, 4, obj.Code.StartOffset, proc.BodyStart, proc.BodyEnd, buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym))
 		codeEdits = append(codeEdits, edits...)
 	}
 

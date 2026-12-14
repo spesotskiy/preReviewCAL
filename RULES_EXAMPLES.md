@@ -465,7 +465,16 @@
         HelperProc();
 ```
 
-**Тесты:** [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt), [rules_test.go](internal/rules/rules_test.go#L24)
+Если имя поля совпадает с именем параметра без учёта регистра, `CAL012` исправляет только ссылку на параметр. Например, при объявленном параметре `WebSetupId`:
+
+```cal
+      Rec.SETRANGE(WebSetupID, websetupid); // до
+      Rec.SETRANGE(WebSetupID, WebSetupId); // после CAL012
+```
+
+Первый аргумент `SETRANGE` — имя поля. Правила `CAL010` и `CAL011` также не добавляют к нему суффиксы `L` и `P`.
+
+**Тесты:** [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt), [rules_test.go](internal/rules/rules_test.go#L24), [naming_field_args_test.go](internal/rules/naming_field_args_test.go)
 
 ---
 
