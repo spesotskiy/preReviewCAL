@@ -270,8 +270,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	if *dryRun && syncRes.SummaryBody != "" {
 		fmt.Fprintln(stdout, "")
 		fmt.Fprintln(stdout, syncRes.SummaryBody)
-	}
-	if login != "" {
+	} else if login != "" {
 		if syncRes.PipelineSummary == "" {
 			fmt.Fprintln(stdout, i18n.Format(lang, i18n.UICLIPipelineAlreadyPosted))
 		} else {
@@ -323,7 +322,7 @@ func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --token <token>             Project/Personal Access Token with 'api' scope (env: PREREVIEWCAL_GITLAB_TOKEN, GITLAB_TOKEN)")
 	fmt.Fprintln(w, "  --project-id <id>           GitLab project ID or namespace/path (env: CI_PROJECT_ID)")
 	fmt.Fprintln(w, "  --mr-iid <iid>              Merge Request IID (env: CI_MERGE_REQUEST_IID)")
-	fmt.Fprintln(w, "  --notify-user <username>    Mention one GitLab user in a short review summary per CI_PIPELINE_ID")
+	fmt.Fprintln(w, "  --notify-user <username>    Mention one GitLab user in a per-file review summary per CI_PIPELINE_ID")
 	fmt.Fprintln(w, "                              (env: PREREVIEWCAL_NOTIFY_USER; disabled by default)")
 	fmt.Fprintln(w, "  --insecure                  Skip TLS certificate verification")
 	fmt.Fprintln(w, "  --dry-run                   Fetch MR state and preview actions without posting comments")

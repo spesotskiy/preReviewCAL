@@ -65,6 +65,8 @@ type SyncResult struct {
 	SummaryAction    string // "created" | "updated" | "skipped" | "dry-run"
 	SummaryBody      string
 	PipelineSummary  string // empty if disabled or already posted for this pipeline
+	inlineNoteIDs    map[string]int
+	suppressedFPs    map[string]bool
 
 	InlineDraftsPublished int // inline draft notes materialized via one bulk_publish call
 	SummarySuppressed     int // non-error summary/demoted findings suppressed via resolved summary discussion
@@ -119,7 +121,7 @@ func findExistingSummary(discussions []Discussion, notes []Note) *existingSummar
 			continue
 		}
 		return &existingSummary{
-			isDiscussion: true,
+			isDiscussion: !d.IndividualNote,
 			discussionID: d.ID,
 			noteID:       root.ID,
 			resolved:     root.Resolved,
@@ -154,8 +156,7 @@ func parseSummaryAckFPs(body string) map[string]bool {
 
 // SyncMR synchronizes rep to the target GitLab Merge Request idempotently:
 // important findings are synced as diff-anchored inline discussions keyed by
-// hidden fingerprints, while minor/overflow/outside-diff findings are grouped
-// into a single sticky summary note updated in place.
+// hidden fingerprints, and all findings appear in one sticky summary.
 func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOptions) (*SyncResult, error) {
 	if client == nil {
 		return nil, fmt.Errorf("gitlab client is nil")
@@ -243,6 +244,8 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	// Fingerprints excluded from ActiveWarnings/ActiveErrors (human-resolved
 	// inline threads plus summary-acknowledged warnings).
 	suppressedFPs := make(map[string]bool)
+	res.suppressedFPs = suppressedFPs
+	res.inlineNoteIDs = make(map[string]int)
 
 	// 1. Index existing bot inline threads by fingerprint.
 	existingByFP := make(map[string][]botThread)
@@ -358,6 +361,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		retireOld := true
 		if !open {
 			latestResolved := pickLatestResolvedBotThread(threads, headSHA)
+			res.inlineNoteIDs[latestResolved.fingerprint] = latestResolved.rootNoteID
 			if !isSeverityChanged(latestResolved.severity, f.Severity) {
 				res.InlineSuppressed++
 				suppressedFPs[strings.ToLower(f.Fingerprint)] = true
@@ -400,6 +404,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 			// Escalated AND stale position: create a fresh open thread at the
 			// current line; leave the already-resolved historical thread alone.
 			active = latestResolved
+			delete(res.inlineNoteIDs, latestResolved.fingerprint)
 			retireOld = false
 		} else if !isThreadPositionStale(active, f, headSHA) {
 			if isSeverityChanged(active.severity, f.Severity) && !opts.DryRun && active.rootNoteID > 0 {
@@ -408,6 +413,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 					return nil, fmt.Errorf("update discussion %s severity: %w", active.discussionID, err)
 				}
 			}
+			res.inlineNoteIDs[active.fingerprint] = active.rootNoteID
 			res.InlineKept++
 			activeOpenCount++
 			continue
@@ -450,6 +456,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		}
 
 		if kind == 0 {
+			res.inlineNoteIDs[strings.ToLower(f.Fingerprint)] = 0
 			res.InlineRelocated++
 			activeOpenCount++
 		} else {
@@ -527,6 +534,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 				continue
 			}
 		}
+		res.inlineNoteIDs[strings.ToLower(f.Fingerprint)] = 0
 		res.InlineCreated++
 		activeOpenCount++
 	}
@@ -590,32 +598,34 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		}
 	}
 
-	// Include the final active counts in the same review as the new threads.
-	if opts.NotifyUser != "" && !hasPipelineSummary(notes, pipelineID) {
-		res.PipelineSummary = renderPipelineSummary(opts.NotifyUser, pipelineID, lang, rep, opts.Review, res)
-	}
 	if !opts.DryRun {
 		if err := batch.finish(ctx, res, resolvedPolicy); err != nil {
 			return nil, err
 		}
-	}
-	// Without new drafts the sticky edit alone would not notify the recipient.
-	// Post a regular, non-blocking comment after the sticky sync succeeds.
-	finishSummary := func() (*SyncResult, error) {
-		if !opts.DryRun && res.PipelineSummary != "" && res.InlineDraftsPublished == 0 {
-			if _, err := client.CreateNote(ctx, opts.ProjectID, opts.MRIID, res.PipelineSummary); err != nil {
-				return nil, fmt.Errorf("create pipeline summary note: %w", err)
+		// bulk_publish returns 204. Draft IDs are not the published note IDs.
+		if mr.WebURL != "" && res.InlineCreated+res.InlineRelocated > 0 {
+			published, err := client.ListDiscussions(ctx, opts.ProjectID, opts.MRIID)
+			if err != nil {
+				return nil, fmt.Errorf("fetch published inline discussions: %w", err)
+			}
+			for _, d := range published {
+				bt, ok := parseBotThread(d)
+				if !ok || bt.resolved || bt.headSHA != headSHA {
+					continue
+				}
+				if id, linked := res.inlineNoteIDs[bt.fingerprint]; linked && bt.rootNoteID > id {
+					res.inlineNoteIDs[bt.fingerprint] = bt.rootNoteID
+				}
 			}
 		}
-		return res, nil
 	}
 
 	// 8. Upsert the single sticky summary: resolvable discussion (modern
 	// servers) or legacy plain note, respecting the human Resolve-thread ack.
 	nonIgnoredCount := len(inlineCandidates) + len(summaryFindings)
-	if nonIgnoredCount == 0 && existingSummary == nil && !opts.Review.ShouldPostSummaryWhenClean() {
+	if nonIgnoredCount == 0 && existingSummary == nil && !opts.Review.ShouldPostSummaryWhenClean() && opts.NotifyUser == "" {
 		res.SummaryAction = "skipped"
-		return finishSummary()
+		return res, nil
 	}
 
 	summaryKeptResolved := false
@@ -644,6 +654,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 	}
 
 	summaryBody := renderSummaryBody(rep, mr, res, demoted, summaryFindings, lang, ackFPs, summaryKeptResolved)
+	summaryBody, resetBody := prepareSummaryNotification(summaryBody, existingSummary, notes, opts, pipelineID, rep, res)
 	res.SummaryBody = summaryBody
 
 	if opts.DryRun {
@@ -651,8 +662,7 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 		return res, nil
 	}
 
-	switch {
-	case existingSummary == nil:
+	if existingSummary == nil {
 		// A resolvable summary discussion (with Resolve-thread suppression) is
 		// only posted on servers that expose the modern GitLab flows: if even
 		// the Draft Notes API is missing, keep the legacy plain sticky note.
@@ -664,35 +674,50 @@ func SyncMR(ctx context.Context, client *Client, rep *report.Report, opts SyncOp
 				return nil, fmt.Errorf("create sticky summary note: %w", err)
 			}
 		} else {
-			if _, err := client.CreateDiscussion(ctx, opts.ProjectID, opts.MRIID, summaryBody); err != nil {
+			disc, err := client.CreateDiscussion(ctx, opts.ProjectID, opts.MRIID, summaryBody)
+			if err != nil {
 				return nil, fmt.Errorf("create sticky summary discussion: %w", err)
+			}
+			if nonIgnoredCount == 0 && resolvedPolicy != config.ResolvedPolicyKeep {
+				if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, disc.ID, true); err != nil {
+					return nil, fmt.Errorf("resolve clean summary discussion %s: %w", disc.ID, err)
+				}
 			}
 		}
 		res.SummaryAction = "created"
-	case existingSummary.isDiscussion:
-		if summaryReopen {
-			if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, false); err != nil {
-				return nil, fmt.Errorf("reopen summary discussion %s: %w", existingSummary.discussionID, err)
-			}
-		}
-		if _, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, existingSummary.noteID, summaryBody); err != nil {
-			return nil, fmt.Errorf("update sticky summary discussion %s: %w", existingSummary.discussionID, err)
-		}
-		if !existingSummary.resolved && nonIgnoredCount == 0 && resolvedPolicy != config.ResolvedPolicyKeep {
-			// Everything got fixed: close the summary discussion too.
-			if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, true); err != nil {
-				return nil, fmt.Errorf("resolve clean summary discussion %s: %w", existingSummary.discussionID, err)
-			}
-		}
-		res.SummaryAction = "updated"
-	default: // legacy plain note summary (no resolve button): keep updating in place.
-		if _, err := client.UpdateNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.noteID, summaryBody); err != nil {
-			return nil, fmt.Errorf("update sticky summary note %d: %w", existingSummary.noteID, err)
-		}
-		res.SummaryAction = "updated"
+		return res, nil
 	}
 
-	return finishSummary()
+	update := func(body string) error {
+		if existingSummary.isDiscussion {
+			_, err := client.UpdateDiscussionNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, existingSummary.noteID, body)
+			return err
+		}
+		_, err := client.UpdateNote(ctx, opts.ProjectID, opts.MRIID, existingSummary.noteID, body)
+		return err
+	}
+	if resetBody != "" {
+		if err := update(resetBody); err != nil {
+			return nil, fmt.Errorf("reset sticky summary mention: %w", err)
+		}
+	}
+	if summaryReopen {
+		if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, false); err != nil {
+			return nil, fmt.Errorf("reopen summary discussion %s: %w", existingSummary.discussionID, err)
+		}
+	}
+	if resetBody != "" || summaryBody != existingSummary.body {
+		if err := update(summaryBody); err != nil {
+			return nil, fmt.Errorf("update sticky summary note %d: %w", existingSummary.noteID, err)
+		}
+	}
+	if existingSummary.isDiscussion && !existingSummary.resolved && nonIgnoredCount == 0 && resolvedPolicy != config.ResolvedPolicyKeep {
+		if err := client.ResolveDiscussion(ctx, opts.ProjectID, opts.MRIID, existingSummary.discussionID, true); err != nil {
+			return nil, fmt.Errorf("resolve clean summary discussion %s: %w", existingSummary.discussionID, err)
+		}
+	}
+	res.SummaryAction = "updated"
+	return res, nil
 }
 
 func validateReportSnapshot(rep *report.Report, mr *MergeRequest, require bool) error {
@@ -847,7 +872,7 @@ func (b *inlineBatcher) finish(ctx context.Context, res *SyncResult, resolvedPol
 	if n := len(b.draftIDs); n > 0 {
 		var err error
 		if b.opts.NotifyUser != "" {
-			err = b.client.publishReview(ctx, b.opts.ProjectID, b.opts.MRIID, res.PipelineSummary, b.draftIDs)
+			err = b.client.publishDraftIDs(ctx, b.opts.ProjectID, b.opts.MRIID, b.draftIDs)
 		} else {
 			err = b.client.BulkPublishDraftNotes(ctx, b.opts.ProjectID, b.opts.MRIID)
 		}
@@ -1092,46 +1117,52 @@ func renderInlineBody(f report.Finding, lang string) string {
 
 func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, demoted []demotedFinding, summaryFindings []report.Finding, lang string, ackFPs []string, keptResolved bool) string {
 	var b strings.Builder
-
-	totalActive := 0
-	errCount := 0
-	warnCount := 0
-	infoCount := 0
+	findings := make([]report.Finding, 0, len(rep.Findings))
+	hasErrors := false
 	fixableCount := 0
+	suppressedCount, attachedCount := 0, 0
 	for _, f := range rep.Findings {
 		if f.Placement == config.PlacementIgnore {
 			continue
 		}
-		totalActive++
-		switch strings.ToLower(f.Severity) {
-		case string(rules.SeverityError):
-			errCount++
-		case string(rules.SeverityInfo):
-			infoCount++
-		default:
-			warnCount++
+		fp := strings.ToLower(f.Fingerprint)
+		if res.suppressedFPs[fp] {
+			suppressedCount++
+		}
+		if _, attached := res.inlineNoteIDs[fp]; attached {
+			attachedCount++
+		}
+		findings = append(findings, f)
+		if isErrorFinding(f) {
+			hasErrors = true
 		}
 		if f.Fixable {
 			fixableCount++
 		}
 	}
 
-	switch {
-	case totalActive == 0:
-		b.WriteString(i18n.Format(lang, i18n.UIGitLabSummaryClean) + "\n\n")
-	case errCount > 0:
-		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryErrors, totalActive))
-	default:
-		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabSummaryWarnings, totalActive))
-	}
-
-	if totalActive > 0 {
-		sevLine := []string{
-			i18n.Format(lang, i18n.UIGitLabMetaErrors, errCount),
-			i18n.Format(lang, i18n.UIGitLabMetaWarnings, warnCount),
-			i18n.Format(lang, i18n.UIGitLabMetaInfo, infoCount),
+	sort.SliceStable(findings, func(i, j int) bool {
+		if findings[i].File != findings[j].File {
+			return findings[i].File < findings[j].File
 		}
-		b.WriteString(strings.Join(sevLine, " · ") + "\n\n")
+		if findings[i].Line != findings[j].Line {
+			return findings[i].Line < findings[j].Line
+		}
+		return findings[i].Rule < findings[j].Rule
+	})
+	total := len(findings)
+	reasons := make(map[string]string, len(demoted))
+	for _, df := range demoted {
+		reasons[strings.ToLower(df.finding.Fingerprint)] = df.reason
+	}
+	if total == 0 {
+		b.WriteString(i18n.Format(lang, i18n.UIGitLabSummaryClean) + "\n\n")
+	} else {
+		title := i18n.UIGitLabSummaryWarnings
+		if hasErrors {
+			title = i18n.UIGitLabSummaryErrors
+		}
+		fmt.Fprintf(&b, "%s (%s)\n\n", i18n.Format(lang, title, total), formatStyleSeverityCounts(findings))
 	}
 
 	// Metadata line.
@@ -1144,19 +1175,13 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaCommit, shortSHA))
 	}
 	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaFiles, rep.Summary.FilesChecked))
-	openInline := res.InlineCreated + res.InlineKept + res.InlineRelocated
-	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInline, openInline))
 	if res.InlineResolved+res.InlineDeleted > 0 {
 		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaResolved, res.InlineResolved+res.InlineDeleted))
 	}
-	if res.InlineSuppressed > 0 {
-		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaSuppressed, res.InlineSuppressed))
-	}
-	if res.SummarySuppressed > 0 {
-		meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaSummarySuppressed, res.SummarySuppressed))
-	}
-	meta = append(meta, i18n.Format(lang, i18n.UIGitLabMetaInSummary, len(summaryFindings)+len(demoted)))
 	b.WriteString(strings.Join(meta, " · ") + "\n\n")
+	if total > 0 {
+		b.WriteString(i18n.Format(lang, i18n.UIGitLabMetaTriage, total-suppressedCount, suppressedCount, attachedCount, attachedCount-res.InlineSuppressed) + "\n\n")
+	}
 
 	// All remaining summary warnings acknowledged via Resolve-thread: reassure
 	// the team that no further inline churn / notifications will happen.
@@ -1182,6 +1207,41 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		}
 	}
 
+	if len(findings) > 0 {
+		fmt.Fprintf(&b, "#### %s\n\n", i18n.Format(lang, i18n.UIGitLabFindingsHeader))
+		for len(findings) > 0 {
+			file := findings[0].File
+			end := 1
+			for end < len(findings) && findings[end].File == file {
+				end++
+			}
+			items := findings[:end]
+			findings = findings[end:]
+			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%s)</summary>\n\n",
+				safeDynamic(file), formatStyleSeverityCounts(items))
+			b.WriteString(i18n.Format(lang, i18n.UIGitLabUnifiedTableHeader) + "\n")
+			b.WriteString("| ---: | --- | --- |\n")
+			for _, f := range items {
+				level := severityIcon(f.Severity)
+				if f.Fixable {
+					level += "🔧"
+				}
+				fp := strings.ToLower(f.Fingerprint)
+				status := summaryFindingStatus(res, fp)
+				if status != "" {
+					status = " " + status
+				}
+				desc := safeMDCell(f.MessageFor(lang))
+				if reason := reasons[fp]; reason != "" {
+					desc += " — " + safeMDCell(i18n.Format(lang, i18n.UIGitLabDemotedReason, reason))
+				}
+				fmt.Fprintf(&b, "| %d%s | `%s`%s | %s |\n",
+					f.Line, status, safeMDCell(f.Rule), level, desc)
+			}
+			b.WriteString("\n</details>\n\n")
+		}
+	}
+
 	if fixableCount > 0 {
 		target := "main"
 		if mr != nil && mr.TargetBranch != "" {
@@ -1194,71 +1254,37 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabFixSelectiveHint))
 	}
 
-	// Demoted findings: long lists collapse behind a "show all" expander so the
-	// summary head stays scannable; short ones stay fully visible.
-	if len(demoted) > 0 {
-		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabDemotedHeader, len(demoted)))
-		collapsed := len(demoted) > 5
-		if collapsed {
-			fmt.Fprintf(&b, "<details>\n<summary>%s</summary>\n\n",
-				escapeHTML(i18n.Format(lang, i18n.UIGitLabDemotedCollapsedSummary, len(demoted))))
-		}
-		b.WriteString(i18n.Format(lang, i18n.UIGitLabDemotedTableHeader) + "\n")
-		b.WriteString("| --- | ---: | --- | --- | --- | --- |\n")
-		for _, df := range demoted {
-			f := df.finding
-			reason := df.reason
-			if reason == "" {
-				reason = "—"
-			}
-			fmt.Fprintf(&b, "| `%s` | %d | `%s` | %s %s | %s | %s |\n",
-				escapeMDCell(f.File), f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang),
-				escapeMDCell(reason), escapeMDCell(f.MessageFor(lang)))
-		}
-		b.WriteString("\n")
-		if collapsed {
-			b.WriteString("</details>\n\n")
-		}
-	}
-
-	// Summary-tier findings grouped by file in collapsible <details> blocks.
-	if len(summaryFindings) > 0 {
-		fmt.Fprintf(&b, "%s\n\n", i18n.Format(lang, i18n.UIGitLabStyleHeader, formatStyleSeverityCounts(summaryFindings)))
-
-		byFile := make(map[string][]report.Finding)
-		var fileOrder []string
-		for _, f := range summaryFindings {
-			if _, exists := byFile[f.File]; !exists {
-				fileOrder = append(fileOrder, f.File)
-			}
-			byFile[f.File] = append(byFile[f.File], f)
-		}
-		sort.Strings(fileOrder)
-
-		for _, file := range fileOrder {
-			items := byFile[file]
-			fmt.Fprintf(&b, "<details>\n<summary><code>%s</code> (%s)</summary>\n\n",
-				escapeHTML(file), formatStyleSeverityCounts(items))
-			b.WriteString(i18n.Format(lang, i18n.UIGitLabStyleTableHeader) + "\n")
-			b.WriteString("| ---: | --- | --- | :---: | --- |\n")
-			for _, f := range items {
-				fixMark := ""
-				if f.Fixable {
-					fixMark = i18n.Format(lang, i18n.UIGitLabFixYes)
-				}
-				fmt.Fprintf(&b, "| %d | `%s` | %s %s | %s | %s |\n",
-					f.Line, f.Rule, severityIcon(f.Severity), severityLabel(f.Severity, lang), fixMark, escapeMDCell(f.MessageFor(lang)))
-			}
-			b.WriteString("\n</details>\n\n")
-		}
-	}
-
 	b.WriteString(SummaryMarker)
 	if len(ackFPs) > 0 {
 		fmt.Fprintf(&b, "\n%s%s -->", summaryAckMarkerPrefix, strings.Join(ackFPs, ","))
 	}
 	return b.String()
 }
+
+func summaryFindingStatus(res *SyncResult, fp string) string {
+	var status string
+	if id, ok := res.inlineNoteIDs[fp]; ok {
+		status = "📌"
+		if id > 0 && res.MRWebURL != "" {
+			status = fmt.Sprintf("[📌](%s#note_%d)", summaryLinkEscaper.Replace(res.MRWebURL), id)
+		}
+	}
+	if res.suppressedFPs[fp] {
+		status += "✅"
+	}
+	return status
+}
+
+// Keep data on a single line (no GitLab quick actions) and prevent extra
+// mentions and hidden markers from file names or diagnostic text.
+var summaryTextEscaper = strings.NewReplacer(
+	"\r\n", " ", "\n", " ", "\r", " ", "@", "@\u200b", "&", "&amp;", "<", "&lt;", ">", "&gt;",
+)
+var summaryCellEscaper = strings.NewReplacer(`\`, `\\`, "|", `\|`, "`", "&#96;")
+var summaryLinkEscaper = strings.NewReplacer(")", "%29", "(", "%28", "]", "%5D", "[", "%5B", "<", "%3C", ">", "%3E", " ", "%20", "@", "%40")
+
+func safeDynamic(s string) string { return summaryTextEscaper.Replace(s) }
+func safeMDCell(s string) string  { return summaryCellEscaper.Replace(safeDynamic(s)) }
 
 func formatStyleSeverityCounts(findings []report.Finding) string {
 	counts := make(map[string]int)
@@ -1285,16 +1311,4 @@ func severityIcon(sev string) string {
 	default:
 		return "🔵"
 	}
-}
-
-func escapeMDCell(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "|", `\|`)
-	return s
-}
-
-func escapeHTML(s string) string {
-	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
-	return r.Replace(s)
 }

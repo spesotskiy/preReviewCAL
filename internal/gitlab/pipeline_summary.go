@@ -14,6 +14,9 @@ import (
 const pipelineSummaryMarkerPrefix = "<!-- prereviewcal:pipeline id="
 
 var gitLabLoginRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
+var pipelineMarkerRE = regexp.MustCompile(`<!-- prereviewcal:pipeline id=([0-9]+) -->`)
+var pipelineServiceLineRE = regexp.MustCompile("^@([A-Za-z0-9_.-]+) · PreReviewCAL · `pipeline #[0-9]+` · \\*\\*[^\\r\\n@]+\\*\\*")
+var legacyPipelineRE = regexp.MustCompile("^@[A-Za-z0-9_.-]+ PreReviewCAL — [^\\r\\n]+ · `pipeline #([0-9]+)`")
 
 func validatePipelineNotification(user, pipelineID string) (string, error) {
 	if user == "" {
@@ -36,14 +39,65 @@ func pipelineSummaryMarker(id string) string {
 	return pipelineSummaryMarkerPrefix + id + " -->"
 }
 
-func hasPipelineSummary(notes []Note, id string) bool {
-	marker := pipelineSummaryMarker(id)
+// prepareSummaryNotification adds a pipeline notification to the sticky summary
+// while keeping notification markers from prior edits and legacy standalone notes.
+func prepareSummaryNotification(body string, existing *existingSummary, notes []Note, opts SyncOptions, pipelineID string, rep *report.Report, res *SyncResult) (finalBody, resetBody string) {
+	oldBody := ""
+	if existing != nil {
+		oldBody = existing.body
+	}
+
+	ids := make(map[string]bool)
+	for _, match := range pipelineMarkerRE.FindAllStringSubmatch(oldBody, -1) {
+		ids[match[1]] = true
+	}
+	// Only migrate legacy notifications, not markers quoted in other comments.
 	for _, note := range notes {
-		if !note.System && strings.Contains(note.Body, marker) {
-			return true
+		if note.System || !strings.HasPrefix(note.Body, "@") {
+			continue
+		}
+		if m := legacyPipelineRE.FindStringSubmatch(note.Body); m != nil && strings.HasSuffix(strings.TrimSpace(note.Body), pipelineSummaryMarker(m[1])) {
+			ids[m[1]] = true
 		}
 	}
-	return false
+
+	oldLine := pipelineServiceLineRE.FindStringSubmatch(oldBody)
+	notify := opts.NotifyUser != "" && !ids[pipelineID]
+	var result strings.Builder
+	if notify {
+		// GitLab notifies only newly mentioned users. Keep the old markers in
+		// the intermediate edit so an interrupted final PUT can be retried.
+		if oldLine != nil && strings.EqualFold(oldLine[1], opts.NotifyUser) {
+			resetBody = strings.TrimLeft(oldBody[len(oldLine[0]):], "\r\n")
+		}
+		result.WriteString(renderNotificationLine(opts.NotifyUser, pipelineID, opts.Language, rep, opts.Review, res) + "\n\n")
+		ids[pipelineID] = true
+	} else if opts.NotifyUser != "" && oldLine != nil {
+		result.WriteString(oldLine[0] + "\n\n")
+	}
+	result.WriteString(body)
+	for _, id := range sortedSetKeys(ids) {
+		result.WriteString("\n" + pipelineSummaryMarker(id))
+	}
+	finalBody = result.String()
+	if notify {
+		res.PipelineSummary = finalBody
+	} else {
+		res.PipelineSummary = ""
+	}
+	return finalBody, resetBody
+}
+
+func renderNotificationLine(user, id, lang string, rep *report.Report, review config.ReviewConfig, res *SyncResult) string {
+	statusKey := i18n.UIGitLabPipelineSummaryStatusWarning
+	switch res.ReviewExitCode(rep, review) {
+	case 0:
+		statusKey = i18n.UIGitLabPipelineSummaryStatusPassed
+	case 1:
+		statusKey = i18n.UIGitLabPipelineSummaryStatusFailed
+	}
+	return fmt.Sprintf("@%s · PreReviewCAL · `pipeline #%s` · **%s**",
+		user, id, i18n.Format(lang, statusKey))
 }
 
 // ReviewExitCode keeps the GitLab notification and the CI job status in sync.
@@ -55,20 +109,4 @@ func (res *SyncResult) ReviewExitCode(rep *report.Report, review config.ReviewCo
 		return review.WarnExitCode
 	}
 	return 0
-}
-
-func renderPipelineSummary(user, id, lang string, rep *report.Report, review config.ReviewConfig, res *SyncResult) string {
-	statusKey := i18n.UIGitLabPipelineSummaryStatusWarning
-	switch res.ReviewExitCode(rep, review) {
-	case 0:
-		statusKey = i18n.UIGitLabPipelineSummaryStatusPassed
-	case 1:
-		statusKey = i18n.UIGitLabPipelineSummaryStatusFailed
-	}
-	details := i18n.Format(lang, i18n.UIGitLabPipelineSummaryDetails,
-		rep.Summary.FilesChecked, res.ActiveErrors, res.ActiveWarnings,
-		res.InlineSuppressed+res.SummarySuppressed)
-	// Bare #123 in GitLab Markdown links to an issue, not a pipeline.
-	return fmt.Sprintf("@%s PreReviewCAL — **%s** · `pipeline #%s`\n\n%s\n\n%s",
-		user, i18n.Format(lang, statusKey), id, details, pipelineSummaryMarker(id))
 }
