@@ -10,25 +10,16 @@ const (
 	UIGitLabSummaryWarnings         = "ui.gitlab.summary.warnings"
 	UIGitLabMetaCommit              = "ui.gitlab.meta.commit"
 	UIGitLabMetaFiles               = "ui.gitlab.meta.files"
-	UIGitLabMetaErrors              = "ui.gitlab.meta.errors"
-	UIGitLabMetaWarnings            = "ui.gitlab.meta.warnings"
-	UIGitLabMetaInfo                = "ui.gitlab.meta.info"
-	UIGitLabMetaInline              = "ui.gitlab.meta.inline"
 	UIGitLabMetaResolved            = "ui.gitlab.meta.resolved"
-	UIGitLabMetaSuppressed          = "ui.gitlab.meta.suppressed"
-	UIGitLabMetaInSummary           = "ui.gitlab.meta.in-summary"
-	UIGitLabMetaSummarySuppressed   = "ui.gitlab.meta.summary-suppressed"
+	UIGitLabMetaTriage              = "ui.gitlab.meta.triage"
+	UIGitLabFindingsHeader          = "ui.gitlab.findings.header"
+	UIGitLabUnifiedTableHeader      = "ui.gitlab.findings.table-header"
+	UIGitLabDemotedReason           = "ui.gitlab.findings.demoted-reason"
 	UIGitLabFixCallout              = "ui.gitlab.fix-callout"
 	UIGitLabFixSelectiveHint        = "ui.gitlab.fix-selective-hint"
-	UIGitLabDemotedHeader           = "ui.gitlab.demoted.header"
-	UIGitLabDemotedTableHeader      = "ui.gitlab.demoted.table-header"
-	UIGitLabDemotedCollapsedSummary = "ui.gitlab.demoted.collapsed-summary"
 	UIGitLabReasonOutsideDiff       = "ui.gitlab.reason.outside-diff"
 	UIGitLabReasonInlineLimit       = "ui.gitlab.reason.inline-limit"
 	UIGitLabReasonDiffPosition      = "ui.gitlab.reason.diff-position"
-	UIGitLabStyleHeader             = "ui.gitlab.style.header"
-	UIGitLabStyleTableHeader        = "ui.gitlab.style.table-header"
-	UIGitLabFixYes                  = "ui.gitlab.fix.yes"
 	UIGitLabSummarySuppressedBanner = "ui.gitlab.summary.suppressed-banner"
 	UISevError                      = "ui.sev.error"
 	UISevWarning                    = "ui.sev.warning"
@@ -71,8 +62,8 @@ func init() {
 			RUS: "### ✅ PreReviewCAL — замечаний не найдено",
 		},
 		UIGitLabSummaryErrors: {
-			ENU: "### ❌ PreReviewCAL — critical issues found (%d)",
-			RUS: "### ❌ PreReviewCAL — найдены критические замечания (%d)",
+			ENU: "### ❌ PreReviewCAL — critical issues found · total findings: %d",
+			RUS: "### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: %d",
 		},
 		UIGitLabSummaryWarnings: {
 			ENU: "### ⚠️ PreReviewCAL — issues found: %d",
@@ -86,61 +77,37 @@ func init() {
 			ENU: "files checked: **%d**",
 			RUS: "проверено файлов: **%d**",
 		},
-		UIGitLabMetaErrors: {
-			ENU: "🔴 errors: **%d**",
-			RUS: "🔴 ошибок: **%d**",
-		},
-		UIGitLabMetaWarnings: {
-			ENU: "🟡 warnings: **%d**",
-			RUS: "🟡 предупреждений: **%d**",
-		},
-		UIGitLabMetaInfo: {
-			ENU: "🔵 info: **%d**",
-			RUS: "🔵 инфо: **%d**",
-		},
-		UIGitLabMetaInline: {
-			ENU: "inline threads: **%d**",
-			RUS: "inline-тредов: **%d**",
-		},
 		UIGitLabMetaResolved: {
 			ENU: "auto-resolved: **%d**",
 			RUS: "закрыто как исправленные: **%d**",
 		},
-		UIGitLabMetaSuppressed: {
-			ENU: "manually resolved: **%d**",
-			RUS: "подавлено вручную (resolved): **%d**",
+		UIGitLabMetaTriage: {
+			ENU: "Active: **%d** · suppressed: **%d** · attached to code: **%d** (open: **%d**)",
+			RUS: "Активных: **%d** · подавлено: **%d** · прикреплено к коду: **%d** (открыто: **%d**)",
 		},
-		UIGitLabMetaInSummary: {
-			ENU: "in summary: **%d**",
-			RUS: "в сводке: **%d**",
+		UIGitLabFindingsHeader: {
+			ENU: "Findings by file:",
+			RUS: "Замечания по файлам:",
 		},
-		UIGitLabMetaSummarySuppressed: {
-			ENU: "summary suppressed: **%d**",
-			RUS: "подавлено в сводке: **%d**",
+		UIGitLabUnifiedTableHeader: {
+			ENU: "| Line | Rule | Description |",
+			RUS: "| Строка | Правило | Описание |",
+		},
+		UIGitLabDemotedReason: {
+			ENU: "not attached: %s",
+			RUS: "не прикреплено: %s",
 		},
 		UIGitLabFixCallout: {
 			ENU: "> 💡 **%d** issue(s) can be fixed automatically locally:",
 			RUS: "> 💡 **%d** из замечаний можно исправить автоматически локально:",
 		},
 		UIGitLabFixSelectiveHint: {
-			ENU: "> _Selective fix: pass `--only CAL001,CAL032` or `--skip CAL005,CAL010`. To suppress remaining warnings in this MR, click **Resolve thread** on this summary._",
-			RUS: "> _Выборочный автофикс: укажите `--only CAL001,CAL032` или `--skip CAL005,CAL010`. Чтобы подавить оставшиеся предупреждения в этом MR, нажмите **Resolve thread** у этой сводки._",
-		},
-		UIGitLabDemotedCollapsedSummary: {
-			ENU: "Show all %d demoted findings",
-			RUS: "Показать все %d замечаний (вне inline)",
+			ENU: "> _Selective fix: pass `--only CAL001,CAL032` or `--skip CAL005,CAL010`. **Resolve thread** on this summary suppresses warnings and info without an inline discussion._",
+			RUS: "> _Выборочный автофикс: укажите `--only CAL001,CAL032` или `--skip CAL005,CAL010`. Кнопка **Resolve thread** у сводки подавляет предупреждения и инфо без отдельного обсуждения._",
 		},
 		UIGitLabSummarySuppressedBanner: {
 			ENU: "> 🔕 All **%d** remaining warning(s) in this summary were acknowledged and suppressed (thread resolved).",
 			RUS: "> 🔕 Все оставшиеся предупреждения в сводке (**%d**) подтверждены и подавлены (тред закрыт).",
-		},
-		UIGitLabDemotedHeader: {
-			ENU: "#### Important findings (not attached to diff lines: %d)",
-			RUS: "#### Важные замечания (не привязаны к строкам diff: %d)",
-		},
-		UIGitLabDemotedTableHeader: {
-			ENU: "| File | Line | Rule | Severity | Reason | Description |",
-			RUS: "| Файл | Строка | Правило | Уровень | Причина | Описание |",
 		},
 		UIGitLabReasonOutsideDiff: {
 			ENU: "outside diff",
@@ -153,18 +120,6 @@ func init() {
 		UIGitLabReasonDiffPosition: {
 			ENU: "diff position",
 			RUS: "позиция diff",
-		},
-		UIGitLabStyleHeader: {
-			ENU: "#### Style and formatting findings (%s)",
-			RUS: "#### Замечания по стилю и оформлению (%s)",
-		},
-		UIGitLabStyleTableHeader: {
-			ENU: "| Line | Rule | Severity | Auto-fix | Description |",
-			RUS: "| Строка | Правило | Уровень | Автофикс | Описание |",
-		},
-		UIGitLabFixYes: {
-			ENU: "yes",
-			RUS: "да",
 		},
 		UISevError: {
 			ENU: "error",

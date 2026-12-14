@@ -45,6 +45,8 @@ type mockGitLabServer struct {
 	resolvedDiscIDs    []string
 	reopenedDiscIDs    []string
 	updatedDiscNotes   map[int]string
+	summaryEdits       []string
+	failSummaryEdit    int
 	deletedNotes       []string
 	createdNotes       []string
 	updatedNotes       map[int]string
@@ -259,6 +261,13 @@ func newMockGitLabServer(t *testing.T) (*mockGitLabServer, *httptest.Server) {
 			idx := strings.LastIndex(rest, "/notes/")
 			discID, noteIDStr := rest[:idx], rest[idx+len("/notes/"):]
 			noteID, _ := strconv.Atoi(noteIDStr)
+			if strings.Contains(req.Body, SummaryMarker) {
+				m.summaryEdits = append(m.summaryEdits, req.Body)
+				if len(m.summaryEdits) == m.failSummaryEdit {
+					http.Error(w, "summary edit failed", http.StatusInternalServerError)
+					return
+				}
+			}
 			m.updatedDiscNotes[noteID] = req.Body
 			for i := range m.discussions {
 				if m.discussions[i].ID == discID {
@@ -482,12 +491,19 @@ func TestSyncMRFirstRunCapDemotionAndFallback(t *testing.T) {
 		t.Fatal("expected inline discussion on context line 13")
 	}
 
-	// Verify summary body includes sticky marker, severity breakdown, fix hint, demoted table, and collapsed style list.
+	// Check the compact heading and the footer after the per-file tables.
 	if !strings.Contains(res.SummaryBody, SummaryMarker) {
 		t.Fatal("summary missing sticky marker")
 	}
-	if !strings.Contains(res.SummaryBody, "🔴 ошибок: **1** · 🟡 предупреждений: **4** · 🔵 инфо: **1**") {
-		t.Fatalf("summary missing severity breakdown line, got:\n%s", res.SummaryBody)
+	if !strings.Contains(res.SummaryBody, "### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 6 (🔴 1 🟡 4 🔵 1)") {
+		t.Fatalf("summary missing compact title with severity counts, got:\n%s", res.SummaryBody)
+	}
+	if strings.Contains(res.SummaryBody, "🔴 ошибок:") || strings.Contains(res.SummaryBody, "📌 Перейти") {
+		t.Fatalf("summary contains separate severity line or legend:\n%s", res.SummaryBody)
+	}
+	if strings.Index(res.SummaryBody, "prereviewcal fix --git-base origin/main") < strings.LastIndex(res.SummaryBody, "</details>") ||
+		strings.Index(res.SummaryBody, "prereviewcal fix --git-base origin/main") > strings.Index(res.SummaryBody, SummaryMarker) {
+		t.Fatalf("fix instructions must follow file details and precede hidden markers:\n%s", res.SummaryBody)
 	}
 	if !strings.Contains(res.SummaryBody, "prereviewcal fix --git-base origin/main") {
 		t.Fatal("summary missing auto-fix command")
@@ -766,12 +782,11 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 
 	// Russian output.
 	for _, want := range []string{
-		"### ❌ PreReviewCAL — найдены критические замечания",
-		"#### Важные замечания (не привязаны к строкам diff: 2)",
-		"| Файл | Строка | Правило | Уровень | Причина | Описание |",
-		"| Строка | Правило | Уровень | Автофикс | Описание |",
-		"вне diff", "лимит inline", "да",
-		"предупреждение",
+		"### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 4 (🔴 1 🟡 2 🔵 1)",
+		"#### Замечания по файлам:\n\n<details>",
+		"| Строка | Правило | Описание |\n| ---: | --- | --- |",
+		"| 3 | `CAL053`🟡 |",
+		"вне diff", "лимит inline", "🔧",
 		inlineRUS, styleRUS,
 		"проверено файлов: **1**",
 		"prereviewcal fix --git-base origin/main",
@@ -788,12 +803,11 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 
 	// English output.
 	for _, want := range []string{
-		"### ❌ PreReviewCAL — critical issues found",
-		"#### Important findings (not attached to diff lines: 2)",
-		"| File | Line | Rule | Severity | Reason | Description |",
-		"| Line | Rule | Severity | Auto-fix | Description |",
-		"outside diff", "inline limit", "yes",
-		"warning",
+		"### ❌ PreReviewCAL — critical issues found · total findings: 4 (🔴 1 🟡 2 🔵 1)",
+		"#### Findings by file:\n\n<details>",
+		"| Line | Rule | Description |\n| ---: | --- | --- |",
+		"| 3 | `CAL053`🟡 |",
+		"outside diff", "inline limit", "🔧",
 		inlineENU, styleENU,
 		"files checked: **1**",
 		"prereviewcal fix --git-base origin/main",
@@ -819,12 +833,10 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 			t.Fatalf("russian output must not contain english fragment %q", forbidden)
 		}
 	}
-	// The fixable style row shows "да"/"yes" only in its own language.
-	if strings.Contains(rusRes.SummaryBody, "| yes |") || !strings.Contains(rusRes.SummaryBody, "| да |") {
-		t.Fatalf("rus auto-fix column not localized:\n%s", rusRes.SummaryBody)
-	}
-	if !strings.Contains(enuRes.SummaryBody, "| yes |") {
-		t.Fatalf("enu auto-fix column missing:\n%s", enuRes.SummaryBody)
+	// Auto-fix is language-independent and appears as a wrench beside severity.
+	if !strings.Contains(rusRes.SummaryBody, "`CAL030`🔵🔧") ||
+		!strings.Contains(enuRes.SummaryBody, "`CAL030`🔵🔧") {
+		t.Fatalf("fixable finding must carry the wrench in both languages")
 	}
 }
 
@@ -847,13 +859,15 @@ func TestRenderSummaryStyleSeverityCounts(t *testing.T) {
 	}
 	want := map[string][]string{
 		"rus": {
-			"#### Замечания по стилю и оформлению (🔴 1 🟡 2 🔵 3)",
+			"### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 7 (🔴 2 🟡 2 🔵 3)",
+			"#### Замечания по файлам:\n\n<details>",
 			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
 			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
 			"<summary><code>c.txt</code> (🔵 1)</summary>",
 		},
 		"enu": {
-			"#### Style and formatting findings (🔴 1 🟡 2 🔵 3)",
+			"### ❌ PreReviewCAL — critical issues found · total findings: 7 (🔴 2 🟡 2 🔵 3)",
+			"#### Findings by file:\n\n<details>",
 			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
 			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
 			"<summary><code>c.txt</code> (🔵 1)</summary>",
@@ -876,8 +890,8 @@ func TestRenderSummaryStyleSeverityCounts(t *testing.T) {
 					t.Errorf("summary missing %q:\n%s", text, body)
 				}
 			}
-			if !strings.Contains(body, "| `outside.txt` |") || strings.Contains(body, "<summary><code>outside.txt</code>") {
-				t.Errorf("demoted finding should remain outside the style section:\n%s", body)
+			if strings.Count(body, "outside.txt") != 1 {
+				t.Errorf("demoted finding should appear once in its file section:\n%s", body)
 			}
 		})
 	}
@@ -1255,7 +1269,7 @@ func TestSyncMRDryRunRelocationPerformsNoMutatingCalls(t *testing.T) {
 		t.Fatalf("dry-run must leave pending drafts untouched: %+v", mock.draftNotes)
 	}
 	// The relocated thread must count as an active open inline thread in the summary.
-	if !strings.Contains(res.SummaryBody, "inline-тредов: **2**") {
+	if !strings.Contains(res.SummaryBody, "прикреплено к коду: **2** (открыто: **2**)") {
 		t.Fatalf("summary must count relocated thread as open inline:\n%s", res.SummaryBody)
 	}
 }
@@ -1933,8 +1947,8 @@ func TestSyncMRSummaryResolveSuppressesWarnings(t *testing.T) {
 	if !strings.Contains(res2.SummaryBody, wantBanner) {
 		t.Fatalf("run 2: suppressed banner missing from body:\n%s", res2.SummaryBody)
 	}
-	if !strings.Contains(res2.SummaryBody, i18n.Format("enu", i18n.UIGitLabMetaSummarySuppressed, 4)) {
-		t.Fatalf("run 2: meta line must count summary-suppressed findings:\n%s", res2.SummaryBody)
+	if !strings.Contains(res2.SummaryBody, i18n.Format("enu", i18n.UIGitLabMetaTriage, 0, 7, 3, 0)) {
+		t.Fatalf("run 2: meta line must count all suppressed findings and closed pins:\n%s", res2.SummaryBody)
 	}
 	postedBody, ok := mock.updatedDiscNotes[sumNoteID]
 	if !ok {
@@ -2058,9 +2072,9 @@ func TestSyncMRSummaryResolveNeverSuppressesErrors(t *testing.T) {
 	}
 }
 
-// TestSyncMRSummaryCollapsesLongDemotedList proves >5 demoted findings hide
-// behind a "show all" <details> expander while <=5 stay expanded.
-func TestSyncMRSummaryCollapsesLongDemotedList(t *testing.T) {
+// TestSyncMRSummaryRendersEveryDemotedFindingInUnifiedFileSection proves all
+// findings remain visible in the single per-file summary table.
+func TestSyncMRSummaryRendersEveryDemotedFindingInUnifiedFileSection(t *testing.T) {
 	outsideFinding := func(i int) report.Finding {
 		return report.Finding{
 			File: relocFile, Line: 90 + i, Rule: "CAL053", Severity: "warning",
@@ -2089,28 +2103,24 @@ func TestSyncMRSummaryCollapsesLongDemotedList(t *testing.T) {
 		return res
 	}
 
-	// 6 demoted findings (> 5) -> collapsed behind the expander.
+	// More than five findings remain in the unified per-file table.
 	res6 := summaryBodyFor(6)
-	wantSummary := fmt.Sprintf("<summary>%s</summary>", i18n.Format("enu", i18n.UIGitLabDemotedCollapsedSummary, 6))
-	if !strings.Contains(res6.SummaryBody, wantSummary) {
-		t.Fatalf("6 demoted findings must render the collapsed expander head %q:\n%s", wantSummary, res6.SummaryBody)
+	if strings.Count(res6.SummaryBody, "<details>") != 1 || strings.Count(res6.SummaryBody, "</details>") != 1 {
+		t.Fatalf("unified summary must not render a separate demoted expander:\n%s", res6.SummaryBody)
 	}
-	if !strings.Contains(res6.SummaryBody, "</details>") {
-		t.Fatalf("collapsed demoted block must be closed:\n%s", res6.SummaryBody)
-	}
-	if !strings.Contains(res6.SummaryBody, "| outside diff |") {
-		t.Fatal("collapsed table must still contain all 6 rows")
+	if strings.Count(res6.SummaryBody, "bad SETRANGE") != 6 || !strings.Contains(res6.SummaryBody, "not attached: outside diff") {
+		t.Fatalf("unified table must contain each finding and its demotion reason:\n%s", res6.SummaryBody)
 	}
 	if res6.ActiveWarnings != 6 {
 		t.Fatalf("ActiveWarnings=%d, want 6", res6.ActiveWarnings)
 	}
 
-	// Exactly 5 demoted findings (<= 5) -> table stays expanded.
+	// Five findings likewise remain visible.
 	res5 := summaryBodyFor(5)
-	if strings.Contains(res5.SummaryBody, i18n.Format("enu", i18n.UIGitLabDemotedCollapsedSummary, 5)) {
-		t.Fatalf("5 demoted findings must stay expanded:\n%s", res5.SummaryBody)
+	if strings.Count(res5.SummaryBody, "bad SETRANGE") != 5 || strings.Count(res5.SummaryBody, "<details>") != 1 {
+		t.Fatalf("5 demoted findings must share one table:\n%s", res5.SummaryBody)
 	}
-	if !strings.Contains(res5.SummaryBody, "| File | Line | Rule | Severity | Reason | Description |") {
-		t.Fatal("expanded demoted table header missing")
+	if !strings.Contains(res5.SummaryBody, "| Line | Rule | Description |") {
+		t.Fatal("unified table header missing")
 	}
 }

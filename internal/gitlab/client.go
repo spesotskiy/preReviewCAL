@@ -384,12 +384,11 @@ func (c *Client) BulkPublishDraftNotes(ctx context.Context, projectID string, mr
 	return err
 }
 
-// publishReview submits this run's draft notes and an optional summary together.
-func (c *Client) publishReview(ctx context.Context, projectID string, mrIID int, note string, ids []int) error {
+// Publish only inline drafts. The "note" parameter creates a second MR comment.
+func (c *Client) publishDraftIDs(ctx context.Context, projectID string, mrIID int, ids []int) error {
 	payload := struct {
-		Note string `json:"note,omitempty"`
-		IDs  []int  `json:"ids"`
-	}{Note: note, IDs: ids}
+		IDs []int `json:"ids"`
+	}{IDs: ids}
 	_, err := c.doJSON(ctx, http.MethodPost, c.mrPath(projectID, mrIID, "/draft_notes/bulk_publish"), payload, nil)
 	return err
 }
