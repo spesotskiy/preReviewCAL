@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strings"
 
+	"prereviewcal/internal/linediff"
 	"prereviewcal/internal/objectfile"
 )
 
@@ -44,9 +45,8 @@ func lookupOrigLine(lineMap []int, line int) int {
 }
 
 // remapLines updates lineMap after obj.ApplyEdits(edits) transformed oldRaw
-// into newRaw. Unchanged spans map 1-to-1; multi-line edit spans align trimmed
-// lines via LCS (with a fast fallback for very large blocks) so diagnostics
-// emitted by later passes still point to the exact line in the original input.
+// into newRaw. Unchanged spans map 1-to-1. Multi-line edits align matching
+// normalized lines so later diagnostics point back to the original input.
 func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int) []int {
 	if len(edits) == 0 {
 		return oldMap
@@ -222,17 +222,6 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 		return
 	}
 
-	// Fast proportional fallback for huge edit spans to keep memory/CPU bounded.
-	if m*n > 250000 {
-		for j := 0; j < n; j++ {
-			oi := oldStart + (j*m)/n
-			if newStart+j < len(newMap) {
-				newMap[newStart+j] = lookupOrigLine(oldMap, oi)
-			}
-		}
-		return
-	}
-
 	a := make([]string, m)
 	for i := 0; i < m; i++ {
 		a[i] = normLineForAlign(oldLines[oldStart+i])
@@ -242,42 +231,53 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 		b[j] = normLineForAlign(newLines[newStart+j])
 	}
 
-	dp := make([][]int, m+1)
-	for i := range dp {
-		dp[i] = make([]int, n+1)
-	}
-	for i := m - 1; i >= 0; i-- {
-		for j := n - 1; j >= 0; j-- {
-			if a[i] == b[j] {
-				dp[i][j] = dp[i+1][j+1] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i][j] = dp[i+1][j]
-			} else {
-				dp[i][j] = dp[i][j+1]
-			}
-		}
-	}
-
-	// Extract exact LCS anchor pairs, then interpolate any unmatched gaps
-	// proportionally so rewritten lines (e.g. WITH expansion or parens cleanup)
-	// never clump onto a single line number.
 	type anchorPair struct{ oi, nj int }
 	anchors := make([]anchorPair, 0, n+2)
 	anchors = append(anchors, anchorPair{oi: -1, nj: -1})
-	i, j := 0, 0
-	for i < m && j < n {
-		if a[i] == b[j] {
-			anchors = append(anchors, anchorPair{oi: i, nj: j})
-			i++
-			j++
-		} else if dp[i+1][j] >= dp[i][j+1] {
-			i++
-		} else {
-			j++
+	// Use a linear-space diff when the full LCS matrix would be too large.
+	const maxLCSCells = 250_000
+	if m > maxLCSCells/n {
+		for _, edit := range linediff.Diff(a, b) {
+			if edit.Kind == ' ' {
+				anchors = append(anchors, anchorPair{oi: edit.A, nj: edit.B})
+			}
+		}
+	} else {
+		dp := make([][]int, m+1)
+		for i := range dp {
+			dp[i] = make([]int, n+1)
+		}
+		for i := m - 1; i >= 0; i-- {
+			for j := n - 1; j >= 0; j-- {
+				if a[i] == b[j] {
+					dp[i][j] = dp[i+1][j+1] + 1
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					dp[i][j] = dp[i+1][j]
+				} else {
+					dp[i][j] = dp[i][j+1]
+				}
+			}
+		}
+
+		// Keep the existing LCS tie-breaking for small blocks, where repeated
+		// lines can have multiple equally valid alignments.
+		i, j := 0, 0
+		for i < m && j < n {
+			if a[i] == b[j] {
+				anchors = append(anchors, anchorPair{oi: i, nj: j})
+				i++
+				j++
+			} else if dp[i+1][j] >= dp[i][j+1] {
+				i++
+			} else {
+				j++
+			}
 		}
 	}
 	anchors = append(anchors, anchorPair{oi: m, nj: n})
 
+	// Interpolate unmatched gaps proportionally so rewritten lines (e.g. WITH
+	// expansion or parens cleanup) never clump onto a single line number.
 	for k := 0; k+1 < len(anchors); k++ {
 		p := anchors[k]
 		q := anchors[k+1]
