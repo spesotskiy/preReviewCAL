@@ -1,11 +1,56 @@
 package rules
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"prereviewcal/internal/config"
 )
+
+func TestAlignSpanLinesLargeBlocksUsesMatchingAnchors(t *testing.T) {
+	// Index zero is unused. Even after a deletion, 501 * 500 exceeds the
+	// small-block limit. The offset models an earlier pass deleting lines.
+	oldLines := make([]string, 502)
+	oldMap := make([]int, len(oldLines))
+	for i := 1; i < len(oldLines); i++ {
+		oldLines[i] = fmt.Sprintf("line %03d", i)
+		oldMap[i] = i + 3
+	}
+	tests := []struct {
+		name       string
+		newLines   []string
+		wantByLine map[int]int // new line -> line before this edit
+	}{
+		{
+			name:       "insertion",
+			newLines:   slices.Insert(slices.Clone(oldLines), 250, "inserted"),
+			wantByLine: map[int]int{1: 1, 249: 249, 250: 249, 251: 250, 252: 251, 502: 501},
+		},
+		{
+			name:       "deletion",
+			newLines:   slices.Delete(slices.Clone(oldLines), 250, 251),
+			wantByLine: map[int]int{1: 1, 249: 249, 250: 251, 251: 252, 500: 501},
+		},
+		{
+			name:       "insertion and deletion with zero net shift",
+			newLines:   slices.Delete(slices.Insert(slices.Clone(oldLines), 100, "inserted"), 401, 402),
+			wantByLine: map[int]int{1: 1, 100: 99, 101: 100, 102: 101, 400: 399, 401: 401, 402: 402, 501: 501},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := make([]int, len(tt.newLines))
+			alignSpanLines(oldLines, tt.newLines, 1, len(oldLines)-1, 1, len(tt.newLines)-1, oldMap, got)
+			for line, prev := range tt.wantByLine {
+				if got[line] != oldMap[prev] {
+					t.Errorf("mapped line %d = %d, want %d", line, got[line], oldMap[prev])
+				}
+			}
+		})
+	}
+}
 
 func TestOriginalLineMappingAfterEarlierPassesRemoveLines(t *testing.T) {
 	// Unused local variables (removed by CAL001) and commented-out code
