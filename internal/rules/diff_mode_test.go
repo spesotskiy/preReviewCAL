@@ -308,6 +308,37 @@ func TestDiffModeUnlimitedZeroTransformsLargeOldFunctionWholly(t *testing.T) {
 	}
 }
 
+func TestDiffModeCAL059InPreservedWith(t *testing.T) {
+	// CAL005 may not rewrite the old WITH header. CAL059 still needs its
+	// context, but should only report the new assignment, not the old one.
+	cfg := cal059Config()
+	cfg.SetRuleEnabled(config.RuleNoWith, true)
+	cfg.Diff.MaxOldFunctionLines = 2
+	ws := cal059Workspace(t, true)
+	base := cal061Fixture("", "RowL@1000 : Record 50960;", []string{
+		"WITH RowL DO BEGIN",
+		"  VALIDATE(Code10, Text80);",
+		"  Code10 := 'OK';",
+		"END;",
+	})
+	for _, assignment := range []string{"Code10 := Text80;", "RowL.Code10 := RowL.Text80;"} {
+		t.Run(assignment, func(t *testing.T) {
+			modified := strings.Replace(base, "Code10 := 'OK';", assignment, 1)
+			res, err := ProcessDiff([]byte(base), []byte(modified), cfg, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Changed || string(res.Output) != modified {
+				t.Fatalf("old WITH block was rewritten:\n%s", res.Output)
+			}
+			line := mustLineOf(t, modified, assignment)
+			if ds := res.Diagnostics; len(ds) != 1 || ds[0].Rule != config.RuleStringTruncation || ds[0].Line != line || ds[0].Fixed {
+				t.Fatalf("want one CAL059 on line %d, got %+v", line, ds)
+			}
+		})
+	}
+}
+
 func TestDiffModeTableTriggersRespectMaxOldFunctionLines(t *testing.T) {
 	baseTable := `OBJECT Table 50201 Legacy Table
 {

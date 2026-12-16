@@ -7,9 +7,7 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
 )
 
 // CAL052 (AA0181 + AA0233 + LC0081): check-only diagnostics for Record
@@ -54,8 +52,7 @@ var cal052PureCheckMethods = map[string]bool{
 }
 
 // cal052UnqualifiedMethods are record positioning/navigation methods that, when
-// written without a receiver inside an object owning an implicit Rec (Table /
-// Page / SourceTable-linked object), act on that Rec.
+// written without a receiver, act on the WITH target or the implicit Rec.
 var cal052UnqualifiedMethods = map[string]bool{
 	"FINDSET":   true,
 	"FINDFIRST": true,
@@ -64,6 +61,7 @@ var cal052UnqualifiedMethods = map[string]bool{
 	"NEXT":      true,
 	"GET":       true,
 	"COUNT":     true,
+	"RESET":     true,
 }
 
 type cal052Call struct {
@@ -86,75 +84,6 @@ type cal052Recv struct {
 	lastPos     *cal052Pos // most recent positioning call (AA0233)
 	passed      bool       // referenced as a whole-record call argument
 	dataUsed    bool       // field access / write / copy / assignment
-}
-
-// runRecordAccessCheck is the read-only Pass 10 CAL052 check over obj (parsed
-// from the final bytes). It mirrors runOverlongLineCheck's fscope handling:
-// ModeSkip units are dropped entirely, ModePartial units only report on lines
-// present in us.ChangedBodyLines(body).
-func runRecordAccessCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleRecordAccess) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
-	var diags []Diagnostic
-
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.BodyStart {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		diags = append(diags, checkRecordAccessUnit(
-			body, obj, tr.StartOffset+bodySliceStart, changedLines,
-			buildLocalScope(nil, nil, td.LocalVars, osym), osym,
-			cal052DeclNames(td.LocalVars), nil,
-		)...)
-	}
-
-	// CODE procedures.
-	if obj.Code != nil && cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			diags = append(diags, checkRecordAccessUnit(
-				body, obj, obj.Code.StartOffset+bodyLineStart, changedLines,
-				buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym), osym,
-				cal052DeclNames(proc.LocalVars), cal052VarParamNames(proc.Params),
-			)...)
-		}
-	}
-	return diags
 }
 
 func cal052DeclNames(vs *cal.VarSection) map[string]bool {
@@ -282,30 +211,11 @@ func cal052IsAssign(k cal.TokenKind) bool {
 	return false
 }
 
-// checkRecordAccessUnit analyzes one trigger/procedure body (read-only) and
-// returns CAL052 diagnostics whose lines fall inside [baseOff, ...] of the
-// final file.
-func checkRecordAccessUnit(
-	body string,
-	obj *objectfile.ObjectFile,
-	baseOff int,
-	changedLines map[int]bool,
-	scope *localScope,
-	osym *objectSymbols,
-	localNames map[string]bool,
-	varParams map[string]bool,
-) []Diagnostic {
-	tokens := cal.Lex(body)
-
-	// A surviving WITH block (CAL005 disabled / not eliminable) makes
-	// unqualified method calls belong to its target, not to Rec.
-	withPresent := false
-	for i := range tokens {
-		if tokens[i].IsWord("WITH") && !isMemberAccess(tokens, i) {
-			withPresent = true
-			break
-		}
-	}
+// checkRecordAccessUnit analyzes one trigger/procedure body for CAL052.
+func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
+	scope, osym := b.scope, b.scope.osym
+	localNames, varParams := cal052DeclNames(b.locals), cal052VarParamNames(b.params)
+	tokens, withContexts := b.tokens, b.withContexts
 
 	recvs := make(map[string]*cal052Recv)
 	getRecv := func(key, display string) *cal052Recv {
@@ -320,11 +230,11 @@ func checkRecordAccessUnit(
 	var diags []Diagnostic
 	emit := func(key string, tokIdx int, args ...any) bool {
 		t := tokens[tokIdx]
-		if changedLines != nil && !changedLines[t.Line] {
+		if b.changedLines != nil && !b.changedLines[t.Line] {
 			return false
 		}
 		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning,
-			obj.LineOfOffset(baseOff+t.Start), false, key, args...))
+			b.obj.LineOfOffset(b.offset+t.Start), false, key, args...))
 		return true
 	}
 
@@ -376,8 +286,10 @@ func checkRecordAccessUnit(
 	}
 
 	type argFrame struct {
-		call     bool
-		boundary bool // next token starts a new argument
+		call      bool
+		boundary  bool // next token starts a new argument
+		fieldArg  bool // field name, not a read of its value
+		allFields bool
 	}
 	var stack []argFrame
 	clearBoundary := func() {
@@ -396,14 +308,19 @@ func checkRecordAccessUnit(
 		}
 		switch tok.Kind {
 		case cal.TokLParen:
-			isCall := false
+			var frame argFrame
 			if p := cal.PrevCode(tokens, i-1); p != -1 {
 				pt := tokens[p]
 				if (pt.Kind == cal.TokIdent && !cal.IsStatementKeyword(pt.Text)) || pt.Kind == cal.TokQuotedIdent {
-					isCall = true
+					frame.call, frame.boundary = true, true
+					if withContexts != nil {
+						method := strings.ToUpper(pt.IdentName())
+						frame.allFields = recordAllArgsFieldMethods[method]
+						frame.fieldArg = frame.allFields || recordFirstArgFieldMethods[method]
+					}
 				}
 			}
-			stack = append(stack, argFrame{call: isCall, boundary: true})
+			stack = append(stack, frame)
 			continue
 		case cal.TokRParen:
 			if len(stack) > 0 {
@@ -413,7 +330,8 @@ func checkRecordAccessUnit(
 			continue
 		case cal.TokComma:
 			if len(stack) > 0 {
-				stack[len(stack)-1].boundary = true
+				top := &stack[len(stack)-1]
+				top.boundary, top.fieldArg = true, top.allFields
 			}
 			continue
 		case cal.TokDot:
@@ -449,14 +367,22 @@ func checkRecordAccessUnit(
 						}
 					}
 				}
-				// Unqualified record methods act on the implicit Rec.
-				if !withPresent && osym.hasOwnRec && cal052UnqualifiedMethods[strings.ToUpper(tok.Text)] && tok.Kind == cal.TokIdent {
-					shadowed := false
-					if vd, isVar := scope.lookupVar(lower); isVar && !strings.EqualFold(vd.BaseType, "Record") {
-						shadowed = true
+				// Bare fields read the WITH target, except field-name arguments
+				// such as the first argument of SETRANGE.
+				ctx := withContextAt(withContexts, i)
+				if ctx.schema.HasField(lower) && !(atArgBoundary() && stack[len(stack)-1].fieldArg) {
+					if _, shadowed := scope.lookupVar(lower); !shadowed {
+						getRecv(strings.ToLower(ctx.name), ctx.name).dataUsed = true
 					}
-					if !shadowed {
-						if next := cal.NextCode(tokens, i+1); next == -1 || (tokens[next].Kind != cal.TokDot && tokens[next].Kind != cal.TokColon) {
+				}
+				if tok.Kind == cal.TokIdent && cal052UnqualifiedMethods[strings.ToUpper(tok.Text)] {
+					vd, isVar := scope.lookupVar(lower)
+					next := cal.NextCode(tokens, i+1)
+					if (!isVar || strings.EqualFold(vd.BaseType, "Record")) &&
+						(next == -1 || (tokens[next].Kind != cal.TokDot && tokens[next].Kind != cal.TokColon)) {
+						if ctx.schema != nil {
+							handleMethod(getRecv(strings.ToLower(ctx.name), ctx.name), i, i)
+						} else if !ctx.active && osym.hasOwnRec {
 							handleMethod(getRecv("rec", "Rec"), i, i)
 						}
 					}
@@ -491,13 +417,17 @@ func checkRecordAccessUnit(
 			}
 			display, startIdx = cal052Display(tokens, rIdx), rIdx
 		} else {
-			if withPresent || !osym.hasOwnRec {
+			ctx := withContextAt(withContexts, i)
+			if ctx.schema != nil {
+				display = ctx.name
+			} else if !ctx.active && osym.hasOwnRec {
+				display = "Rec"
+			} else {
 				continue
 			}
 			if vd, isVar := scope.lookupVar("count"); isVar && !strings.EqualFold(vd.BaseType, "Record") {
 				continue
 			}
-			display = "Rec"
 		}
 		end := i
 		if nc := cal.NextCode(tokens, i+1); nc != -1 && tokens[nc].Kind == cal.TokLParen {

@@ -970,10 +970,33 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 ---
 
+<a id="with-record-checks"></a>
+### Проверки записей внутри `WITH ... DO`
+
+`CAL052` и `CAL059`–`CAL063` учитывают `WITH`, даже если `CAL005` отключён или оставил блок в коде. Например, в diff-режиме заголовок `WITH` может остаться на старой строке, а нарушение появиться на новой. Для проверки не нужно добавлять `Rec.` вручную.
+
+`WITH` действует на следующий оператор или блок. После вложенного `WITH` снова действует внешняя запись. Если для проверки нужна схема таблицы и она неизвестна, правило пропускает неоднозначное обращение. Явные обращения и код до и после `WITH` проверяются как обычно.
+
+Если `CAL005` раскрыл `WITH`, правила проверяют уже преобразованный код. В отчёте `line` и комментарий GitLab указывают на исходный оператор, а `outputLine` — на его строку после исправлений, если номер изменился.
+
+```cal
+      // В текущей таблице ShortText — Text[10], LongText — Text[100].
+      ShortText := LongText;                 // CAL059: 100 > 10
+      WITH Rec DO BEGIN
+        VALIDATE(ShortText, LongText);       // CAL059: 100 > 10
+        ShortText := COPYSTR(LongText, 1, 10); // НЕ трогать
+      END;
+      ShortText := LongText;                 // CAL059: 100 > 10
+```
+
+**Тесты:** [with_context_test.go](internal/rules/with_context_test.go), [with_linemap_test.go](internal/rules/with_linemap_test.go), [with_position_test.go](internal/gitlab/with_position_test.go)
+
+---
+
 <a id="cal052"></a>
 ### CAL052 — паттерны доступа к Record (AL AA0181, AA0233, LC0081)
 
-Проверяет только `Record`-получателей (включая DataItems и неявный `Rec`, если в теле нет `WITH`):
+Проверяет только `Record`-получателей (включая DataItems, неявный `Rec` и запись из [`WITH`](#with-record-checks)):
 
 - **AA0181:** `FINDSET()`, `FIND('-')`, `FIND('+')` без `NEXT()` на том же `Record` в юните (пропускается для `VAR`-параметров и если запись передаётся в другой вызов).
 - **AA0233:** `GET`/`FINDFIRST`/`FINDLAST` перед `NEXT()` (`RESET` или более поздний `FINDSET`/`FIND` сбрасывают якорь).
@@ -1148,7 +1171,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal060"></a>
 ### CAL060 — `CALCFIELDS` / `SETAUTOCALCFIELDS` только по `FlowField` или `BLOB` (AL AA0211)
 
-Проверяет аргументы `CALCFIELDS(...)` и `SETAUTOCALCFIELDS(...)` на `Record`-получателе (или собственном `Rec` без `WITH`) по схеме таблицы: допустимы только `FlowField` и `BLOB`; `Normal` и `FlowFilter` вызывают предупреждение. Неизвестные таблицы/поля и вызов без аргументов (`SETAUTOCALCFIELDS()`) пропускаются.
+Проверяет аргументы `CALCFIELDS(...)` и `SETAUTOCALCFIELDS(...)` по схеме таблицы записи: допустимы только `FlowField` и `BLOB`; `Normal` и `FlowFilter` вызывают предупреждение. Неизвестные таблицы/поля и вызов без аргументов (`SETAUTOCALCFIELDS()`) пропускаются.
 
 ```cal
       Rec.CALCFIELDS("Qty. Assembled (Base)");  // НЕ трогать: FlowField
@@ -1181,7 +1204,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal062"></a>
 ### CAL062 — прямая запись в `FlowFilter`-поле (AL LC0074)
 
-Предупреждает о прямом присваивании (`:=`, `+=`, `-=`, `*=`, `/=`) и `VALIDATE(Field, ...)` по `FlowFilter`-полю квалифицированного `Record` или собственного `Rec` (без `WITH`). `SETRANGE`, `SETFILTER` и чтение фильтра не затрагиваются.
+Предупреждает о прямом присваивании (`:=`, `+=`, `-=`, `*=`, `/=`) и `VALIDATE(Field, ...)` по `FlowFilter`-полю записи. `SETRANGE`, `SETFILTER` и чтение фильтра не затрагиваются.
 
 ```cal
       LedgerL."Date Filter" := TODAY();              // НАРУШЕНИЕ: прямое присваивание
@@ -1199,7 +1222,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal063"></a>
 ### CAL063 — аргументы `Record.GET()` против первичного ключа (AL LC0075)
 
-Для `Record.GET(...)` (или неквалифицированного `GET(...)` в объекте с собственным `Rec` без `WITH`) сверяет аргументы с первичным ключом таблицы из схемы:
+Для `Record.GET(...)` и `GET(...)` без префикса сверяет аргументы с первичным ключом таблицы из схемы:
 1. **Число аргументов** должно совпадать с числом полей PK (исключение: `Setup.GET()` с 0 аргументами для таблицы с одиночным `Code`-ключом).
 2. **Типы** статически известных аргументов (литералы, опции `X::Y`, переменные, поля `Rec.Field`) должны быть совместимы с полями PK (`Code`<->`Text`, `Integer`/`BigInteger`/`Option`, `Integer`->`Decimal`).
 3. **Длина** строкового литерала не должна превышать длину `Code`/`Text`-поля PK.

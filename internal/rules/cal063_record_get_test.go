@@ -249,6 +249,7 @@ const cal063TableObject = `OBJECT Table 50064 CAL063 Unqualified GET
                BEGIN
                END;
                GET(10000);
+               WITH Rec DO GET('ABC');
              END;
 
   }
@@ -276,10 +277,12 @@ func TestCAL063UnqualifiedInTableNoWorkspace(t *testing.T) {
 		t.Fatalf("Process failed: %v", err)
 	}
 	diags := cal063Diags(res.Diagnostics)
-	if len(diags) != 1 {
-		t.Fatalf("expected exactly 1 CAL063 diagnostic, got %+v", diags)
+	if len(diags) != 2 {
+		t.Fatalf("expected exactly 2 CAL063 diagnostics, got %+v", diags)
 	}
 	expectCAL063Msg(t, res, mustLineOf(t, cal063TableObject, `IF GET('ABC') THEN`),
+		typeMsg(1, "Entry No.", "CAL063 Unqualified GET", "Text", "Integer"))
+	expectCAL063Msg(t, res, mustLineOf(t, cal063TableObject, `WITH Rec DO GET('ABC');`),
 		typeMsg(1, "Entry No.", "CAL063 Unqualified GET", "Text", "Integer"))
 	expectNoCAL063At(t, res, mustLineOf(t, cal063TableObject, `GET(10000);`))
 	if res.Changed {
@@ -449,7 +452,7 @@ func TestCAL063RecordRefAndCodeunitReceiversIgnored(t *testing.T) {
 	}
 }
 
-func TestCAL063WithBlockBlocksUnqualified(t *testing.T) {
+func TestCAL063UnknownWithSchemaSkipsBareGet(t *testing.T) {
 	// A surviving WITH block (CAL005 disabled here) rebinds bare GET calls.
 	src := `OBJECT Table 50067 CAL063 With Block
 {
@@ -495,6 +498,6 @@ func TestCAL063WithBlockBlocksUnqualified(t *testing.T) {
 		t.Fatalf("Process failed: %v", err)
 	}
 	if diags := cal063Diags(res.Diagnostics); len(diags) != 0 {
-		t.Errorf("unqualified GET under a surviving WITH block must not be flagged, got %+v", diags)
+		t.Errorf("unqualified GET with an unknown WITH schema must not be flagged, got %+v", diags)
 	}
 }

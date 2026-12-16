@@ -22,7 +22,7 @@ func cal052Run(t *testing.T, src string) []Diagnostic {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	return runRecordAccessCheck(obj, config.Default(), diffscope.FullFileScope())
+	return analyzeRecordBodies(obj, nil, diffscope.FullFileScope()).check(checkRecordAccessUnit)
 }
 
 func cal052With(diags []Diagnostic, substr string) []Diagnostic {
@@ -557,7 +557,7 @@ func TestCAL052UnqualifiedRec(t *testing.T) {
 	}
 }
 
-func TestCAL052WithBlockBlocksUnqualifiedAttribution(t *testing.T) {
+func TestCAL052UnknownWithSchemaSkipsBareCalls(t *testing.T) {
 	src := cal052CodeunitSrc(`    PROCEDURE A@1();
     VAR
       CustL@1000 : Record 18;
@@ -573,10 +573,81 @@ func TestCAL052WithBlockBlocksUnqualifiedAttribution(t *testing.T) {
 `)
 	diags := cal052Run(t, src)
 	if n := cal052Count(t, diags, "AA0181"); n != 1 {
-		t.Fatalf("only the qualified CustL.FINDSET may warn (WITH hides unqualified), got %+v", diags)
+		t.Fatalf("only the qualified CustL.FINDSET may warn without the table schema, got %+v", diags)
 	}
 	if n := cal052Count(t, diags, "on 'CustL'"); n != 1 {
 		t.Fatalf("warning must be on CustL: %+v", diags)
+	}
+}
+
+func TestCAL052WithNamedRecord(t *testing.T) {
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleRecordAccess, true)
+	ws := testWorkspace(t)
+	for _, tc := range []struct {
+		name, body, want string
+	}{
+		{"reset", "WITH RowL DO BEGIN GET(1); RESET(); NEXT(); END;", ""},
+		{"same record", "RowL.FINDSET(); WITH RowL DO NEXT();", ""},
+		{"other record", "WITH RowL DO FINDSET(); OtherL.NEXT();", "FINDSET() on 'RowL' is called without NEXT()"},
+		{"count", "WITH RowL DO IF COUNT() = 0 THEN EXIT;", "check record existence on 'RowL' (LC0081)"},
+		{"field read", "WITH RowL DO IF FINDFIRST() THEN MESSAGE('%1', Quantity);", ""},
+		{"filter only", "WITH RowL DO BEGIN SETRANGE(Quantity, 1); IF FINDFIRST() THEN EXIT; END;", "use RowL.ISEMPTY() instead of RowL.FINDFIRST()"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := cal061Fixture("", "RowL@1000 : Record 32;\nOtherL@1001 : Record 32;", []string{tc.body})
+			res := cal061Run(t, src, cfg, ws)
+			if tc.want == "" {
+				cal052AssertNone(t, res.Diagnostics, tc.name)
+				return
+			}
+			ds := res.Diagnostics
+			if len(ds) != 1 || ds[0].Line != mustLineOf(t, src, tc.body) || !strings.Contains(ds[0].Message, tc.want) {
+				t.Fatalf("want %s for RowL, got %+v", tc.want, ds)
+			}
+		})
+	}
+}
+
+func TestCAL052WithRecUsesScopedRecordState(t *testing.T) {
+	src := `OBJECT Table 50559 CAL052 WITH Rec
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.12.26;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.                 ;Code20         }
+  }
+  CODE
+  {
+    PROCEDURE A@1();
+    BEGIN
+      FINDSET();
+      WITH Rec DO
+        FINDSET();
+      Rec.FINDSET();
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleRecordAccess, true)
+	res, err := Process([]byte(src), cfg, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	diags := res.Diagnostics
+	warns := cal052With(diags, "FINDSET() on 'Rec' is called without NEXT()")
+	if len(warns) != 3 {
+		t.Fatalf("WITH Rec and explicit Rec calls must share record attribution, got %+v", diags)
 	}
 }
 

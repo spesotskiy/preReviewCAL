@@ -276,8 +276,8 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 	}
 	anchors = append(anchors, anchorPair{oi: m, nj: n})
 
-	// Interpolate unmatched gaps proportionally so rewritten lines (e.g. WITH
-	// expansion or parens cleanup) never clump onto a single line number.
+	// Interpolate unmatched gaps proportionally so rewritten lines (e.g. parens
+	// cleanup) never clump onto a single line number.
 	for k := 0; k+1 < len(anchors); k++ {
 		p := anchors[k]
 		q := anchors[k+1]

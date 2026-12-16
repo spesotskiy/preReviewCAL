@@ -416,6 +416,12 @@ func TestCAL059OwnTableFields(t *testing.T) {
       VALIDATE(Text80, Code10);       // widening OK
       Rec.VALIDATE(Code10, '0123456789ABCDEF'); // 14 > 10 warn
       Rec.VALIDATE("Code10", Code10); // fits OK
+      WITH Rec DO BEGIN
+        Code10 := Text80; // outer
+        WITH xRec DO
+          Code10 := Text80 // inner
+      END;
+      Code10 := Text80; // after
     END;
 
     BEGIN
@@ -425,14 +431,17 @@ func TestCAL059OwnTableFields(t *testing.T) {
 `
 	res := processCAL059(t, src, nil)
 	diags := cal059Diags(res.Diagnostics)
-	if len(diags) != 6 {
-		t.Fatalf("expected 6 CAL059 diagnostics on own table fields, got %+v", diags)
+	if len(diags) != 9 {
+		t.Fatalf("expected 9 CAL059 diagnostics on own table fields, got %+v", diags)
 	}
 	expectCAL059At(t, res, mustLineOf(t, src, "Code10 := Text80;"), cal059LenMsg(80, 10, "Code10"))
 	expectCAL059At(t, res, mustLineOf(t, src, "Code10 := '0123456789ABC';"), cal059LenMsg(13, 10, "Code10"))
 	expectCAL059At(t, res, mustLineOf(t, src, "Code10 := UnlimText;"), cal059UnlimMsg(10, "Code10"))
 	expectCAL059At(t, res, mustLineOf(t, src, "VALIDATE(Code10, Text80);"), cal059LenMsg(80, 10, "Code10"))
 	expectCAL059At(t, res, mustLineOf(t, src, "Rec.VALIDATE(Code10, '0123456789ABCDEF');"), cal059LenMsg(16, 10, "Rec.Code10"))
+	for _, marker := range []string{"// outer", "// inner", "// after"} {
+		expectCAL059At(t, res, mustLineOf(t, src, marker), cal059LenMsg(80, 10, "Code10"))
+	}
 	// Embedded FIELDS trigger (OnValidate, unlimited Text source):
 	expectCAL059At(t, res, mustLineOf(t, src, "VALIDATE(Code10, UnlimText);"), cal059UnlimMsg(10, "Code10"))
 	if res.Changed {

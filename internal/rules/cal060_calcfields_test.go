@@ -150,8 +150,8 @@ func TestCAL060QualifiedFlowFieldAndBlobOK(t *testing.T) {
 func TestCAL060WarnsNormalAndFlowFilter(t *testing.T) {
 	res := processCAL060(t, cal060TableObject, false) // ws == nil: own-table schema still resolves
 	diags := cal060Diags(res.Diagnostics)
-	if len(diags) != 5 {
-		t.Fatalf("expected 5 CAL060 diagnostics without workspace symbols, got %d: %+v", len(diags), diags)
+	if len(diags) != 6 {
+		t.Fatalf("expected 6 CAL060 diagnostics without workspace symbols, got %d: %+v", len(diags), diags)
 	}
 	expectCAL060At(t, res, mustLineOf(t, cal060TableObject, `Rec.CALCFIELDS(Quantity);`),
 		"CALCFIELDS", "Quantity", ownTable50060, "Normal", "Decimal")
@@ -160,6 +160,8 @@ func TestCAL060WarnsNormalAndFlowFilter(t *testing.T) {
 	// Unqualified call in the embedded OnValidate trigger.
 	expectCAL060At(t, res, mustLineOf(t, cal060TableObject, `CALCFIELDS("No.");`),
 		"CALCFIELDS", "No.", ownTable50060, "Normal", "Code20")
+	expectCAL060At(t, res, mustLineOf(t, cal060TableObject, `        CALCFIELDS(Quantity);`),
+		"CALCFIELDS", "Quantity", ownTable50060, "Normal", "Decimal")
 }
 
 func TestCAL060MultiArgMixed(t *testing.T) {
@@ -183,8 +185,8 @@ func TestCAL060UnknownWorkspaceTable(t *testing.T) {
 	// the unknown Record 18 receiver stays silent.
 	res := processCAL060(t, cal060TableObject, true)
 	diags := cal060Diags(res.Diagnostics)
-	if len(diags) != 6 {
-		t.Fatalf("expected 6 CAL060 diagnostics with workspace symbols, got %d: %+v", len(diags), diags)
+	if len(diags) != 7 {
+		t.Fatalf("expected 7 CAL060 diagnostics with workspace symbols, got %d: %+v", len(diags), diags)
 	}
 	expectCAL060At(t, res, mustLineOf(t, cal060TableObject, `ItemLedgL.CALCFIELDS(Quantity);`),
 		"CALCFIELDS", "Quantity", "Item Ledger Entry", "Normal", "Decimal")
@@ -192,11 +194,9 @@ func TestCAL060UnknownWorkspaceTable(t *testing.T) {
 		if strings.Contains(d.Message, "'Name'") || strings.Contains(d.Message, "'NoSuchField'") {
 			t.Errorf("unknown table/field must never warn: %+v", d)
 		}
-		if containsLine(diags, mustLineOf(t, cal060TableObject, "        CALCFIELDS(Quantity);")) {
-			t.Errorf("unqualified call inside surviving WITH must not warn")
-			break
-		}
 	}
+	expectCAL060At(t, res, mustLineOf(t, cal060TableObject, "        CALCFIELDS(Quantity);"),
+		"CALCFIELDS", "Quantity", ownTable50060, "Normal", "Decimal")
 }
 
 func TestCAL060IgnoredReceivers(t *testing.T) {
