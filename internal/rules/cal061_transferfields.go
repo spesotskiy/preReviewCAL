@@ -7,7 +7,6 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
@@ -30,84 +29,11 @@ import (
 // span edits and reports exact 1-based output line numbers. Diff scoping
 // follows runOverlongLineCheck: ModeSkip units are skipped entirely, ModePartial
 // units only report on lines present in us.ChangedBodyLines(body).
-func runTransferFieldsCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleTransferFields) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
+func checkTransferFieldsInBody(b *recordBodyAnalysis) []Diagnostic {
+	obj, ws := b.obj, b.ws
+	scope, osym := b.scope, b.scope.osym
+	tokens, withContexts := b.tokens, b.withContexts
 	var diags []Diagnostic
-
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkTransferFieldsInBody(body, scope, obj, ws, osym, tr.StartOffset+bodySliceStart, changedLines)...)
-	}
-
-	// CODE procedures.
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkTransferFieldsInBody(body, scope, obj, ws, osym, obj.Code.StartOffset+bodyLineStart, changedLines)...)
-		}
-	}
-
-	return diags
-}
-
-// checkTransferFieldsInBody scans one code-unit body slice (token offsets
-// relative to the slice) for TRANSFERFIELDS calls and returns their CAL061
-// diagnostics. fileBaseOffset maps body-relative byte offsets to file offsets;
-// changedLines (non-nil in diff ModePartial) restricts reporting to
-// diff-changed body lines.
-func checkTransferFieldsInBody(body string, scope *localScope, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, osym *objectSymbols, fileBaseOffset int, changedLines map[int]bool) []Diagnostic {
-	tokens := cal.Lex(body)
-	var diags []Diagnostic
-
-	// A surviving WITH block (CAL005 disabled / not eliminable) makes
-	// unqualified TRANSFERFIELDS belong to its target, not to Rec.
-	withPresent := false
-	for i := range tokens {
-		if tokens[i].IsWord("WITH") && !isMemberAccess(tokens, i) {
-			withPresent = true
-			break
-		}
-	}
 
 	for i := range tokens {
 		tok := &tokens[i]
@@ -130,13 +56,11 @@ func checkTransferFieldsInBody(body string, scope *localScope, obj *objectfile.O
 			}
 			dstTableID = subtypeID
 		} else {
-			// Unqualified TRANSFERFIELDS(...): implicit destination is the
-			// object's own Rec; a surviving WITH block makes the target
-			// ambiguous, so the call is skipped.
-			if withPresent || !osym.hasOwnRec || osym.sourceTable <= 0 {
+			// Unqualified calls bind to the lexical WITH target or implicit Rec.
+			dstTableID = withContextAt(withContexts, i).tableID(osym)
+			if dstTableID <= 0 {
 				continue
 			}
-			dstTableID = osym.sourceTable
 		}
 
 		lpIdx := cal.NextCode(tokens, i+1)
@@ -160,10 +84,10 @@ func checkTransferFieldsInBody(body string, scope *localScope, obj *objectfile.O
 		if dstSchema == nil || srcSchema == nil {
 			continue // unknown schema: never guess
 		}
-		if changedLines != nil && !changedLines[tok.Line] {
+		if b.changedLines != nil && !b.changedLines[tok.Line] {
 			continue
 		}
-		line := obj.LineOfOffset(fileBaseOffset + tok.Start)
+		line := obj.LineOfOffset(b.offset + tok.Start)
 		diags = append(diags, cal061CompareSchemas(dstSchema, srcSchema, dstTableID, srcTableID, line)...)
 	}
 	return diags

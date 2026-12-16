@@ -295,17 +295,19 @@ func TestCAL061UnqualifiedInTableObject(t *testing.T) {
 `
 	res := cal061Run(t, src, cfg, ws)
 	diags := cal061Diags(res.Diagnostics)
-	// Two calls warn (embedded OnValidate trigger via xRec, unqualified
-	// TRANSFERFIELDS in DoTransfer), the WITH-scoped call is skipped. Each
-	// warning call reports both mismatching field IDs (1 and 2).
-	if len(diags) != 4 {
-		t.Fatalf("expected 4 warnings (2 calls x 2 field IDs), WITH-scoped call skipped, got %+v", diags)
+	// All three calls warn (trigger, implicit Rec, and the lexically scoped
+	// WITH destination), each with both mismatching field IDs.
+	if len(diags) != 6 {
+		t.Fatalf("expected 6 warnings (3 calls x 2 field IDs), got %+v", diags)
 	}
 	if diags[0].Line != lineOfSrc(t, src, "xRec.TRANSFERFIELDS") {
 		t.Errorf("trigger warning line: %+v", diags[0])
 	}
 	if diags[2].Line != lineOfSrc(t, src, "      TRANSFERFIELDS(SrcL);") {
 		t.Errorf("unqualified call line: %+v", diags[2])
+	}
+	if diags[4].Line != lineOfSrc(t, src, "        TRANSFERFIELDS(SrcL);") {
+		t.Errorf("WITH-scoped call line: %+v", diags[4])
 	}
 	for _, d := range diags {
 		if !strings.Contains(d.Message, "CAL061TypeSrc") || !strings.Contains(d.Message, "CAL061TypeDst") {

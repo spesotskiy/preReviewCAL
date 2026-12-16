@@ -129,14 +129,14 @@ func TestCAL062QualifiedAssignAndValidate(t *testing.T) {
 	expectCAL062At(t, res, mustLineOf(t, cal062CodeunitObject, `LedgerL.VALIDATE(11, D2);`), "Date Filter", "CAL062 FlowFilter Base")
 
 	for _, neg := range []cal062NoWarn{
-		{cal062CodeunitObject, `UnknownL."Date Filter" := TODAY();`},           // unknown table schema
-		{cal062CodeunitObject, `LedgerL."Item No." := 'X';`},                   // Normal field
-		{cal062CodeunitObject, `LedgerL.Amount := 5;`},                         // FlowField
-		{cal062CodeunitObject, `LedgerL.SETRANGE("Date Filter", D1, D2);`},     // the right way
-		{cal062CodeunitObject, `LedgerL.SETFILTER("Date Filter", '..%1', D2);`}, // the right way
-		{cal062CodeunitObject, `DateL := LedgerL."Date Filter";`},              // reading
+		{cal062CodeunitObject, `UnknownL."Date Filter" := TODAY();`},                 // unknown table schema
+		{cal062CodeunitObject, `LedgerL."Item No." := 'X';`},                         // Normal field
+		{cal062CodeunitObject, `LedgerL.Amount := 5;`},                               // FlowField
+		{cal062CodeunitObject, `LedgerL.SETRANGE("Date Filter", D1, D2);`},           // the right way
+		{cal062CodeunitObject, `LedgerL.SETFILTER("Date Filter", '..%1', D2);`},      // the right way
+		{cal062CodeunitObject, `DateL := LedgerL."Date Filter";`},                    // reading
 		{cal062CodeunitObject, `TextL := LedgerL.GETFILTER("Global Dim 1 Filter");`}, // reading
-		{cal062CodeunitObject, `Rec."Date Filter" := TODAY();`},                // codeunit has no own Rec
+		{cal062CodeunitObject, `Rec."Date Filter" := TODAY();`},                      // codeunit has no own Rec
 	} {
 		noCAL062At(t, res, neg.src, neg.needle)
 	}
@@ -193,6 +193,10 @@ const cal062TableObject = `OBJECT Table 50963 CAL062 Own Filters
       DummyFilter := 'X';
       VALIDATE("Date Filter", DateP);
       Rec."Date Filter" := TODAY();
+      WITH Rec DO BEGIN
+        "Date Filter" := DateP;
+        VALIDATE("Date Filter", DateP);
+      END;
       DateL := "Date Filter";
       TextL := GETFILTER("Date Filter");
       "Normal Text" := 'hello';
@@ -211,8 +215,8 @@ const cal062TableObject = `OBJECT Table 50963 CAL062 Own Filters
     BEGIN
       WITH OtherL DO
       BEGIN
-        "Date Filter" := DateP;
-        VALIDATE("Date Filter", DateP);
+        "Date Filter" := DateP; // other assignment
+        VALIDATE("Date Filter", DateP); // other validation
       END;
     END;
 
@@ -226,8 +230,8 @@ func testCAL062TableUnqualified(t *testing.T, ws *objectfile.WorkspaceIndex) {
 	t.Helper()
 	res := processCAL062Only(t, cal062TableObject, ws)
 	diags := cal062Diags(res.Diagnostics)
-	if len(diags) != 6 {
-		t.Fatalf("expected 6 CAL062 diagnostics, got %+v", diags)
+	if len(diags) != 8 {
+		t.Fatalf("expected 8 CAL062 diagnostics, got %+v", diags)
 	}
 	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `               "Date Filter" := TODAY();`), "Date Filter", "CAL062 Own Filters")
 	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `DummyFilter := 'Y';`), "DummyFilter", "CAL062 Own Filters")
@@ -235,16 +239,18 @@ func testCAL062TableUnqualified(t *testing.T, ws *objectfile.WorkspaceIndex) {
 	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `      DummyFilter := 'X';`), "DummyFilter", "CAL062 Own Filters")
 	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `VALIDATE("Date Filter", DateP);`), "Date Filter", "CAL062 Own Filters")
 	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `Rec."Date Filter" := TODAY();`), "Date Filter", "CAL062 Own Filters")
+	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `        "Date Filter" := DateP;`), "Date Filter", "CAL062 Own Filters")
+	expectCAL062At(t, res, mustLineOf(t, cal062TableObject, `        VALIDATE("Date Filter", DateP);`), "Date Filter", "CAL062 Own Filters")
 
 	for _, neg := range []cal062NoWarn{
-		{cal062TableObject, `DateL := "Date Filter";`},                    // reading
-		{cal062TableObject, `TextL := GETFILTER("Date Filter");`},         // reading
-		{cal062TableObject, `"Normal Text" := 'hello';`},                  // Normal field
-		{cal062TableObject, `Amount := 5;`},                               // FlowField
-		{cal062TableObject, `OtherL."Posting Date" := TODAY();`},          // Normal field on other table
-		{cal062TableObject, `DummyFilter := 'not a field write';`},        // shadowed by local variable
-		{cal062TableObject, `        "Date Filter" := DateP;`},            // surviving WITH block
-		{cal062TableObject, `        VALIDATE("Date Filter", DateP);`},    // surviving WITH block
+		{cal062TableObject, `DateL := "Date Filter";`},             // reading
+		{cal062TableObject, `TextL := GETFILTER("Date Filter");`},  // reading
+		{cal062TableObject, `"Normal Text" := 'hello';`},           // Normal field
+		{cal062TableObject, `Amount := 5;`},                        // FlowField
+		{cal062TableObject, `OtherL."Posting Date" := TODAY();`},   // Normal field on other table
+		{cal062TableObject, `DummyFilter := 'not a field write';`}, // shadowed by local variable
+		{cal062TableObject, `// other assignment`},                 // not a FlowFilter on OtherL
+		{cal062TableObject, `// other validation`},
 	} {
 		noCAL062At(t, res, neg.src, neg.needle)
 	}

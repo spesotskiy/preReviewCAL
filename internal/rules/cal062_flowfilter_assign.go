@@ -6,7 +6,6 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
@@ -22,87 +21,11 @@ import (
 // SETRANGE/SETFILTER calls, writes to Normal / FlowField fields, unresolvable
 // receivers and unknown table schemas are never flagged.
 
-// runFlowFilterAssignCheck is the read-only Pass 10 CAL062 check over the final
-// parsed object. It mirrors runOverlongLineCheck's fscope handling: ModeSkip
-// units are dropped entirely, ModePartial units only report on lines present in
-// us.ChangedBodyLines(body). ws supplies cross-file table schemas; a Table
-// object resolves its own fields even when ws == nil.
-func runFlowFilterAssignCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleFlowFilterAssign) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
-	var diags []Diagnostic
-
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkFlowFilterAssignBody(body, obj, ws, tr.StartOffset+bodySliceStart, changedLines, scope, osym)...)
-	}
-
-	// CODE procedures.
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkFlowFilterAssignBody(body, obj, ws, obj.Code.StartOffset+bodyLineStart, changedLines, scope, osym)...)
-		}
-	}
-
-	return diags
-}
-
-// checkFlowFilterAssignBody scans one code body slice (lexed with offsets
-// relative to the slice) for direct FlowFilter writes. fileBaseOffset maps
-// body-relative byte offsets to file offsets; changedLines (non-nil in diff
-// ModePartial) restricts reporting to diff-changed body lines.
-func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols) []Diagnostic {
-	tokens := cal.Lex(body)
-
-	// A surviving WITH block (CAL005 disabled / not eliminable) makes
-	// unqualified references belong to its target, not to the object's Rec.
-	withPresent := false
-	for i := range tokens {
-		if tokens[i].IsWord("WITH") && !isMemberAccess(tokens, i) {
-			withPresent = true
-			break
-		}
-	}
+// checkFlowFilterAssignBody scans one body for direct FlowFilter writes.
+func checkFlowFilterAssignBody(b *recordBodyAnalysis) []Diagnostic {
+	obj, ws := b.obj, b.ws
+	scope, osym := b.scope, b.scope.osym
+	tokens, withContexts := b.tokens, b.withContexts
 
 	var diags []Diagnostic
 
@@ -110,7 +33,7 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 	// is outside the diff-changed set.
 	emit := func(tf *objectfile.TableField, schema *objectfile.TableSchema, tableID, tokIdx int) {
 		t := tokens[tokIdx]
-		if changedLines != nil && !changedLines[t.Line] {
+		if b.changedLines != nil && !b.changedLines[t.Line] {
 			return
 		}
 		tableName := schema.TableName
@@ -118,14 +41,14 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 			tableName = "Table " + strconv.Itoa(tableID)
 		}
 		diags = append(diags, newDiag(config.RuleFlowFilterAssign, SeverityWarning,
-			obj.LineOfOffset(fileBaseOffset+t.Start), false,
+			obj.LineOfOffset(b.offset+t.Start), false,
 			i18n.MsgCAL062DirectAssign, tf.Name, tableName))
 	}
 
 	// resolveField maps a (possibly qualified) field-reference token to its
 	// table schema: the receiver before a '.' must resolve to a Record, an
-	// unqualified reference needs the object's own implicit Rec and no shadow
-	// local/param/global declaration (and no surviving WITH block). Returns
+	// unqualified reference needs a known WITH target or implicit Rec and no
+	// shadowing local/param/global declaration. Returns
 	// ok=false whenever the target table is unknown.
 	resolveField := func(fIdx int) (*objectfile.TableField, *objectfile.TableSchema, int, bool) {
 		if fIdx < 0 || fIdx >= len(tokens) {
@@ -138,7 +61,7 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 		if ft.Kind == cal.TokIdent && cal.IsStatementKeyword(ft.Text) {
 			return nil, nil, 0, false
 		}
-		tableID, ok := cal062ReferenceTable(tokens, fIdx, withPresent, scope, osym)
+		tableID, ok := cal062ReferenceTable(tokens, fIdx, withContextAt(withContexts, fIdx), scope, osym)
 		if !ok {
 			return nil, nil, 0, false
 		}
@@ -167,7 +90,7 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 		if tok.Kind != cal.TokIdent || !strings.EqualFold(tok.Text, "VALIDATE") {
 			continue
 		}
-		schema, tableID, ok := cal062ValidateTarget(tokens, i, withPresent, scope, osym, func(id int) *objectfile.TableSchema {
+		schema, tableID, ok := cal062ValidateTarget(tokens, i, withContextAt(withContexts, i), scope, osym, func(id int) *objectfile.TableSchema {
 			return lookupTableSchema(obj, ws, id)
 		})
 		if !ok {
@@ -212,7 +135,7 @@ func checkFlowFilterAssignBody(body string, obj *objectfile.ObjectFile, ws *obje
 
 // cal062ReferenceTable returns the table ID a field-reference token at fIdx
 // belongs to (see resolveField in checkFlowFilterAssignBody for the rules).
-func cal062ReferenceTable(tokens []cal.Token, fIdx int, withPresent bool, scope *localScope, osym *objectSymbols) (int, bool) {
+func cal062ReferenceTable(tokens []cal.Token, fIdx int, withCtx withRecordContext, scope *localScope, osym *objectSymbols) (int, bool) {
 	prev := cal.PrevCode(tokens, fIdx-1)
 	switch {
 	case prev != -1 && tokens[prev].Kind == cal.TokDot:
@@ -228,21 +151,19 @@ func cal062ReferenceTable(tokens []cal.Token, fIdx int, withPresent bool, scope 
 	case prev != -1 && tokens[prev].Kind == cal.TokScope:
 		return 0, false
 	default:
-		if withPresent || !osym.hasOwnRec || osym.sourceTable <= 0 {
-			return 0, false
-		}
 		if _, shadowed := scope.lookupVar(strings.ToLower(tokens[fIdx].IdentName())); shadowed {
 			return 0, false
 		}
-		return osym.sourceTable, true
+		id := withCtx.tableID(osym)
+		return id, id > 0
 	}
 }
 
 // cal062ValidateTarget returns the schema of the record a VALIDATE call at
 // tokIdx writes to: the receiver before its '.' when qualified (must resolve
-// to a Record), otherwise the object's implicit Rec (no surviving WITH block).
+// to a Record), otherwise the active WITH target or the object's implicit Rec.
 // lookup resolves the table ID to a schema; ok=false when the table is unknown.
-func cal062ValidateTarget(tokens []cal.Token, tokIdx int, withPresent bool, scope *localScope, osym *objectSymbols, lookup func(int) *objectfile.TableSchema) (*objectfile.TableSchema, int, bool) {
+func cal062ValidateTarget(tokens []cal.Token, tokIdx int, withCtx withRecordContext, scope *localScope, osym *objectSymbols, lookup func(int) *objectfile.TableSchema) (*objectfile.TableSchema, int, bool) {
 	prev := cal.PrevCode(tokens, tokIdx-1)
 	var tableID int
 	switch {
@@ -259,10 +180,10 @@ func cal062ValidateTarget(tokens []cal.Token, tokIdx int, withPresent bool, scop
 	case prev != -1 && tokens[prev].Kind == cal.TokScope:
 		return nil, 0, false
 	default:
-		if withPresent || !osym.hasOwnRec || osym.sourceTable <= 0 {
+		tableID = withCtx.tableID(osym)
+		if tableID <= 0 {
 			return nil, 0, false
 		}
-		tableID = osym.sourceTable
 	}
 	schema := lookup(tableID)
 	if schema == nil {

@@ -7,7 +7,6 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
@@ -21,9 +20,7 @@ import (
 //   - Qualified Recv.GET(...): Recv must resolve via directReceiverInfo to a
 //     Record with a known subtype table ID (DotNet / Codeunit / RecordRef and
 //     other receivers are never flagged).
-//   - Unqualified GET(...): only inside objects owning an implicit record
-//     (Table / Page / SourceTable-linked object) and only when no surviving
-//     WITH block rebinds the bare calls.
+//   - Unqualified GET(...): the active WITH target or the object's implicit Rec.
 //
 // When the table schema or its primary key cannot be resolved the call is
 // skipped silently (zero false positives by design).
@@ -36,87 +33,12 @@ var cal063ScalarTypes = map[string]bool{
 	"time": true, "datetime": true, "guid": true,
 }
 
-// runRecordGetArgsCheck is the read-only Pass 10 CAL063 check over the final
-// parsed object. fscope is respected exactly like runOverlongLineCheck:
-// ModeSkip units are skipped entirely, ModePartial units only report on lines
-// present in us.ChangedBodyLines(body).
-func runRecordGetArgsCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleRecordGetArgs) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
+// checkRecordGetArgsInBody scans one body for Record.GET(...) calls.
+func checkRecordGetArgsInBody(b *recordBodyAnalysis) []Diagnostic {
+	obj, ws := b.obj, b.ws
+	scope, osym := b.scope, b.scope.osym
+	tokens, withContexts := b.tokens, b.withContexts
 	var diags []Diagnostic
-
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkRecordGetArgsInBody(body, obj, ws, tr.StartOffset+bodySliceStart, changedLines, scope, osym)...)
-	}
-
-	// CODE procedures.
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkRecordGetArgsInBody(body, obj, ws, obj.Code.StartOffset+bodyLineStart, changedLines, scope, osym)...)
-		}
-	}
-
-	return diags
-}
-
-// checkRecordGetArgsInBody scans one code body slice (lexed with body-relative
-// token offsets) for Record.GET(...) calls and reports LC0075 diagnostics.
-// fileBaseOffset maps body-relative byte offsets to file offsets; changedLines
-// (non-nil in diff ModePartial) restricts reporting to diff-changed lines.
-func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols) []Diagnostic {
-	tokens := cal.Lex(body)
-	var diags []Diagnostic
-
-	// A surviving WITH block (CAL005 disabled / not eliminable) rebinds
-	// unqualified method calls to its target, not to the implicit Rec.
-	withPresent := false
-	for i := range tokens {
-		if tokens[i].IsWord("WITH") && !isMemberAccess(tokens, i) {
-			withPresent = true
-			break
-		}
-	}
 
 	for i := range tokens {
 		tok := &tokens[i]
@@ -132,6 +54,7 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 			continue
 		}
 
+		ctx := withContextAt(withContexts, i)
 		tableID := 0
 		prev := cal.PrevCode(tokens, i-1)
 		if prev != -1 && (tokens[prev].Kind == cal.TokDot || tokens[prev].Kind == cal.TokScope) {
@@ -146,13 +69,10 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 			}
 			tableID = subtypeID
 		} else {
-			// Unqualified: only the implicit record of a Table / Page /
-			// SourceTable object, never under a surviving WITH block, and
-			// never when GET is shadowed by a declared name.
-			if withPresent || !osym.hasOwnRec || osym.sourceTable <= 0 || scope.knownName("get") {
+			tableID = ctx.tableID(osym)
+			if tableID <= 0 || scope.knownName("get") {
 				continue
 			}
-			tableID = osym.sourceTable
 		}
 
 		schema := lookupTableSchema(obj, ws, tableID)
@@ -161,12 +81,12 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 			continue
 		}
 
-		if changedLines != nil && !changedLines[tok.Line] {
+		if b.changedLines != nil && !b.changedLines[tok.Line] {
 			continue
 		}
 		emit := func(key string, args ...any) {
 			diags = append(diags, newDiag(config.RuleRecordGetArgs, SeverityWarning,
-				obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...))
+				obj.LineOfOffset(b.offset+tok.Start), false, key, args...))
 		}
 
 		args := cal063ArgRanges(tokens, lpIdx, rpIdx)
@@ -185,7 +105,7 @@ func checkRecordGetArgsInBody(body string, obj *objectfile.ObjectFile, ws *objec
 			emit(i18n.MsgCAL063GetArgCount, tableLabel, len(pk), pkDesc, len(args))
 		default:
 			for ai, arg := range args {
-				argType, argLen, known := cal063ArgType(tokens, arg[0], arg[1], obj, ws, scope, osym)
+				argType, argLen, known := cal063ArgType(tokens, arg[0], arg[1], obj, ws, scope, osym, ctx)
 				if !known {
 					continue
 				}
@@ -236,7 +156,7 @@ func cal063PKDescription(pk []*objectfile.TableField) string {
 // It returns (argType, runeLength, known); known == false for every expression
 // whose type cannot be pinned down (function calls, arithmetic, unresolvable
 // variables, ...), so those arguments are never flagged.
-func cal063ArgType(tokens []cal.Token, start, end int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols) (string, int, bool) {
+func cal063ArgType(tokens []cal.Token, start, end int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withCtx withRecordContext) (string, int, bool) {
 	var code []int
 	for i := start; i < end; i++ {
 		if !tokens[i].IsTrivia() {
@@ -264,7 +184,7 @@ func cal063ArgType(tokens []cal.Token, start, end int, obj *objectfile.ObjectFil
 			}
 		}
 		if t.Kind == cal.TokIdent || t.Kind == cal.TokQuotedIdent {
-			return cal063IdentType(t.IdentName(), obj, scope, osym)
+			return cal063IdentType(t.IdentName(), obj, scope, osym, withCtx)
 		}
 		return "", 0, false
 
@@ -360,14 +280,19 @@ func cal063ClassifyNumeric(text string) (string, int, bool) {
 }
 
 // cal063IdentType resolves a bare identifier argument: a declared variable /
-// parameter (scalar types only), or an own-table field inside objects that own
-// the implicit record.
-func cal063IdentType(name string, obj *objectfile.ObjectFile, scope *localScope, osym *objectSymbols) (string, int, bool) {
+// parameter (scalar types only), or a field of the current lexical record.
+func cal063IdentType(name string, obj *objectfile.ObjectFile, scope *localScope, osym *objectSymbols, withCtx withRecordContext) (string, int, bool) {
 	lower := strings.ToLower(name)
 	if vd, ok := scope.lookupVar(lower); ok && vd != nil {
 		bt, ln := objectfile.ParseFieldDataType(vd.TypeText)
 		if cal063ScalarTypes[strings.ToLower(bt)] {
 			return bt, ln, true
+		}
+		return "", 0, false
+	}
+	if withCtx.active {
+		if tf := withCtx.schema.Field(name); tf != nil {
+			return tf.BaseType, tf.Length, cal063ScalarTypes[strings.ToLower(tf.BaseType)]
 		}
 		return "", 0, false
 	}

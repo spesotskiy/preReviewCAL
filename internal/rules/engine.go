@@ -304,10 +304,17 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 
 	// Pass 1: CAL005 (no-with) - eliminate WITH ... DO before variable usage & naming analysis.
 	if cfg.IsRuleEnabled(config.RuleNoWith) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runNoWithRule(obj, cfg, ws, fscope)
-		}); err != nil {
+		obj, err := getObj()
+		if err != nil {
 			return nil, err
+		}
+		edits, diags := runNoWithRule(obj, cfg, ws, fscope)
+		allDiags = append(allDiags, mapDiags(diags)...)
+		if len(edits) > 0 {
+			// CAL005 knows exactly which lines it kept, even when every
+			// statement gained a receiver and no text anchors survived.
+			current, lineMap = applyWithEdits(obj, edits, lineMap)
+			cachedObj = nil
 		}
 	}
 
@@ -450,12 +457,17 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
 	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
-	if overlongCheck || placeholderCheck || calcDateCheck || recordAccessCheck || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck {
+	recordChecks := recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
 		}
 		pass10Start := len(allDiags)
+		var recordBodies recordBodyCache
+		if recordChecks {
+			recordBodies = analyzeRecordBodies(finalObj, ws, fscope)
+		}
 		if overlongCheck {
 			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
 		}
@@ -466,7 +478,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			allDiags = append(allDiags, runCalcDateFormulaCheck(finalObj, cfg, fscope)...)
 		}
 		if recordAccessCheck {
-			allDiags = append(allDiags, runRecordAccessCheck(finalObj, cfg, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(checkRecordAccessUnit)...)
 		}
 		if setRangeCheck {
 			allDiags = append(allDiags, runSetRangeFilterCheck(finalObj, cfg, fscope)...)
@@ -487,19 +499,19 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			allDiags = append(allDiags, runUnreachableCodeCheck(finalObj, cfg, fscope)...)
 		}
 		if stringTruncationCheck {
-			allDiags = append(allDiags, runStringTruncationCheck(finalObj, cfg, ws, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(cal059CheckBody)...)
 		}
 		if calcFieldsCheck {
-			allDiags = append(allDiags, runCalcFieldsCheck(finalObj, cfg, ws, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(cal060CheckBody)...)
 		}
 		if transferFieldsCheck {
-			allDiags = append(allDiags, runTransferFieldsCheck(finalObj, cfg, ws, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(checkTransferFieldsInBody)...)
 		}
 		if flowFilterCheck {
-			allDiags = append(allDiags, runFlowFilterAssignCheck(finalObj, cfg, ws, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(checkFlowFilterAssignBody)...)
 		}
 		if recordGetArgsCheck {
-			allDiags = append(allDiags, runRecordGetArgsCheck(finalObj, cfg, ws, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(checkRecordGetArgsInBody)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}

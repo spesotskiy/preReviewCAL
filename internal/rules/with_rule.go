@@ -12,15 +12,22 @@ import (
 
 // runNoWithRule implements CAL005: forbid WITH ... DO and replace it by prefixing fields/methods
 // with the WITH target variable.
-func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
+func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) ([]withBodyEdit, []Diagnostic) {
+	cs := obj.CodeSection()
 	osym := buildObjectSymbols(obj, cs)
 
-	var spanEdits []objectfile.SpanEdit
+	var edits []withBodyEdit
 	var diags []Diagnostic
+	checkBody := func(body string, start int, scope *localScope, us *diffscope.UnitScope) {
+		text, bodyDiags, origins := eliminateWithInBody(body, scope, osym, obj, ws, us, start, obj.LineEnding, cfg.IndentSize())
+		diags = append(diags, bodyDiags...)
+		if text != body {
+			edits = append(edits, withBodyEdit{
+				SpanEdit: objectfile.SpanEdit{Start: start, End: start + len(body), NewText: text},
+				origins:  origins,
+			})
+		}
+	}
 
 	// Process embedded triggers.
 	for _, tr := range obj.Triggers {
@@ -34,20 +41,11 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
 		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		newBody, bodyDiags := eliminateWithInBody(body, scope, osym, obj, ws, us, tr.StartOffset+td.BodyStart, obj.LineEnding, cfg.IndentSize())
-		diags = append(diags, bodyDiags...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		checkBody(body, tr.StartOffset+td.BodyStart, scope, us)
 	}
 
 	// Process CODE procedures.
-	if obj.Code != nil && cs != nil {
-		var codeEdits []textEdit
+	if cs != nil {
 		for _, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
@@ -58,26 +56,11 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
 			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			newBody, bodyDiags := eliminateWithInBody(body, scope, osym, obj, ws, us, obj.Code.StartOffset+proc.BodyStart, obj.LineEnding, cfg.IndentSize())
-			diags = append(diags, bodyDiags...)
-			if newBody != body {
-				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
-				})
-			}
-		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
+			checkBody(body, obj.Code.StartOffset+proc.BodyStart, scope, us)
 		}
 	}
 
-	return spanEdits, diags
+	return edits, diags
 }
 
 type localScope struct {
@@ -153,8 +136,9 @@ func buildLocalScope(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.
 	return &localScope{vars: vars, osym: osym}
 }
 
-func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, baseFileOffset int, eol string, indentSize int) (string, []Diagnostic) {
+func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, baseFileOffset int, eol string, indentSize int) (string, []Diagnostic, []int) {
 	var diags []Diagnostic
+	var origins []int
 	cur := body
 
 	// Iteratively eliminate innermost eligible WITH blocks first so nested WITH resolves accurately!
@@ -188,7 +172,11 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 			if stmtStartIdx == -1 {
 				continue
 			}
-			lineNum := obj.LineOfOffset(baseFileOffset + tokens[withIdx].Start)
+			header := tokens[withIdx].Line
+			lineNum := obj.LineOfOffset(baseFileOffset) + header - 1
+			if origins != nil {
+				lineNum = origins[header]
+			}
 
 			prevBeforeWith := cal.PrevCode(tokens, withIdx-1)
 			inSingleStmtSlot := prevBeforeWith != -1 && (tokens[prevBeforeWith].IsWord("THEN") ||
@@ -247,6 +235,15 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 				continue
 			}
 
+			if origins == nil {
+				origins = initBodyLineMap(body, obj.LineOfOffset(baseFileOffset))
+			}
+			// Prefixing identifiers preserves newlines. Remove only the
+			// header lines, retaining the statement's own source position.
+			first := tokens[stmtStartIdx].Line
+			if !isBeginBlock || inSingleStmtSlot {
+				origins = append(origins[:header], origins[first:]...)
+			}
 			if isBeginBlock {
 				if inSingleStmtSlot {
 					// Keep BEGIN ... END[;] because WITH was the body of IF/ELSE/FOR/WHILE!
@@ -259,7 +256,7 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 					cur = b.String()
 				} else {
 					// Unwrap WITH ... DO BEGIN ... END;
-					unwrapped := unwrapWithBeginBody(prefixed, eol, indentSize)
+					unwrapped, skipped := unwrapWithBeginBody(prefixed, eol, indentSize)
 					withLineStart := lineStartPos(cur, tokens[withIdx].Start)
 					endLineEnd := lineEndPos(cur, endStop)
 
@@ -270,12 +267,17 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 					}
 					// Check if trailing text after END; on the same line exists (e.g. inline comment).
 					trailingOnEndLine := strings.TrimSpace(cur[endStop:endLineEnd])
-					suffix := cur[endLineEnd:]
+					suffixStart := endLineEnd
 					if trailingOnEndLine != "" {
-						suffix = cur[endStop:]
+						suffixStart = endStop
 					}
 
-					cur = prefix + unwrapped + suffix
+					// The body ends with a newline (or is empty). A trailing
+					// comment or statement on END's line belongs to the suffix.
+					first += skipped
+					after := tokens[endIdx].Line + strings.Count(cur[fragEnd:suffixStart], "\n")
+					origins = spliceWithLines(origins, header, first, strings.Count(unwrapped, "\n"), after)
+					cur = prefix + unwrapped + cur[suffixStart:]
 				}
 			} else {
 				// Single-statement WITH <RecExpr> DO <Stmt>;
@@ -303,7 +305,7 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 		}
 	}
 
-	return cur, diags
+	return cur, diags, origins
 }
 
 // resolveWithSchema resolves the WITH target to an object schema from the
@@ -613,13 +615,16 @@ func prefixWithIdentifiers(fragment string, recExpr string, scope *localScope, o
 	return applyTextEdits(fragment, edits), unknowns
 }
 
-func unwrapWithBeginBody(inner string, eol string, indentSize int) string {
+func unwrapWithBeginBody(inner string, eol string, indentSize int) (string, int) {
 	// Trim the leading newline right after BEGIN.
 	s := inner
+	skipped := 0
 	if strings.HasPrefix(s, "\r\n") {
 		s = s[2:]
+		skipped = 1
 	} else if strings.HasPrefix(s, "\n") {
 		s = s[1:]
+		skipped = 1
 	}
 
 	// Trim trailing whitespace on the line right before END.
@@ -647,7 +652,7 @@ func unwrapWithBeginBody(inner string, eol string, indentSize int) string {
 	if res != "" && !strings.HasSuffix(res, "\n") {
 		res += eol
 	}
-	return res
+	return res, skipped
 }
 
 func lineStartPos(s string, pos int) int {

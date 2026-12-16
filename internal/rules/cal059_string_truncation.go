@@ -7,7 +7,6 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
@@ -34,81 +33,22 @@ import (
 // span edits and reports exact 1-based output line numbers. diff scoping
 // follows runOverlongLineCheck: ModeSkip units are skipped entirely,
 // ModePartial units only report on lines present in us.ChangedBodyLines(body).
-func runStringTruncationCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleStringTruncation) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
-	var diags []Diagnostic
-
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, cal059CheckBody(body, obj, ws, tr.StartOffset+bodySliceStart, changedLines, scope, osym)...)
-	}
-
-	// CODE procedures.
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, cal059CheckBody(body, obj, ws, obj.Code.StartOffset+bodyLineStart, changedLines, scope, osym)...)
-		}
-	}
-
-	return diags
-}
 
 // cal059CheckBody analyzes one code-unit body slice (triggers / procedures)
 // for string-truncating writes: `<target> := <rhs>;` assignments and
 // `[Recv.]VALIDATE(<field>, <rhs>)` calls.
-func cal059CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols) []Diagnostic {
-	tokens := cal.Lex(body)
-	// A surviving WITH block (CAL005 disabled / not eliminable) makes
-	// unqualified identifiers belong to its target, not to the own record.
-	withPresent := cal059HasWith(tokens)
+func cal059CheckBody(b *recordBodyAnalysis) []Diagnostic {
+	obj, ws := b.obj, b.ws
+	scope, osym := b.scope, b.scope.osym
+	tokens, withContexts := b.tokens, b.withContexts
 	var diags []Diagnostic
 
 	for i := range tokens {
 		tok := tokens[i]
 		switch {
 		case tok.Kind == cal.TokAssign:
-			lhsStart, dstLen, display := cal059AssignTarget(tokens, i, obj, ws, scope, osym, withPresent)
+			ctx := withContextAt(withContexts, i)
+			lhsStart, dstLen, display := cal059AssignTarget(tokens, i, obj, ws, scope, osym, ctx)
 			if lhsStart < 0 || dstLen <= 0 {
 				continue
 			}
@@ -118,7 +58,7 @@ func cal059CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.Wor
 			}
 			rhsEnd := cal059StmtEnd(tokens, rhsStart)
 			targetText := cal059RenderCode(tokens, lhsStart, i)
-			srcLen, unlimited, known := cal059ResolveSrc(tokens, rhsStart, rhsEnd, obj, ws, scope, osym, withPresent, targetText)
+			srcLen, unlimited, known := cal059ResolveSrc(tokens, rhsStart, rhsEnd, obj, ws, scope, osym, ctx, targetText)
 			if !known {
 				continue
 			}
@@ -126,15 +66,15 @@ func cal059CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.Wor
 			if key == "" {
 				continue
 			}
-			if changedLines != nil && !changedLines[tokens[lhsStart].Line] {
+			if b.changedLines != nil && !b.changedLines[tokens[lhsStart].Line] {
 				continue
 			}
 			diags = append(diags, newDiag(config.RuleStringTruncation, SeverityWarning,
-				obj.LineOfOffset(fileBaseOffset+tokens[lhsStart].Start), false, key, args...))
+				obj.LineOfOffset(b.offset+tokens[lhsStart].Start), false, key, args...))
 
 		case tok.Kind == cal.TokIdent && strings.EqualFold(tok.Text, "VALIDATE") && !scope.knownName("validate"):
-			if d, ok := cal059CheckValidate(tokens, i, obj, ws, scope, osym, withPresent, fileBaseOffset); ok {
-				if changedLines != nil && !changedLines[tok.Line] {
+			if d, ok := cal059CheckValidate(tokens, i, obj, ws, scope, osym, withContextAt(withContexts, i), b.offset); ok {
+				if b.changedLines != nil && !b.changedLines[tok.Line] {
 					continue
 				}
 				diags = append(diags, d)
@@ -144,22 +84,11 @@ func cal059CheckBody(body string, obj *objectfile.ObjectFile, ws *objectfile.Wor
 	return diags
 }
 
-// cal059HasWith reports whether the body contains an unqualified WITH keyword
-// (a surviving CAL005 block whose target captures unqualified identifiers).
-func cal059HasWith(tokens []cal.Token) bool {
-	for i := range tokens {
-		if tokens[i].IsWord("WITH") && !isMemberAccess(tokens, i) {
-			return true
-		}
-	}
-	return false
-}
-
 // cal059AssignTarget resolves the LHS of the ':=' at assignIdx to a bounded
 // string target. It returns the first LHS token index, the declared maximum
 // length (>0 only for Code/Text) and a display name; lhsStart = -1 when the
 // target is not a resolvable bounded string.
-func cal059AssignTarget(tokens []cal.Token, assignIdx int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withPresent bool) (int, int, string) {
+func cal059AssignTarget(tokens []cal.Token, assignIdx int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withCtx withRecordContext) (int, int, string) {
 	prev := cal.PrevCode(tokens, assignIdx-1)
 	if prev == -1 {
 		return -1, 0, ""
@@ -206,10 +135,9 @@ func cal059AssignTarget(tokens []cal.Token, assignIdx int, obj *objectfile.Objec
 		}
 		return -1, 0, ""
 	}
-	// Own table field (Table / Page / SourceTable object), never inside a
-	// surviving WITH block.
-	if osym.hasOwnRec && !withPresent {
-		if tf := lookupTableSchema(obj, ws, osym.sourceTable).Field(name); tf != nil &&
+	// Implicit record field, bound to the lexical WITH target when present.
+	if tableID := withCtx.tableID(osym); tableID > 0 {
+		if tf := lookupTableSchema(obj, ws, tableID).Field(name); tf != nil &&
 			(tf.BaseType == "Code" || tf.BaseType == "Text") && tf.Length > 0 {
 			return prev, tf.Length, name
 		}
@@ -222,7 +150,7 @@ func cal059AssignTarget(tokens []cal.Token, assignIdx int, obj *objectfile.Objec
 // unbounded Text source. Anything not statically resolvable (function calls,
 // unknown variables, mixed concatenations) yields known=false and is never
 // flagged (conservative against false positives).
-func cal059ResolveSrc(tokens []cal.Token, start, end int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withPresent bool, targetText string) (int, bool, bool) {
+func cal059ResolveSrc(tokens []cal.Token, start, end int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withCtx withRecordContext, targetText string) (int, bool, bool) {
 	var code []int
 	for i := start; i < end; i++ {
 		if !tokens[i].IsTrivia() {
@@ -309,8 +237,8 @@ func cal059ResolveSrc(tokens []cal.Token, start, end int, obj *objectfile.Object
 			}
 			return 0, false, false
 		}
-		if osym.hasOwnRec && !withPresent && !isMemberAccess(tokens, code[0]) {
-			return cal059FieldLen(lookupTableSchema(obj, ws, osym.sourceTable).Field(name))
+		if tableID := withCtx.tableID(osym); tableID > 0 && !isMemberAccess(tokens, code[0]) {
+			return cal059FieldLen(lookupTableSchema(obj, ws, tableID).Field(name))
 		}
 		return 0, false, false
 	}
@@ -332,7 +260,7 @@ func cal059ResolveSrc(tokens []cal.Token, start, end int, obj *objectfile.Object
 
 // cal059CheckValidate analyzes the VALIDATE identifier at tokIdx:
 // [Recv.]VALIDATE(<field>, <value>) with exactly two effective arguments.
-func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withPresent bool, fileBaseOffset int) (Diagnostic, bool) {
+func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, withCtx withRecordContext, fileBaseOffset int) (Diagnostic, bool) {
 	tok := tokens[tokIdx]
 	var schema *objectfile.TableSchema
 	var display string
@@ -353,12 +281,8 @@ func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectF
 	case prev != -1 && tokens[prev].Kind == cal.TokScope:
 		return Diagnostic{}, false
 	default:
-		// Unqualified VALIDATE implicitly targets the own record; a surviving
-		// WITH block makes that ambiguous, and unknown schemas are skipped.
-		if !osym.hasOwnRec || withPresent {
-			return Diagnostic{}, false
-		}
-		schema = lookupTableSchema(obj, ws, osym.sourceTable)
+		// Unqualified VALIDATE follows the active lexical record binding.
+		schema = lookupTableSchema(obj, ws, withCtx.tableID(osym))
 	}
 	if schema == nil {
 		return Diagnostic{}, false
@@ -393,7 +317,7 @@ func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectF
 	if rhsStart == -1 || rhsStart >= args[1][1] {
 		return Diagnostic{}, false
 	}
-	srcLen, unlimited, known := cal059ResolveSrc(tokens, args[1][0], args[1][1], obj, ws, scope, osym, withPresent,
+	srcLen, unlimited, known := cal059ResolveSrc(tokens, args[1][0], args[1][1], obj, ws, scope, osym, withCtx,
 		cal059RenderCode(tokens, args[0][0], args[0][1]))
 	if !known {
 		return Diagnostic{}, false
@@ -463,7 +387,7 @@ func cal059LiteralConcatLen(tokens []cal.Token, code []int) (int, bool) {
 }
 
 // cal059StmtEnd returns the index (exclusive) of the end of the assignment
-// statement starting at `from`: the first top-level ';' or the token stream end.
+// statement starting at `from`, including statements without a final ';'.
 func cal059StmtEnd(tokens []cal.Token, from int) int {
 	depth := 0
 	for i := from; i < len(tokens); i++ {
@@ -476,6 +400,9 @@ func cal059StmtEnd(tokens []cal.Token, from int) int {
 			if depth == 0 {
 				return i
 			}
+		}
+		if depth == 0 && (isStructWord(tokens, i, "END") || isStructWord(tokens, i, "ELSE") || isStructWord(tokens, i, "UNTIL")) {
+			return i
 		}
 	}
 	return len(tokens)
