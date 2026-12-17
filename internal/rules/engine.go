@@ -237,7 +237,6 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
 	// Reuses the parsed ObjectFile across consecutive no-op passes.
 	var cachedObj *objectfile.ObjectFile
-	registeredTableID := 0
 	getObj := func() (*objectfile.ObjectFile, error) {
 		if cachedObj != nil {
 			return cachedObj, nil
@@ -247,10 +246,6 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			return nil, err
 		}
 		cachedObj = obj
-		if ws != nil && obj.ObjectType == "Table" && obj.ObjectID != registeredTableID {
-			ws.RegisterTable(obj)
-			registeredTableID = obj.ObjectID
-		}
 		return obj, nil
 	}
 	mapDiags := func(diags []Diagnostic) []Diagnostic {
@@ -823,8 +818,8 @@ func lookupObjectSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInde
 	case "port":
 		objectType = "XMLport"
 	}
-	// Use the current parse for self-references; the workspace retains the
-	// input snapshot for references to other objects.
+	// Self-references resolve from the current parse and never write to ws, so
+	// processFile leaves the shared WorkspaceIndex untouched.
 	if obj != nil && obj.ObjectID == id && strings.EqualFold(obj.ObjectType, objectType) {
 		return objectfile.SchemaFromObject(obj)
 	}
