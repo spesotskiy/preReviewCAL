@@ -3,11 +3,376 @@ package rules
 import (
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
 )
+
+func applySpanEdits(raw string, edits []objectfile.SpanEdit) string {
+	obj := &objectfile.ObjectFile{Raw: raw}
+	return string(obj.ApplyEdits(edits))
+}
+
+func mustIndex(t *testing.T, s, sub string) int {
+	t.Helper()
+	i := strings.Index(s, sub)
+	if i < 0 {
+		t.Fatalf("substring %q not found", sub)
+	}
+	return i
+}
+
+func makeCRLFSource(lines int) string {
+	var b strings.Builder
+	for i := 1; i <= lines; i++ {
+		fmt.Fprintf(&b, "line %03d value-%03d\r\n", i, i)
+	}
+	return b.String()
+}
+
+// remapLinesReference is the full-file splitRawLines implementation used to
+// verify parity of the localized remapLines path.
+func remapLinesReference(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int) []int {
+	if len(edits) == 0 {
+		return oldMap
+	}
+	sorted := make([]objectfile.SpanEdit, len(edits))
+	copy(sorted, edits)
+	sort.Slice(sorted, func(i, j int) bool {
+		return sorted[i].Start < sorted[j].Start
+	})
+
+	oldLines := splitRawLines(oldRaw)
+	newLines := splitRawLines(newRaw)
+	newMap := make([]int, len(newLines))
+
+	oldCursor := 0
+	oldLine := 1
+	newLine := 1
+
+	for _, ed := range sorted {
+		if ed.Start < oldCursor {
+			continue
+		}
+		unchangedNL := countNewlinesStr(oldRaw[oldCursor:ed.Start])
+		for k := 0; k < unchangedNL; k++ {
+			if newLine < len(newMap) {
+				newMap[newLine] = lookupOrigLine(oldMap, oldLine)
+			}
+			oldLine++
+			newLine++
+		}
+		if newLine < len(newMap) && newMap[newLine] == 0 {
+			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
+		}
+
+		oldSpanNL := countNewlinesStr(oldRaw[ed.Start:ed.End])
+		newSpanNL := countNewlinesStr(ed.NewText)
+		oldEndLine := oldLine + oldSpanNL
+		newEndLine := newLine + newSpanNL
+
+		if newSpanNL > 0 {
+			if oldSpanNL == 0 {
+				orig := lookupOrigLine(oldMap, oldLine)
+				for l := newLine; l <= newEndLine && l < len(newMap); l++ {
+					newMap[l] = orig
+				}
+			} else {
+				alignSpanLines(oldLines, newLines, oldLine, oldEndLine, newLine, newEndLine, oldMap, newMap)
+			}
+		}
+
+		oldLine = oldEndLine
+		newLine = newEndLine
+		oldCursor = ed.End
+	}
+
+	remNL := countNewlinesStr(oldRaw[oldCursor:])
+	for k := 0; k <= remNL && newLine < len(newMap); k++ {
+		if newMap[newLine] == 0 {
+			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
+		}
+		oldLine++
+		newLine++
+	}
+
+	last := 1
+	for i := 1; i < len(newMap); i++ {
+		if newMap[i] == 0 {
+			newMap[i] = last
+		} else {
+			last = newMap[i]
+		}
+	}
+	return newMap
+}
+
+func TestRemapLinesFastPathNoNewlines(t *testing.T) {
+	oldRaw := makeCRLFSource(300)
+	oldMap := identityLineMap([]byte(oldRaw))
+	for i := 1; i < len(oldMap); i++ {
+		oldMap[i] = oldMap[i]*3 + 5
+	}
+
+	p10 := mustIndex(t, oldRaw, "line 010")
+	p50 := mustIndex(t, oldRaw, "value-050")
+	p250 := mustIndex(t, oldRaw, "value-250")
+	edits := []objectfile.SpanEdit{
+		{Start: p250, End: p250 + len("value-250"), NewText: ""},
+		{Start: p10, End: p10, NewText: "X"},
+		{Start: p50, End: p50 + len("value-050"), NewText: "VALUE-050"},
+	}
+	newRaw := applySpanEdits(oldRaw, edits)
+
+	got := remapLines(oldRaw, newRaw, edits, oldMap)
+	want := remapLinesReference(oldRaw, newRaw, edits, oldMap)
+	if !slices.Equal(got, want) {
+		t.Fatalf("fast-path mismatch:\n got=%v\nwant=%v", got, want)
+	}
+	if !slices.Equal(got, oldMap) {
+		t.Fatalf("fast path changed line map: got=%v old=%v", got, oldMap)
+	}
+	if len(got) > 0 && &got[0] != &oldMap[0] {
+		t.Fatal("fast path copied oldMap instead of returning it directly")
+	}
+
+	var sink []int
+	allocs := testing.AllocsPerRun(100, func() {
+		sink = remapLines(oldRaw, newRaw, edits, oldMap)
+	})
+	if allocs != 0 {
+		t.Fatalf("single-line fast path allocs = %v, want 0", allocs)
+	}
+	if !slices.Equal(sink, oldMap) {
+		t.Fatalf("fast-path result mismatch: got=%v old=%v", sink, oldMap)
+	}
+
+	emptyAllocs := testing.AllocsPerRun(100, func() {
+		sink = remapLines(oldRaw, oldRaw, nil, oldMap)
+	})
+	if emptyAllocs != 0 {
+		t.Fatalf("empty-edits fast path allocs = %v, want 0", emptyAllocs)
+	}
+	if !slices.Equal(sink, oldMap) {
+		t.Fatalf("empty-edits result mismatch: got=%v old=%v", sink, oldMap)
+	}
+}
+
+func TestRemapLinesReferenceParity(t *testing.T) {
+	base := makeCRLFSource(300)
+	small := "alpha\r\nbeta\r\ngamma\r\ndelta\r\n"
+	noTrailing := "line1\nline2\nline3"
+
+	tests := []struct {
+		name   string
+		oldRaw string
+		edits  []objectfile.SpanEdit
+	}{
+		{
+			name:   "single-line CRLF edits",
+			oldRaw: base,
+			edits: []objectfile.SpanEdit{
+				{Start: mustIndex(t, base, "value-299"), End: mustIndex(t, base, "value-299") + len("value-299"), NewText: "done"},
+				{Start: mustIndex(t, base, "value-001"), End: mustIndex(t, base, "value-001") + len("value-001"), NewText: ""},
+				{Start: mustIndex(t, base, "value-123"), End: mustIndex(t, base, "value-123"), NewText: "prefix-"},
+			},
+		},
+		{
+			name:   "multi-line alignment mid-line CRLF",
+			oldRaw: base,
+			edits: []objectfile.SpanEdit{
+				{
+					Start:   mustIndex(t, base, "value-150"),
+					End:     mustIndex(t, base, "value-152") + len("value-152"),
+					NewText: "VALUE-150\r\nline 151 updated\r\nline 152 VALUE-152",
+				},
+			},
+		},
+		{
+			name:   "pure expansion 0 to 2 lines",
+			oldRaw: base,
+			edits: func() []objectfile.SpanEdit {
+				p := mustIndex(t, base, "value-100") + len("value-100")
+				return []objectfile.SpanEdit{{
+					Start:   p,
+					End:     p,
+					NewText: "\r\nline 100a inserted\r\nline 100b inserted",
+				}}
+			}(),
+		},
+		{
+			name:   "pure deletion 2 lines to 0",
+			oldRaw: base,
+			edits: []objectfile.SpanEdit{
+				{
+					Start:   mustIndex(t, base, "value-200"),
+					End:     mustIndex(t, base, "value-202") + len("value-202"),
+					NewText: "",
+				},
+			},
+		},
+		{
+			name:   "mixed multi-line insert and delete",
+			oldRaw: base,
+			edits: []objectfile.SpanEdit{
+				{
+					Start:   mustIndex(t, base, "value-040"),
+					End:     mustIndex(t, base, "value-041") + len("value-041"),
+					NewText: "VALUE-040\r\ninserted A\r\ninserted B\r\nline 041 VALUE-041\r\ninserted C",
+				},
+			},
+		},
+		{
+			name:   "multiple disjoint unsorted edits",
+			oldRaw: base,
+			edits: []objectfile.SpanEdit{
+				{
+					Start:   mustIndex(t, base, "value-260"),
+					End:     mustIndex(t, base, "value-260") + len("value-260"),
+					NewText: "VALUE260",
+				},
+				{
+					Start:   mustIndex(t, base, "value-080"),
+					End:     mustIndex(t, base, "value-082") + len("value-082"),
+					NewText: "VALUE-080\r\nline 081 rewritten\r\ninserted after 081\r\nline 082 VALUE-082",
+				},
+				{
+					Start:   mustIndex(t, base, "value-010"),
+					End:     mustIndex(t, base, "value-010") + len("value-010"),
+					NewText: "VALUE010",
+				},
+			},
+		},
+		{
+			name:   "overlapping edits skip second",
+			oldRaw: small,
+			edits: []objectfile.SpanEdit{
+				{Start: 0, End: len("alpha\r\n"), NewText: "ALPHA\r\n"},
+				{Start: 2, End: mustIndex(t, small, "gamma") + len("gamma"), NewText: "BETA\r\nGAMMA\r\n"},
+				{Start: mustIndex(t, small, "delta"), End: mustIndex(t, small, "delta") + len("delta"), NewText: "DELTA"},
+			},
+		},
+		{
+			name:   "empty input and empty edits",
+			oldRaw: "",
+			edits:  nil,
+		},
+		{
+			name:   "empty input multi-line insertion",
+			oldRaw: "",
+			edits: []objectfile.SpanEdit{
+				{Start: 0, End: 0, NewText: "first\r\nsecond"},
+			},
+		},
+		{
+			name:   "insertion at start with newlines",
+			oldRaw: small,
+			edits: []objectfile.SpanEdit{
+				{Start: 0, End: 0, NewText: "head\r\n"},
+			},
+		},
+		{
+			name:   "replacement through trailing newline at EOF",
+			oldRaw: "a\r\nb\r\nc\r\n",
+			edits: []objectfile.SpanEdit{
+				{Start: 3, End: len("a\r\nb\r\nc\r\n"), NewText: "B\r\nC"},
+			},
+		},
+		{
+			name:   "LF no trailing newline multi-line edit",
+			oldRaw: noTrailing,
+			edits: []objectfile.SpanEdit{
+				{Start: 2, End: 11, NewText: "NE1\nNE2A\nNE2B"},
+			},
+		},
+		{
+			name:   "append newline and line at EOF",
+			oldRaw: "line1\nline2",
+			edits: []objectfile.SpanEdit{
+				{Start: len("line1\nline2"), End: len("line1\nline2"), NewText: "\nline3"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			newRaw := applySpanEdits(tt.oldRaw, tt.edits)
+			oldMap := identityLineMap([]byte(tt.oldRaw))
+			for i := 1; i < len(oldMap); i++ {
+				oldMap[i] = oldMap[i]*3 + 5
+			}
+
+			got := remapLines(tt.oldRaw, newRaw, tt.edits, oldMap)
+			want := remapLinesReference(tt.oldRaw, newRaw, tt.edits, oldMap)
+			if !slices.Equal(got, want) {
+				t.Fatalf("remapLines mismatch:\n got=%v\nwant=%v\nold=%q\nnew=%q\nedits=%+v",
+					got, want, tt.oldRaw, newRaw, tt.edits)
+			}
+			for line := 0; line <= len(want)+3; line++ {
+				if g, w := lookupOrigLine(got, line), lookupOrigLine(want, line); g != w {
+					t.Fatalf("lookupOrigLine(%d) = %d, want %d", line, g, w)
+				}
+			}
+		})
+	}
+}
+
+func normLineForAlignReference(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' || c == '\t' || c == '\r' {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return strings.ReplaceAll(b.String(), "()", "")
+}
+
+func TestNormLineForAlignParity(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty parens with space", in: "( )", want: ""},
+		{name: "empty parens with tabs and CR", in: "\t(\t)\r", want: ""},
+		{name: "call suffix empty parens", in: "foo( )", want: "foo"},
+		{name: "nested parens single pass", in: "(( ))", want: "()"},
+		{name: "multiple empty paren pairs", in: "a()b()", want: "ab"},
+		{name: "non-empty parens preserved", in: "FUNC(x)", want: "func(x)"},
+		{name: "condition parens preserved", in: "IF (a) THEN", want: "if(a)then"},
+		{name: "nested double parens", in: "(())", want: "()"},
+		{name: "nested triple parens", in: "((()))", want: "(())"},
+		{name: "trailing open paren", in: "()(", want: "("},
+		{name: "paren call then empty parens", in: "(a)()", want: "(a)"},
+		{name: "whitespace and CR around empty parens", in: "  Foo\t(\r)", want: "foo"},
+		{name: "only whitespace", in: " \t\r", want: ""},
+		{name: "plain text lowercased", in: "Begin", want: "begin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := normLineForAlign(tt.in)
+			want := normLineForAlignReference(tt.in)
+			if got != want {
+				t.Errorf("normLineForAlign(%q) = %q, reference = %q", tt.in, got, want)
+			}
+			if want != tt.want {
+				t.Errorf("reference expectation mismatch for %q: reference = %q, want = %q", tt.in, want, tt.want)
+			}
+			if got != tt.want {
+				t.Errorf("normLineForAlign(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestAlignSpanLinesLargeBlocksUsesMatchingAnchors(t *testing.T) {
 	// Index zero is unused. Even after a deletion, 501 * 500 exceeds the
