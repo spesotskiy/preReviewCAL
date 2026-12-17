@@ -280,11 +280,12 @@ func (r ReviewConfig) ShouldPostSummaryWhenClean() bool {
 }
 
 // DefaultRulePlacement returns the built-in default review placement for a rule code.
-// High-signal bug and merge-conflict rules default to "inline"; formatting, style,
-// naming, and auto-fixable rules default to "summary".
+// High-signal bug, merge-conflict, and WITH-elimination rules default to "inline";
+// formatting, style, naming, and other auto-fixable rules default to "summary".
 func DefaultRulePlacement(code string) string {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
-	case RuleNumericIDUniqueness,
+	case RuleNoWith,
+		RuleNumericIDUniqueness,
 		RuleDuplicateName,
 		RuleStringPlaceholders,
 		RuleCalcDateFormula,
