@@ -93,3 +93,107 @@ func TestSyncMRTruncationPointsToAssignmentAfterWithExpansion(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncMRCAL005InlineAndOutsideDiff(t *testing.T) {
+	const src = `OBJECT Table 50999 Review Positions
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.26;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;ShortText          ;Text10         }
+    { 2   ;   ;LongText           ;Text80         }
+  }
+  CODE
+  {
+    PROCEDURE CopyText@1();
+    BEGIN
+      WITH Rec DO BEGIN
+        ShortText := '1';
+        ShortText := '2';
+        ShortText := '3';
+        ShortText := '4';
+        ShortText := '5';
+        ShortText := '6';
+        ShortText := '7';
+        ShortText := '8';
+        ShortText := 'OK';
+      END;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	const file = "objects/t50999.txt"
+	base := strings.Replace(src, "ShortText := 'OK';", "ShortText := 'OLD';", 1)
+	withLine := strings.Count(src[:strings.Index(src, "WITH Rec DO BEGIN")], "\n") + 1
+	editLine := strings.Count(src[:strings.Index(src, "ShortText := 'OK';")], "\n") + 1
+
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleNoWith, true)
+	if got := cfg.RulePlacement(config.RuleNoWith); got != config.PlacementInline {
+		t.Fatalf("CAL005 default placement = %q, want %q", got, config.PlacementInline)
+	}
+	res, err := rules.ProcessDiff([]byte(base), []byte(src), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("WITH in diff hunk attaches inline", func(t *testing.T) {
+		mock, srv := newMockGitLabServer(t)
+		mock.diffs = []MRDiff{{
+			OldPath: file, NewPath: file,
+			Diff: fmt.Sprintf("@@ -%d,2 +%d,2 @@\n     BEGIN\n+      WITH Rec DO BEGIN", withLine-1, withLine-1),
+		}}
+		b := report.NewBuilder(cfg, "main", "HEAD")
+		b.SetSnapshot(mock.mr.DiffRefs.BaseSHA, mock.mr.DiffRefs.HeadSHA)
+		b.AddFile(file, []byte(src), res, nil)
+		rep := b.Build()
+
+		syncRes, err := SyncMR(context.Background(), relocClient(t, srv), rep, SyncOptions{
+			ProjectID: "99", MRIID: mock.mr.IID, Review: cfg.Review,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if syncRes.InlineCreated != 1 || len(mock.createdDiscussions) != 1 {
+			t.Fatalf("want 1 inline CAL005 discussion, got created=%d discussions=%+v", syncRes.InlineCreated, mock.createdDiscussions)
+		}
+		got := mock.createdDiscussions[0]
+		if got.Position.NewLine != withLine || !strings.Contains(got.Body, "CAL005") {
+			t.Fatalf("want CAL005 on line %d, got %+v", withLine, got)
+		}
+	})
+
+	t.Run("WITH outside diff hunk demotes to summary", func(t *testing.T) {
+		mock, srv := newMockGitLabServer(t)
+		mock.diffs = []MRDiff{{
+			OldPath: file, NewPath: file,
+			Diff: fmt.Sprintf("@@ -%d,1 +%d,1 @@\n-        ShortText := 'OLD';\n+        ShortText := 'OK';", editLine, editLine),
+		}}
+		b := report.NewBuilder(cfg, "main", "HEAD")
+		b.SetSnapshot(mock.mr.DiffRefs.BaseSHA, mock.mr.DiffRefs.HeadSHA)
+		b.AddFile(file, []byte(src), res, nil)
+		rep := b.Build()
+
+		syncRes, err := SyncMR(context.Background(), relocClient(t, srv), rep, SyncOptions{
+			ProjectID: "99", MRIID: mock.mr.IID, Review: cfg.Review,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if syncRes.InlineCreated != 0 || syncRes.DemotedOutside != 1 {
+			t.Fatalf("want CAL005 demoted outside diff, got inline=%d demotedOutside=%d", syncRes.InlineCreated, syncRes.DemotedOutside)
+		}
+		if !strings.Contains(syncRes.SummaryBody, "`CAL005`") {
+			t.Fatalf("expected CAL005 in summary body:\n%s", syncRes.SummaryBody)
+		}
+	})
+}

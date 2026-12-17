@@ -121,6 +121,9 @@ func TestReviewConfigDefaultsAndOverrides(t *testing.T) {
 	if def.Review.FailOn != FailOnError {
 		t.Fatalf("default failOn = %q, want %q", def.Review.FailOn, FailOnError)
 	}
+	if def.RulePlacement(RuleNoWith) != PlacementInline {
+		t.Fatalf("CAL005 default placement = %q, want inline", def.RulePlacement(RuleNoWith))
+	}
 	if def.RulePlacement(RuleSetRangeFilter) != PlacementInline {
 		t.Fatalf("CAL053 default placement = %q, want inline", def.RulePlacement(RuleSetRangeFilter))
 	}

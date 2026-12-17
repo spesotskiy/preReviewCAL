@@ -55,7 +55,7 @@
     "CAL002": { "enabled": true, "placement": "summary" },
     "CAL003": { "enabled": true, "placement": "summary" },
     "CAL004": { "enabled": true, "placement": "summary" },
-    "CAL005": { "enabled": true, "placement": "summary" },
+    "CAL005": { "enabled": true, "placement": "inline" },
     "CAL006": { "enabled": true, "placement": "summary" },
     "CAL010": { "enabled": true, "suffix": "L", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
     "CAL011": { "enabled": true, "suffix": "P", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
