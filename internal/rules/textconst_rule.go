@@ -177,7 +177,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	var declLines []string
 	nReplaced := 0
 
-	liftBody := func(body string, changed map[int]bool) string {
+	liftBody := func(body string, changed map[int]bool) []textEdit {
 		tokens := cal.Lex(body)
 		var stack []*tcFrame
 		var edits []textEdit
@@ -297,7 +297,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: name})
 			nReplaced++
 		}
-		return applyTextEdits(body, edits)
+		return edits
 	}
 
 	var spanEdits []objectfile.SpanEdit
@@ -318,11 +318,11 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		if us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
-		if newBody := liftBody(body, changed); newBody != body {
+		for _, ed := range liftBody(body, changed) {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
+				Start:   tr.StartOffset + td.BodyStart + ed.start,
+				End:     tr.StartOffset + td.BodyStart + ed.end,
+				NewText: ed.newText,
 			})
 		}
 	}
@@ -341,11 +341,11 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		if us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
-		if newBody := liftBody(body, changed); newBody != body {
+		for _, ed := range liftBody(body, changed) {
 			codeEdits = append(codeEdits, textEdit{
-				start:   proc.BodyStart,
-				end:     proc.BodyEnd,
-				newText: newBody,
+				start:   proc.BodyStart + ed.start,
+				end:     proc.BodyStart + ed.end,
+				newText: ed.newText,
 			})
 		}
 	}
@@ -371,12 +371,9 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		}
 	}
 	if len(codeEdits) > 0 {
-		spanEdits = append(spanEdits, objectfile.SpanEdit{
-			Start:   obj.Code.StartOffset,
-			End:     obj.Code.EndOffset,
-			NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-		})
+		spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, codeEdits)...)
 	}
+	spanEdits = sortAndFilterSpanEdits(spanEdits)
 
 	diags := []Diagnostic{newDiag(config.RuleHardcodedTextConst, SeverityInfo,
 		obj.LineOfOffset(obj.Code.StartOffset), true,
