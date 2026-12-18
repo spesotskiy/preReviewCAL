@@ -33,7 +33,7 @@
 | [CAL052](#cal052) | Только warning (AL AA0181, AA0233, LC0081): `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `\|`, `&`, `<`/`>`, ведущий `@`) в `SETRANGE` вместо `SETFILTER` | [cal053_setrange_test.go](internal/rules/cal053_setrange_test.go) |
 | [CAL054](#cal054) | Только warning (AL AA0224): число опций в `OptionCaptionML` не совпадает с `OptionString` | [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) |
-| [CAL055](#cal055) | Только warning (AL AA0207, LC0073): `[EventSubscriber]` должен быть `LOCAL`; `Handled`/`IsHandled` издателя — по `VAR` | [cal055_events_test.go](internal/rules/cal055_events_test.go) |
+| [CAL055](#cal055) | AA0207: `[EventSubscriber]` без `LOCAL` автоисправляется (вставка `LOCAL`); LC0073: `Handled`/`IsHandled` издателя — по `VAR`, только warning | [cal055_events_test.go](internal/rules/cal055_events_test.go) |
 | [CAL056](#cal056) | Только warning (AL LC0002): `COMMIT()` без поясняющего комментария | [cal056_commit_test.go](internal/rules/cal056_commit_test.go) |
 | [CAL057](#cal057) | Только warning (AL AA0228): неиспользуемая `LOCAL PROCEDURE` | [cal057_unused_local_proc_test.go](internal/rules/cal057_unused_local_proc_test.go) |
 | [CAL058](#cal058) | Только warning (AL AA0136): недостижимый код после безусловного `EXIT`/`ERROR(...)` | [cal058_unreachable_test.go](internal/rules/cal058_unreachable_test.go) |
@@ -1068,17 +1068,17 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal055"></a>
 ### CAL055 — сигнатуры событий (AL AA0207, LC0073)
 
-- **AA0207:** процедура с `[EventSubscriber(...)]` должна быть объявлена как `LOCAL`.
-- **LC0073:** у издателей событий (`[Integration]`, `[Business]`, `[IntegrationEvent]`, `[BusinessEvent]`) параметры типа `Boolean` с именем `Handled` / `IsHandled` (или оканчивающиеся на `handled`, в т.ч. с суффиксом `P`) должны передаваться по `VAR`.
+- **AA0207 (автоисправление):** процедура с `[EventSubscriber(...)]` без `LOCAL` автоматически получает `LOCAL ` перед `PROCEDURE` (`Fixed`, уровень `info`). Атрибуты, комментарии между ними и заголовком, однострочная запись и окончания строк CRLF сохраняются.
+- **LC0073 (только warning):** у издателей событий (`[Integration]`, `[Business]`, `[IntegrationEvent]`, `[BusinessEvent]`) параметры типа `Boolean` с именем `Handled` / `IsHandled` (или оканчивающиеся на `handled`, в т.ч. с суффиксом `P`) должны передаваться по `VAR`. Файл не изменяется: правка сигнатуры издателя может сломать подписчиков.
 
 В частичном diff-режиме срабатывает только при изменении строк атрибутов или заголовка процедуры.
 
 ```cal
     [EventSubscriber(Codeunit,50055,OnAfterCalc)]
-    PROCEDURE SubNotLocal@10(CustomerNo@1000 : Code[20]);        // НАРУШЕНИЕ: нужен LOCAL (AA0207)
+    PROCEDURE SubNotLocal@10(CustomerNo@1000 : Code[20]);        // АВТОИСПРАВЛЕНИЕ: станет LOCAL PROCEDURE (AA0207)
 
     [Integration]
-    LOCAL PROCEDURE OnIntegration@11(IsHandled@1000 : Boolean);  // НАРУШЕНИЕ: нужен VAR (LC0073)
+    LOCAL PROCEDURE OnIntegration@11(IsHandled@1000 : Boolean);  // НАРУШЕНИЕ: нужен VAR (LC0073), только warning
 ```
 
 **Тесты:** [cal055_events_test.go](internal/rules/cal055_events_test.go)
