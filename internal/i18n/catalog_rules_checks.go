@@ -116,8 +116,10 @@ func init() {
 			RUS: "язык '%s' в OptionCaptionML содержит %d вариант(ов), ожидалось %d — столько же, сколько в OptionString (AA0224)",
 		},
 		MsgCAL055SubscriberNotLocal: {
-			ENU: "event subscriber procedure '%s' must be declared LOCAL (AA0207)",
-			RUS: "процедуру — подписчик событий '%s' необходимо объявить как LOCAL (AA0207)",
+			ENU:        "declared event subscriber procedure '%s' as LOCAL (AA0207)",
+			RUS:        "процедура — подписчик событий '%s' объявлена как LOCAL (AA0207)",
+			ProblemENU: "event subscriber procedure '%s' must be declared LOCAL (AA0207)",
+			ProblemRUS: "процедуру — подписчик событий '%s' необходимо объявить как LOCAL (AA0207)",
 		},
 		MsgCAL055HandledNotByVar: {
 			ENU: "handled parameter '%s' in event publisher '%s' must be passed by VAR (LC0073)",
