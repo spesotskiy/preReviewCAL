@@ -555,7 +555,7 @@ func applyTextEdits(src string, edits []textEdit) string {
 	}
 	sorted := make([]textEdit, len(edits))
 	copy(sorted, edits)
-	sort.Slice(sorted, func(i, j int) bool {
+	sort.SliceStable(sorted, func(i, j int) bool {
 		if sorted[i].start != sorted[j].start {
 			return sorted[i].start < sorted[j].start
 		}
@@ -575,6 +575,154 @@ func applyTextEdits(src string, edits []textEdit) string {
 	}
 	b.WriteString(src[cursor:])
 	return b.String()
+}
+
+// textEditsToSpanEdits converts block-local text edits into absolute, sorted,
+// non-overlapping SpanEdits. No-op edits are dropped and insertions at the same
+// position are combined in stable order into a single SpanEdit, producing the
+// same bytes as applyTextEdits(raw, edits).
+func textEditsToSpanEdits(raw string, baseOffset int, edits []textEdit) []objectfile.SpanEdit {
+	if len(edits) == 0 {
+		return nil
+	}
+	filtered := make([]textEdit, 0, len(edits))
+	for _, ed := range edits {
+		if ed.start < 0 || ed.end < ed.start || ed.end > len(raw) {
+			continue
+		}
+		if ed.start == ed.end && ed.newText == "" {
+			continue
+		}
+		if ed.newText == raw[ed.start:ed.end] {
+			continue
+		}
+		filtered = append(filtered, ed)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if filtered[i].start != filtered[j].start {
+			return filtered[i].start < filtered[j].start
+		}
+		return filtered[i].end < filtered[j].end
+	})
+
+	var out []objectfile.SpanEdit
+	cursor := 0
+	for i := 0; i < len(filtered); {
+		s := filtered[i].start
+		j := i
+		var insertText strings.Builder
+		for j < len(filtered) && filtered[j].start == s && filtered[j].end == s {
+			insertText.WriteString(filtered[j].newText)
+			j++
+		}
+		if s < cursor {
+			for j < len(filtered) && filtered[j].start == s {
+				j++
+			}
+			i = j
+			continue
+		}
+		if j < len(filtered) && filtered[j].start == s {
+			ed := filtered[j]
+			out = append(out, objectfile.SpanEdit{
+				Start:   baseOffset + ed.start,
+				End:     baseOffset + ed.end,
+				NewText: insertText.String() + ed.newText,
+			})
+			cursor = ed.end
+			j++
+			for j < len(filtered) && filtered[j].start == s {
+				j++
+			}
+			i = j
+			continue
+		}
+		if insertText.Len() > 0 {
+			out = append(out, objectfile.SpanEdit{
+				Start:   baseOffset + s,
+				End:     baseOffset + s,
+				NewText: insertText.String(),
+			})
+			cursor = s
+		}
+		i = j
+	}
+	return out
+}
+
+// sortAndFilterSpanEdits sorts SpanEdits stably by (Start, End), combines
+// same-point insertions in stable order (including an insertion at the same
+// start as a replacement), drops empty no-ops and edits overlapping an earlier
+// kept edit, and guarantees strictly non-overlapping output
+// (out[i].End <= out[i+1].Start).
+func sortAndFilterSpanEdits(edits []objectfile.SpanEdit) []objectfile.SpanEdit {
+	if len(edits) == 0 {
+		return edits
+	}
+	filtered := make([]objectfile.SpanEdit, 0, len(edits))
+	for _, ed := range edits {
+		if ed.End < ed.Start {
+			continue
+		}
+		if ed.Start == ed.End && ed.NewText == "" {
+			continue
+		}
+		filtered = append(filtered, ed)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	sort.SliceStable(filtered, func(i, j int) bool {
+		if filtered[i].Start != filtered[j].Start {
+			return filtered[i].Start < filtered[j].Start
+		}
+		return filtered[i].End < filtered[j].End
+	})
+
+	out := make([]objectfile.SpanEdit, 0, len(filtered))
+	cursor := 0
+	for i := 0; i < len(filtered); {
+		s := filtered[i].Start
+		if s < cursor {
+			for i < len(filtered) && filtered[i].Start == s {
+				i++
+			}
+			continue
+		}
+		j := i
+		var insertText strings.Builder
+		for j < len(filtered) && filtered[j].Start == s && filtered[j].End == s {
+			insertText.WriteString(filtered[j].NewText)
+			j++
+		}
+		if j < len(filtered) && filtered[j].Start == s {
+			ed := filtered[j]
+			out = append(out, objectfile.SpanEdit{
+				Start:   s,
+				End:     ed.End,
+				NewText: insertText.String() + ed.NewText,
+			})
+			cursor = ed.End
+			for j < len(filtered) && filtered[j].Start == s {
+				j++
+			}
+			i = j
+			continue
+		}
+		if insertText.Len() > 0 {
+			out = append(out, objectfile.SpanEdit{
+				Start:   s,
+				End:     s,
+				NewText: insertText.String(),
+			})
+			cursor = s
+		}
+		i = j
+	}
+	return out
 }
 
 // collectUnqualifiedRefs returns lowercased identifier names referenced without a leading '.' or '::'.

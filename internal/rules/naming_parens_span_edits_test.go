@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"math/rand"
 	"strings"
 	"testing"
 
@@ -815,5 +816,315 @@ func TestNamingParensSpanEdits_CAL021TripleNestedParens(t *testing.T) {
 	obj2 := npParse(t, got)
 	if edits2, _ := runRedundantParensRule(obj2, cfg, nil); len(edits2) != 0 {
 		t.Errorf("expected 0 edits on second pass, got %+v", edits2)
+	}
+}
+
+// --- Blocker 1: 3+ nested parens incl. non-empty " " insertions --------------
+
+func TestNamingParensSpanEdits_CAL021BlockerCases(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"if_spaced", "IF (((a))) THEN", "IF a THEN"},
+		{"if_tight", "IF (((a)))THEN", "IF a THEN"},
+		{"if_quad", "IF ((((a)))) THEN", "IF a THEN"},
+		{"not_tight", "NOT(((a)))THEN", "NOT a THEN"},
+		{"assign", "x := (((a)));", "x := a;"},
+		{"exit_quad", "EXIT((((a))));", "EXIT(a);"},
+	}
+	cfg := config.Default()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bodyIn := "    PROCEDURE FirstProc@1;\n    BEGIN\n      " + tc.in + "\n    END;\n\n"
+			bodyWant := "    PROCEDURE FirstProc@1;\n    BEGIN\n      " + tc.want + "\n    END;\n\n"
+			src := npCodeunit(50223, bodyIn)
+			obj := npParse(t, src)
+			edits, _ := runRedundantParensRule(obj, cfg, nil)
+			if len(edits) == 0 {
+				t.Fatalf("expected CAL021 edits for %q, got none", tc.in)
+			}
+			assertValidSpanEdits(t, obj.Raw, edits)
+			for _, ed := range edits {
+				if strings.Contains(obj.Raw[ed.Start:ed.End], "\n") || strings.Contains(ed.NewText, "\n") {
+					t.Fatalf("edit must be single-line, got %+v", ed)
+				}
+			}
+			got := string(obj.ApplyEdits(edits))
+			want := npCodeunit(50223, bodyWant)
+			if got != want {
+				t.Fatalf("output mismatch for %q:\n--- GOT ---\n%s\n--- WANT ---\n%s", tc.in, got, want)
+			}
+
+			// 0-alloc fast path in remapLines: every edit stays on one line.
+			oldMap := identityLineMap([]byte(obj.Raw))
+			var sink []int
+			allocs := testing.AllocsPerRun(50, func() {
+				sink = remapLines(obj.Raw, got, edits, oldMap)
+			})
+			if allocs != 0 {
+				t.Fatalf("single-line fast path allocs = %v, want 0", allocs)
+			}
+			if len(sink) > 0 && len(oldMap) > 0 && &sink[0] != &oldMap[0] {
+				t.Fatalf("fast path copied oldMap instead of returning it directly")
+			}
+
+			// Second pass must be idempotent.
+			obj2 := npParse(t, got)
+			if edits2, _ := runRedundantParensRule(obj2, cfg, nil); len(edits2) != 0 {
+				t.Fatalf("second pass must produce 0 edits, got %+v", edits2)
+			}
+		})
+	}
+}
+
+func assertComposeInvariant(t *testing.T, orig string, prev, next, got []textEdit) {
+	t.Helper()
+	for i, ed := range got {
+		if ed.start < 0 || ed.end < ed.start || ed.end > len(orig) {
+			t.Fatalf("composed edit[%d] out of bounds: %+v (orig len %d)", i, ed, len(orig))
+		}
+		if i > 0 && got[i-1].end > ed.start {
+			t.Fatalf("composed edits overlap: %+v and %+v", got[i-1], ed)
+		}
+		if orig[ed.start:ed.end] == ed.newText {
+			t.Fatalf("composed edit[%d] is a no-op: %+v", i, ed)
+		}
+	}
+	want := applyTextEdits(applyTextEdits(orig, prev), next)
+	if actual := applyTextEdits(orig, got); actual != want {
+		t.Fatalf("compose parity failed:\norig=%q prev=%+v next=%+v\ngot edits=%+v\nactual=%q\nwant=%q",
+			orig, prev, next, got, actual, want)
+	}
+}
+
+func TestComposeTextEditsParity(t *testing.T) {
+	t.Run("deletion_then_adjacent_replace", func(t *testing.T) {
+		orig := "abcdef"
+		prev := []textEdit{{start: 1, end: 2, newText: ""}}
+		next := []textEdit{{start: 1, end: 2, newText: "C"}}
+		got := composeTextEdits(orig, prev, next)
+		assertComposeInvariant(t, orig, prev, next, got)
+		if out := applyTextEdits(orig, got); out != "aCdef" {
+			t.Fatalf("got %q, want %q", out, "aCdef")
+		}
+	})
+
+	t.Run("next_consumes_prev_space_replacement", func(t *testing.T) {
+		orig := "abc"
+		prev := []textEdit{{start: 1, end: 3, newText: " "}}
+		next := []textEdit{{start: 1, end: 2, newText: ""}}
+		got := composeTextEdits(orig, prev, next)
+		assertComposeInvariant(t, orig, prev, next, got)
+		if len(got) != 1 || got[0].start != 1 || got[0].end != 3 {
+			t.Fatalf("want single merged edit spanning [1,3), got %+v", got)
+		}
+		if out := applyTextEdits(orig, got); out != "a" {
+			t.Fatalf("got %q, want %q", out, "a")
+		}
+	})
+
+	t.Run("next_splits_prev_replacement", func(t *testing.T) {
+		orig := "abc"
+		prev := []textEdit{{start: 1, end: 2, newText: "XYZ"}}
+		next := []textEdit{{start: 2, end: 3, newText: "Q"}}
+		got := composeTextEdits(orig, prev, next)
+		assertComposeInvariant(t, orig, prev, next, got)
+		if len(got) != 1 || got[0].start != 1 || got[0].end != 2 || got[0].newText != "XQZ" {
+			t.Fatalf("want single [1,2)->XQZ edit, got %+v", got)
+		}
+	})
+
+	t.Run("insertion_before_and_after_prev_space", func(t *testing.T) {
+		orig := "ab"
+		prev := []textEdit{{start: 1, end: 2, newText: " "}}
+		for _, tc := range []struct {
+			name string
+			pos  int
+			ins  string
+			want string
+		}{
+			{"before", 1, "X", "aX "},
+			{"after", 2, "Y", "a Y"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				next := []textEdit{{start: tc.pos, end: tc.pos, newText: tc.ins}}
+				got := composeTextEdits(orig, prev, next)
+				assertComposeInvariant(t, orig, prev, next, got)
+				if out := applyTextEdits(orig, got); out != tc.want {
+					t.Fatalf("got %q, want %q", out, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("disjoint_lines_keep_untouched_middle_unspanned", func(t *testing.T) {
+		orig := "line1\nline2\nline3"
+		prev := []textEdit{{start: 0, end: 5, newText: "LINE1"}}
+		next := []textEdit{{start: 12, end: 17, newText: "LINE3"}}
+		got := composeTextEdits(orig, prev, next)
+		assertComposeInvariant(t, orig, prev, next, got)
+		if len(got) != 2 {
+			t.Fatalf("want 2 separate edits, got %+v", got)
+		}
+		if got[0].start != 0 || got[0].end != 5 || got[1].start != 12 || got[1].end != 17 {
+			t.Fatalf("unexpected spans: %+v", got)
+		}
+		for _, ed := range got {
+			if strings.Contains(orig[ed.start:ed.end], "\n") {
+				t.Fatalf("edit %+v spans untouched newline", ed)
+			}
+		}
+	})
+
+	t.Run("noop_layers_produce_no_edits", func(t *testing.T) {
+		orig := "abc"
+		cases := []struct {
+			prev, next []textEdit
+		}{
+			{[]textEdit{{start: 1, end: 2, newText: "b"}}, nil},
+			{nil, []textEdit{{start: 1, end: 2, newText: "b"}}},
+			{[]textEdit{{start: 1, end: 1, newText: ""}}, []textEdit{{start: 2, end: 2, newText: ""}}},
+			{[]textEdit{{start: 1, end: 2, newText: "X"}}, []textEdit{{start: 1, end: 2, newText: "b"}}},
+		}
+		for i, tc := range cases {
+			got := composeTextEdits(orig, tc.prev, tc.next)
+			assertComposeInvariant(t, orig, tc.prev, tc.next, got)
+			if len(got) != 0 {
+				t.Fatalf("case %d: want 0 edits, got %+v", i, got)
+			}
+		}
+	})
+
+	t.Run("multi_pass_nested_parens_chain", func(t *testing.T) {
+		orig := "IF (((a)))THEN"
+		layer1 := []textEdit{{start: 4, end: 5, newText: ""}, {start: 8, end: 9, newText: ""}}
+		cur1 := applyTextEdits(orig, layer1)
+		if cur1 != "IF ((a))THEN" {
+			t.Fatalf("unexpected cur1 %q", cur1)
+		}
+		layer2 := []textEdit{{start: 4, end: 5, newText: ""}, {start: 6, end: 7, newText: ""}}
+		cur2 := applyTextEdits(cur1, layer2)
+		if cur2 != "IF (a)THEN" {
+			t.Fatalf("unexpected cur2 %q", cur2)
+		}
+		layer3 := []textEdit{{start: 3, end: 4, newText: ""}, {start: 5, end: 6, newText: " "}}
+		composed := composeTextEdits(orig, layer1, layer2)
+		assertComposeInvariant(t, orig, layer1, layer2, composed)
+		composed = composeTextEdits(orig, composed, layer3)
+		assertComposeInvariant(t, orig, composed, nil, composed)
+		if out := applyTextEdits(orig, composed); out != "IF a THEN" {
+			t.Fatalf("got %q, want %q", out, "IF a THEN")
+		}
+	})
+}
+
+func TestComposeTextEditsRandomizedParity(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	texts := []string{"", " ", "X", "YZ", "(", ")"}
+	randEdits := func(src string) []textEdit {
+		n := rng.Intn(4)
+		edits := make([]textEdit, 0, n)
+		for i := 0; i < n; i++ {
+			a := rng.Intn(len(src) + 1)
+			b := a + rng.Intn(len(src)-a+1)
+			edits = append(edits, textEdit{
+				start:   a,
+				end:     b,
+				newText: texts[rng.Intn(len(texts))],
+			})
+		}
+		return edits
+	}
+	alphabet := "abc \n()"
+	for iter := 0; iter < 1000; iter++ {
+		l := rng.Intn(12)
+		buf := make([]byte, l)
+		for i := range buf {
+			buf[i] = alphabet[rng.Intn(len(alphabet))]
+		}
+		orig := string(buf)
+		prev := randEdits(orig)
+		cur := applyTextEdits(orig, prev)
+		next := randEdits(cur)
+		got := composeTextEdits(orig, prev, next)
+		assertComposeInvariant(t, orig, prev, next, got)
+	}
+}
+
+// --- Negative / false-positive checks -----------------------------------------
+
+func TestNamingParensSpanEdits_CAL021NecessaryParensUntouched(t *testing.T) {
+	body := `    PROCEDURE FirstProc@1;
+    VAR
+      a@1000 : Integer;
+      b@1001 : Integer;
+      c@1002 : Integer;
+    BEGIN
+      x := (a + b) * c;
+      IF (a OR b) AND c THEN
+      IF (a = 1) AND (b = 2) THEN
+      EXIT(a);
+    END;
+
+`
+	src := npCodeunit(50224, body)
+	obj := npParse(t, src)
+	edits, diags := runRedundantParensRule(obj, config.Default(), nil)
+	if len(edits) != 0 {
+		t.Fatalf("necessary parens must produce 0 edits, got %+v", edits)
+	}
+	if len(diags) != 0 {
+		t.Fatalf("necessary parens must produce 0 diagnostics, got %+v", diags)
+	}
+	if got := string(obj.ApplyEdits(edits)); got != src {
+		t.Fatalf("source was modified:\n%s", got)
+	}
+}
+
+func TestTextEditsToSpanEditsStableInsertionsAndNoOps(t *testing.T) {
+	raw := "abcdef"
+	edits := []textEdit{
+		{start: 1, end: 2, newText: "b"}, // no-op replacement: drop
+		{start: 1, end: 1, newText: "X"}, // first insertion at 1
+		{start: 4, end: 4, newText: ""},  // empty insertion: drop
+		{start: 1, end: 1, newText: "Y"}, // second insertion at 1
+		{start: 4, end: 5, newText: "E"},
+	}
+	spans := textEditsToSpanEdits(raw, 100, edits)
+	want := []objectfile.SpanEdit{
+		{Start: 101, End: 101, NewText: "XY"},
+		{Start: 104, End: 105, NewText: "E"},
+	}
+	if len(spans) != len(want) {
+		t.Fatalf("got %d spans, want %d: %+v", len(spans), len(want), spans)
+	}
+	for i := range want {
+		if spans[i] != want[i] {
+			t.Fatalf("span[%d] = %+v, want %+v", i, spans[i], want[i])
+		}
+	}
+	if applyTextEdits(raw, edits) != "aXYbcdEf" {
+		t.Fatalf("unexpected textEdit application result: %q", applyTextEdits(raw, edits))
+	}
+
+	filtered := sortAndFilterSpanEdits([]objectfile.SpanEdit{
+		{Start: 10, End: 12, NewText: "A"},
+		{Start: 10, End: 12, NewText: "B"}, // overlapping later edit: drop
+		{Start: 5, End: 5, NewText: "1"},
+		{Start: 5, End: 5, NewText: "2"},
+	})
+	wantFiltered := []objectfile.SpanEdit{
+		{Start: 5, End: 5, NewText: "12"},
+		{Start: 10, End: 12, NewText: "A"},
+	}
+	if len(filtered) != len(wantFiltered) {
+		t.Fatalf("got %d filtered spans, want %d: %+v", len(filtered), len(wantFiltered), filtered)
+	}
+	for i := range wantFiltered {
+		if filtered[i] != wantFiltered[i] {
+			t.Fatalf("filtered[%d] = %+v, want %+v", i, filtered[i], wantFiltered[i])
+		}
 	}
 }
