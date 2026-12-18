@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -178,19 +179,14 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 			if len(renames) > 0 {
 				body := tr.Raw[td.BodyStart:td.BodyEnd]
-				newBody := applyIdentifierRenames(body, renames, buildLocalScope(nil, nil, td.LocalVars, osym))
-				if newBody != body {
+				for _, be := range identifierRenameEdits(body, renames, buildLocalScope(nil, nil, td.LocalVars, osym)) {
 					edits = append(edits, textEdit{
-						start:   td.BodyStart,
-						end:     td.BodyEnd,
-						newText: newBody,
+						start:   td.BodyStart + be.start,
+						end:     td.BodyStart + be.end,
+						newText: be.newText,
 					})
 				}
-				spanEdits = append(spanEdits, objectfile.SpanEdit{
-					Start:   tr.StartOffset,
-					End:     tr.EndOffset,
-					NewText: applyTextEdits(tr.Raw, edits),
-				})
+				spanEdits = appendSpanEditsFromTextEdits(spanEdits, tr.StartOffset, tr.Raw, edits)
 			}
 		}
 	}
@@ -344,28 +340,21 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 			if len(renames) > 0 && proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
 				body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-				newBody := applyIdentifierRenames(body, renames, buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym))
-				if newBody != body {
+				for _, be := range identifierRenameEdits(body, renames, buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)) {
 					codeEdits = append(codeEdits, textEdit{
-						start:   proc.BodyStart,
-						end:     proc.BodyEnd,
-						newText: newBody,
+						start:   proc.BodyStart + be.start,
+						end:     proc.BodyStart + be.end,
+						newText: be.newText,
 					})
 				}
 			}
 		}
 
 		codeEdits = append(codeEdits, globalDeclEdits...)
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, obj.Code.StartOffset, obj.Code.Raw, codeEdits)
 	}
 
-	return spanEdits, diags
+	return sortFilterSpanEdits(spanEdits), diags
 }
 
 // runIdentifierCasingRule implements CAL012: align identifier casing in code to declaration casing.
@@ -395,15 +384,9 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		newBody, d := fixIdentifierCasing(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, tr.StartOffset+td.BodyStart, body, bodyEdits)
 	}
 
 	// CODE procedures.
@@ -423,26 +406,20 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			newBody, d := fixIdentifierCasing(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
-			if newBody != body {
+			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
+					start:   proc.BodyStart + be.start,
+					end:     proc.BodyStart + be.end,
+					newText: be.newText,
 				})
 			}
 		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, obj.Code.StartOffset, obj.Code.Raw, codeEdits)
 	}
 
-	return spanEdits, diags
+	return sortFilterSpanEdits(spanEdits), diags
 }
 
 func buildOccupiedNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) map[string]bool {
@@ -481,6 +458,13 @@ func (s *localScope) canonicalName(lower string) (string, bool) {
 }
 
 func applyIdentifierRenames(body string, renames map[string]string, scope *localScope) string {
+	return applyTextEdits(body, identifierRenameEdits(body, renames, scope))
+}
+
+// identifierRenameEdits returns one single-line textEdit per renamed token in
+// body (offsets relative to body), so callers can emit granular SpanEdits
+// instead of a whole-body replacement.
+func identifierRenameEdits(body string, renames map[string]string, scope *localScope) []textEdit {
 	tokens := cal.Lex(body)
 	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
@@ -520,10 +504,17 @@ func applyIdentifierRenames(body string, renames map[string]string, scope *local
 			})
 		}
 	}
-	return applyTextEdits(body, edits)
+	return edits
 }
 
 func fixIdentifierCasing(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	edits, diags := fixIdentifierCasingEdits(body, scope, changedLines, obj, fileBaseOffset)
+	return applyTextEdits(body, edits), diags
+}
+
+// fixIdentifierCasingEdits returns one single-line textEdit per miscased token
+// in body (offsets relative to body).
+func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
 	tokens := cal.Lex(body)
 	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
@@ -555,5 +546,49 @@ func fixIdentifierCasing(body string, scope *localScope, changedLines map[int]bo
 		}
 	}
 
-	return applyTextEdits(body, edits), diags
+	return edits, diags
+}
+
+// appendSpanEditsFromTextEdits converts block-relative textEdits into absolute
+// SpanEdits at base+start/base+end, skipping out-of-bounds and no-op edits.
+func appendSpanEditsFromTextEdits(dst []objectfile.SpanEdit, base int, raw string, edits []textEdit) []objectfile.SpanEdit {
+	for _, ed := range edits {
+		if ed.start < 0 || ed.end < ed.start || ed.end > len(raw) {
+			continue
+		}
+		if raw[ed.start:ed.end] == ed.newText {
+			continue
+		}
+		dst = append(dst, objectfile.SpanEdit{
+			Start:   base + ed.start,
+			End:     base + ed.end,
+			NewText: ed.newText,
+		})
+	}
+	return dst
+}
+
+// sortFilterSpanEdits sorts edits by (Start, End) and drops any later edit
+// that overlaps an earlier one, matching ApplyEdits/remapLines semantics
+// (same pattern as runFormatRules).
+func sortFilterSpanEdits(spanEdits []objectfile.SpanEdit) []objectfile.SpanEdit {
+	sort.Slice(spanEdits, func(i, j int) bool {
+		if spanEdits[i].Start != spanEdits[j].Start {
+			return spanEdits[i].Start < spanEdits[j].Start
+		}
+		return spanEdits[i].End < spanEdits[j].End
+	})
+	if len(spanEdits) > 1 {
+		filtered := spanEdits[:1]
+		cursor := spanEdits[0].End
+		for _, ed := range spanEdits[1:] {
+			if ed.Start < cursor {
+				continue
+			}
+			filtered = append(filtered, ed)
+			cursor = ed.End
+		}
+		spanEdits = filtered
+	}
+	return spanEdits
 }

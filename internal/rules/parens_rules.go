@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -41,15 +42,9 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		newBody, d := fixCallParensInBody(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, tr.StartOffset+td.BodyStart, body, bodyEdits)
 	}
 
 	// CODE procedures.
@@ -69,29 +64,30 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			newBody, d := fixCallParensInBody(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
-			if newBody != body {
+			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
+					start:   proc.BodyStart + be.start,
+					end:     proc.BodyStart + be.end,
+					newText: be.newText,
 				})
 			}
 		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, obj.Code.StartOffset, obj.Code.Raw, codeEdits)
 	}
 
-	return spanEdits, diags
+	return sortFilterSpanEdits(spanEdits), diags
 }
 
 func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	edits, diags := fixCallParensEdits(body, scope, osym, changedLines, obj, fileBaseOffset)
+	return applyTextEdits(body, edits), diags
+}
+
+// fixCallParensEdits returns one single-line textEdit per call-paren fix in
+// body (offsets relative to body).
+func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
 	tokens := cal.Lex(body)
 	var edits []textEdit
 	var diags []Diagnostic
@@ -212,12 +208,12 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 				newText: "()",
 			})
 			diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset + tok.Start), true,
+				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
 				i18n.MsgCAL020AddedParens, name))
 		}
 	}
 
-	return applyTextEdits(body, edits), diags
+	return edits, diags
 }
 
 // isStandaloneStatementCall checks whether the expression ending at identIdx (starting at receiver)
@@ -280,15 +276,9 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 			continue
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
-		newBody, d := fixRedundantParensInBody(body, us, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixRedundantParensEdits(body, us, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, tr.StartOffset+td.BodyStart, body, bodyEdits)
 	}
 
 	// CODE procedures.
@@ -304,30 +294,35 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 				continue
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-			newBody, d := fixRedundantParensInBody(body, us, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixRedundantParensEdits(body, us, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
-			if newBody != body {
+			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
+					start:   proc.BodyStart + be.start,
+					end:     proc.BodyStart + be.end,
+					newText: be.newText,
 				})
 			}
 		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = appendSpanEditsFromTextEdits(spanEdits, obj.Code.StartOffset, obj.Code.Raw, codeEdits)
 	}
 
-	return spanEdits, diags
+	return sortFilterSpanEdits(spanEdits), diags
 }
 
 func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	edits, diags := fixRedundantParensEdits(body, us, obj, fileBaseOffset)
+	return applyTextEdits(body, edits), diags
+}
+
+// fixRedundantParensEdits runs the same fixpoint passes as the former
+// string-based helper, but returns one single-line textEdit per removed
+// parenthesis in ORIGINAL body coordinates. Each pass operates on the
+// already-rewritten text, so its edits are mapped back through the edits
+// accumulated from earlier passes (mapCurOffsetToOrig).
+func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
 	var diags []Diagnostic
+	var origEdits []textEdit
 	cur := body
 
 	for {
@@ -356,10 +351,48 @@ func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectf
 		if next == cur {
 			break
 		}
+		// Map this pass's edits through the PREVIOUS passes' edits only;
+		// appending them into origEdits first would corrupt later mappings.
+		converted := make([]textEdit, 0, len(edits))
+		for _, ed := range edits {
+			converted = append(converted, textEdit{
+				start:   mapCurOffsetToOrig(ed.start, origEdits),
+				end:     mapCurOffsetToOrig(ed.end, origEdits),
+				newText: ed.newText,
+			})
+		}
+		origEdits = append(origEdits, converted...)
+		sort.Slice(origEdits, func(i, j int) bool {
+			if origEdits[i].start != origEdits[j].start {
+				return origEdits[i].start < origEdits[j].start
+			}
+			return origEdits[i].end < origEdits[j].end
+		})
 		cur = next
 	}
 
-	return cur, diags
+	return origEdits, diags
+}
+
+// mapCurOffsetToOrig maps a byte offset in the current (partially rewritten)
+// text back to the original body coordinates, given the sorted origEdits
+// that produced cur from the original. Positions inside an earlier edit's
+// replacement text map to that edit's start; token positions never land
+// there in practice because later passes only target surviving characters.
+func mapCurOffsetToOrig(pos int, origEdits []textEdit) int {
+	shift := 0
+	for _, e := range origEdits {
+		curStart := e.start + shift
+		curNewEnd := curStart + len(e.newText)
+		if pos < curStart {
+			return pos - shift
+		}
+		if pos < curNewEnd {
+			return e.start
+		}
+		shift += len(e.newText) - (e.end - e.start)
+	}
+	return pos - shift
 }
 
 // parenRemovalText returns the replacement text for a removed '(' or ')'.
