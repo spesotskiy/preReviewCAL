@@ -31,9 +31,14 @@ import (
 //
 // CONFIRM special case: with >= 2 arguments, argument 1 is the Default : Boolean
 // flag, so value arguments start at index 2.
+//
+// STRSUBSTNO additionally accepts fixed-width fields (AL AA0131): a run of '#'
+// containing the argument number, e.g. #1, #1###, ###2####, ##10##. A bare '#'
+// run without digits is plain text. ERROR / MESSAGE / CONFIRM do not.
 
 var (
 	cal050PlaceholderRe = regexp.MustCompile(`%([1-9][0-9]*)`)
+	cal050FixedWidthRe  = regexp.MustCompile(`#+([1-9][0-9]*)`)
 	cal050LangCodeRe    = regexp.MustCompile(`^[A-Za-z]{3}$`)
 )
 
@@ -177,7 +182,7 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 			t := tokens[codeIdxs[0]]
 			switch t.Kind {
 			case cal.TokString:
-				emit(cal050MaxPlaceholder(unquoteCALString(t.Text)), fn)
+				emit(cal050MaxPlaceholder(unquoteCALString(t.Text), fn == "STRSUBSTNO"), fn)
 			case cal.TokIdent, cal.TokQuotedIdent:
 				name := t.IdentName()
 				if tc := cal050FindTextConst(localVars, osym, name); tc != nil {
@@ -188,7 +193,7 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 					var order []int
 					langsByMaxPh := make(map[int][]string)
 					for _, seg := range cal050ParseTextConst(tc.TypeText) {
-						maxPh := cal050MaxPlaceholder(seg.value)
+						maxPh := cal050MaxPlaceholder(seg.value, fn == "STRSUBSTNO")
 						if maxPh == numValue {
 							continue
 						}
@@ -302,10 +307,21 @@ func cal050FindTextConst(localVars *cal.VarSection, osym *objectSymbols, name st
 }
 
 // cal050MaxPlaceholder returns the highest %N placeholder index in the text
-// (0 when there are none).
-func cal050MaxPlaceholder(text string) int {
+// (0 when there are none). fixedWidth also counts #N fixed-width fields, which
+// only STRSUBSTNO supports.
+func cal050MaxPlaceholder(text string, fixedWidth bool) int {
+	maxPh := cal050MaxIndex(cal050PlaceholderRe, text)
+	if fixedWidth {
+		maxPh = max(maxPh, cal050MaxIndex(cal050FixedWidthRe, text))
+	}
+	return maxPh
+}
+
+// cal050MaxIndex returns the highest argument number captured by group 1 of re
+// (0 when there are no matches).
+func cal050MaxIndex(re *regexp.Regexp, text string) int {
 	maxPh := 0
-	for _, m := range cal050PlaceholderRe.FindAllStringSubmatch(text, -1) {
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > maxPh {
 			maxPh = n
 		}
