@@ -10,30 +10,38 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-// runEventSignatureCheck (CAL055) is a read-only check (AL AA0207 + LC0073)
-// running in the final pass over the fully transformed file: NAV 2017
-// [EventSubscriber] procedures must be declared LOCAL, and the Boolean
-// "handled" flags of event publishers ([Integration]/[Business] and AL
-// [IntegrationEvent]/[BusinessEvent]) must be passed by VAR. It never edits
-// the file bytes.
-func runEventSignatureCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+// runEventSignatureRule implements CAL055 (AL AA0207 + LC0073) as engine
+// Pass 9b. AA0207: a NAV 2017 [EventSubscriber] procedure that is not LOCAL
+// gets "LOCAL " inserted before its PROCEDURE keyword (auto-fixed). LC0073: the
+// Boolean "handled" flags of event publishers must be passed by VAR; these are
+// only reported (Fixed=false) and never edit the file bytes. lineMap maps lines
+// of the current buffer back to the original input for diff-scope checks.
+func runEventSignatureRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, lineMap []int) ([]objectfile.SpanEdit, []Diagnostic) {
 	if !cfg.IsRuleEnabled(config.RuleEventSignature) {
-		return nil
+		return nil, nil
 	}
 	if obj.Code == nil {
-		return nil
+		return nil, nil
 	}
+	var edits []objectfile.SpanEdit
 	var diags []Diagnostic
 	cs := obj.CodeSection()
 	for _, proc := range cs.Procedures {
-		if !cal055ProcReportable(obj, proc, fscope) {
+		if !cal055ProcReportable(obj, proc, fscope, lineMap) {
 			continue
 		}
 		// AA0207: event subscribers must be LOCAL.
-		if proc.IsEventSubscriber() && !proc.IsLocal {
-			diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning,
-				obj.LineOfOffset(obj.Code.StartOffset+proc.NameStart), false,
-				i18n.MsgCAL055SubscriberNotLocal, proc.Name))
+		if proc.IsEventSubscriber() && !proc.IsLocal && !proc.IsEvent {
+			line := obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart)
+			if headerStartsWithProcedure(obj.Code.Raw, proc.HeaderStart) {
+				at := obj.Code.StartOffset + proc.HeaderStart
+				edits = append(edits, objectfile.SpanEdit{Start: at, End: at, NewText: "LOCAL "})
+				diags = append(diags, newDiag(config.RuleEventSignature, SeverityInfo, line, true,
+					i18n.MsgCAL055SubscriberNotLocal, proc.Name))
+			} else {
+				diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning, line, false,
+					i18n.MsgCAL055SubscriberNotLocal, proc.Name))
+			}
 		}
 		// LC0073: handled flags of event publishers must be passed by VAR.
 		if proc.IsEventPublisher() {
@@ -47,13 +55,27 @@ func runEventSignatureCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			}
 		}
 	}
-	return diags
+	return sortAndFilterSpanEdits(edits), diags
+}
+
+// headerStartsWithProcedure reports whether the PROCEDURE keyword (case
+// insensitive, whole word) starts at byte offset start of code. It guards the
+// LOCAL insertion so malformed headers never receive a SpanEdit.
+func headerStartsWithProcedure(code string, start int) bool {
+	const kw = "PROCEDURE"
+	end := start + len(kw)
+	if start < 0 || end > len(code) || !strings.EqualFold(code[start:end], kw) {
+		return false
+	}
+	return end == len(code) || !isASCIIIdentPart(code[end])
 }
 
 // cal055ProcReportable applies the diff scoping: untouched existing procedures
 // are skipped; in partial mode only changes touching the procedure's
-// attributes/header make it reportable.
-func cal055ProcReportable(obj *objectfile.ObjectFile, proc *cal.ProcDecl, fscope *diffscope.FileScope) bool {
+// attributes/header make it reportable. Line numbers of the current buffer are
+// mapped to the original input through lineMap (empty = identity) because
+// earlier passes may have shifted them.
+func cal055ProcReportable(obj *objectfile.ObjectFile, proc *cal.ProcDecl, fscope *diffscope.FileScope, lineMap []int) bool {
 	us := fscope.ProcScope(proc)
 	switch us.Mode {
 	case diffscope.ModeSkip:
@@ -66,7 +88,11 @@ func cal055ProcReportable(obj *objectfile.ObjectFile, proc *cal.ProcDecl, fscope
 		}
 		endLine := obj.LineOfOffset(obj.Code.StartOffset + endOff)
 		for line := startLine; line <= endLine; line++ {
-			if fscope.LineChanged(line) {
+			origLine := line
+			if len(lineMap) > 0 {
+				origLine = lookupOrigLine(lineMap, line)
+			}
+			if fscope.LineChanged(origLine) {
 				return true
 			}
 		}

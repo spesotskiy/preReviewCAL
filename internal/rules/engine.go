@@ -480,6 +480,19 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	// Pass 9b: CAL055 (event-signature) - auto-fix non-LOCAL [EventSubscriber]
+	// procedures (AL AA0207) and report non-VAR handled flags on event
+	// publishers (AL LC0073, warning-only). Runs after line-shifting passes so
+	// diagnostic line numbers match the final output, and before Pass 10 so
+	// final read-only checks (overlong lines, CAL057) see the updated header.
+	if cfg.IsRuleEnabled(config.RuleEventSignature) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runEventSignatureRule(obj, cfg, fscope, lineMap)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 10: final read-only checks on the fully transformed file so warnings
 	// report exact 1-based line numbers of the output. A single finalObj parse
 	// is shared by all enabled Pass 10 checks.
@@ -489,7 +502,6 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
 	setRangeCheck := cfg.IsRuleEnabled(config.RuleSetRangeFilter)
 	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
-	eventSignatureCheck := cfg.IsRuleEnabled(config.RuleEventSignature)
 	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
 	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
 	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
@@ -502,7 +514,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
 	recordChecks := filterMaskCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || eventSignatureCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -533,9 +545,6 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if optionCaptionCheck {
 			allDiags = append(allDiags, runOptionCaptionCountCheck(finalObj, fscope)...)
-		}
-		if eventSignatureCheck {
-			allDiags = append(allDiags, runEventSignatureCheck(finalObj, cfg, fscope)...)
 		}
 		if commitCommentCheck {
 			allDiags = append(allDiags, runCommitCommentCheck(finalObj, cfg, fscope)...)

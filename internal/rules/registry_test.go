@@ -33,7 +33,7 @@ var registryRuleIDs = []string{
 
 var readOnlyRuleIDs = []string{
 	config.RuleStringPlaceholders, config.RuleCalcDateFormula,
-	config.RuleSetRangeFilter, config.RuleOptionCaptionCount, config.RuleEventSignature,
+	config.RuleSetRangeFilter, config.RuleOptionCaptionCount,
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
@@ -268,8 +268,9 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleObjectID,
 		config.RuleCommentedCode, config.RuleKeywordCasing, config.RuleBlankLinesAndSemicols,
 		config.RuleSpacing, config.RuleBeginPlacement, config.RuleIndentation,
+		config.RuleEventSignature,
 		config.RuleStringPlaceholders, config.RuleCalcDateFormula, config.RuleRecordAccess,
-		config.RuleSetRangeFilter, config.RuleOptionCaptionCount, config.RuleEventSignature,
+		config.RuleSetRangeFilter, config.RuleOptionCaptionCount,
 		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
@@ -295,6 +296,9 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		if metaByID(t, id).Phase != metaByID(t, config.RuleUnreachableCode).Phase {
 			t.Errorf("%s must share the read-only checks Phase", id)
 		}
+	}
+	if m := metaByID(t, config.RuleEventSignature); !m.Fixable || m.Phase >= metaByID(t, config.RuleUnreachableCode).Phase {
+		t.Errorf("CAL055 must be Fixable and run before read-only Pass 10 checks, got fixable=%v phase=%d", m.Fixable, m.Phase)
 	}
 }
 

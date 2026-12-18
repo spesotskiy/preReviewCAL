@@ -63,7 +63,7 @@ type RuleMeta struct {
 	// (processFile in internal/rules/engine.go): 0 CAL040, 1 CAL041, 2 CAL005,
 	// 3 CAL001, 4 CAL004, 5 CAL006, 6 CAL002, 7 CAL003, 8 CAL010/CAL011,
 	// 9 CAL012, 10 CAL020, 11 CAL021, 12 format pass (CAL030-CAL035),
-	// 13 final diagnostics. CAL052 also has an optional fix before formatting.
+	// 13 CAL055, 14 final diagnostics. CAL052 also has an optional fix before formatting.
 	Phase int
 	// Scope is how much of the workspace the rule needs.
 	Scope RuleScope
@@ -95,23 +95,23 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleCommentedCode, Name: "commented-code", Category: CategoryCleanup, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 12, Scope: ScopeUnit},
 	{ID: RuleNumericIDUniqueness, Name: "numeric-id-uniqueness", Category: CategoryRefactor, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 0, Scope: ScopeWorkspace},
 	{ID: RuleDuplicateName, Name: "duplicate-name", Category: CategoryCleanup, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 1, Scope: ScopeObject},
-	{ID: RuleStringPlaceholders, Name: "string-placeholders", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleSetRangeFilter, Name: "setrange-filter", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleOptionCaptionCount, Name: "option-caption-count", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeObject},
-	{ID: RuleEventSignature, Name: "event-signature", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleCommitComment, Name: "commit-comment", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleUnusedLocalProc, Name: "unused-local-proc", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: false, Unnecessary: true, Phase: 13, Scope: ScopeObject},
-	{ID: RuleUnreachableCode, Name: "unreachable-code", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Unnecessary: true, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleStringTruncation, Name: "string-truncation", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleCalcFieldsTarget, Name: "calcfields-target", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleTransferFields, Name: "transfer-fields", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleFlowFilterAssign, Name: "flowfilter-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleRecordGetArgs, Name: "record-get-args", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleFilterMask, Name: "filter-mask", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
-	{ID: RuleRelationLength, Name: "relation-length", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeWorkspace},
-	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 13, Scope: ScopeUnit},
+	{ID: RuleStringPlaceholders, Name: "string-placeholders", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleSetRangeFilter, Name: "setrange-filter", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleOptionCaptionCount, Name: "option-caption-count", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
+	{ID: RuleEventSignature, Name: "event-signature", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 13, Scope: ScopeUnit},
+	{ID: RuleCommitComment, Name: "commit-comment", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleUnusedLocalProc, Name: "unused-local-proc", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: false, Unnecessary: true, Phase: 14, Scope: ScopeObject},
+	{ID: RuleUnreachableCode, Name: "unreachable-code", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Unnecessary: true, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleStringTruncation, Name: "string-truncation", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleCalcFieldsTarget, Name: "calcfields-target", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleTransferFields, Name: "transfer-fields", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleFlowFilterAssign, Name: "flowfilter-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleRecordGetArgs, Name: "record-get-args", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleFilterMask, Name: "filter-mask", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleRelationLength, Name: "relation-length", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 }
 
 // ruleMetaIndex maps a canonical rule code to its position in ruleMetaTable.

@@ -81,10 +81,12 @@ const (
 	// language entry lists a different number of comma-separated options than
 	// the OptionString of the same field/control/element. Read-only check.
 	RuleOptionCaptionCount = "CAL054"
-	// RuleEventSignature (CAL055) is a read-only check (AL AA0207 + LC0073):
-	// NAV 2017 [EventSubscriber] procedures must be declared LOCAL, and the
-	// Boolean "handled" flags of event publishers ([Integration]/[Business]
-	// and AL [IntegrationEvent]/[BusinessEvent]) must be passed by VAR.
+	// RuleEventSignature (CAL055) checks NAV 2017 / AL event signatures
+	// (AL AA0207 + LC0073). AA0207: a non-LOCAL [EventSubscriber] procedure is
+	// auto-fixed by inserting LOCAL before PROCEDURE (Pass 9b). LC0073: the
+	// Boolean "handled" flags of event publishers ([Integration]/[Business] and
+	// AL [IntegrationEvent]/[BusinessEvent]) that are not passed by VAR are
+	// reported as warnings only; they are never auto-fixed.
 	RuleEventSignature = "CAL055"
 	// RuleCommitComment (CAL056) warns on unqualified built-in COMMIT() calls
 	// without a leading or trailing explanatory comment (AL LC0002). Read-only:
