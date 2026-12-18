@@ -44,6 +44,55 @@ func lookupOrigLine(lineMap []int, line int) int {
 	return lineMap[line]
 }
 
+// editTouchesNewline reports whether ed spans or inserts a '\n'. Offsets are
+// clamped so the fast-path check cannot panic on malformed edits.
+func editTouchesNewline(oldRaw string, ed objectfile.SpanEdit) bool {
+	if strings.IndexByte(ed.NewText, '\n') >= 0 {
+		return true
+	}
+	start, end := ed.Start, ed.End
+	if start < 0 {
+		start = 0
+	}
+	if end > len(oldRaw) {
+		end = len(oldRaw)
+	}
+	if start >= end {
+		return false
+	}
+	return strings.IndexByte(oldRaw[start:end], '\n') >= 0
+}
+
+// lineStartByte returns the byte offset of the start of the line containing
+// pos in s. The end-of-string position belongs to the last (possibly empty) line.
+func lineStartByte(s string, pos int) int {
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(s) {
+		pos = len(s)
+	}
+	if i := strings.LastIndexByte(s[:pos], '\n'); i >= 0 {
+		return i + 1
+	}
+	return 0
+}
+
+// lineEndByte returns the byte offset of the end (excluding '\n') of the line
+// containing pos in s.
+func lineEndByte(s string, pos int) int {
+	if pos < 0 {
+		pos = 0
+	}
+	if pos > len(s) {
+		pos = len(s)
+	}
+	if i := strings.IndexByte(s[pos:], '\n'); i >= 0 {
+		return pos + i
+	}
+	return len(s)
+}
+
 // remapLines updates lineMap after obj.ApplyEdits(edits) transformed oldRaw
 // into newRaw. Unchanged spans map 1-to-1. Multi-line edits align matching
 // normalized lines so later diagnostics point back to the original input.
@@ -52,17 +101,33 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 		return oldMap
 	}
 
-	sorted := make([]objectfile.SpanEdit, len(edits))
-	copy(sorted, edits)
-	sort.Slice(sorted, func(i, j int) bool {
-		return sorted[i].Start < sorted[j].Start
-	})
+	// Fast path: edits that neither span nor insert a newline cannot change
+	// line numbering, so the existing map stays valid with zero allocations.
+	newlineEdit := false
+	for _, ed := range edits {
+		if editTouchesNewline(oldRaw, ed) {
+			newlineEdit = true
+			break
+		}
+	}
+	if !newlineEdit && countNewlinesStr(oldRaw) == countNewlinesStr(newRaw) {
+		return oldMap
+	}
 
-	oldLines := splitRawLines(oldRaw)
-	newLines := splitRawLines(newRaw)
-	newMap := make([]int, len(newLines)+1)
+	sorted := edits
+	if len(edits) > 1 {
+		sorted = make([]objectfile.SpanEdit, len(edits))
+		copy(sorted, edits)
+		sort.Slice(sorted, func(i, j int) bool {
+			return sorted[i].Start < sorted[j].Start
+		})
+	}
+
+	newTotalLines := countNewlinesStr(newRaw) + 1
+	newMap := make([]int, newTotalLines+1)
 
 	oldCursor := 0
+	newCursor := 0
 	oldLine := 1
 	newLine := 1
 
@@ -79,6 +144,9 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 			oldLine++
 			newLine++
 		}
+		// Corresponding start of the edit in newRaw.
+		newEditStart := newCursor + (ed.Start - oldCursor)
+		newEditEnd := newEditStart + len(ed.NewText)
 		// Record the starting line of the edit itself if not set yet.
 		if newLine < len(newMap) && newMap[newLine] == 0 {
 			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
@@ -98,13 +166,15 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 					newMap[l] = orig
 				}
 			} else {
-				alignSpanLines(oldLines, newLines, oldLine, oldEndLine, newLine, newEndLine, oldMap, newMap)
+				alignEditLines(oldRaw, newRaw, ed.Start, ed.End, newEditStart, newEditEnd,
+					oldLine, oldEndLine, newLine, newEndLine, oldMap, newMap)
 			}
 		}
 
 		oldLine = oldEndLine
 		newLine = newEndLine
 		oldCursor = ed.End
+		newCursor = newEditEnd
 	}
 
 	// Trailing unchanged region [oldCursor, len(oldRaw)).
@@ -127,6 +197,38 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 		}
 	}
 	return newMap
+}
+
+// alignEditLines aligns only the old and new line ranges covered by one
+// multi-line edit. The enclosing lines are split and normalized locally
+// instead of splitting the whole files.
+func alignEditLines(oldRaw, newRaw string, oldFrom, oldTo, newFrom, newTo, oldLine, oldEndLine, newLine, newEndLine int, oldMap, newMap []int) {
+	oldSub := oldRaw[lineStartByte(oldRaw, oldFrom):lineEndByte(oldRaw, oldTo)]
+	newSub := newRaw[lineStartByte(newRaw, newFrom):lineEndByte(newRaw, newTo)]
+	oldLines := splitRawLines(oldSub)
+	newLines := splitRawLines(newSub)
+
+	m := oldEndLine - oldLine + 1
+	n := newEndLine - newLine + 1
+	if maxOld := len(oldLines) - 1; m > maxOld {
+		m = maxOld
+	}
+	if maxNew := len(newLines) - 1; n > maxNew {
+		n = maxNew
+	}
+	if m <= 0 || n <= 0 {
+		return
+	}
+
+	a := make([]string, m)
+	for i := 0; i < m; i++ {
+		a[i] = normLineForAlign(oldLines[1+i])
+	}
+	b := make([]string, n)
+	for j := 0; j < n; j++ {
+		b[j] = normLineForAlign(newLines[1+j])
+	}
+	alignNormalizedLines(a, b, oldLine, newLine, oldMap, newMap)
 }
 
 // initBodyLineMap builds a 1-based line map for a procedure/trigger body starting
@@ -194,11 +296,25 @@ func splitRawLines(s string) []string {
 func normLineForAlign(s string) string {
 	// Strip whitespace, empty call parentheses "()", and lowercase so formatting
 	// passes (CAL020/CAL030/CAL032/CAL033) still align 1-to-1 with original lines.
+	// Parentheses are matched on the filtered stream in a single pass, with the
+	// same left-to-right non-overlapping semantics as strings.ReplaceAll.
 	var b strings.Builder
 	b.Grow(len(s))
+	pendingParen := false
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == ' ' || c == '\t' || c == '\r' {
+			continue
+		}
+		if pendingParen {
+			pendingParen = false
+			if c == ')' {
+				continue
+			}
+			b.WriteByte('(')
+		}
+		if c == '(' {
+			pendingParen = true
 			continue
 		}
 		if c >= 'A' && c <= 'Z' {
@@ -206,7 +322,10 @@ func normLineForAlign(s string) string {
 		}
 		b.WriteByte(c)
 	}
-	return strings.ReplaceAll(b.String(), "()", "")
+	if pendingParen {
+		b.WriteByte('(')
+	}
+	return b.String()
 }
 
 func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, newEnd int, oldMap, newMap []int) {
@@ -229,6 +348,18 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 	b := make([]string, n)
 	for j := 0; j < n; j++ {
 		b[j] = normLineForAlign(newLines[newStart+j])
+	}
+	alignNormalizedLines(a, b, oldStart, newStart, oldMap, newMap)
+}
+
+// alignNormalizedLines aligns already-normalized line blocks a and b, writing
+// mapped source lines into newMap starting at newBase and resolving them
+// through oldMap starting at oldBase.
+func alignNormalizedLines(a, b []string, oldBase, newBase int, oldMap, newMap []int) {
+	m := len(a)
+	n := len(b)
+	if m <= 0 || n <= 0 {
+		return
 	}
 
 	type anchorPair struct{ oi, nj int }
@@ -281,8 +412,8 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 	for k := 0; k+1 < len(anchors); k++ {
 		p := anchors[k]
 		q := anchors[k+1]
-		if p.oi >= 0 && p.nj >= 0 && newStart+p.nj < len(newMap) {
-			newMap[newStart+p.nj] = lookupOrigLine(oldMap, oldStart+p.oi)
+		if p.oi >= 0 && p.nj >= 0 && newBase+p.nj < len(newMap) {
+			newMap[newBase+p.nj] = lookupOrigLine(oldMap, oldBase+p.oi)
 		}
 		gapNew := q.nj - p.nj - 1
 		if gapNew <= 0 {
@@ -302,8 +433,8 @@ func alignSpanLines(oldLines, newLines []string, oldStart, oldEnd, newStart, new
 			if oi >= m {
 				oi = m - 1
 			}
-			if newStart+nj < len(newMap) {
-				newMap[newStart+nj] = lookupOrigLine(oldMap, oldStart+oi)
+			if newBase+nj < len(newMap) {
+				newMap[newBase+nj] = lookupOrigLine(oldMap, oldBase+oi)
 			}
 		}
 	}

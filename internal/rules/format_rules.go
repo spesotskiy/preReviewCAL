@@ -2,6 +2,7 @@ package rules
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -23,47 +24,68 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfi
 	}
 	osym := buildObjectSymbols(obj, cs)
 
-	// Embedded triggers.
+	// Embedded triggers: emit separate SpanEdits for the local VAR section and body.
 	for _, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		newRaw, d := formatTrigger(tr, cfg, obj, ws, us, osym)
+		edits, d := formatTrigger(tr, cfg, obj, ws, us, osym)
 		diags = append(diags, d...)
-		if newRaw != tr.Raw {
+		for _, ed := range edits {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset,
-				End:     tr.EndOffset,
-				NewText: newRaw,
+				Start:   tr.StartOffset + ed.start,
+				End:     tr.StartOffset + ed.end,
+				NewText: ed.newText,
 			})
 		}
 	}
 
-	// CODE section.
+	// CODE section: emit per-part SpanEdits localized to edited procedures/var sections.
 	if obj.Code != nil {
-		newCode, d := formatCodeSection(obj.Code, cfg, obj, ws, fscope, cs, osym)
+		edits, d := formatCodeSection(obj.Code, cfg, obj, ws, fscope, cs, osym)
 		diags = append(diags, d...)
-		if newCode != obj.Code.Raw {
+		for _, ed := range edits {
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: newCode,
+				Start:   obj.Code.StartOffset + ed.start,
+				End:     obj.Code.StartOffset + ed.end,
+				NewText: ed.newText,
 			})
 		}
+	}
+
+	sort.Slice(spanEdits, func(i, j int) bool {
+		if spanEdits[i].Start != spanEdits[j].Start {
+			return spanEdits[i].Start < spanEdits[j].Start
+		}
+		return spanEdits[i].End < spanEdits[j].End
+	})
+	// Guarantee strictly non-overlapping edits: skip any later candidate that
+	// overlaps an earlier one, matching ApplyEdits/remapLines semantics.
+	if len(spanEdits) > 1 {
+		filtered := spanEdits[:1]
+		cursor := spanEdits[0].End
+		for _, ed := range spanEdits[1:] {
+			if ed.Start < cursor {
+				continue
+			}
+			filtered = append(filtered, ed)
+			cursor = ed.End
+		}
+		spanEdits = filtered
 	}
 
 	return spanEdits, diags
 }
 
-func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, osym *objectSymbols) (string, []Diagnostic) {
+func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, osym *objectSymbols) ([]textEdit, []Diagnostic) {
 	cur := tr.Raw
 	var diags []Diagnostic
 	eol := obj.LineEnding
 
 	td := obj.ParseTrigger(tr)
 	if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-		return cur, nil
+		return nil, nil
 	}
 	scope := buildLocalScope(nil, nil, td.LocalVars, osym)
 
@@ -96,10 +118,10 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 		edits = append(edits, textEdit{start: bodySliceStart, end: td.BodyEnd, newText: newBody})
 	}
 
-	return applyTextEdits(cur, edits), diags
+	return edits, diags
 }
 
-func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, cs *cal.CodeSection, osym *objectSymbols) (string, []Diagnostic) {
+func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, cs *cal.CodeSection, osym *objectSymbols) ([]textEdit, []Diagnostic) {
 	var edits []textEdit
 	var diags []Diagnostic
 	eol := obj.LineEnding
@@ -160,7 +182,7 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 		}
 	}
 
-	return applyTextEdits(cb.Raw, edits), diags
+	return edits, diags
 }
 
 func formatPartialVarDecls(raw string, vs *cal.VarSection, baseIndent int, cfg *config.Config, us *diffscope.UnitScope) []textEdit {

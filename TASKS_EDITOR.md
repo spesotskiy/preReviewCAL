@@ -29,54 +29,71 @@ flowchart LR
   E1 --> E2["E2 Реестр правил и Diagnostic"]
   E2 --> E3["E3 Позиции и кодировки"]
   E3 --> E4["E4 Минимальный LSP"]
-  E4 --> E5["E5 Tree-sitter"]
-  E5 --> E6["E6 Расширение Zed"]
+  E5["E5 Tree-sitter (независимый трек)"] --> E6["E6 Расширение Zed"]
+  E4 -.->|"LSP-адаптер"| E6
   E4 --> E7["E7 Расширение VS Code"]
   E4 --> E8["E8 Рабочее пространство"]
-  E8 --> E9["E9 Инкрементальный анализ"]
   E8 --> E10["E10 CST и семантика"]
-  E10 --> E11["E11 Навигация и рефакторинг в LSP"]
+  E10 --> E11["E11 Навигация, рефакторинг и C/SIDE-действия"]
+  E10 -.->|"если > 50–80 мс"| E9["E9 Инкрементальный кэш (опционально)"]
   E3 --> E12["E12 Адаптер finsql"]
   E4 --> E12
 ```
 
-Задачи, которые можно делать параллельно: E5 с E7, E8 и E12 (после E4), а также E6 с E8.
+Задачи, которые можно делать параллельно:
+- **Трек 1 (сразу, без ожидания E0–E4):** E5 и базовая часть E6 (подсветка, outline, фолдинг, отступы, XML в `RDLDATA`); LSP-адаптер в E6 подключается после E4.
+- **Трек 2:** после E4 параллельно идут E7, E8 и E12. E9 выполняется после E10 (и только если после E1/E2.3 время анализа крупного файла всё ещё превышает бюджет ~50–80 мс).
 
 ---
 
 ## Фаза E0. Базовые замеры
 
-### E0.1. Постоянный бенчмарк на крупных объектах
+### E0.1. Постоянный бенчмарк на крупных объектах — ✅ выполнено (`803a27d`)
 - **Зависит от:** —
 - **Файлы:** `internal/rules/scale_bench_test.go` (новый)
 - **Контекст:** тестовые объекты в `testdata/cases` весят около 1 КБ, а реальные объекты NAV (T36/T37, CU80) — сотни КБ. На синтетическом codeunit замерено: 50 процедур / 44 КБ → 42 мс, 400 процедур / 347 КБ → 437 мс. Рост сверхлинейный.
 - **Шаги:**
   1. Добавить генератор синтетического codeunit на N процедур. Каждая процедура содержит локальные переменные, `WITH … DO`, TextConst с кириллицей, лишние скобки, `;;`, пустые строки и нарушения регистра (шаблон — `testdata/cases/all_rules_codeunit/input`).
-  2. Добавить `BenchmarkProcessLargeCodeunit` с под-бенчмарками для N = 50, 100, 200, 400 и `b.ReportAllocs()`.
-  3. Добавить аналогичный генератор таблицы (FIELDS с триггерами `OnValidate`, KEYS, CODE).
-- **Критерии приёмки:** `go test ./internal/rules -bench LargeCodeunit -run ^$` работает; результаты сохранены в описании MR как baseline.
+  2. Добавить `BenchmarkProcessLargeCodeunit` и **`BenchmarkProcessDiffLargeCodeunit`** (имитация реального GitLab MR: в codeunit на N процедур изменены 2 процедуры) с под-бенчмарками для N = 50, 100, 200, 400 и `b.ReportAllocs()`.
+  3. Добавить аналогичный генератор таблицы (FIELDS с триггерами `OnValidate`, KEYS, CODE) и бенчмарки `BenchmarkProcessLargeTable` / `BenchmarkProcessDiffLargeTable`.
+- **Критерии приёмки:** `go test ./internal/rules -bench "Large(Codeunit|Table)" -run ^$ -benchmem` работает; результаты сохранены в описании MR как baseline.
+- **Фактический baseline (Windows, Ryzen 9 5950X):** `ProcessLargeCodeunit/N=400` (388 КБ) — 415,0 мс / 403,8 МБ / 1 082 335 allocs; `ProcessDiffLargeCodeunit/N=400` — 95,7 мс / 197,4 МБ / 534 105 allocs; `ProcessLargeTable/N=200` (377 КБ) — 125,8 мс / 226,5 МБ / 548 635 allocs; `ProcessDiffLargeTable/N=200` — 51,5 мс / 100,0 МБ / 221 006 allocs.
 
 ---
 
 ## Фаза E1. Быстрая оптимизация
 
-### E1.1. Правки форматирования по процедурам, а не всей секцией CODE
+### E1.1. Правки форматирования по процедурам, а не всей секцией CODE — ✅ выполнено (`e70b869`)
 - **Зависит от:** E0.1
-- **Файлы:** `internal/rules/format_rules.go` (`runFormatRules`, `formatCodeSection`, `formatTrigger`), `internal/rules/linemap.go`
-- **Контекст:** `formatCodeSection` уже собирает `[]textEdit` по каждой процедуре, но потом склеивает их в одну строку, и `runFormatRules` отдаёт **один** `SpanEdit` на всю секцию CODE. Из-за этого `remapLines → alignSpanLines → linediff` считает Myers diff по всей секции. По профилю это около 55% времени `Process`.
+- **Файлы:** `internal/rules/format_rules.go` (`runFormatRules`, `formatCodeSection`, `formatTrigger`), `internal/rules/format_span_edits_test.go`
+- **Контекст:** `formatCodeSection` уже собирает `[]textEdit` по каждой процедуре, но потом склеивает их в одну строку, и `runFormatRules` отдаёт **один** `SpanEdit` на всю секцию CODE. Из-за этого `remapLines → alignSpanLines → linediff` считает Myers diff по всей секции.
 - **Шаги:**
   1. Изменить `formatCodeSection`, чтобы она возвращала `[]textEdit` (относительно `cb.Raw`), а не готовую строку.
   2. В `runFormatRules` перевести каждую правку в `objectfile.SpanEdit` со сдвигом `obj.Code.StartOffset`. То же сделать для триггеров (правки VAR-секции и тела отдельно).
   3. Убедиться, что `remapLines` корректно работает с несколькими непересекающимися правками (функция уже их поддерживает).
-- **Критерии приёмки:** все тесты зелёные без изменения ожидаемых результатов; время для N = 400 в E0.1 снизилось как минимум на 40%; номера строк в диагностиках не изменились.
+- **Критерии приёмки:** все тесты зелёные без изменения ожидаемых результатов; номера строк в диагностиках не изменились.
+- **Заметка по профилю (волна 1):** `format_rules.go` переведён на точечные `SpanEdit`, однако `pprof` показал, что `remapLines` всё ещё занимает 54,6% CPU в `ProcessLargeCodeunit/N=400` (и 19% в `ProcessDiff`), потому что аналогичные монолитные `SpanEdit` на всю секцию `CODE` остаются в `vars_rules.go`, `textconst_rule.go`, `naming_rules.go` и `parens_rules.go` — вынесено в E1.3.
 
-### E1.2. Меньше аллокаций при пересчёте строк
+### E1.2. Fast-path и меньше аллокаций при пересчёте строк — ✅ выполнено (`373d438`)
 - **Зависит от:** E1.1
-- **Файлы:** `internal/rules/linemap.go`
+- **Файлы:** `internal/rules/linemap.go`, `internal/rules/linemap_test.go`
+- **Контекст:** сейчас `remapLines` на каждом мутирующем проходе безусловно режет весь файл (`splitRawLines(oldRaw)` / `splitRawLines(newRaw)`), даже когда правки однострочные (например `CAL012`, `CAL020`, `CAL021`). Быстрая оптимизация здесь сразу ускоряет CLI и GitLab CI; полный переход на `offsetMap` (E2.3) можно отложить до этапа LSP или выполнять только если `linemap` остаётся заметен в профиле.
 - **Шаги:**
-  1. В `remapLines` не вызывать `splitRawLines` для всего файла. Резать на строки только участки, затронутые многострочными правками (`oldRaw[ed.Start:ed.End]`, `ed.NewText`, расширенные до границ строк).
-  2. Убрать лишние аллокации в `normLineForAlign` (`strings.ReplaceAll` по результату Builder).
-- **Критерии приёмки:** `allocs/op` в E0.1 для N = 400 снизились; все тесты зелёные.
+  1. Добавить O(1) zero-allocation fast-path в `remapLines`: если ни одна правка не затрагивает `\n` (`oldSpanNL == 0 && newSpanNL == 0`), сразу возвращать `oldMap` без разбиения строк и аллокаций.
+  2. При наличии многострочных правок не вызывать `splitRawLines` для всего файла — резать на строки только участки, затронутые многострочными правками (`oldRaw[ed.Start:ed.End]` и соответствующий участок `newRaw`, расширенные до границ строк).
+  3. Убрать лишнюю аллокацию `strings.ReplaceAll(b.String(), "()", "")` в `normLineForAlign` (пропускать `()` в одном проходе `strings.Builder` с сохранением точной семантики).
+- **Критерии приёмки:** `testing.AllocsPerRun == 0` для однострочного fast-path; parity-тесты с эталонной реализацией на CRLF и многострочных спанах зелёные; все тесты зелёные.
+
+### E1.3. Точечные `SpanEdit` в остальных правилах и потоковый `ParseCodeSection` (волна 2, по данным `pprof`)
+- **Зависит от:** E1.1, E1.2
+- **Файлы:** `internal/rules/naming_rules.go`, `internal/rules/parens_rules.go`, `internal/rules/vars_rules.go`, `internal/rules/textconst_rule.go`, `internal/cal/parser.go`, `internal/rules/duplicate_name_rule.go`
+- **Контекст:** CPU-профиль после волны 1 выявил два реальных узких места: (1) монолитные `SpanEdit` на всю секцию `CODE` в `vars_rules.go`, `textconst_rule.go`, `naming_rules.go` и `parens_rules.go` (54,6% CPU в `Process`, 19% в `ProcessDiff`, причём `CAL010–CAL021` — однострочные правки, которые после дробления попадут в 0-alloc fast-path E1.2); (2) `cal.ParseCodeSection` целиком вызывает `cal.Lex(raw)` по всем процедурам на каждом мутирующем проходе (~50% CPU в `ProcessDiff`, даже когда изменены 2 из 400 процедур).
+- **Шаги:**
+  1. Перевести `naming_rules.go` (`CAL010`–`CAL012`) и `parens_rules.go` (`CAL020`, `CAL021`) на точечные `SpanEdit` по `codeEdits` (вместо `applyTextEdits(obj.Code.Raw, ...)`).
+  2. Перевести `vars_rules.go` (`CAL001`, `CAL002`, `CAL004`, Pass 9) и `textconst_rule.go` (`CAL006`) на точечные `SpanEdit` по затронутым `VAR`/процедурам.
+  3. В `internal/cal/parser.go` заменить полный `Lex(raw)` внутри `ParseCodeSection` на потоковое сканирование тел процедур `BEGIN … END;` без аллокации `[]Token` для тел (лексить только заголовки, атрибуты и `VAR`-секции).
+  4. Проверить и сократить лишнее сканирование нетронутых процедур в diff-режиме для `runDuplicateNameRule` (`CAL041`, 16,6% в `ProcessDiff`) и `runEmptyTriggersAndProcsRule` (Pass 9, 12,3%).
+- **Критерии приёмки:** все тесты и golden-тесты байт-в-байт зелёные; `ProcessLargeCodeunit/N=400` ускорен минимум в 2 раза, `ProcessDiffLargeCodeunit/N=400` ускорен ощутимо по времени и аллокациям (подтверждено E0.1 и `pprof`).
 
 ---
 
@@ -87,9 +104,10 @@ flowchart LR
 - **Файлы:** `internal/rules/registry.go` (новый), `internal/config/config.go`, `internal/cli/gitlab_review.go`, `internal/report/report.go`
 - **Контекст:** метаданные правил разбросаны по пяти местам: константы в `config.go`, каталог i18n, порядок проходов в `engine.go`, `gitlab_review.go` и `RULES_EXAMPLES.md`.
 - **Шаги:**
-  1. Ввести тип `RuleMeta{ID, Name, Category, DefaultSeverity, DefaultPlacement, Fixable, Phase, Scope}`:
-     - `Category` принимает значения `format | lint | refactor | cleanup`; CAL030–CAL034 относятся к `format`;
-     - `Scope` принимает значения `unit` (процедура или триггер), `object` или `workspace`. Это основа для двухуровневого анализа в E4.4.
+  1. Ввести тип `RuleMeta{ID, Name, Category, DefaultSeverity, DefaultPlacement, Fixable, Unnecessary, Phase, Scope}`:
+     - `Category` принимает значения `format | lint | refactor | cleanup`; `CAL030–CAL034` относятся к `format`, а `CAL035` (`RuleCommentedCode`) — к `cleanup`/`lint` (должно отображаться диагностикой в редакторе, а не скрываться за `format`);
+     - `Unnecessary = true` для правил мёртвого/недостижимого кода (`CAL001`, `CAL002`, `CAL003`, `CAL057`, `CAL058`) — в LSP им выставляется стандартный `DiagnosticTag.Unnecessary` (Zed и VS Code автоматически приглушают такой код);
+     - `Scope` принимает значения `unit` (процедура или триггер), `object` или `workspace`. Это основа для двухуровневого анализа в E8.1.
   2. Заполнить реестр для CAL001–CAL063. Константы `config.Rule*` оставить как алиасы.
   3. Перевести `IsKnownRuleCode`, расчёт значка 🔧 (автоисправление) в отчётах и GitLab на чтение из реестра.
   4. Добавить тест: каждое правило из реестра описано в `RULES_EXAMPLES.md` и имеет ключи i18n.
@@ -116,18 +134,19 @@ flowchart LR
 ### E2.4. Исправления как данные (code actions)
 - **Зависит от:** E2.3
 - **Файлы:** `internal/rules/engine.go`, `internal/rules/*` (поэтапно)
+- **Контекст:** в `internal/config/config.go` правила `CAL050–CAL063` уже полностью read-only (не меняют байты и не конфликтуют с правками). Для мутирующих правил (`CAL001–CAL041`) в режиме без пересборки текста возможны каскадные зависимости (например `CAL005` до `CAL001`/`CAL012`/`CAL020`) и пересекающиеся `TextEdit` (запрещены в одном LSP `WorkspaceEdit`).
 - **Шаги:**
   1. Добавить в `Diagnostic` поле `Fixes []Fix`, где `Fix{Title string; Edits []TextEdit}`, а `TextEdit{Start, End int; NewText string}` задаёт смещения во **входном** тексте.
-  2. Ввести режим `ProcessOptions.Mode = ModeAnalyze`: правила не применяют правки, а прикладывают их к диагностикам. Цепочка проходов в этом режиме не пересобирает текст.
-  3. Реализовать `Fixes` для CAL001, CAL002, CAL003, CAL020, CAL021, CAL012 и CAL034 (лишний `;`). Остальные правила оставить с `Fixes = nil`.
-  4. Проверка консистентности: применение всех `Fixes` одного правила к входу даёт тот же результат, что и режим `fix` с `--only <rule>`.
-- **Критерии приёмки:** тест консистентности для перечисленных правил; режим `fix` не изменился.
+  2. Ввести режим `ProcessOptions.Mode = ModeAnalyze`: правила не применяют правки, а прикладывают их к диагностикам. Явно зафиксировать контракт: при сборке `source.fixAll` проверять и отфильтровывать пересекающиеся `TextEdit`, а для правил с каскадными зависимостями документировать и тестировать паритет набора диагностик с CLI `check`.
+  3. Реализовать `Fixes` для lint/cleanup правил `CAL001`, `CAL002`, `CAL003`, `CAL012`, `CAL020`, `CAL021`, `CAL035` (`CAL034` относится к `format` и уходит в `textDocument/formatting` в E4.3, иначе quickfix был бы невидим при скрытых `format`-диагностиках в E4.2). Остальные правила оставить с `Fixes = nil`.
+  4. Проверка консистентности: применение всех `Fixes` одного правила к входу даёт тот же результат, что и режим `fix` с `--only <rule>`, а набор диагностик `ModeAnalyze` совпадает с `check` на контрольных кейсах.
+- **Критерии приёмки:** тест консистентности для перечисленных правил + тест на отсутствие пересекающихся `TextEdit` в `source.fixAll`; режим `fix` не изменился.
 
-### E2.5. Убрать побочный эффект регистрации таблицы
+### E2.5. Убрать побочный эффект регистрации таблицы — ✅ выполнено (`c153d61`)
 - **Зависит от:** E2.1
-- **Файлы:** `internal/rules/engine.go` (`getObj` → `ws.RegisterTable`), `internal/cli/*`
+- **Файлы:** `internal/rules/engine.go` (`getObj` → `ws.RegisterTable`), `internal/rules/workspace_immutability_test.go`
 - **Шаги:** перенести регистрацию обрабатываемой таблицы в вызывающий код (CLI). В `rules` передавать схему текущего объекта явно, например через `ProcessOptions.SelfSchema`, или строить её локально без записи в общий индекс.
-- **Критерии приёмки:** `processFile` не изменяет `WorkspaceIndex`; тесты CAL052 и CAL059–CAL063 зелёные.
+- **Критерии приёмки:** `processFile` не изменяет `WorkspaceIndex`; тесты CAL052 и CAL059–CAL063 зелёные. *(Выполнено: удалён вызов `ws.RegisterTable(obj)` в `getObj`; все правила уже резолвят self-таблицу локально через `lookupObjectSchema` → `SchemaFromObject(obj)`, CLI использует замороженный `PrepareWorkspaceIndex`.)*
 
 ---
 
@@ -174,9 +193,9 @@ flowchart LR
 - **Шаги:**
   1. Обработать `didOpen`, `didChange` (**инкрементальный** режим, `TextDocumentSyncKind.Incremental`), `didClose`, `didSave`.
   2. Хранить буферы в памяти. Применять инкрементальные правки с учётом `positionEncoding`.
-  3. Запускать `rules.Process*` в режиме анализа и публиковать `textDocument/publishDiagnostics` с диапазонами из E2.2. Если диапазона нет — подсвечивать всю строку.
+  3. Запускать `rules.Process*` в режиме анализа и публиковать `textDocument/publishDiagnostics` с диапазонами из E2.2. Если диапазона нет — подсвечивать всю строку. Для текстов сообщений переиспользовать готовый `Diagnostic.ProblemMessage(lang)` (уже содержит `rus`/`enu` формулировки в настоящем времени). Для правил с `RuleMeta.Unnecessary == true` (`CAL001–CAL003`, `CAL057`, `CAL058`) выставлять `DiagnosticTag.Unnecessary`.
   4. Конфигурацию брать из `.prereviewcal.json`, найденного от корня workspace folder, через существующий `loadConfig`.
-  5. Диагностики категории `format` в редакторе **не публиковать** (они уходят в E4.3), но оставить настройку `lsp.showFormatDiagnostics`.
+  5. Диагностики категории `format` в редакторе **не публиковать** (они уходят в E4.3), но оставить настройку `lsp.showFormatDiagnostics`. `CAL035` (`cleanup`/`lint`) публикуется.
 - **Критерии приёмки:** тест: открыть `testdata/cases/all_rules_codeunit/input/...` → получить диагностики с корректными диапазонами в UTF-16 (в файле есть кириллица).
 
 ### E4.3. Форматирование
@@ -192,9 +211,7 @@ flowchart LR
   1. `textDocument/codeAction`:
      - `quickfix` из `Diagnostic.Fixes`;
      - `source.fixAll.prereviewcal` — все безопасные исправления (эквивалент `fix` без правил категории `refactor`).
-  2. Планировщик анализа:
-     - уровень 1 (`Scope=unit|object`) — debounce 75 мс после `didChange`, отмена предыдущего прогона;
-     - уровень 2 (`Scope=workspace`: CAL040, CAL041, CAL059–CAL063) — по `didSave` или после 1,5 с простоя.
+  2. Планировщик анализа документа (уровень 1, `Scope=unit|object`): debounce 75 мс после `didChange`, отмена предыдущего прогона через `context.Context`. *(Уровень 2 для `Scope=workspace` — CAL040, CAL041, CAL059–CAL063 — подключается в E8.1, когда появятся `Snapshot` и overlay открытых буферов.)*
   3. Показывать прогресс долгих операций через `$/progress` (`window/workDoneProgress`).
 - **Критерии приёмки:** тест: при быстрой серии `didChange` анализ выполняется один раз; отменённые прогоны не публикуют диагностики.
 
@@ -208,49 +225,57 @@ flowchart LR
 ## Фаза E5. Грамматика Tree-sitter
 
 ### E5.1. `tree-sitter-cal`
-- **Зависит от:** E4.1 (концептуально; технически независима)
-- **Файлы:** `editors/tree-sitter-cal/` (`grammar.js`, `src/`, `queries/`, `test/corpus/`)
-- **Контекст:** в Zed подсветка, outline, сворачивание, скобки и отступы работают **только** через Tree-sitter. Semantic tokens в Zed по умолчанию выключены. Грамматика должна быть структурной, точный анализ остаётся за Go-сервером.
+- **Зависит от:** — *(независимый Трек 1, можно начинать сразу параллельно с E0–E4)*
+- **Файлы:** `editors/tree-sitter-cal/` (`grammar.js`, `src/scanner.c`, `queries/`, `test/corpus/`), `.github/workflows/go.yml` (добавить CI-джобу `tree-sitter test`)
+- **Контекст:** в Zed подсветка, outline, сворачивание, скобки и отступы работают **только** через Tree-sitter. Semantic tokens в Zed по умолчанию выключены. Грамматика должна быть структурной, точный анализ остаётся за Go-сервером. Словари ключевых слов, встроенных функций и триггеров синхронизируются с `internal/cal/builtins.go`, а лексические правила — с `internal/cal/lexer.go`.
 - **Шаги:**
   1. Грамматика покрывает:
-     - заголовок `OBJECT <Type> <ID> <Name>`;
+     - один или **несколько объектов подряд** в одном `.txt`-файле (`OBJECT <Type> <ID> <Name>`);
      - секции `OBJECT-PROPERTIES`, `PROPERTIES`, `FIELDS`, `KEYS`, `FIELDGROUPS`, `CONTROLS`, `DATASET`, `ELEMENTS`, `REQUESTPAGE`, `LABELS`, `MENUNODES`, `CODE`;
      - записи `{ … }` с колоночным форматом;
-     - свойства `Name=Value;`;
+     - свойства `Name=Value;` (включая многострочные `CaptionML`, `TableRelation`, `CalcFormula`, `Permissions`, `OptionString`);
      - **свойства-триггеры** `OnXxx=[VAR …] BEGIN … END;`;
      - процедуры (`[Attr]`, `LOCAL PROCEDURE Name@ID(...)`, `EVENT`);
      - блоки `VAR` и операторы: `BEGIN/END`, `IF/THEN/ELSE`, `CASE`, `REPEAT/UNTIL`, `WHILE`, `FOR`, `WITH`, `EXIT`;
-     - выражения на уровне, достаточном для скобок и подсветки;
-     - строки `'…'` с `''`, идентификаторы в кавычках `"…"`, комментарии `//`, `{ }`, `/* */`;
+     - выражения на уровне, достаточном для скобок и подсветки, включая литералы дат/времени (`0D`, `010117D`, `120000T`, `0DT`, `100L`) без конфликта с оператором диапазона `..`;
+     - строки `'…'` с экранированием `''`, идентификаторы в кавычках `"…"` с `""`, Unicode-идентификаторы, комментарии **только `//` и вложенные `{ }`** *(комментариев `/* */` в NAV 2017 C/AL нет — они появились только в AL)*;
      - Documentation-триггер `BEGIN { … } END.`;
-     - хвост `RDLDATA` / `WORDLAYOUT` — как непрозрачный блок.
-  2. Ключевые слова без учёта регистра.
-  3. Запросы: `highlights.scm`, `outline.scm`, `brackets.scm`, `indents.scm`, `folds.scm`, `textobjects.scm` (функция = процедура или триггер).
-  4. Корпус тестов: сгенерировать из `testdata/cases/*/input` и `expected` (на каждом файле не должно быть узлов `ERROR`).
-- **Критерии приёмки:** `tree-sitter test` зелёный; все файлы из `testdata` парсятся без `ERROR`; парсинг синтетического файла на 347 КБ из E0.1 занимает меньше 100 мс.
+     - хвост `RDLDATA`..`END_OF_RDLDATA` и `WORDLAYOUT`..`END_OF_WORDLAYOUT` — как непрозрачный блок.
+  2. Реализовать внешний сканер **`src/scanner.c`** для контекстно-зависимых токенов:
+     - непрозрачные блоки `RDLDATA` (`END_OF_RDLDATA`) и `WORDLAYOUT` (`END_OF_WORDLAYOUT`);
+     - корректное разведение вложенных `{ ... }` комментариев внутри C/AL-кода и структурных `{ ... }` в декларативных секциях.
+  3. Ключевые слова без учёта регистра.
+  4. **Error recovery при живом наборе кода:** якоря восстановления по секциям, `PROCEDURE`, `;` и `END;`, чтобы незакрытый `BEGIN`, недописанный `Rec.`, незакрытая строка `'abc` или незакрытый `{` не ломали подсветку остального файла.
+  5. Запросы: `highlights.scm`, `outline.scm`, `brackets.scm`, `indents.scm`, `folds.scm`, `textobjects.scm` (функция = процедура или триггер) и **`injections.scm`** (подсветка встроенного XML внутри `RDLDATA`).
+  6. Корпус тестов:
+     - сгенерировать прогон по всем `testdata/cases/*/input`, `expected` и `testdata/symbols/*.txt` (0 узлов `ERROR`);
+     - добавить отдельный набор тестов на **error recovery** (недописанные выражения/блоки не обваливают парсинг последующих процедур).
+- **Критерии приёмки:** `tree-sitter test` зелёный (включая error recovery и мультиобъектные файлы); все файлы из `testdata` парсятся без `ERROR`; парсинг синтетического файла на 347 КБ из E0.1 занимает меньше 100 мс; прогон добавлен в CI (`.github/workflows/go.yml`).
 
 ---
 
 ## Фаза E6. Расширение для Zed
 
 ### E6.1. Расширение `editors/zed`
-- **Зависит от:** E5.1, E4.2
-- **Файлы:** `editors/zed/extension.toml`, `editors/zed/Cargo.toml`, `editors/zed/src/lib.rs`, `editors/zed/languages/cal/{config.toml,*.scm}`
+- **Зависит от:** E5.1 (базовая подсветка/outline/фолдинг — сразу), E4.2 (подключение LSP-адаптера)
+- **Файлы:** `editors/zed/extension.toml`, `editors/zed/Cargo.toml`, `editors/zed/src/lib.rs`, `editors/zed/languages/cal/{config.toml,*.scm}`, `editors/zed/scripts/install-dev.ps1`
 - **Шаги:**
   1. Язык `C/AL`:
-     - **не** указывать `path_suffixes = ["txt"]`, чтобы не захватывать все `.txt`;
-     - вместо этого задать `first_line_pattern = '^OBJECT\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\s+\d+'`;
+     - **не** указывать `path_suffixes = ["txt"]`, чтобы не захватывать все `.txt`; допустимо `path_suffixes = ["cal"]`;
+     - задать `first_line_pattern = '^OBJECT\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\s+\d+'` (едино с `objectHeaderRe` в `internal/objectfile/parser.go`);
      - в README описать настройку проекта `file_types` в Zed (глоб на каталог объектов) как альтернативу.
-  2. Подключить грамматику из E5.1 и скопировать запросы.
-  3. Реализовать `language_server_command` (Rust, `zed_extension_api`). Порядок поиска бинарника:
+  2. Подключить грамматику из E5.1 и скопировать запросы (`highlights`, `outline`, `brackets`, `indents`, `folds`, `textobjects`, `injections`):
+     - в `extension.toml` указать `[grammars.cal]` с `repository = "https://github.com/spesotskiy/preReviewCAL"`, `path = "editors/tree-sitter-cal"` и `rev = "<sha>"`;
+     - добавить скрипт `editors/zed/scripts/install-dev.ps1` для локальной разработки (собирает локальный `grammars/cal.wasm` или подставляет локальный путь без проблемы «курица-яйцо» с `rev` в монорепозитории).
+  3. Реализовать `language_server_command` (Rust, `zed_extension_api`, подключается после E4.2). Порядок поиска бинарника:
      1. путь из настроек `lsp.prereviewcal.binary.path`;
      2. `prereviewcal` в `PATH`;
-     3. скачивание релиза по URL из настроек (GitLab, см. «Открытые решения»).
+     3. штатный `zed::latest_github_release("spesotskiy/preReviewCAL", ...)` (проект уже публикует `prereviewcal.exe` / `prereviewcal-linux-amd64` в GitHub Releases через `.github/workflows/go.yml`); опционально — прямой URL без авторизации из настроек для закрытого контура *(учитывать ограничение WASM-песочницы Zed: `zed::download_file` не передаёт произвольные заголовки вроде `PRIVATE-TOKEN` для приватного GitLab)*.
   4. README: установка как dev extension (`zed: install dev extension`), пример `settings.json`:
      - `format_on_save`;
      - `code_actions_on_format: { "source.fixAll.prereviewcal": true }`;
      - `semantic_tokens: "combined"` после E11.
-- **Критерии приёмки:** ручной сценарий из README проходит в Zed на Windows: подсветка, outline, диагностики, форматирование, quick fix.
+- **Критерии приёмки:** этап 1 (после E5.1) — подсветка, outline, фолдинг, отступы и XML в `RDLDATA` работают в Zed на Windows; этап 2 (после E4.2) — ручной сценарий из README с диагностиками, форматированием и quick fix проходит полностью.
 
 ---
 
@@ -281,7 +306,8 @@ flowchart LR
      - `OptionString` полей;
      - ключи;
      - издатели и подписчики событий.
-  4. CLI продолжает работать через тот же пакет: снимок без overlay.
+  4. Подключить двухуровневый планировщик анализа в LSP: уровень 2 (`Scope=workspace`: CAL040, CAL041, CAL059–CAL063) запускается по `didSave` или после 1,5 с простоя на актуальном `Snapshot` с учётом открытых буферов.
+  5. CLI продолжает работать через тот же пакет: снимок без overlay.
 - **Критерии приёмки:** гонки отсутствуют (`go test -race ./internal/workspace/...`); изменение поля в открытой несохранённой таблице сразу влияет на CAL059 в другом открытом объекте.
 
 ### E8.2. Поиск символов по проекту и кэш индекса
@@ -293,13 +319,14 @@ flowchart LR
 
 ---
 
-## Фаза E9. Инкрементальный анализ
+## Фаза E9. Инкрементальный анализ (опционально, после E10)
 
 ### E9.1. Кэш анализа по процедурам и триггерам
-- **Зависит от:** E8.1, E2.4
+- **Зависит от:** E10.1, E8.1, E2.4
+- **Условие запуска:** выполнять только если по бенчмаркам E0.1 после E1/E2.3 и E10.1 задержка от `didChange` до `publishDiagnostics` на синтетическом файле 347 КБ всё ещё превышает ~50–80 мс (чтобы не писать одноразовый ручной сканер границ процедур до появления CST в E10.1).
 - **Шаги:**
-  1. Единица анализа — процедура или триггер, ключ кэша — хэш текста единицы, хэш глобальных объявлений объекта и версия зависимых схем.
-  2. При `didChange` перепарсить только изменённую единицу: в C/AL процедуры не вкладываются, границы находятся сканированием `PROCEDURE` / `BEGIN … END;`. Объявления перепарсивать только при изменении секции глобальных `VAR`.
+  1. Единица анализа — процедура или триггер (узел CST из E10.1), ключ кэша — хэш текста единицы, хэш глобальных объявлений объекта и версия зависимых схем.
+  2. При `didChange` перепарсить только изменённую единицу; объявления перепарсивать только при изменении секции глобальных `VAR`.
   3. Правила с `Scope=unit` запускать только для изменённых единиц, `Scope=object` — для объекта целиком, по возможности на кэшированных частях.
 - **Критерии приёмки:** правка внутри одной процедуры синтетического codeunit на 347 КБ даёт задержку от `didChange` до `publishDiagnostics` меньше 50 мс (без учёта debounce), что подтверждено бенчмарком.
 
@@ -312,8 +339,9 @@ flowchart LR
 - **Шаги:**
   1. Дерево для всего объекта, включая секции, записи, свойства, свойства-триггеры, процедуры, операторы и выражения. Пробелы и комментарии хранятся как trivia; `Render(tree) == input` байт в байт.
   2. Восстановление после ошибок: недописанный код даёт узлы `Error/Missing`, а не ошибку на весь файл (сейчас `objectfile.Parse` возвращает `error`).
-  3. `objectfile.ObjectFile` и `cal.CodeSection` строить как представления поверх дерева, чтобы не переписывать правила сразу.
-- **Критерии приёмки:** round-trip на всех `testdata` и синтетике; fuzz-тест (`go test -fuzz`) на отсутствие паник; общие тестовые файлы с E5.1.
+  3. **Публикация синтаксических диагностик в LSP:** узлы `Error/Missing` (например пропущенная `;` в `FIELDS`/`CONTROLS`, незакрытый `BEGIN`/`}`) сразу публикуются как ошибки в редакторе до запуска `finsql.exe`.
+  4. `objectfile.ObjectFile` и `cal.CodeSection` строить как представления поверх дерева, чтобы не переписывать правила сразу.
+- **Критерии приёмки:** round-trip на всех `testdata` и синтетике; fuzz-тест (`go test -fuzz`) на отсутствие паник; общие тестовые файлы с E5.1; LSP-тест на мгновенную синтаксическую диагностику при сломанной строке в `FIELDS`/`CODE`.
 
 ### E10.2. Семантическая модель (`internal/semantic`)
 - **Зависит от:** E10.1
@@ -338,6 +366,15 @@ flowchart LR
   6. `textDocument/semanticTokens/full` и `range`: параметры, локальные и глобальные переменные, поля, процедуры, системные функции.
 - **Критерии приёмки:** LSP-тесты на каждый метод; ручная проверка в Zed и VS Code.
 
+### E11.2. Редактирующие действия вместо диалогов C/SIDE
+- **Зависит от:** E10.2, E4.4
+- **Контекст:** при полноценной разработке вне C/SIDE главная рутина — присвоение уникальных `@ID` / `ElementID`, объявление новых переменных/`TextConst` и создание шаблонов объектов/триггеров.
+- **Шаги:**
+  1. Code Action / автофикс **«Назначить свободные `@ID` / `ElementID`»** для новых переменных, параметров, процедур и `TextConst` (переиспользовать `internal/objectfile/elementids.go` и правила диапазонов ID).
+  2. Code Action **«Объявить локальную / глобальную переменную»** (из неразрешённого идентификатора в выражении) и **«Вынести строку в глобальный `TextConst`»** (на базе логики `CAL006`).
+  3. Базовые сниппеты / completion-шаблоны для нового объекта (`OBJECT Table|Page|Codeunit|Report ...`) и стандартных триггеров (`OnRun`, `OnValidate`, `OnInsert`, `OnAfterGetRecord`).
+- **Критерии приёмки:** LSP-тесты на каждый Code Action, включая проверку отсутствия коллизий `@ID` и идемпотентность.
+
 ---
 
 ## Фаза E12. Адаптер finsql
@@ -350,12 +387,12 @@ flowchart LR
   2. Команды finsql: `importobjects` (`file`, `importaction`, `synchronizeschemachanges`), `compileobjects` (`filter`), `exportobjects` (`file`, `filter`), обязательно с `logfile`. **Параметры сверить с документацией NAV 2017** и зафиксировать ссылку в коде.
   3. Конвейер импорта:
      1. Прочитать файл в UTF-8.
-     2. (опционально) Обновить `Date`, `Time`, `Modified=Yes` в `OBJECT-PROPERTIES`, как это делает C/SIDE.
+     2. (опционально) Обновить `Date`, `Time`, `Modified=Yes` в `OBJECT-PROPERTIES` **только во временном файле** перед импортом (не засорять рабочий файл в Git лишними diff-ами при каждой компиляции).
      3. Проверить символы, которых нет в целевой кодировке (`codec.Encode`); при ошибке — диагностика с позицией.
-     4. Записать временный файл в cp866.
-     5. Выполнить `importobjects` и затем `compileobjects` с фильтром `Type=…;ID=…`.
-     6. Разобрать лог и `navcommandresult.txt`.
-  4. Экспорт: `exportobjects` → декодирование из cp866 → UTF-8 → запись по шаблону `fileNaming`.
+     4. Записать временный файл строго в `cp866` (или `finsql.encoding`), с окончаниями строк **`\r\n` и без UTF-8 BOM**.
+     5. Перед запуском удалить старые `logfile` и `navcommandresult.txt`; выполнить `importobjects` (`importaction=overwrite`) и затем `compileobjects` с фильтром `Type=…;ID=…`.
+     6. Определять статус **строго по `navcommandresult.txt` и `logfile`** (exit code `finsql.exe` ненадёжен и часто равен `0` даже при ошибках компиляции). Парсер логов должен поддерживать **обе локали клиента NAV (`rus`/`enu`)** и привязывать ошибки к процедуре/триггеру по имени, если точный номер строки в `.txt` не указан.
+  4. Экспорт: `exportobjects` → декодирование из `cp866` → UTF-8 с нормализацией `\r\n` (без порчи Git-истории) → запись по шаблону `fileNaming`.
   5. Подкоманды CLI: `prereviewcal finsql import|compile|export <files|filter>`. Результат записывается в `.prereviewcal/compile/<Type><ID>.json` (сообщения, объект, процедура или строка, если удалось определить; время; код возврата).
   6. Выполнение строго по одной операции (finsql блокирует БД), с таймаутом и отменой (завершение процесса).
 - **Критерии приёмки:** unit-тесты разбора логов на сохранённых примерах (добавить в `testdata/finsql/`); тест конвейера с подменой бинарника finsql (фейковый exe или скрипт через переменную `PREREVIEWCAL_FINSQL`).
@@ -374,13 +411,13 @@ flowchart LR
 
 ## Открытые решения (требуют подтверждения владельца проекта)
 
-| # | Вопрос | Предложение по умолчанию |
+| # | Вопрос | Решение / предложение по умолчанию |
 |---|---|---|
-| 1 | Где публиковать бинарник сервера для автоскачивания в Zed и VS Code | GitLab Releases (generic package registry), URL задаётся в настройках расширения |
+| 1 | Где публиковать бинарник сервера для автоскачивания в Zed и VS Code | **GitHub Releases** (`spesotskiy/preReviewCAL`, уже собирается в `.github/workflows/go.yml`); для закрытого контура — открытый внутренний HTTP-URL без авторизации (WASM-песочница Zed не передаёт `PRIVATE-TOKEN`) |
 | 2 | Разрешены ли внешние Go-зависимости (`x/text`, LSP-библиотека) | Нет; свои реализации, пока они меньше ~300 строк |
-| 3 | Кодировка файлов в репозитории | UTF-8 без BOM (как сейчас), cp866 только на границе с finsql |
-| 4 | Обновлять ли `Date/Time/Modified` в `OBJECT-PROPERTIES` | Да, при импорте через finsql; при сохранении — опционально (настройка) |
-| 5 | Хранить ли `editors/` в этом репозитории | Да, монорепозиторий: общий корпус тестов для Go-парсера и Tree-sitter |
+| 3 | Кодировка файлов в репозитории | UTF-8 без BOM (как сейчас), `cp866` + `\r\n` без BOM только на границе с `finsql` |
+| 4 | Обновлять ли `Date/Time/Modified` в `OBJECT-PROPERTIES` | Только во временном файле при импорте через `finsql` (не засорять Git-diff рабочего файла); обновление в рабочем файле — опционально |
+| 5 | Хранить ли `editors/` в этом репозитории | **Принято:** да, монорепозиторий `preReviewCAL/editors/` (общий корпус тестов + локальный `install-dev.ps1` для обхода `rev` при разработке в Zed) |
 | 6 | Публиковать ли расширение Zed в общем каталоге | Нет, внутренняя установка как dev extension |
 
 ---
