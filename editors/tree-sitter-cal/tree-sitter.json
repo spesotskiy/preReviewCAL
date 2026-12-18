@@ -1,0 +1,30 @@
+{
+  "grammars": [
+    {
+      "name": "cal",
+      "camelcase": "CAL",
+      "title": "C/AL",
+      "scope": "source.cal",
+      "path": ".",
+      "file-types": [
+        "cal"
+      ]
+    }
+  ],
+  "metadata": {
+    "version": "0.1.0",
+    "license": "MIT",
+    "description": "Tree-sitter grammar for NAV 2017 C/AL object (.txt) files",
+    "links": {
+      "repository": "https://github.com/spesotskiy/preReviewCAL"
+    }
+  },
+  "bindings": {
+    "c": true,
+    "go": false,
+    "node": false,
+    "python": false,
+    "rust": true,
+    "swift": false
+  }
+}

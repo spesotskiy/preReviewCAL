@@ -36,6 +36,24 @@ jobs:
         if: runner.os == 'Linux'
         run: go test -race ./...
 
+  tree-sitter:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: editors/tree-sitter-cal
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install tree-sitter CLI
+        run: npm ci
+      - name: Run tree-sitter corpus tests
+        run: npm test
+      - name: Validate all testdata .txt files and parse performance
+        run: node scripts/test-testdata.mjs
+
   build:
     needs: test
     runs-on: ubuntu-latest

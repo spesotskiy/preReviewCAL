@@ -1,0 +1,13 @@
+node_modules/
+build/
+*.wasm
+*.dll
+*.so
+*.dylib
+*.exe
+*.o
+*.obj
+*.lib
+*.exp
+*.pdb
+*.log

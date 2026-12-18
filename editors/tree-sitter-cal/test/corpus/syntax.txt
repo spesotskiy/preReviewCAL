@@ -1,0 +1,1155 @@
+================================================================================
+Lexical literals, escapes, nested comments and operators
+================================================================================
+OBJECT Codeunit 50110 Lexical Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      Txt@1000 : TextConst 'ENU=It''s ''quoted'';RUS=Привет';
+    PROCEDURE Lexical@1();
+    VAR
+      D@1001 : Date;
+      T@1002 : Time;
+      DT@1003 : DateTime;
+      Big@1004 : BigInteger;
+      Arr@1005 : ARRAY[10] OF Integer;
+    BEGIN
+      D := 010117D;
+      T := 120000T;
+      DT := 0DT;
+      Big := 100L;
+      X := 0D;
+      Y := 1..10;
+      Z := 'it''s';
+      Q := "quoted ""identifier""";
+      IF (X IN [1, 2]) AND (Y > 0) THEN
+        X := X DIV 2 + X MOD 2;
+      { outer { nested { deeper } comment } }
+      // line comment
+      X := -1;
+    END;
+    BEGIN
+    {
+      Documentation { nested } comment
+    }
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (var_section
+        (kw_var)
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (identifier)
+            (string_literal))))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (var_section
+          (kw_var)
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (array_type
+                (kw_array)
+                (number)
+                (kw_of)
+                (type_ref
+                  (identifier))))))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (binary_expression
+                (number)
+                (number))))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (string_literal)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (quoted_identifier)))
+          (statement
+            (if_statement
+              (kw_if)
+              (binary_expression
+                (paren_expression
+                  (binary_expression
+                    (identifier)
+                    (kw_in)
+                    (array_literal
+                      (number)
+                      (number))))
+                (kw_and)
+                (paren_expression
+                  (binary_expression
+                    (identifier)
+                    (number))))
+              (kw_then)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (binary_expression
+                    (binary_expression
+                      (identifier)
+                      (kw_div)
+                      (number))
+                    (binary_expression
+                      (identifier)
+                      (kw_mod)
+                      (number)))))))
+          (block_comment)
+          (line_comment)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (unary_expression
+                (number))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (block_comment)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Option scope, attributes, events and subscribers
+================================================================================
+OBJECT Codeunit 50111 Events Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    [Integration]
+    LOCAL PROCEDURE OnAfterPost@10(Status@1000 : Option) : Boolean;
+    BEGIN
+      IF Status::"Pending Approval" = Status::"Pending Approval" THEN
+        EXIT(TRUE);
+    END;
+    [integration()]
+    PROCEDURE OnBeforeScoped@11(ScopeKey@1000 : Text[50]);
+    BEGIN
+      // scoped integration event
+    END;
+    [Business(Scope='Instance', IntegrationKey='SaleKey')]
+    LOCAL PROCEDURE OnScopedSale@12();
+    BEGIN
+    END;
+    [EventSubscriber(Codeunit,50023,OnAfterCalcDiscount,'',false,false)]
+    LOCAL PROCEDURE HandleDiscount@13(VAR SalesHeader@1000 : Record 36);
+    BEGIN
+      SalesHeader.TESTFIELD("No.");
+    END;
+    [TryFunction]
+    PROCEDURE TryIt@14() Result : Boolean;
+    BEGIN
+      Result := TRUE;
+    END;
+    [Test]
+    [MessageHandler]
+    PROCEDURE HandleMessage@15();
+    BEGIN
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (attribute
+          (identifier))
+        (kw_local)
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier))))
+        (return_spec
+          (type_ref
+            (identifier)))
+        (block
+          (kw_begin)
+          (statement
+            (if_statement
+              (kw_if)
+              (binary_expression
+                (postfix_expression
+                  (identifier)
+                  (quoted_identifier))
+                (postfix_expression
+                  (identifier)
+                  (quoted_identifier)))
+              (kw_then)
+              (statement
+                (exit_statement
+                  (kw_exit)
+                  (argument_list
+                    (boolean))))))
+          (kw_end)))
+      (procedure_declaration
+        (attribute
+          (identifier))
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (number))))
+        (block
+          (kw_begin)
+          (line_comment)
+          (kw_end)))
+      (procedure_declaration
+        (attribute
+          (identifier)
+          (identifier)
+          (string_literal)
+          (identifier)
+          (string_literal))
+        (kw_local)
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (kw_end)))
+      (procedure_declaration
+        (attribute
+          (identifier)
+          (identifier)
+          (number)
+          (identifier)
+          (string_literal)
+          (boolean)
+          (boolean))
+        (kw_local)
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (kw_var)
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (number))))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (member_access)
+                (argument_list
+                  (quoted_identifier)))))
+          (kw_end)))
+      (procedure_declaration
+        (attribute
+          (identifier))
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (return_spec
+          (identifier)
+          (type_ref
+            (identifier)))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (boolean)))
+          (kw_end)))
+      (procedure_declaration
+        (attribute
+          (identifier))
+        (attribute
+          (identifier))
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Statements, control flow, assignments and declarations
+================================================================================
+OBJECT Codeunit 50112 Statements Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Flow@1(DocTypeP@1000 : Integer);
+    VAR
+      TotalL@1001 : Integer;
+      RecL@1002 : Record 36 TEMPORARY;
+      RunL@1003 : Boolean RUNONCLIENT;
+      InDsL@1004 : Boolean INDATASET;
+      EvL@1005 : Codeunit 80 WITHEVENTS;
+      DnL@1006 : DotNet "System.IO.FileInfo, mscorlib";
+      SecureL@1007 : Integer SECURITYFILTERING(TableData);
+      ArrL@1008 : ARRAY[5] OF Integer;
+    BEGIN
+      TotalL := 0;
+      TotalL += 1;
+      TotalL -= 1;
+      TotalL *= 2;
+      TotalL /= 2;
+      IF TotalL > 0 THEN
+        TotalL := 1
+      ELSE
+        TotalL := 2;
+      CASE DocTypeP OF
+        1:
+          TotalL := TotalL + 1;
+        2, 3..5:
+          BEGIN
+            TotalL := 0;
+          END;
+        ELSE
+          TotalL := -1;
+      END;
+      REPEAT
+        TotalL := TotalL - 1;
+      UNTIL TotalL = 0;
+      WHILE TotalL < 10 DO
+        TotalL := TotalL + 1;
+      FOR IdxL := 1 TO 10 DO
+        TotalL := TotalL + IdxL;
+      FOR IdxL := 10 DOWNTO 1 DO
+        TotalL := TotalL - IdxL;
+      WITH RecL DO
+      BEGIN
+        "No." := 'X';
+        RecL.SETRANGE("No.", "No.");
+        IF RecL.FINDFIRST() THEN
+          EXIT(TotalL);
+      END;
+      ArrL[1] := TotalL;
+      ArrL[2] += 1;
+      RecL."No." := 'Y';
+      TotalL := 1 + 2 * 3 - 4 DIV 2 MOD 2;
+      IF NOT (TotalL = 0) OR (TotalL <> 1) XOR (TotalL <= 2) AND (TotalL >= 0) AND (TotalL < 5) AND (TotalL > -2) THEN
+        EXIT;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier))))
+        (var_section
+          (kw_var)
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (number)
+              (kw_temporary)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (kw_runonclient)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (kw_indataset)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (number)
+              (kw_withevents)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (quoted_identifier)))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (security_filtering_modifier
+                (kw_securityfiltering)
+                (identifier))))
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (array_type
+                (kw_array)
+                (number)
+                (kw_of)
+                (type_ref
+                  (identifier))))))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (statement
+            (if_statement
+              (kw_if)
+              (binary_expression
+                (identifier)
+                (number))
+              (kw_then)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (number)))
+              (kw_else)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (number)))))
+          (statement
+            (case_statement
+              (kw_case)
+              (identifier)
+              (kw_of)
+              (case_arm
+                (number)
+                (statement
+                  (expression_statement
+                    (identifier)
+                    (assignment_operator)
+                    (binary_expression
+                      (identifier)
+                      (number)))))
+              (case_arm
+                (number)
+                (binary_expression
+                  (number)
+                  (number))
+                (statement
+                  (block
+                    (kw_begin)
+                    (statement
+                      (expression_statement
+                        (identifier)
+                        (assignment_operator)
+                        (number)))
+                    (kw_end))))
+              (kw_else)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (unary_expression
+                    (number))))
+              (kw_end)))
+          (statement
+            (repeat_statement
+              (kw_repeat)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (binary_expression
+                    (identifier)
+                    (number))))
+              (kw_until)
+              (binary_expression
+                (identifier)
+                (number))))
+          (statement
+            (while_statement
+              (kw_while)
+              (binary_expression
+                (identifier)
+                (number))
+              (kw_do)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (binary_expression
+                    (identifier)
+                    (number))))))
+          (statement
+            (for_statement
+              (kw_for)
+              (identifier)
+              (number)
+              (kw_to)
+              (number)
+              (kw_do)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (binary_expression
+                    (identifier)
+                    (identifier))))))
+          (statement
+            (for_statement
+              (kw_for)
+              (identifier)
+              (number)
+              (kw_down_to)
+              (number)
+              (kw_do)
+              (statement
+                (expression_statement
+                  (identifier)
+                  (assignment_operator)
+                  (binary_expression
+                    (identifier)
+                    (identifier))))))
+          (statement
+            (with_statement
+              (kw_with)
+              (identifier)
+              (kw_do)
+              (statement
+                (block
+                  (kw_begin)
+                  (statement
+                    (expression_statement
+                      (quoted_identifier)
+                      (assignment_operator)
+                      (string_literal)))
+                  (statement
+                    (expression_statement
+                      (postfix_expression
+                        (identifier)
+                        (member_access)
+                        (argument_list
+                          (quoted_identifier)
+                          (quoted_identifier)))))
+                  (statement
+                    (if_statement
+                      (kw_if)
+                      (postfix_expression
+                        (identifier)
+                        (member_access))
+                      (kw_then)
+                      (statement
+                        (exit_statement
+                          (kw_exit)
+                          (argument_list
+                            (identifier))))))
+                  (kw_end)))))
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (number))
+              (assignment_operator)
+              (identifier)))
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (number))
+              (assignment_operator)
+              (number)))
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (member_access))
+              (assignment_operator)
+              (string_literal)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (binary_expression
+                (binary_expression
+                  (number)
+                  (binary_expression
+                    (number)
+                    (number)))
+                (binary_expression
+                  (binary_expression
+                    (number)
+                    (kw_div)
+                    (number))
+                  (kw_mod)
+                  (number)))))
+          (statement
+            (if_statement
+              (kw_if)
+              (binary_expression
+                (binary_expression
+                  (unary_expression
+                    (kw_not)
+                    (paren_expression
+                      (binary_expression
+                        (identifier)
+                        (number))))
+                  (kw_or)
+                  (paren_expression
+                    (binary_expression
+                      (identifier)
+                      (number))))
+                (kw_xor)
+                (binary_expression
+                  (binary_expression
+                    (binary_expression
+                      (paren_expression
+                        (binary_expression
+                          (identifier)
+                          (number)))
+                      (kw_and)
+                      (paren_expression
+                        (binary_expression
+                          (identifier)
+                          (number))))
+                    (kw_and)
+                    (paren_expression
+                      (binary_expression
+                        (identifier)
+                        (number))))
+                  (kw_and)
+                  (paren_expression
+                    (binary_expression
+                      (identifier)
+                      (unary_expression
+                        (number))))))
+              (kw_then)
+              (statement
+                (exit_statement
+                  (kw_exit)))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Embedded triggers, properties and quoted identifiers
+================================================================================
+OBJECT Table 50113 Trigger Test
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnInsert=VAR
+               TotalL@1000 : Integer;
+             BEGIN
+               TotalL := 1;
+             END;
+    OnModify=BEGIN
+               IF Rec."No." = '' THEN
+                 ERROR('Missing');
+             END;
+  }
+  FIELDS
+  {
+    { 1 ; ;No. ;Code20 ;OptionString=One,Two;OnValidate=VAR
+                                                     RecL@1000 : Record 36;
+                                                   BEGIN
+                                                     RecL.TESTFIELD("No.");
+                                                   END; }
+    { 2 ; ;Description ;Text50 ;CaptionML=[ENU=Description;RUS=Описание] }
+  }
+  KEYS
+  {
+    { ;No. ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    { doc }
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_table))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (property
+        (identifier)
+        (property_value
+          (number)
+          (number)))
+      (property
+        (identifier)
+        (property_value
+          (number)
+          (number)
+          (number)))
+      (property
+        (identifier)
+        (property_value
+          (identifier)))
+      (property
+        (version_list_keyword)
+        (property_value
+          (identifier)))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (trigger
+        (identifier)
+        (trigger_body
+          (var_section
+            (kw_var)
+            (variable_declaration
+              (identifier)
+              (number)
+              (type_ref
+                (identifier))))
+          (block
+            (kw_begin)
+            (statement
+              (expression_statement
+                (identifier)
+                (assignment_operator)
+                (number)))
+            (kw_end))))
+      (trigger
+        (identifier)
+        (trigger_body
+          (block
+            (kw_begin)
+            (statement
+              (if_statement
+                (kw_if)
+                (binary_expression
+                  (postfix_expression
+                    (identifier)
+                    (member_access))
+                  (string_literal))
+                (kw_then)
+                (statement
+                  (expression_statement
+                    (postfix_expression
+                      (identifier)
+                      (argument_list
+                        (string_literal)))))))
+            (kw_end))))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier))
+        (metadata_value
+          (identifier))
+        (property
+          (identifier)
+          (property_value
+            (identifier)
+            (identifier)))
+        (trigger
+          (identifier)
+          (trigger_body
+            (var_section
+              (kw_var)
+              (variable_declaration
+                (identifier)
+                (number)
+                (type_ref
+                  (identifier)
+                  (number))))
+            (block
+              (kw_begin)
+              (statement
+                (expression_statement
+                  (postfix_expression
+                    (identifier)
+                    (member_access)
+                    (argument_list
+                      (quoted_identifier)))))
+              (kw_end))))
+        (brace_close))
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier))
+        (metadata_value
+          (identifier))
+        (property
+          (identifier)
+          (property_value
+            (bracket_value)))
+        (brace_close))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (identifier))
+        (property
+          (identifier)
+          (property_value
+            (identifier)))
+        (brace_close))
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (documentation_block
+        (block
+          (kw_begin)
+          (block_comment)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Cyrillic identifiers, multiline TextConst and case-insensitive keywords
+================================================================================
+OBJECT Codeunit 50114 Юникод Тест
+{
+  PrOpErTiEs
+  {
+  }
+  cOdE
+  {
+    vAr
+      Переменная@1000 : TextConst 'ENU=Hello ''world'';
+        RUS=Привет {мир} BEGIN END';
+    PrOcEdUrE Вычислить@1(Значение@1000 : Integer) Результат : Integer;
+    bEgIn
+      Переменная := Переменная;
+      Результат := Значение + 1;
+      Статус := Статус::"Pending Approval";
+    EnD;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (var_section
+        (kw_var)
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (identifier)
+            (textconst_string))))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier))))
+        (return_spec
+          (identifier)
+          (type_ref
+            (identifier)))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (identifier)))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (binary_expression
+                (identifier)
+                (number))))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (postfix_expression
+                (identifier)
+                (quoted_identifier))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Multiline nested block comments
+================================================================================
+OBJECT Codeunit 50115 Multiline Comment Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Commented@1();
+    BEGIN
+      { outer { nested } comment
+        continues on the next line
+        { deeper } still comment }
+      X := 1;
+    END;
+    BEGIN
+    {
+      Documentation block
+      { nested documentation comment }
+    }
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (block_comment)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (block_comment)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
