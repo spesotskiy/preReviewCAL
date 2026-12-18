@@ -101,19 +101,19 @@ flowchart LR
 
 ## Фаза E2. Реестр правил и модель диагностики
 
-### E2.1. Единый реестр метаданных правил
+### E2.1. Единый реестр метаданных правил — ✅ выполнено (`db0bf7c`)
 - **Зависит от:** E1.1
-- **Файлы:** `internal/rules/registry.go` (новый), `internal/config/config.go`, `internal/cli/gitlab_review.go`, `internal/report/report.go`
+- **Файлы:** `internal/config/registry.go`, `internal/config/config.go`, `internal/rules/registry.go`, `internal/rules/registry_test.go`
 - **Контекст:** метаданные правил разбросаны по пяти местам: константы в `config.go`, каталог i18n, порядок проходов в `engine.go`, `gitlab_review.go` и `RULES_EXAMPLES.md`.
 - **Шаги:**
   1. Ввести тип `RuleMeta{ID, Name, Category, DefaultSeverity, DefaultPlacement, Fixable, Unnecessary, Phase, Scope}`:
      - `Category` принимает значения `format | lint | refactor | cleanup`; `CAL030–CAL034` относятся к `format`, а `CAL035` (`RuleCommentedCode`) — к `cleanup`/`lint` (должно отображаться диагностикой в редакторе, а не скрываться за `format`);
      - `Unnecessary = true` для правил мёртвого/недостижимого кода (`CAL001`, `CAL002`, `CAL003`, `CAL057`, `CAL058`) — в LSP им выставляется стандартный `DiagnosticTag.Unnecessary` (Zed и VS Code автоматически приглушают такой код);
      - `Scope` принимает значения `unit` (процедура или триггер), `object` или `workspace`. Это основа для двухуровневого анализа в E8.1.
-  2. Заполнить реестр для CAL001–CAL063. Константы `config.Rule*` оставить как алиасы.
-  3. Перевести `IsKnownRuleCode`, расчёт значка 🔧 (автоисправление) в отчётах и GitLab на чтение из реестра.
-  4. Добавить тест: каждое правило из реестра описано в `RULES_EXAMPLES.md` и имеет ключи i18n.
-- **Критерии приёмки:** нет дублирования списков правил; поведение CLI и GitLab не изменилось.
+  2. Заполнить реестр для всех 33 встроенных правил (`CAL001`–`CAL063`). Константы `config.Rule*` оставить как алиасы.
+  3. Перевести `AllRuleCodes`, `IsKnownRuleCode`, `DefaultRulePlacement` на чтение из реестра *(значок 🔧 в отчётах/GitLab уже вычисляется динамически по флагу `Diagnostic.Fixed`)*.
+  4. Добавить тест: каждое правило из реестра описано в `RULES_EXAMPLES.md`, имеет ключи i18n и согласуется с `config.Default()` и golden-корпусом.
+- **Критерии приёмки:** нет дублирования списков правил; поведение CLI и GitLab не изменилось. *(Уточнено по коду: `CAL005` — `ScopeWorkspace`, `CAL041` — `ScopeObject`.)*
 
 ### E2.2. Диапазон в `Diagnostic`
 - **Зависит от:** E2.1
@@ -158,9 +158,9 @@ flowchart LR
 
 ## Фаза E3. Позиции и кодировки
 
-### E3.1. Пакет `textpos`
+### E3.1. Пакет `textpos` — ✅ выполнено (`e92377f`)
 - **Зависит от:** —
-- **Файлы:** `internal/textpos/` (новый)
+- **Файлы:** `internal/textpos/` (`lineindex.go`, `lineindex_test.go`), `internal/objectfile/parser.go`
 - **Шаги:**
   1. Тип `LineIndex` строится по тексту за O(n) и переводит позиции за O(log n):
      - `Offset → (line, byteCol)`;
@@ -171,14 +171,14 @@ flowchart LR
   3. Перевести `ObjectFile.LineOfOffset` на `LineIndex`.
 - **Критерии приёмки:** табличные тесты с кириллицей, `\r\n`, эмодзи и концом файла без перевода строки.
 
-### E3.2. Пакет `codec` (cp866 / cp1251 ↔ UTF-8)
+### E3.2. Пакет `codec` (cp866 / cp1251 ↔ UTF-8) — ✅ выполнено (`e567e09`)
 - **Зависит от:** —
-- **Файлы:** `internal/codec/` (новый) *(намеренно не трогает `internal/config/config.go`, чтобы идти параллельно с E2.1 в Волне 4; поле `finsql.encoding` добавляется в E12.1)*
+- **Файлы:** `internal/codec/` (`codec.go`, `tables.go`, `codec_test.go`) *(поле `finsql.encoding` добавляется в E12.1)*
 - **Контекст:** параметр `encoding` читается из конфига, но нигде не используется. В репозитории и редакторе хранится UTF-8, а finsql экспортирует и импортирует в OEM-кодировке.
 - **Шаги:**
-  1. `Decode(data []byte, enc string) (string, error)` и `Encode(s string, enc string) ([]byte, []Unrepresentable, error)` для `utf-8`, `cp866`, `cp1251`. Таблицы на 128 символов можно встроить без `x/text`.
+  1. `Decode(data []byte, enc string) (string, error)` и `Encode(s string, enc string) ([]byte, []Unrepresentable, error)` для `utf-8`, `cp866`, `cp1251`. Таблицы на 128 символов встроены без `x/text`.
   2. В `Unrepresentable` возвращать байтовые смещения и руны символов, которых нет в целевой кодировке.
-- **Критерии приёмки:** round-trip всех 256 байтов для cp866 и cp1251; тест на символы, которых нет в кодировке; отсутствие внешних зависимостей.
+- **Критерии приёмки:** round-trip всех 256 байтов для cp866 и 255 определённых байтов для cp1251 (`0x98 → U+FFFD`); тест на символы, которых нет в кодировке; отсутствие внешних зависимостей.
 
 ---
 
@@ -229,9 +229,9 @@ flowchart LR
 
 ## Фаза E5. Грамматика Tree-sitter
 
-### E5.1. `tree-sitter-cal`
+### E5.1. `tree-sitter-cal` — ✅ выполнено (`ba321fe`, `ce865ee`)
 - **Зависит от:** — *(независимый Трек 1, можно начинать сразу параллельно с E0–E4)*
-- **Файлы:** `editors/tree-sitter-cal/` (`grammar.js`, `src/scanner.c`, `queries/`, `test/corpus/`), `.github/workflows/go.yml` (добавить CI-джобу `tree-sitter test`)
+- **Файлы:** `editors/tree-sitter-cal/` (`grammar.js`, `src/scanner.c`, `src/parser.c`, `queries/`, `test/corpus/`, `scripts/test-testdata.mjs`), `.github/workflows/go.yml` (добавлена CI-джоба `tree-sitter`)
 - **Контекст:** в Zed подсветка, outline, сворачивание, скобки и отступы работают **только** через Tree-sitter. Semantic tokens в Zed по умолчанию выключены. Грамматика должна быть структурной, точный анализ остаётся за Go-сервером. Словари ключевых слов, встроенных функций и триггеров синхронизируются с `internal/cal/builtins.go`, а лексические правила — с `internal/cal/lexer.go`.
 - **Шаги:**
   1. Грамматика покрывает:
@@ -256,6 +256,7 @@ flowchart LR
      - сгенерировать прогон по всем `testdata/cases/*/input`, `expected` и `testdata/symbols/*.txt` (0 узлов `ERROR`);
      - добавить отдельный набор тестов на **error recovery** (недописанные выражения/блоки не обваливают парсинг последующих процедур).
 - **Критерии приёмки:** `tree-sitter test` зелёный (включая error recovery и мультиобъектные файлы); все файлы из `testdata` парсятся без `ERROR`; парсинг синтетического файла на 347 КБ из E0.1 занимает меньше 100 мс; прогон добавлен в CI (`.github/workflows/go.yml`).
+- **Фактический результат:** ABI 14, `tree-sitter test` — **21/21 (100%)**, `testdata` — **59/59 файлов (0 `ERROR`, 0 `MISSING`)**, 388 КБ (400 процедур) парсятся за **47,9 мс**, все 7 `.scm`-запросов валидированы. *(Для E6.1: адаптировать `brackets.scm` и `injections.scm` под схему захватов Zed.)*
 
 ---
 

@@ -1,0 +1,33 @@
+{
+  "name": "tree-sitter-cal",
+  "version": "0.1.0",
+  "description": "Tree-sitter grammar for NAV 2017 C/AL object (.txt) files",
+  "keywords": [
+    "tree-sitter",
+    "cal",
+    "navision",
+    "parser"
+  ],
+  "license": "MIT",
+  "main": "bindings/node",
+  "scripts": {
+    "generate": "tree-sitter generate --abi 14",
+    "test": "tree-sitter test",
+    "parse": "tree-sitter parse",
+    "test:testdata": "node scripts/test-testdata.mjs"
+  },
+  "devDependencies": {
+    "tree-sitter-cli": "0.25.10"
+  },
+  "tree-sitter": [
+    {
+      "scope": "source.cal",
+      "file-types": [
+        "cal"
+      ]
+    }
+  ],
+  "allowScripts": {
+    "tree-sitter-cli@0.25.10": true
+  }
+}

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
+	"prereviewcal/internal/textpos"
 )
 
 // Section represents a top-level section inside a NAV 2017 .txt object.
@@ -92,7 +93,7 @@ type ObjectFile struct {
 	schema           *TableSchema             // lazily built and cached by SchemaFromObject
 	codeSection      *cal.CodeSection         // lazily parsed and cached by CodeSection
 	triggerDecls     map[int]*cal.TriggerDecl // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
-	lineStarts       []int                    // lazily built line-start byte offsets for O(log L) LineOfOffset
+	lineIndex        *textpos.LineIndex       // lazily built line index for O(log L) LineOfOffset
 	anchorsCollected bool                     // true once collectTextConstAnchors has populated ElementIDs
 }
 
@@ -299,27 +300,13 @@ func (o *ObjectFile) ApplyEdits(edits []SpanEdit) []byte {
 
 // LineOfOffset returns 1-based line number for a byte offset in Raw.
 func (o *ObjectFile) LineOfOffset(offset int) int {
-	if offset <= 0 {
+	if o == nil {
 		return 1
 	}
-	if offset > len(o.Raw) {
-		offset = len(o.Raw)
+	if o.lineIndex == nil {
+		o.lineIndex = textpos.NewLineIndex(o.Raw)
 	}
-	if o.lineStarts == nil {
-		starts := make([]int, 1, 64)
-		starts[0] = 0
-		pos := 0
-		for pos < len(o.Raw) {
-			idx := strings.IndexByte(o.Raw[pos:], '\n')
-			if idx < 0 {
-				break
-			}
-			pos += idx + 1
-			starts = append(starts, pos)
-		}
-		o.lineStarts = starts
-	}
-	return sort.SearchInts(o.lineStarts, offset+1)
+	return o.lineIndex.Line1Based(offset)
 }
 
 func isTopLevelSection(name string) bool {

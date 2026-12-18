@@ -1,0 +1,486 @@
+================================================================================
+Slash and star are division and multiplication operators, not C comments
+================================================================================
+OBJECT Codeunit 50120 Divide Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Divide@1();
+    BEGIN
+      X := 10 / 2 * 3;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (binary_expression
+                (binary_expression
+                  (number)
+                  (number))
+                (number))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+C-style slash-star sequence is not a block comment
+================================================================================
+OBJECT Codeunit 50121 C Style Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Broken@1();
+    BEGIN
+      X := 1;
+      /* not a comment */
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (ERROR)
+          (statement
+            (expression_statement
+              (unary_expression
+                (kw_not)
+                (ERROR
+                  (identifier))
+                (identifier))))
+          (ERROR)
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Incomplete Rec. does not prevent the next procedure from parsing
+================================================================================
+OBJECT Codeunit 50122 Recovery Rec
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE BrokenOne@1();
+    BEGIN
+      Rec.
+    PROCEDURE GoodTwo@2(Value@1000 : Integer) Result : Boolean;
+    BEGIN
+      Result := TRUE;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)))
+          (ERROR)
+          (recovery_anchor)))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier))))
+        (return_spec
+          (identifier)
+          (type_ref
+            (identifier)))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (boolean)))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Unclosed BEGIN in procedure one does not prevent procedure two
+================================================================================
+OBJECT Codeunit 50123 Recovery Begin
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE One@1();
+    BEGIN
+      X := 1;
+    PROCEDURE Two@2();
+    BEGIN
+      EXIT;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (recovery_anchor)))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (exit_statement
+              (kw_exit)))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Unclosed string on one line does not swallow the next procedure
+================================================================================
+OBJECT Codeunit 50124 Recovery String
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE BrokenOne@1();
+    BEGIN
+      X := 'abc
+      Y := 1;
+    END;
+    PROCEDURE GoodTwo@2();
+    BEGIN
+      EXIT;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (string_literal)))
+          (MISSING ";")
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (number)))
+          (kw_end)))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (exit_statement
+              (kw_exit)))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Unclosed brace comment does not swallow the rest of the file
+================================================================================
+OBJECT Codeunit 50125 Recovery Comment
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE BrokenOne@1();
+    BEGIN
+      { unclosed comment
+      Y := 1;
+    END;
+    PROCEDURE GoodTwo@2();
+    BEGIN
+      EXIT;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (block_comment)
+          (kw_end)))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (exit_statement
+              (kw_exit)))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Quoted identifier is not a string literal
+================================================================================
+OBJECT Codeunit 50126 Quoted Ident
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE CheckQuoted@1(SalesHeader@1000 : Record 36);
+    BEGIN
+      SalesHeader.TESTFIELD("No.");
+      Msg := "No." + "Quoted ""Name""";
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list
+          (parameter
+            (identifier)
+            (number)
+            (type_ref
+              (identifier)
+              (number))))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (member_access)
+                (argument_list
+                  (quoted_identifier)))))
+          (statement
+            (expression_statement
+              (identifier)
+              (assignment_operator)
+              (binary_expression
+                (quoted_identifier)
+                (quoted_identifier))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))

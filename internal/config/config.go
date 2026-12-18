@@ -155,56 +155,13 @@ func NormalizeLanguage(v string) (string, bool) {
 // DefaultOnConflict is the default conflict policy.
 const DefaultOnConflict = "error"
 
-var AllRuleCodes = []string{
-	RuleUnusedLocalVar,
-	RuleUnusedGlobalVar,
-	RuleUnusedParam,
-	RuleLocalTextConst,
-	RuleHardcodedTextConst,
-	RuleNoWith,
-	RuleLocalVarSuffix,
-	RuleParamSuffix,
-	RuleIdentifierCasing,
-	RuleCallParens,
-	RuleRedundantParens,
-	RuleIndentation,
-	RuleBeginPlacement,
-	RuleSpacing,
-	RuleKeywordCasing,
-	RuleBlankLinesAndSemicols,
-	RuleCommentedCode,
-	RuleNumericIDUniqueness,
-	RuleDuplicateName,
-	RuleStringPlaceholders,
-	RuleCalcDateFormula,
-	RuleRecordAccess,
-	RuleSetRangeFilter,
-	RuleOptionCaptionCount,
-	RuleEventSignature,
-	RuleCommitComment,
-	RuleUnusedLocalProc,
-	RuleUnreachableCode,
-	RuleStringTruncation,
-	RuleCalcFieldsTarget,
-	RuleTransferFields,
-	RuleFlowFilterAssign,
-	RuleRecordGetArgs,
-}
-
 // IsKnownRuleCode reports whether code names a built-in rule. The check
 // normalizes the input with strings.ToUpper(strings.TrimSpace(code)), so it is
-// case-insensitive and tolerates surrounding whitespace.
+// case-insensitive and tolerates surrounding whitespace. It reads the rule
+// registry (see registry.go).
 func IsKnownRuleCode(code string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(code))
-	if upper == "" {
-		return false
-	}
-	for _, known := range AllRuleCodes {
-		if known == upper {
-			return true
-		}
-	}
-	return false
+	_, ok := LookupRuleMeta(code)
+	return ok
 }
 
 // ParseRuleList splits a raw --only / --skip flag value by commas and returns
@@ -282,27 +239,12 @@ func (r ReviewConfig) ShouldPostSummaryWhenClean() bool {
 // DefaultRulePlacement returns the built-in default review placement for a rule code.
 // High-signal bug, merge-conflict, and WITH-elimination rules default to "inline";
 // formatting, style, naming, and other auto-fixable rules default to "summary".
+// The value comes from the rule registry; unknown codes default to "summary".
 func DefaultRulePlacement(code string) string {
-	switch strings.ToUpper(strings.TrimSpace(code)) {
-	case RuleNoWith,
-		RuleNumericIDUniqueness,
-		RuleDuplicateName,
-		RuleStringPlaceholders,
-		RuleCalcDateFormula,
-		RuleRecordAccess,
-		RuleSetRangeFilter,
-		RuleOptionCaptionCount,
-		RuleEventSignature,
-		RuleUnreachableCode,
-		RuleStringTruncation,
-		RuleCalcFieldsTarget,
-		RuleTransferFields,
-		RuleFlowFilterAssign,
-		RuleRecordGetArgs:
-		return PlacementInline
-	default:
-		return PlacementSummary
+	if meta, ok := LookupRuleMeta(code); ok {
+		return meta.DefaultPlacement
 	}
+	return PlacementSummary
 }
 
 type FileNamingConfig struct {
