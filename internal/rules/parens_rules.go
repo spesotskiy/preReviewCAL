@@ -16,7 +16,17 @@ import (
 // - Add () to zero-argument procedure calls, built-in zero-arg functions (including TODAY(), COMPANYNAME()),
 //   and zero-arg Record/Object methods.
 // - Keep EXIT without empty parentheses (EXIT() -> EXIT; EXIT(val) unchanged).
-func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runCallParensRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runCallParensRuleMode(obj, cfg, fscope, false)
+}
+
+// runCallParensRuleAnalyze is the read-only ModeAnalyze variant of CAL020.
+func runCallParensRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runCallParensRuleMode(obj, cfg, fscope, true)
+	return diags
+}
+
+func runCallParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
 		cs = obj.CodeSection()
@@ -42,7 +52,7 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart, analyze)
 		diags = append(diags, d...)
 		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
 	}
@@ -64,7 +74,7 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
@@ -81,13 +91,13 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 }
 
 func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
-	edits, diags := fixCallParensEdits(body, scope, osym, changedLines, obj, fileBaseOffset)
+	edits, diags := fixCallParensEdits(body, scope, osym, changedLines, obj, fileBaseOffset, false)
 	return applyTextEdits(body, edits), diags
 }
 
 // fixCallParensEdits returns one single-line textEdit per call-paren fix in
 // body (offsets relative to body).
-func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
+func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
 	tokens := cal.Lex(body)
 	var edits []textEdit
 	var diags []Diagnostic
@@ -106,15 +116,24 @@ func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, cha
 			if next != -1 && tokens[next].Kind == cal.TokLParen {
 				afterLP := cal.NextCode(tokens, next+1)
 				if afterLP != -1 && tokens[afterLP].Kind == cal.TokRParen {
-					edits = append(edits, textEdit{
+					ed := textEdit{
 						start:   tok.End,
 						end:     tokens[afterLP].End,
 						newText: "",
-					})
-					diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
+					}
+					edits = append(edits, ed)
+					d := newDiag(config.RuleCallParens, SeverityInfo,
 						obj.LineOfOffset(fileBaseOffset+tok.Start), true,
 						i18n.MsgCAL020ExitParens).
-						withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tokens[afterLP].End))
+						withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tokens[afterLP].End)
+					if analyze {
+						d = attachDiagnosticFix(d, "Remove EXIT() empty parentheses", TextEdit{
+							Start:   fileBaseOffset + ed.start,
+							End:     fileBaseOffset + ed.end,
+							NewText: ed.newText,
+						})
+					}
+					diags = append(diags, d)
 				}
 			}
 			continue
@@ -203,15 +222,24 @@ func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, cha
 		}
 
 		if needsParens {
-			edits = append(edits, textEdit{
+			ed := textEdit{
 				start:   tok.End,
 				end:     tok.End,
 				newText: "()",
-			})
-			diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
+			}
+			edits = append(edits, ed)
+			d := newDiag(config.RuleCallParens, SeverityInfo,
 				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
 				i18n.MsgCAL020AddedParens, name).
-				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
+				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End)
+			if analyze {
+				d = attachDiagnosticFix(d, "Add empty call parentheses", TextEdit{
+					Start:   fileBaseOffset + ed.start,
+					End:     fileBaseOffset + ed.end,
+					NewText: ed.newText,
+				})
+			}
+			diags = append(diags, d)
 		}
 	}
 
@@ -263,7 +291,17 @@ func isStandaloneStatementCall(tokens []cal.Token, recvIdx, identIdx int) bool {
 
 // runRedundantParensRule implements CAL021: safely remove redundant parentheses
 // while strictly preserving required parentheses for C/AL operator precedence (e.g. (A = 1) AND (B = 2)).
-func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runRedundantParensRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runRedundantParensRuleMode(obj, cfg, fscope, false)
+}
+
+// runRedundantParensRuleAnalyze is the read-only ModeAnalyze variant of CAL021.
+func runRedundantParensRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runRedundantParensRuleMode(obj, cfg, fscope, true)
+	return diags
+}
+
+func runRedundantParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
@@ -278,7 +316,7 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 			continue
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
-		bodyEdits, d := fixRedundantParensEdits(body, us, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixRedundantParensEdits(body, us, obj, tr.StartOffset+td.BodyStart, analyze)
 		diags = append(diags, d...)
 		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
 	}
@@ -296,7 +334,7 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 				continue
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-			bodyEdits, d := fixRedundantParensEdits(body, us, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixRedundantParensEdits(body, us, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
@@ -313,7 +351,7 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 }
 
 func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
-	edits, diags := fixRedundantParensEdits(body, us, obj, fileBaseOffset)
+	edits, diags := fixRedundantParensEdits(body, us, obj, fileBaseOffset, false)
 	return applyTextEdits(body, edits), diags
 }
 
@@ -322,7 +360,7 @@ func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectf
 // parenthesis in ORIGINAL body coordinates. Each pass operates on the
 // already-rewritten text, so its edits are composed onto the accumulated
 // orig -> cur layer with composeTextEdits.
-func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
+func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
 	var diags []Diagnostic
 	var origEdits []textEdit
 	cur := body
@@ -367,6 +405,20 @@ func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfi
 		}
 		origEdits = composeTextEdits(body, origEdits, edits)
 		cur = next
+	}
+
+	if analyze && len(diags) > 0 && len(origEdits) > 0 {
+		absEdits := make([]TextEdit, len(origEdits))
+		for i, ed := range origEdits {
+			absEdits[i] = TextEdit{
+				Start:   fileBaseOffset + ed.start,
+				End:     fileBaseOffset + ed.end,
+				NewText: ed.newText,
+			}
+		}
+		for i := range diags {
+			diags[i] = attachDiagnosticFix(diags[i], "Remove redundant parentheses", absEdits...)
+		}
 	}
 
 	return origEdits, diags

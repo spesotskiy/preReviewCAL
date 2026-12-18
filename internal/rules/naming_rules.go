@@ -366,7 +366,17 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 }
 
 // runIdentifierCasingRule implements CAL012: align identifier casing in code to declaration casing.
-func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runIdentifierCasingRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runIdentifierCasingRuleMode(obj, cfg, fscope, false)
+}
+
+// runIdentifierCasingRuleAnalyze is the read-only ModeAnalyze variant of CAL012.
+func runIdentifierCasingRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runIdentifierCasingRuleMode(obj, cfg, fscope, true)
+	return diags
+}
+
+func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
 		cs = obj.CodeSection()
@@ -392,7 +402,7 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart, analyze)
 		diags = append(diags, d...)
 		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
 	}
@@ -414,7 +424,7 @@ func runIdentifierCasingRule(obj *objectfile.ObjectFile, _ *config.Config, fscop
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
@@ -516,13 +526,13 @@ func identifierRenameEdits(body string, renames map[string]string, scope *localS
 }
 
 func fixIdentifierCasing(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
-	edits, diags := fixIdentifierCasingEdits(body, scope, changedLines, obj, fileBaseOffset)
+	edits, diags := fixIdentifierCasingEdits(body, scope, changedLines, obj, fileBaseOffset, false)
 	return applyTextEdits(body, edits), diags
 }
 
 // fixIdentifierCasingEdits returns one single-line textEdit per miscased token
 // in body (offsets relative to body).
-func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
+func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
 	tokens := cal.Lex(body)
 	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
@@ -543,15 +553,24 @@ func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[i
 		}
 		curName := tok.IdentName()
 		if expected, ok := scope.canonicalName(strings.ToLower(curName)); ok && curName != expected {
-			edits = append(edits, textEdit{
+			ed := textEdit{
 				start:   tok.Start,
 				end:     tok.End,
 				newText: cal.FormatIdent(expected, tok.Kind == cal.TokQuotedIdent),
-			})
-			diags = append(diags, newDiag(config.RuleIdentifierCasing, SeverityInfo,
+			}
+			edits = append(edits, ed)
+			d := newDiag(config.RuleIdentifierCasing, SeverityInfo,
 				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
 				i18n.MsgCAL012CasingAdjusted, curName, expected).
-				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
+				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End)
+			if analyze {
+				d = attachDiagnosticFix(d, "Fix identifier casing", TextEdit{
+					Start:   fileBaseOffset + ed.start,
+					End:     fileBaseOffset + ed.end,
+					NewText: ed.newText,
+				})
+			}
+			diags = append(diags, d)
 		}
 	}
 

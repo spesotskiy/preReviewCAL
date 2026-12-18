@@ -17,6 +17,16 @@ import (
 // only reported (Fixed=false) and never edit the file bytes. lineMap maps lines
 // of the current buffer back to the original input for diff-scope checks.
 func runEventSignatureRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, lineMap []int) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runEventSignatureRuleMode(obj, cfg, fscope, lineMap, false)
+}
+
+// runEventSignatureRuleAnalyze is the read-only ModeAnalyze variant of CAL055.
+func runEventSignatureRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, lineMap []int) []Diagnostic {
+	_, diags := runEventSignatureRuleMode(obj, cfg, fscope, lineMap, true)
+	return diags
+}
+
+func runEventSignatureRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, lineMap []int, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if !cfg.IsRuleEnabled(config.RuleEventSignature) {
 		return nil, nil
 	}
@@ -37,8 +47,13 @@ func runEventSignatureRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 			if headerStartsWithProcedure(obj.Code.Raw, proc.HeaderStart) {
 				at := obj.Code.StartOffset + proc.HeaderStart
 				edits = append(edits, objectfile.SpanEdit{Start: at, End: at, NewText: "LOCAL "})
-				diags = append(diags, newDiag(config.RuleEventSignature, SeverityInfo, line, true,
-					i18n.MsgCAL055SubscriberNotLocal, proc.Name).withSpan(spanStart, spanEnd))
+				d := newDiag(config.RuleEventSignature, SeverityInfo, line, true,
+					i18n.MsgCAL055SubscriberNotLocal, proc.Name).withSpan(spanStart, spanEnd)
+				if analyze {
+					d = attachDiagnosticFix(d, "Declare event subscriber LOCAL",
+						TextEdit{Start: at, End: at, NewText: "LOCAL "})
+				}
+				diags = append(diags, d)
 			} else {
 				diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning, line, false,
 					i18n.MsgCAL055SubscriberNotLocal, proc.Name).withSpan(spanStart, spanEnd))

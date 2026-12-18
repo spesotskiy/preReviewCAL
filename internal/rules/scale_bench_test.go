@@ -294,6 +294,28 @@ func BenchmarkProcessDiffLargeCodeunit(b *testing.B) {
 	}
 }
 
+func BenchmarkAnalyzeLargeCodeunit(b *testing.B) {
+	cfg := config.Default()
+	ws := scaleWorkspace(b)
+	for _, n := range []int{400} {
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			data := generateLargeCodeunit(n)
+			b.Logf("codeunit N=%d: %d bytes", n, len(data))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				res, err := ProcessWithOptions(data, cfg, ws, ProcessOptions{Mode: ModeAnalyze})
+				if err != nil {
+					b.Fatal(err)
+				}
+				if res.Changed || len(res.Output) != len(data) {
+					b.Fatal("ModeAnalyze must keep the immutable input")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkProcessLargeTable(b *testing.B) {
 	cfg := config.Default()
 	ws := scaleWorkspace(b)

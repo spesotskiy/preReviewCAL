@@ -528,8 +528,23 @@ func (m countComparison) standalone(t []cal.Token) bool {
 }
 
 func fixCountComparisons(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
+	edits, diags, _ := fixCountComparisonsMode(b, false)
+	return edits, diags
+}
+
+// fixCountComparisonsAnalyze is the read-only ModeAnalyze variant of the CAL052
+// opt-in COUNT() comparison autofix. It returns diagnostics with Fixes plus the
+// absolute [Start, End) spans of the replaced comparisons so the read-only
+// checkRecordAccessUnit pass can skip duplicate COUNT warnings.
+func fixCountComparisonsAnalyze(b *recordBodyAnalysis) ([]Diagnostic, [][2]int) {
+	_, diags, spans := fixCountComparisonsMode(b, true)
+	return diags, spans
+}
+
+func fixCountComparisonsMode(b *recordBodyAnalysis, analyze bool) ([]objectfile.SpanEdit, []Diagnostic, [][2]int) {
 	var edits []objectfile.SpanEdit
 	var diags []Diagnostic
+	var spans [][2]int
 	t := b.tokens
 	visitCountComparisons(b, func(m countComparison) {
 		first, last := t[m.first], t[m.last]
@@ -558,10 +573,17 @@ func fixCountComparisons(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagno
 		if t[m.operator].Kind != cal.TokEQ {
 			replacement = "NOT " + replacement
 		}
-		edits = append(edits, objectfile.SpanEdit{Start: b.offset + first.Start, End: b.offset + last.End, NewText: replacement})
-		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning, b.obj.LineOfOffset(b.offset+first.Start),
+		edit := objectfile.SpanEdit{Start: b.offset + first.Start, End: b.offset + last.End, NewText: replacement}
+		edits = append(edits, edit)
+		d := newDiag(config.RuleRecordAccess, SeverityWarning, b.obj.LineOfOffset(b.offset+first.Start),
 			true, i18n.MsgCAL052CountFixed, m.display).withProblem(i18n.MsgCAL052CountIsEmpty, m.display).
-			withSpan(b.offset+first.Start, b.offset+last.End))
+			withSpan(b.offset+first.Start, b.offset+last.End)
+		if analyze {
+			d = attachDiagnosticFix(d, "Replace COUNT() comparison with ISEMPTY()",
+				TextEdit{Start: edit.Start, End: edit.End, NewText: edit.NewText})
+			spans = append(spans, [2]int{edit.Start, edit.End})
+		}
+		diags = append(diags, d)
 	})
-	return edits, diags
+	return edits, diags, spans
 }

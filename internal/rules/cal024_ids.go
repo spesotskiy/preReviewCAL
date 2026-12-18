@@ -26,6 +26,16 @@ import (
 // Names that are not plain identifiers are double-quoted. Only the number token
 // is replaced, so the rest of the call stays byte-identical.
 func fixObjectIDs(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return fixObjectIDsMode(b, fix, false)
+}
+
+// fixObjectIDsAnalyze is the read-only ModeAnalyze variant of CAL024.
+func fixObjectIDsAnalyze(b *recordBodyAnalysis, fix bool) []Diagnostic {
+	_, diags := fixObjectIDsMode(b, fix, true)
+	return diags
+}
+
+func fixObjectIDsMode(b *recordBodyAnalysis, fix bool, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	obj, ws, tokens, scope, osym := b.obj, b.ws, b.tokens, b.scope, b.scope.osym
 	var edits []objectfile.SpanEdit
 	var diags []Diagnostic
@@ -75,8 +85,13 @@ func fixObjectIDs(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Dia
 
 		if fix {
 			edits = append(edits, objectfile.SpanEdit{Start: b.offset + num.Start, End: b.offset + num.End, NewText: ref})
-			diags = append(diags, newDiag(config.RuleObjectID, SeverityInfo, line, true, i18n.MsgCAL024ObjectIDFixed, args...).withProblem(i18n.MsgCAL024ObjectID, args...).
-				withSpan(b.offset+num.Start, b.offset+num.End))
+			d := newDiag(config.RuleObjectID, SeverityInfo, line, true, i18n.MsgCAL024ObjectIDFixed, args...).withProblem(i18n.MsgCAL024ObjectID, args...).
+				withSpan(b.offset+num.Start, b.offset+num.End)
+			if analyze {
+				d = attachDiagnosticFix(d, "Replace numeric object ID with symbolic reference",
+					TextEdit{Start: b.offset + num.Start, End: b.offset + num.End, NewText: ref})
+			}
+			diags = append(diags, d)
 		} else {
 			diags = append(diags, newDiag(config.RuleObjectID, SeverityWarning, line, false, i18n.MsgCAL024ObjectID, args...).
 				withSpan(b.offset+num.Start, b.offset+num.End))
