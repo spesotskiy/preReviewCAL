@@ -1,0 +1,1 @@
+[1] [06/12/17 14:36:17] The command failed. For more information, see the log file.
