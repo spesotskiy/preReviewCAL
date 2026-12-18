@@ -2,6 +2,7 @@ package rules
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -33,12 +34,7 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 		edits, localDiags := removeUnusedVars(tr.Raw, td.LocalVars, refs, nil, true, tr.BaseIndent, obj.LineEnding, obj, tr.StartOffset, config.RuleUnusedLocalVar)
 		diags = append(diags, localDiags...)
 		if len(edits) > 0 {
-			newRaw := applyTextEdits(tr.Raw, edits)
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset,
-				End:     tr.EndOffset,
-				NewText: newRaw,
-			})
+			spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
 		}
 	}
 
@@ -60,15 +56,11 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 			codeEdits = append(codeEdits, edits...)
 		}
 		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
+			spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, codeEdits)...)
 		}
 	}
 
-	return spanEdits, diags
+	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
 // runUnusedGlobalVarRule implements CAL002: remove unused global variables.
@@ -136,17 +128,30 @@ func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, _ *config.Config) ([]obj
 		return nil, diags
 	}
 
-	newCode := applyTextEdits(obj.Code.Raw, edits)
-	// Clean up leading blank line if global VAR was completely deleted.
+	// Clean up leading blank line if global VAR was completely deleted. The old
+	// whole-CODE replacement ran strings.TrimLeft(newCode, "\r\n"); express the
+	// same leading-newline trim as an additional granular deletion.
 	if len(edits) == 1 && edits[0].start == cs.GlobalVars.StartOffset {
-		newCode = strings.TrimLeft(newCode, "\r\n")
+		start, end := edits[0].start, edits[0].end
+		raw := obj.Code.Raw
+		prefix := raw[:start]
+		k1 := 0
+		for k1 < len(prefix) && (prefix[k1] == '\r' || prefix[k1] == '\n') {
+			k1++
+		}
+		if k1 == len(prefix) {
+			suffix := raw[end:]
+			k2 := 0
+			for k2 < len(suffix) && (suffix[k2] == '\r' || suffix[k2] == '\n') {
+				k2++
+			}
+			edits = []textEdit{{start: 0, end: end + k2, newText: ""}}
+		} else if k1 > 0 {
+			edits = []textEdit{{start: 0, end: k1, newText: ""}, edits[0]}
+		}
 	}
 
-	return []objectfile.SpanEdit{{
-		Start:   obj.Code.StartOffset,
-		End:     obj.Code.EndOffset,
-		NewText: newCode,
-	}}, diags
+	return textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, edits), diags
 }
 
 // runUnusedParamRule implements CAL003: report warnings for unused procedure parameters (never auto-deletes).
@@ -312,11 +317,7 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		td := obj.ParseTrigger(tr)
 		edits := promoteFromVarSection(tr.Raw, td.LocalVars, us, true, tr.BaseIndent, tr.StartOffset, td.BodyStart, td.BodyEnd, buildLocalScope(nil, nil, td.LocalVars, osym))
 		if len(edits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset,
-				End:     tr.EndOffset,
-				NewText: applyTextEdits(tr.Raw, edits),
-			})
+			spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
 		}
 	}
 
@@ -350,14 +351,10 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 	}
 
 	if len(codeEdits) > 0 {
-		spanEdits = append(spanEdits, objectfile.SpanEdit{
-			Start:   obj.Code.StartOffset,
-			End:     obj.Code.EndOffset,
-			NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-		})
+		spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, codeEdits)...)
 	}
 
-	return spanEdits, diags
+	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
 // stripLocalVarSuffix removes a trailing local-variable suffix (e.g. "L") from an
@@ -520,7 +517,7 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 		removedLocalProcs = removed
 	}
 
-	return spanEdits, diags, removedLocalProcs
+	return sortAndFilterSpanEdits(spanEdits), diags, removedLocalProcs
 }
 
 // bodyCodeState reports whether a BEGIN ... END[;] body contains executable
@@ -613,97 +610,19 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 	var diags []Diagnostic
 	removed := false
 	code := obj.Code.Raw
+	initialCS := obj.CodeSection()
 
-	// Object-level reference space: non-C/AL sections and all embedded triggers.
-	objRefs := make(map[string]bool)
-	for k := range obj.ExternalRefs {
-		objRefs[k] = true
+	// Pre-scan full-scope procedures once and cache their empty/code state.
+	// If no empty LOCAL procedure exists, no removal is possible, so the
+	// expensive object-wide identifier reference scan is skipped entirely.
+	type procBodyState struct {
+		checked     bool
+		hasCode     bool
+		hasComments bool
 	}
-	for _, tr := range obj.Triggers {
-		for k := range collectAllIdentRefs(tr.Raw) {
-			objRefs[k] = true
-		}
-	}
-
-	for {
-		var cs *cal.CodeSection
-		if !removed {
-			cs = obj.CodeSection()
-		} else {
-			cs = cal.ParseCodeSection(code)
-		}
-
-		// Reference sets per procedure, from their full text (attributes,
-		// header/params, local VAR section, body).
-		procRefs := make([]map[string]bool, len(cs.Procedures))
-		for i, proc := range cs.Procedures {
-			end := proc.EndOffset
-			if end < proc.BodyStart {
-				end = len(code)
-			}
-			procRefs[i] = collectAllIdentRefs(code[proc.StartOffset:end])
-		}
-
-		type span = [2]int
-		var dels []span
-		for i, proc := range cs.Procedures {
-			if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
-				proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
-				continue
-			}
-			us := fscope.ProcScope(proc)
-			if us.Mode != diffscope.ModeFull {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			hasCode, hasComments := bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
-			if hasCode {
-				continue
-			}
-			if !proc.IsLocal {
-				// Global empty procedures are kept; warned once after the loop.
-				continue
-			}
-			lower := strings.ToLower(proc.Name)
-			referenced := objRefs[lower]
-			for j := range procRefs {
-				if j != i && procRefs[j][lower] {
-					referenced = true
-					break
-				}
-			}
-			if referenced {
-				// Kept; warned once after the loop.
-				continue
-			}
-			line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
-			dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
-			if hasComments {
-				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
-					i18n.MsgCAL001LocalProcCommentOnlyRmvd, proc.Name))
-			} else {
-				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
-					i18n.MsgCAL001LocalProcRemoved, proc.Name))
-			}
-		}
-		if len(dels) == 0 {
-			break
-		}
-		removed = true
-		code = applySpanDeletions(code, dels)
-	}
-
-	// Warn on remaining empty (still-referenced or global) procedures once,
-	// based on the final text, so cascading deletions do not duplicate them.
-	var cs *cal.CodeSection
-	if !removed {
-		cs = obj.CodeSection()
-	} else {
-		cs = cal.ParseCodeSection(code)
-	}
-	for _, proc := range cs.Procedures {
+	states := make([]procBodyState, len(initialCS.Procedures))
+	hasLocalCandidate := false
+	for i, proc := range initialCS.Procedures {
 		if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
 			proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
 			continue
@@ -716,6 +635,137 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 			continue
 		}
 		hasCode, hasComments := bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
+		states[i] = procBodyState{checked: true, hasCode: hasCode, hasComments: hasComments}
+		if !hasCode && proc.IsLocal {
+			hasLocalCandidate = true
+		}
+	}
+
+	// Deleted byte ranges tracked in the original CODE raw coordinates so the
+	// rule can return granular deletion SpanEdits instead of replacing CODE.
+	var origDels [][2]int
+
+	if hasLocalCandidate {
+		// Object-level reference space: non-C/AL sections and all embedded triggers.
+		objRefs := make(map[string]bool)
+		for k := range obj.ExternalRefs {
+			objRefs[k] = true
+		}
+		for _, tr := range obj.Triggers {
+			for k := range collectAllIdentRefs(tr.Raw) {
+				objRefs[k] = true
+			}
+		}
+
+		for {
+			var cs *cal.CodeSection
+			if !removed {
+				cs = obj.CodeSection()
+			} else {
+				cs = cal.ParseCodeSection(code)
+			}
+
+			// Reference sets per procedure, from their full text (attributes,
+			// header/params, local VAR section, body).
+			procRefs := make([]map[string]bool, len(cs.Procedures))
+			for i, proc := range cs.Procedures {
+				end := proc.EndOffset
+				if end < proc.BodyStart {
+					end = len(code)
+				}
+				procRefs[i] = collectAllIdentRefs(code[proc.StartOffset:end])
+			}
+
+			type span = [2]int
+			var dels []span
+			for i, proc := range cs.Procedures {
+				if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
+					proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
+					continue
+				}
+				us := fscope.ProcScope(proc)
+				if us.Mode != diffscope.ModeFull {
+					continue
+				}
+				if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+					continue
+				}
+				hasCode, hasComments := bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
+				if hasCode {
+					continue
+				}
+				if !proc.IsLocal {
+					// Global empty procedures are kept; warned once after the loop.
+					continue
+				}
+				lower := strings.ToLower(proc.Name)
+				referenced := objRefs[lower]
+				for j := range procRefs {
+					if j != i && procRefs[j][lower] {
+						referenced = true
+						break
+					}
+				}
+				if referenced {
+					// Kept; warned once after the loop.
+					continue
+				}
+				line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
+				dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
+				if hasComments {
+					diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
+						i18n.MsgCAL001LocalProcCommentOnlyRmvd, proc.Name))
+				} else {
+					diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
+						i18n.MsgCAL001LocalProcRemoved, proc.Name))
+				}
+			}
+			if len(dels) == 0 {
+				break
+			}
+			var adds [][2]int
+			for _, d := range dels {
+				if d[1] <= d[0] {
+					continue
+				}
+				adds = append(adds, [2]int{
+					originalPosOfCurrentByte(d[0], origDels),
+					originalPosOfCurrentByte(d[1]-1, origDels) + 1,
+				})
+			}
+			origDels = mergeByteIntervals(origDels, adds)
+			removed = true
+			code = applySpanDeletions(code, dels)
+		}
+	}
+
+	// Warn on remaining empty (still-referenced or global) procedures once,
+	// based on the final text, so cascading deletions do not duplicate them.
+	var cs *cal.CodeSection
+	if !removed {
+		cs = initialCS
+	} else {
+		cs = cal.ParseCodeSection(code)
+	}
+	useCachedStates := !removed && cs == initialCS && len(states) == len(cs.Procedures)
+	for i, proc := range cs.Procedures {
+		if proc.Name == "" || proc.IsEvent || proc.IsEventPublisher() ||
+			proc.IsEventSubscriber() || proc.HasHandlerOrTestAttribute() {
+			continue
+		}
+		us := fscope.ProcScope(proc)
+		if us.Mode != diffscope.ModeFull {
+			continue
+		}
+		if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			continue
+		}
+		var hasCode, hasComments bool
+		if useCachedStates && states[i].checked {
+			hasCode, hasComments = states[i].hasCode, states[i].hasComments
+		} else {
+			hasCode, hasComments = bodyCodeState(code[proc.BodyStart:proc.BodyEnd])
+		}
 		if hasCode {
 			continue
 		}
@@ -737,11 +787,65 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 	if !removed {
 		return nil, diags, false
 	}
-	return []objectfile.SpanEdit{{
-		Start:   obj.Code.StartOffset,
-		End:     obj.Code.EndOffset,
-		NewText: code,
-	}}, diags, true
+	edits := make([]objectfile.SpanEdit, 0, len(origDels))
+	for _, d := range origDels {
+		if d[1] <= d[0] {
+			continue
+		}
+		edits = append(edits, objectfile.SpanEdit{
+			Start:   obj.Code.StartOffset + d[0],
+			End:     obj.Code.StartOffset + d[1],
+			NewText: "",
+		})
+	}
+	return edits, diags, true
+}
+
+// originalPosOfCurrentByte maps a byte index in a string already stripped of
+// sorted, non-overlapping intervals from dels back to its original index.
+func originalPosOfCurrentByte(pos int, dels [][2]int) int {
+	cur := 0
+	orig := 0
+	for _, d := range dels {
+		gap := d[0] - orig
+		if pos < cur+gap {
+			return orig + (pos - cur)
+		}
+		cur += gap
+		orig = d[1]
+	}
+	return orig + (pos - cur)
+}
+
+// mergeByteIntervals returns the sorted union of base and adds, merging
+// overlapping or adjacent intervals.
+func mergeByteIntervals(base, adds [][2]int) [][2]int {
+	if len(adds) == 0 {
+		return base
+	}
+	all := make([][2]int, 0, len(base)+len(adds))
+	all = append(all, base...)
+	all = append(all, adds...)
+	sort.Slice(all, func(i, j int) bool {
+		if all[i][0] != all[j][0] {
+			return all[i][0] < all[j][0]
+		}
+		return all[i][1] < all[j][1]
+	})
+	out := make([][2]int, 0, len(all))
+	for _, iv := range all {
+		if iv[1] <= iv[0] {
+			continue
+		}
+		if len(out) == 0 || iv[0] > out[len(out)-1][1] {
+			out = append(out, iv)
+			continue
+		}
+		if iv[1] > out[len(out)-1][1] {
+			out[len(out)-1][1] = iv[1]
+		}
+	}
+	return out
 }
 
 // procRemovalEnd extends a procedure's EndOffset (which already includes the

@@ -147,13 +147,16 @@ func remapLines(oldRaw, newRaw string, edits []objectfile.SpanEdit, oldMap []int
 		// Corresponding start of the edit in newRaw.
 		newEditStart := newCursor + (ed.Start - oldCursor)
 		newEditEnd := newEditStart + len(ed.NewText)
-		// Record the starting line of the edit itself if not set yet.
-		if newLine < len(newMap) && newMap[newLine] == 0 {
-			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
-		}
 
 		oldSpanNL := countNewlinesStr(oldRaw[ed.Start:ed.End])
 		newSpanNL := countNewlinesStr(ed.NewText)
+		// A whole-line deletion removes oldLine entirely, so the text left on
+		// newLine comes from oldEndLine and must not be pre-filled with oldLine.
+		deletesWholeLines := oldSpanNL > 0 && ed.NewText == "" && ed.Start == lineStartByte(oldRaw, ed.Start)
+		// Record the starting line of the edit itself if not set yet.
+		if !deletesWholeLines && newLine < len(newMap) && newMap[newLine] == 0 {
+			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
+		}
 
 		oldEndLine := oldLine + oldSpanNL
 		newEndLine := newLine + newSpanNL

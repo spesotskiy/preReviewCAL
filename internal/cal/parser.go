@@ -119,50 +119,60 @@ type TriggerDecl struct {
 }
 
 // ParseCodeSection parses the body of a NAV CODE section.
+// It streams the raw source and skips procedure bodies with a raw byte scanner,
+// so only headers, attributes, and VAR sections are tokenized.
 func ParseCodeSection(raw string) *CodeSection {
 	cs := &CodeSection{
 		Raw:      raw,
 		DocStart: -1,
 		DocEnd:   -1,
 	}
-	tokens := Lex(raw)
-	i := NextCode(tokens, 0)
-	if i == -1 {
+	pos := skipTrivia(raw, 0)
+	if pos >= len(raw) {
 		return cs
 	}
 
+	var b codeBuf
+	first, _ := tokenAt(raw, pos)
+
 	// Optional global VAR section at top of CODE.
-	if tokens[i].IsWord("VAR") {
-		vs, nextIdx := parseVarSection(raw, tokens, i)
+	if first.IsWord("VAR") {
+		b.reset(raw, pos)
+		vs, nextIdx := parseVarSection(raw, &b, 0)
 		cs.GlobalVars = vs
-		i = NextCode(tokens, nextIdx)
+		pos = skipTrivia(raw, b.indexStart(nextIdx))
 	}
 
 	// Parse attributes, procedures/events, and trailing Documentation BEGIN ... END.
-	for i != -1 && i < len(tokens) {
+	for pos < len(raw) {
 		var attrs []AttrDecl
-		procStart := lineStartOf(raw, tokens[i].Start)
+		procStart := lineStartOf(raw, pos)
 
 		// Collect attributes: [AttrName] or [AttrName(...)]
-		for i != -1 && tokens[i].Kind == TokLBracket {
-			attr, nextIdx := parseAttribute(raw, tokens, i)
+		for pos < len(raw) {
+			tok, ok := tokenAt(raw, pos)
+			if !ok || tok.Kind != TokLBracket {
+				break
+			}
+			b.reset(raw, pos)
+			attr, nextIdx := parseAttribute(raw, &b, 0)
 			attrs = append(attrs, attr)
-			i = NextCode(tokens, nextIdx)
+			pos = skipTrivia(raw, b.indexStart(nextIdx))
 		}
-		if i == -1 {
+		if pos >= len(raw) {
 			break
 		}
 
+		tok, _ := tokenAt(raw, pos)
+
 		// Documentation trigger: BEGIN ... END.
-		if tokens[i].IsWord("BEGIN") {
-			docEndIdx := scanMatchingEnd(tokens, i)
-			cs.DocStart = tokens[i].Start
-			if docEndIdx >= 0 {
-				endOff := tokens[docEndIdx].End
+		if tok.IsWord("BEGIN") {
+			cs.DocStart = tok.Start
+			if endEnd, ok := scanMatchingEndRaw(raw, tok.Start); ok {
+				endOff := endEnd
 				// Include trailing '.' (or ';')
-				nextAfter := NextCode(tokens, docEndIdx+1)
-				if nextAfter != -1 && (tokens[nextAfter].Kind == TokDot || tokens[nextAfter].Kind == TokSemi) {
-					endOff = tokens[nextAfter].End
+				if nextAfter, _, has := nextCodeToken(raw, endEnd); has && (nextAfter.Kind == TokDot || nextAfter.Kind == TokSemi) {
+					endOff = nextAfter.End
 				}
 				cs.DocEnd = endOff
 			} else {
@@ -172,17 +182,28 @@ func ParseCodeSection(raw string) *CodeSection {
 		}
 
 		// Procedure / LOCAL PROCEDURE / EVENT
-		if tokens[i].IsWord("LOCAL") || tokens[i].IsWord("PROCEDURE") || tokens[i].IsWord("EVENT") {
-			proc, nextIdx := parseProcedure(raw, tokens, i, attrs, procStart)
+		if tok.IsWord("LOCAL") || tok.IsWord("PROCEDURE") || tok.IsWord("EVENT") {
+			b.reset(raw, pos)
+			proc, nextPos := parseProcedure(raw, &b, 0, attrs, procStart)
 			if proc != nil {
 				cs.Procedures = append(cs.Procedures, proc)
 			}
-			i = NextCode(tokens, nextIdx)
+			if nextPos <= pos {
+				// Defensive progress guarantee for malformed input.
+				if _, end, _, ok := scanTokenAt(raw, pos); ok {
+					nextPos = end
+				}
+			}
+			pos = skipTrivia(raw, nextPos)
 			continue
 		}
 
 		// Unexpected token: advance safely to avoid infinite loop.
-		i = NextCode(tokens, i+1)
+		_, end, _, ok := scanTokenAt(raw, pos)
+		if !ok || end <= pos {
+			break
+		}
+		pos = skipTrivia(raw, end)
 	}
 
 	return cs
@@ -195,26 +216,30 @@ func ParseTrigger(raw string) *TriggerDecl {
 		BodyStart: -1,
 		BodyEnd:   -1,
 	}
-	tokens := Lex(raw)
-	i := NextCode(tokens, 0)
-	if i == -1 {
+	pos := skipTrivia(raw, 0)
+	if pos >= len(raw) {
 		return td
 	}
 
-	if tokens[i].IsWord("VAR") {
-		vs, nextIdx := parseVarSection(raw, tokens, i)
+	var b codeBuf
+	first, _ := tokenAt(raw, pos)
+	if first.IsWord("VAR") {
+		b.reset(raw, pos)
+		vs, nextIdx := parseVarSection(raw, &b, 0)
 		td.LocalVars = vs
-		i = NextCode(tokens, nextIdx)
+		pos = skipTrivia(raw, b.indexStart(nextIdx))
 	}
 
-	if i != -1 && tokens[i].IsWord("BEGIN") {
-		td.BodyStart = tokens[i].Start
-		endIdx := scanMatchingEnd(tokens, i)
-		if endIdx >= 0 {
-			endOff := tokens[endIdx].End
-			nextAfter := NextCode(tokens, endIdx+1)
-			if nextAfter != -1 && tokens[nextAfter].Kind == TokSemi {
-				endOff = tokens[nextAfter].End
+	if pos >= len(raw) {
+		return td
+	}
+	tok, _ := tokenAt(raw, pos)
+	if tok.IsWord("BEGIN") {
+		td.BodyStart = tok.Start
+		if endEnd, ok := scanMatchingEndRaw(raw, tok.Start); ok {
+			endOff := endEnd
+			if nextAfter, _, has := nextCodeToken(raw, endEnd); has && nextAfter.Kind == TokSemi {
+				endOff = nextAfter.End
 			}
 			td.BodyEnd = endOff
 		} else {
@@ -225,24 +250,116 @@ func ParseTrigger(raw string) *TriggerDecl {
 	return td
 }
 
-func parseAttribute(raw string, tokens []Token, lbracketIdx int) (AttrDecl, int) {
-	start := tokens[lbracketIdx].Start
+// codeBuf is a reusable lazy stream of non-trivia tokens from raw. It only
+// tokenizes as far as callers ask for, allowing procedure bodies to be skipped
+// without lexing or buffering their tokens.
+type codeBuf struct {
+	raw  string
+	pos  int
+	toks []Token
+}
+
+func (b *codeBuf) reset(raw string, pos int) {
+	b.raw = raw
+	b.pos = pos
+	b.toks = b.toks[:0]
+}
+
+func (b *codeBuf) ensure(idx int) bool {
+	if idx < 0 {
+		return false
+	}
+	for len(b.toks) <= idx {
+		tok, next, ok := nextCodeToken(b.raw, b.pos)
+		if !ok {
+			b.pos = len(b.raw)
+			return false
+		}
+		b.pos = next
+		b.toks = append(b.toks, tok)
+	}
+	return true
+}
+
+func (b *codeBuf) at(idx int) (Token, bool) {
+	if !b.ensure(idx) {
+		return Token{}, false
+	}
+	return b.toks[idx], true
+}
+
+func (b *codeBuf) nextCode(idx int) int {
+	if b.ensure(idx) {
+		return idx
+	}
+	return -1
+}
+
+func (b *codeBuf) lastIndex() int {
+	for b.ensure(len(b.toks)) {
+	}
+	return len(b.toks) - 1
+}
+
+func (b *codeBuf) indexStart(idx int) int {
+	if idx < 0 || !b.ensure(idx) {
+		return len(b.raw)
+	}
+	return b.toks[idx].Start
+}
+
+// scanMatchingEndRaw finds the byte offset just after the END token matching
+// the BEGIN at beginStart. It mirrors scanMatchingEnd's depth rules exactly
+// (BEGIN/CASE increment, END decrements; strings, quoted identifiers, line
+// comments, and nested block comments are skipped) by streaming tokens from
+// the shared lexer scanner without allocating a token slice.
+func scanMatchingEndRaw(raw string, beginStart int) (int, bool) {
+	depth := 0
+	n := len(raw)
+	i := beginStart
+	for i < n {
+		kind, end, _, ok := scanTokenAt(raw, i)
+		if !ok {
+			return 0, false
+		}
+		if kind == TokIdent {
+			word := raw[i:end]
+			if strings.EqualFold(word, "BEGIN") || strings.EqualFold(word, "CASE") {
+				depth++
+			} else if strings.EqualFold(word, "END") {
+				depth--
+				if depth == 0 {
+					return end, true
+				}
+			}
+		}
+		i = end
+	}
+	return 0, false
+}
+func parseAttribute(raw string, b *codeBuf, lbracketIdx int) (AttrDecl, int) {
+	first, _ := b.at(lbracketIdx)
+	start := first.Start
 	depth := 0
 	name := ""
 	i := lbracketIdx
-	for i < len(tokens) {
-		if tokens[i].Kind == TokLBracket {
+	for {
+		tok, ok := b.at(i)
+		if !ok {
+			return AttrDecl{Name: name, Raw: raw[start:], StartOffset: start, EndOffset: len(raw)}, -1
+		}
+		if tok.Kind == TokLBracket {
 			depth++
 			if depth == 1 {
-				nIdx := NextCode(tokens, i+1)
-				if nIdx != -1 && (tokens[nIdx].Kind == TokIdent || tokens[nIdx].Kind == TokQuotedIdent) {
-					name = tokens[nIdx].IdentName()
+				nIdx := b.nextCode(i + 1)
+				if nTok, ok := b.at(nIdx); ok && (nTok.Kind == TokIdent || nTok.Kind == TokQuotedIdent) {
+					name = nTok.IdentName()
 				}
 			}
-		} else if tokens[i].Kind == TokRBracket {
+		} else if tok.Kind == TokRBracket {
 			depth--
 			if depth == 0 {
-				end := tokens[i].End
+				end := tok.End
 				return AttrDecl{
 					Name:        name,
 					Raw:         raw[start:end],
@@ -253,209 +370,274 @@ func parseAttribute(raw string, tokens []Token, lbracketIdx int) (AttrDecl, int)
 		}
 		i++
 	}
-	return AttrDecl{Name: name, Raw: raw[start:], StartOffset: start, EndOffset: len(raw)}, len(tokens)
 }
 
-func parseProcedure(raw string, tokens []Token, idx int, attrs []AttrDecl, procStart int) (*ProcDecl, int) {
+func parseProcedure(raw string, b *codeBuf, idx int, attrs []AttrDecl, procStart int) (*ProcDecl, int) {
+	first, _ := b.at(idx)
 	p := &ProcDecl{
 		Attributes:  attrs,
-		HeaderStart: tokens[idx].Start,
+		HeaderStart: first.Start,
 		StartOffset: procStart,
 		BodyStart:   -1,
 		BodyEnd:     -1,
 	}
 
 	i := idx
-	if tokens[i].IsWord("LOCAL") {
+	if first.IsWord("LOCAL") {
 		p.IsLocal = true
-		i = NextCode(tokens, i+1)
+		i = b.nextCode(i + 1)
 	}
 	if i == -1 {
-		return p, len(tokens)
+		return p, len(raw)
 	}
-	if tokens[i].IsWord("EVENT") {
+	tok, _ := b.at(i)
+	if tok.IsWord("EVENT") {
 		p.IsEvent = true
-		i = NextCode(tokens, i+1)
-	} else if tokens[i].IsWord("PROCEDURE") {
-		i = NextCode(tokens, i+1)
+		i = b.nextCode(i + 1)
+	} else if tok.IsWord("PROCEDURE") {
+		i = b.nextCode(i + 1)
 	}
 	if i == -1 {
-		return p, len(tokens)
+		return p, len(raw)
 	}
+	tok, _ = b.at(i)
 
 	// Procedure name (for EVENT it can be Var@ID::EventName@ID)
 	if p.IsEvent {
 		// Scan until '('
-		nameStart := tokens[i].Start
-		lastEnd := tokens[i].End
-		for i != -1 && tokens[i].Kind != TokLParen && tokens[i].Kind != TokSemi {
-			lastEnd = tokens[i].End
-			i = NextCode(tokens, i+1)
+		nameStart := tok.Start
+		lastEnd := tok.End
+		for i != -1 {
+			cur, ok := b.at(i)
+			if !ok {
+				break
+			}
+			if cur.Kind == TokLParen || cur.Kind == TokSemi {
+				break
+			}
+			lastEnd = cur.End
+			i = b.nextCode(i + 1)
 		}
 		p.RawName = strings.TrimSpace(raw[nameStart:lastEnd])
 		p.Name = p.RawName
 		p.NameStart = nameStart
 		p.NameEnd = lastEnd
-	} else if tokens[i].Kind == TokIdent || tokens[i].Kind == TokQuotedIdent {
-		p.RawName = tokens[i].Text
-		p.Name = tokens[i].IdentName()
-		p.NameStart = tokens[i].Start
-		p.NameEnd = tokens[i].End
-		i = NextCode(tokens, i+1)
-		if i != -1 && tokens[i].Kind == TokAt {
-			idIdx := NextCode(tokens, i+1)
-			if idIdx != -1 && tokens[idIdx].Kind == TokNumber {
-				p.ID = tokens[idIdx].Text
-				i = NextCode(tokens, idIdx+1)
+	} else if tok.Kind == TokIdent || tok.Kind == TokQuotedIdent {
+		p.RawName = tok.Text
+		p.Name = tok.IdentName()
+		p.NameStart = tok.Start
+		p.NameEnd = tok.End
+		i = b.nextCode(i + 1)
+		if i != -1 {
+			if at, ok := b.at(i); ok && at.Kind == TokAt {
+				idIdx := b.nextCode(i + 1)
+				if idIdx != -1 {
+					if idTok, ok := b.at(idIdx); ok && idTok.Kind == TokNumber {
+						p.ID = idTok.Text
+						i = b.nextCode(idIdx + 1)
+					}
+				}
 			}
 		}
 	}
 
 	// Parameter list (...)
-	if i != -1 && tokens[i].Kind == TokLParen {
-		rpIdx := findMatchingParen(tokens, i)
-		if rpIdx > i {
-			p.Params = parseParamList(raw, tokens, i+1, rpIdx)
-			i = NextCode(tokens, rpIdx+1)
-		} else {
-			i = NextCode(tokens, i+1)
+	if i != -1 {
+		if lp, ok := b.at(i); ok && lp.Kind == TokLParen {
+			rpIdx := findMatchingParen(b, i)
+			if rpIdx > i {
+				p.Params = parseParamList(raw, b, i+1, rpIdx)
+				i = b.nextCode(rpIdx + 1)
+			} else {
+				i = b.nextCode(i + 1)
+			}
 		}
 	}
 
 	// Optional return value: [ReturnName] : ReturnType;
-	if i != -1 && tokens[i].Kind != TokSemi {
-		if tokens[i].Kind == TokColon {
-			// Unnamed return type: ": Boolean;"
-			i = scanUntilSemi(tokens, i)
-		} else if tokens[i].Kind == TokIdent || tokens[i].Kind == TokQuotedIdent {
-			// Named return variable: "Result : Boolean;"
-			rv := &VarDecl{
-				Name:        tokens[i].IdentName(),
-				RawName:     tokens[i].Text,
-				IsQuoted:    tokens[i].Kind == TokQuotedIdent,
-				NameStart:   tokens[i].Start,
-				NameEnd:     tokens[i].End,
-				StartOffset: tokens[i].Start,
-			}
-			next := NextCode(tokens, i+1)
-			if next != -1 && tokens[next].Kind == TokAt {
-				idIdx := NextCode(tokens, next+1)
-				if idIdx != -1 && tokens[idIdx].Kind == TokNumber {
-					rv.ID = tokens[idIdx].Text
-					next = NextCode(tokens, idIdx+1)
+	if i != -1 {
+		if cur, ok := b.at(i); ok && cur.Kind != TokSemi {
+			if cur.Kind == TokColon {
+				// Unnamed return type: ": Boolean;"
+				i = scanUntilSemi(b, i)
+			} else if cur.Kind == TokIdent || cur.Kind == TokQuotedIdent {
+				// Named return variable: "Result : Boolean;"
+				rv := &VarDecl{
+					Name:        cur.IdentName(),
+					RawName:     cur.Text,
+					IsQuoted:    cur.Kind == TokQuotedIdent,
+					NameStart:   cur.Start,
+					NameEnd:     cur.End,
+					StartOffset: cur.Start,
 				}
-			}
-			if next != -1 && tokens[next].Kind == TokColon {
-				semiIdx := scanUntilSemi(tokens, next)
-				if semiIdx > next {
-					typeText := strings.TrimSpace(raw[tokens[next].End:tokens[semiIdx].Start])
-					populateVarType(rv, typeText)
-					rv.EndOffset = tokens[semiIdx].Start
-					rv.DeclText = strings.TrimSpace(raw[rv.StartOffset:rv.EndOffset])
+				next := b.nextCode(i + 1)
+				if next != -1 {
+					if at, ok := b.at(next); ok && at.Kind == TokAt {
+						idIdx := b.nextCode(next + 1)
+						if idIdx != -1 {
+							if idTok, ok := b.at(idIdx); ok && idTok.Kind == TokNumber {
+								rv.ID = idTok.Text
+								next = b.nextCode(idIdx + 1)
+							}
+						}
+					}
 				}
-				p.ReturnVar = rv
-				i = semiIdx
+				if next != -1 {
+					if colon, ok := b.at(next); ok && colon.Kind == TokColon {
+						semiIdx := scanUntilSemi(b, next)
+						if semiIdx > next {
+							if semiTok, ok := b.at(semiIdx); ok {
+								typeText := strings.TrimSpace(raw[colon.End:semiTok.Start])
+								populateVarType(rv, typeText)
+								rv.EndOffset = semiTok.Start
+								rv.DeclText = strings.TrimSpace(raw[rv.StartOffset:rv.EndOffset])
+							}
+						}
+						p.ReturnVar = rv
+						i = semiIdx
+					} else {
+						i = scanUntilSemi(b, i)
+					}
+				} else {
+					i = scanUntilSemi(b, i)
+				}
 			} else {
-				i = scanUntilSemi(tokens, i)
+				i = scanUntilSemi(b, i)
 			}
-		} else {
-			i = scanUntilSemi(tokens, i)
 		}
 	}
 
-	if i != -1 && tokens[i].Kind == TokSemi {
-		p.HeaderEnd = tokens[i].End
-		i = NextCode(tokens, i+1)
+	if i != -1 {
+		if cur, ok := b.at(i); ok && cur.Kind == TokSemi {
+			p.HeaderEnd = cur.End
+			i = b.nextCode(i + 1)
+		}
 	}
 
 	// Optional local VAR section
-	if i != -1 && tokens[i].IsWord("VAR") {
-		vs, nextIdx := parseVarSection(raw, tokens, i)
-		p.LocalVars = vs
-		i = NextCode(tokens, nextIdx)
+	if i != -1 {
+		if cur, ok := b.at(i); ok && cur.IsWord("VAR") {
+			vs, nextIdx := parseVarSection(raw, b, i)
+			p.LocalVars = vs
+			i = nextIdx
+		}
 	}
 
 	// Procedure body BEGIN ... END;
-	if i != -1 && tokens[i].IsWord("BEGIN") {
-		p.BodyStart = tokens[i].Start
-		endIdx := scanMatchingEnd(tokens, i)
-		if endIdx >= 0 {
-			endOff := tokens[endIdx].End
-			nextIdx := endIdx + 1
-			nextCode := NextCode(tokens, endIdx+1)
-			if nextCode != -1 && tokens[nextCode].Kind == TokSemi {
-				endOff = tokens[nextCode].End
-				nextIdx = nextCode + 1
+	if i != -1 {
+		if cur, ok := b.at(i); ok && cur.IsWord("BEGIN") {
+			p.BodyStart = cur.Start
+			if endEnd, ok := scanMatchingEndRaw(raw, cur.Start); ok {
+				endOff := endEnd
+				resumePos := len(raw)
+				if nextTok, _, has := nextCodeToken(raw, endEnd); has {
+					resumePos = nextTok.Start
+					if nextTok.Kind == TokSemi {
+						endOff = nextTok.End
+						resumePos = nextTok.End
+					}
+				}
+				p.BodyEnd = endOff
+				p.EndOffset = lineEndAfter(raw, endOff)
+				return p, resumePos
 			}
-			p.BodyEnd = endOff
-			p.EndOffset = lineEndAfter(raw, endOff)
-			return p, nextIdx
+			p.BodyEnd = len(raw)
+			p.EndOffset = len(raw)
+			return p, len(raw)
 		}
-		p.BodyEnd = len(raw)
-		p.EndOffset = len(raw)
-		return p, len(tokens)
 	}
 
 	p.EndOffset = p.HeaderEnd
-	return p, i
+	if i == -1 {
+		return p, len(raw)
+	}
+	if cur, ok := b.at(i); ok {
+		return p, cur.Start
+	}
+	return p, len(raw)
 }
 
-func parseParamList(raw string, tokens []Token, startIdx, rpIdx int) []*VarDecl {
+func parseParamList(raw string, b *codeBuf, startIdx, rpIdx int) []*VarDecl {
 	var params []*VarDecl
-	i := NextCode(tokens, startIdx)
+	i := b.nextCode(startIdx)
 	for i != -1 && i < rpIdx {
-		paramStart := tokens[i].Start
+		first, ok := b.at(i)
+		if !ok {
+			break
+		}
+		paramStart := first.Start
 		isVar := false
-		if tokens[i].IsWord("VAR") {
+		if first.IsWord("VAR") {
 			isVar = true
-			i = NextCode(tokens, i+1)
+			i = b.nextCode(i + 1)
 			if i == -1 || i >= rpIdx {
+				break
+			}
+			first, ok = b.at(i)
+			if !ok {
 				break
 			}
 		}
 
-		if tokens[i].Kind != TokIdent && tokens[i].Kind != TokQuotedIdent {
+		if first.Kind != TokIdent && first.Kind != TokQuotedIdent {
 			// Skip to next ';'
-			for i < rpIdx && tokens[i].Kind != TokSemi {
+			for i < rpIdx {
+				tok, ok := b.at(i)
+				if !ok || tok.Kind == TokSemi {
+					break
+				}
 				i++
 			}
-			i = NextCode(tokens, i+1)
+			i = b.nextCode(i + 1)
 			continue
 		}
 
 		vd := &VarDecl{
-			Name:        tokens[i].IdentName(),
-			RawName:     tokens[i].Text,
-			IsQuoted:    tokens[i].Kind == TokQuotedIdent,
+			Name:        first.IdentName(),
+			RawName:     first.Text,
+			IsQuoted:    first.Kind == TokQuotedIdent,
 			IsVarParam:  isVar,
-			NameStart:   tokens[i].Start,
-			NameEnd:     tokens[i].End,
+			NameStart:   first.Start,
+			NameEnd:     first.End,
 			StartOffset: paramStart,
 		}
-		i = NextCode(tokens, i+1)
-		if i != -1 && i < rpIdx && tokens[i].Kind == TokAt {
-			idIdx := NextCode(tokens, i+1)
-			if idIdx != -1 && idIdx < rpIdx && tokens[idIdx].Kind == TokNumber {
-				vd.ID = tokens[idIdx].Text
-				i = NextCode(tokens, idIdx+1)
+		i = b.nextCode(i + 1)
+		if i != -1 && i < rpIdx {
+			if at, ok := b.at(i); ok && at.Kind == TokAt {
+				idIdx := b.nextCode(i + 1)
+				if idIdx != -1 && idIdx < rpIdx {
+					if idTok, ok := b.at(idIdx); ok && idTok.Kind == TokNumber {
+						vd.ID = idTok.Text
+						i = b.nextCode(idIdx + 1)
+					}
+				}
 			}
 		}
 
-		if i != -1 && i < rpIdx && tokens[i].Kind == TokColon {
-			typeStart := tokens[i].End
-			semiIdx := findSemiBefore(tokens, i+1, rpIdx)
-			typeEnd := tokens[rpIdx].Start
-			if semiIdx != -1 {
-				typeEnd = tokens[semiIdx].Start
-			}
-			typeText := strings.TrimSpace(raw[typeStart:typeEnd])
-			populateVarType(vd, typeText)
-			vd.EndOffset = typeEnd
-			vd.DeclText = strings.TrimSpace(raw[paramStart:typeEnd])
-			params = append(params, vd)
+		if i != -1 && i < rpIdx {
+			if colon, ok := b.at(i); ok && colon.Kind == TokColon {
+				typeStart := colon.End
+				semiIdx := findSemiBefore(b, i+1, rpIdx)
+				typeEnd := 0
+				if rp, ok := b.at(rpIdx); ok {
+					typeEnd = rp.Start
+				}
+				if semiIdx != -1 {
+					if semiTok, ok := b.at(semiIdx); ok {
+						typeEnd = semiTok.Start
+					}
+				}
+				typeText := strings.TrimSpace(raw[typeStart:typeEnd])
+				populateVarType(vd, typeText)
+				vd.EndOffset = typeEnd
+				vd.DeclText = strings.TrimSpace(raw[paramStart:typeEnd])
+				params = append(params, vd)
 
-			if semiIdx != -1 {
-				i = NextCode(tokens, semiIdx+1)
+				if semiIdx != -1 {
+					i = b.nextCode(semiIdx + 1)
+				} else {
+					break
+				}
 			} else {
 				break
 			}
@@ -466,16 +648,20 @@ func parseParamList(raw string, tokens []Token, startIdx, rpIdx int) []*VarDecl 
 	return params
 }
 
-func parseVarSection(raw string, tokens []Token, varIdx int) (*VarSection, int) {
+func parseVarSection(raw string, b *codeBuf, varIdx int) (*VarSection, int) {
+	varTok, _ := b.at(varIdx)
 	vs := &VarSection{
-		StartOffset: lineStartOf(raw, tokens[varIdx].Start),
-		VarWordPos:  tokens[varIdx].Start,
-		EndOffset:   lineEndAfter(raw, tokens[varIdx].End),
+		StartOffset: lineStartOf(raw, varTok.Start),
+		VarWordPos:  varTok.Start,
+		EndOffset:   lineEndAfter(raw, varTok.End),
 	}
 
-	i := NextCode(tokens, varIdx+1)
-	for i != -1 && i < len(tokens) {
-		tok := tokens[i]
+	i := b.nextCode(varIdx + 1)
+	for i != -1 {
+		tok, ok := b.at(i)
+		if !ok {
+			break
+		}
 		// Stop when we reach BEGIN, PROCEDURE, LOCAL, EVENT, or an attribute '['.
 		if tok.IsWord("BEGIN") || tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket {
 			break
@@ -494,82 +680,104 @@ func parseVarSection(raw string, tokens []Token, varIdx int) (*VarSection, int) 
 			StartOffset: declLineStart,
 		}
 
-		j := NextCode(tokens, i+1)
-		if j != -1 && tokens[j].Kind == TokAt {
-			idIdx := NextCode(tokens, j+1)
-			if idIdx != -1 && tokens[idIdx].Kind == TokNumber {
-				vd.ID = tokens[idIdx].Text
-				j = NextCode(tokens, idIdx+1)
+		j := b.nextCode(i + 1)
+		if j != -1 {
+			if at, ok := b.at(j); ok && at.Kind == TokAt {
+				idIdx := b.nextCode(j + 1)
+				if idIdx != -1 {
+					if idTok, ok := b.at(idIdx); ok && idTok.Kind == TokNumber {
+						vd.ID = idTok.Text
+						j = b.nextCode(idIdx + 1)
+					}
+				}
 			}
 		}
-		if j == -1 || tokens[j].Kind != TokColon {
+		if j == -1 {
+			break
+		}
+		colon, ok := b.at(j)
+		if !ok || colon.Kind != TokColon {
 			break
 		}
 
-		typeStart := tokens[j].End
+		typeStart := colon.End
 		// Scan until ';' at paren/bracket depth 0.
 		// Special handling for TextConst that may wrap quotes across lines.
-		semiIdx := scanVarDeclSemi(raw, tokens, j+1)
+		semiIdx := scanVarDeclSemi(raw, b, j+1)
 		if semiIdx == -1 {
 			break
 		}
+		semiTok, ok := b.at(semiIdx)
+		if !ok {
+			break
+		}
 
-		typeText := strings.TrimSpace(raw[typeStart:tokens[semiIdx].Start])
+		typeText := strings.TrimSpace(raw[typeStart:semiTok.Start])
 		populateVarType(vd, typeText)
-		vd.DeclText = strings.TrimSpace(raw[tok.Start:tokens[semiIdx].End])
-		vd.EndOffset = lineEndAfter(raw, tokens[semiIdx].End)
+		vd.DeclText = strings.TrimSpace(raw[tok.Start:semiTok.End])
+		vd.EndOffset = lineEndAfter(raw, semiTok.End)
 		vs.Decls = append(vs.Decls, vd)
 		vs.EndOffset = vd.EndOffset
 
-		i = NextCode(tokens, semiIdx+1)
+		i = b.nextCode(semiIdx + 1)
 	}
 
 	return vs, i
 }
 
 // scanVarDeclSemi finds the terminating ';' of a VAR declaration.
-func scanVarDeclSemi(raw string, tokens []Token, startIdx int) int {
+func scanVarDeclSemi(raw string, b *codeBuf, startIdx int) int {
 	// Check if this is a TextConst declaration (could have multi-line wrapped string).
-	firstType := NextCode(tokens, startIdx)
-	if firstType != -1 && tokens[firstType].IsWord("TextConst") {
-		// Scan raw bytes from after TextConst tracking single-quoted strings across newlines!
-		pos := tokens[firstType].End
-		inStr := false
-		for pos < len(raw) {
-			ch := raw[pos]
-			if ch == '\'' {
-				if inStr {
-					if pos+1 < len(raw) && raw[pos+1] == '\'' {
-						pos += 2
-						continue
+	firstType := b.nextCode(startIdx)
+	if firstType != -1 {
+		if ft, ok := b.at(firstType); ok && ft.IsWord("TextConst") {
+			// Scan raw bytes from after TextConst tracking single-quoted strings across newlines!
+			pos := ft.End
+			inStr := false
+			for pos < len(raw) {
+				ch := raw[pos]
+				if ch == '\'' {
+					if inStr {
+						if pos+1 < len(raw) && raw[pos+1] == '\'' {
+							pos += 2
+							continue
+						}
+						inStr = false
+					} else {
+						inStr = true
 					}
-					inStr = false
-				} else {
-					inStr = true
+					pos++
+					continue
+				}
+				if !inStr && ch == ';' {
+					// Find the token starting at pos.
+					for k := firstType + 1; ; k++ {
+						tok, ok := b.at(k)
+						if !ok {
+							break
+						}
+						if tok.Start == pos && tok.Kind == TokSemi {
+							return k
+						}
+						if tok.Start > pos {
+							break
+						}
+					}
+					break
 				}
 				pos++
-				continue
 			}
-			if !inStr && ch == ';' {
-				// Find the token starting at pos.
-				for k := firstType + 1; k < len(tokens); k++ {
-					if tokens[k].Start == pos && tokens[k].Kind == TokSemi {
-						return k
-					}
-					if tokens[k].Start > pos {
-						break
-					}
-				}
-				break
-			}
-			pos++
 		}
 	}
 
 	pDepth := 0
 	bDepth := 0
-	for k := startIdx; k < len(tokens); k++ {
-		switch tokens[k].Kind {
+	for k := startIdx; ; k++ {
+		tok, ok := b.at(k)
+		if !ok {
+			break
+		}
+		switch tok.Kind {
 		case TokLParen:
 			pDepth++
 		case TokRParen:
@@ -593,97 +801,93 @@ func scanVarDeclSemi(raw string, tokens []Token, startIdx int) int {
 
 func populateVarType(vd *VarDecl, typeText string) {
 	vd.TypeText = typeText
-	tTokens := Lex(typeText)
-	var words []string
-	for _, t := range tTokens {
-		if t.IsTrivia() {
-			continue
+	// Stream the small type expression instead of calling Lex(typeText) so
+	// parsing declarations does not allocate token slices for every variable.
+	baseChosen := false
+	wantSubtype := false
+	skipArray := false
+	pos := 0
+	for pos < len(typeText) {
+		tok, next, ok := nextCodeToken(typeText, pos)
+		if !ok {
+			break
 		}
-		if t.Kind == TokIdent {
-			upper := strings.ToUpper(t.Text)
-			switch upper {
-			case "TEMPORARY":
+		pos = next
+
+		word := ""
+		if tok.Kind == TokIdent {
+			switch {
+			case strings.EqualFold(tok.Text, "TEMPORARY"):
 				vd.IsTemporary = true
-			case "WITHEVENTS":
+			case strings.EqualFold(tok.Text, "WITHEVENTS"):
 				vd.IsWithEvents = true
-			case "INDATASET":
+			case strings.EqualFold(tok.Text, "INDATASET"):
 				vd.IsInDataSet = true
-			case "TEXTCONST":
+			case strings.EqualFold(tok.Text, "TEXTCONST"):
 				vd.IsTextConst = true
 			}
-			words = append(words, t.Text)
-		} else if t.Kind == TokNumber {
-			words = append(words, t.Text)
+			word = tok.Text
+		} else if tok.Kind == TokNumber {
+			word = tok.Text
+		} else {
+			continue
 		}
-	}
 
-	// Determine BaseType and optional SubtypeID (e.g. "TEMPORARY Record 32", "ARRAY [10] OF Codeunit 80").
-	idx := 0
-	// Skip ARRAY ... OF
-	for idx < len(words) {
-		if strings.EqualFold(words[idx], "ARRAY") {
-			for idx < len(words) && !strings.EqualFold(words[idx], "OF") {
-				idx++
-			}
-			if idx < len(words) && strings.EqualFold(words[idx], "OF") {
-				idx++
+		if baseChosen {
+			if wantSubtype {
+				if id, err := strconv.Atoi(word); err == nil {
+					vd.SubtypeID = id
+				}
+				wantSubtype = false
 			}
 			continue
 		}
-		if strings.EqualFold(words[idx], "TEMPORARY") {
-			idx++
+		if skipArray {
+			if strings.EqualFold(word, "OF") {
+				skipArray = false
+			}
 			continue
 		}
-		break
-	}
-	if idx < len(words) {
-		vd.BaseType = words[idx]
-		if idx+1 < len(words) {
-			if id, err := strconv.Atoi(words[idx+1]); err == nil {
-				vd.SubtypeID = id
-			}
+		if strings.EqualFold(word, "ARRAY") {
+			skipArray = true
+			continue
 		}
+		if strings.EqualFold(word, "TEMPORARY") {
+			continue
+		}
+		vd.BaseType = word
+		baseChosen = true
+		wantSubtype = true
 	}
 }
 
-func scanMatchingEnd(tokens []Token, beginIdx int) int {
+func findMatchingParen(b *codeBuf, lpIdx int) int {
 	depth := 0
-	for i := beginIdx; i < len(tokens); i++ {
-		if tokens[i].IsTrivia() {
-			continue
+	for i := lpIdx; ; i++ {
+		tok, ok := b.at(i)
+		if !ok {
+			return -1
 		}
-		if tokens[i].IsWord("BEGIN") || tokens[i].IsWord("CASE") {
+		if tok.Kind == TokLParen {
 			depth++
-		} else if tokens[i].IsWord("END") {
+		} else if tok.Kind == TokRParen {
 			depth--
 			if depth == 0 {
 				return i
 			}
 		}
 	}
-	return -1
 }
 
-func findMatchingParen(tokens []Token, lpIdx int) int {
-	depth := 0
-	for i := lpIdx; i < len(tokens); i++ {
-		if tokens[i].Kind == TokLParen {
-			depth++
-		} else if tokens[i].Kind == TokRParen {
-			depth--
-			if depth == 0 {
-				return i
-			}
-		}
-	}
-	return -1
-}
-
-func findSemiBefore(tokens []Token, startIdx, endIdx int) int {
+func findSemiBefore(b *codeBuf, startIdx, endIdx int) int {
 	pDepth := 0
 	bDepth := 0
 	for i := startIdx; i < endIdx; i++ {
-		switch tokens[i].Kind {
+		tok, ok := b.at(i)
+		if !ok {
+			break
+		}
+		switch tok.Kind {
 		case TokLParen:
 			pDepth++
 		case TokRParen:
@@ -705,13 +909,16 @@ func findSemiBefore(tokens []Token, startIdx, endIdx int) int {
 	return -1
 }
 
-func scanUntilSemi(tokens []Token, startIdx int) int {
-	for i := startIdx; i < len(tokens); i++ {
-		if tokens[i].Kind == TokSemi {
+func scanUntilSemi(b *codeBuf, startIdx int) int {
+	for i := startIdx; ; i++ {
+		tok, ok := b.at(i)
+		if !ok {
+			return b.lastIndex()
+		}
+		if tok.Kind == TokSemi {
 			return i
 		}
 	}
-	return len(tokens) - 1
 }
 
 // NormalizeSignature produces a comparison form of C/AL source text: comments and

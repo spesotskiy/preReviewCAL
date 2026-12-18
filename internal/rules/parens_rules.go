@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -41,15 +42,9 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		newBody, d := fixCallParensInBody(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
 	}
 
 	// CODE procedures.
@@ -69,29 +64,30 @@ func runCallParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *dif
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			newBody, d := fixCallParensInBody(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
-			if newBody != body {
+			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
+					start:   proc.BodyStart + be.start,
+					end:     proc.BodyStart + be.end,
+					newText: be.newText,
 				})
 			}
 		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, codeEdits)...)
 	}
 
-	return spanEdits, diags
+	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
 func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	edits, diags := fixCallParensEdits(body, scope, osym, changedLines, obj, fileBaseOffset)
+	return applyTextEdits(body, edits), diags
+}
+
+// fixCallParensEdits returns one single-line textEdit per call-paren fix in
+// body (offsets relative to body).
+func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
 	tokens := cal.Lex(body)
 	var edits []textEdit
 	var diags []Diagnostic
@@ -212,12 +208,12 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 				newText: "()",
 			})
 			diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
-				obj.LineOfOffset(fileBaseOffset + tok.Start), true,
+				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
 				i18n.MsgCAL020AddedParens, name))
 		}
 	}
 
-	return applyTextEdits(body, edits), diags
+	return edits, diags
 }
 
 // isStandaloneStatementCall checks whether the expression ending at identIdx (starting at receiver)
@@ -280,15 +276,9 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 			continue
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
-		newBody, d := fixRedundantParensInBody(body, us, obj, tr.StartOffset+td.BodyStart)
+		bodyEdits, d := fixRedundantParensEdits(body, us, obj, tr.StartOffset+td.BodyStart)
 		diags = append(diags, d...)
-		if newBody != body {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart,
-				End:     tr.StartOffset + td.BodyEnd,
-				NewText: newBody,
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
 	}
 
 	// CODE procedures.
@@ -304,30 +294,35 @@ func runRedundantParensRule(obj *objectfile.ObjectFile, _ *config.Config, fscope
 				continue
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-			newBody, d := fixRedundantParensInBody(body, us, obj, obj.Code.StartOffset+proc.BodyStart)
+			bodyEdits, d := fixRedundantParensEdits(body, us, obj, obj.Code.StartOffset+proc.BodyStart)
 			diags = append(diags, d...)
-			if newBody != body {
+			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart,
-					end:     proc.BodyEnd,
-					newText: newBody,
+					start:   proc.BodyStart + be.start,
+					end:     proc.BodyStart + be.end,
+					newText: be.newText,
 				})
 			}
 		}
-		if len(codeEdits) > 0 {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset,
-				End:     obj.Code.EndOffset,
-				NewText: applyTextEdits(obj.Code.Raw, codeEdits),
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, codeEdits)...)
 	}
 
-	return spanEdits, diags
+	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
 func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	edits, diags := fixRedundantParensEdits(body, us, obj, fileBaseOffset)
+	return applyTextEdits(body, edits), diags
+}
+
+// fixRedundantParensEdits runs the same fixpoint passes as the former
+// string-based helper, but returns one single-line textEdit per removed
+// parenthesis in ORIGINAL body coordinates. Each pass operates on the
+// already-rewritten text, so its edits are composed onto the accumulated
+// orig -> cur layer with composeTextEdits.
+func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int) ([]textEdit, []Diagnostic) {
 	var diags []Diagnostic
+	var origEdits []textEdit
 	cur := body
 
 	for {
@@ -356,10 +351,339 @@ func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectf
 		if next == cur {
 			break
 		}
+		origEdits = composeTextEdits(body, origEdits, edits)
 		cur = next
 	}
 
-	return cur, diags
+	return origEdits, diags
+}
+
+// composeTextEdits composes two edit layers: prev maps orig -> cur and next
+// maps cur -> final. It returns sorted, disjoint, minimal edits that map
+// orig -> final directly, with no-op edits omitted, such that:
+//
+//	applyTextEdits(orig, result) == applyTextEdits(applyTextEdits(orig, prev), next)
+func composeTextEdits(orig string, prev, next []textEdit) []textEdit {
+	normPrev := normalizeTextEdits(orig, prev)
+	normNext := normalizeTextEdits(applyTextEdits(orig, normPrev), next)
+	if len(normPrev) == 0 {
+		return append([]textEdit(nil), normNext...)
+	}
+	if len(normNext) == 0 {
+		return append([]textEdit(nil), normPrev...)
+	}
+
+	cur := applyTextEdits(orig, normPrev)
+
+	// Build a piecewise partition of cur into untouched atoms (which map 1:1
+	// to orig) and replacement atoms (each owned by one prev edit).
+	type composeAtom struct {
+		isPrev             bool
+		curStart, curEnd   int
+		origStart, origEnd int
+	}
+	atoms := make([]composeAtom, 0, len(normPrev)*2+1)
+	prevCurStart := make([]int, len(normPrev))
+	prevCurEnd := make([]int, len(normPrev))
+	curPos, origPos := 0, 0
+	for i, p := range normPrev {
+		if p.start > origPos {
+			l := p.start - origPos
+			atoms = append(atoms, composeAtom{
+				isPrev:   false,
+				curStart: curPos, curEnd: curPos + l,
+				origStart: origPos, origEnd: p.start,
+			})
+			curPos += l
+		}
+		prevCurStart[i] = curPos
+		outLen := len(p.newText)
+		prevCurEnd[i] = curPos + outLen
+		if outLen > 0 {
+			atoms = append(atoms, composeAtom{
+				isPrev:   true,
+				curStart: curPos, curEnd: curPos + outLen,
+				origStart: p.start, origEnd: p.end,
+			})
+		}
+		curPos += outLen
+		origPos = p.end
+	}
+	if origPos < len(orig) {
+		l := len(orig) - origPos
+		atoms = append(atoms, composeAtom{
+			isPrev:   false,
+			curStart: curPos, curEnd: curPos + l,
+			origStart: origPos, origEnd: len(orig),
+		})
+	}
+
+	// Union prev and next edits whose cur-space intervals overlap or touch.
+	total := len(normPrev) + len(normNext)
+	parent := make([]int, total)
+	for i := range parent {
+		parent[i] = i
+	}
+	find := func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			parent[rb] = ra
+		}
+	}
+	for ni, n := range normNext {
+		nn := len(normPrev) + ni
+		for pi := range normPrev {
+			if prevCurStart[pi] <= n.end && n.start <= prevCurEnd[pi] {
+				union(pi, nn)
+			}
+		}
+	}
+
+	type composeComp struct {
+		root   int
+		pIdxs  []int
+		nIdxs  []int
+		oStart int
+		oEnd   int
+		cStart int
+		cEnd   int
+	}
+	compByRoot := make(map[int]*composeComp)
+	getComp := func(root int) *composeComp {
+		c := compByRoot[root]
+		if c == nil {
+			c = &composeComp{root: root}
+			compByRoot[root] = c
+		}
+		return c
+	}
+	for pi := range normPrev {
+		r := find(pi)
+		c := getComp(r)
+		c.pIdxs = append(c.pIdxs, pi)
+	}
+	for ni := range normNext {
+		r := find(len(normPrev) + ni)
+		c := getComp(r)
+		c.nIdxs = append(c.nIdxs, ni)
+	}
+	comps := make([]*composeComp, 0, len(compByRoot))
+	for _, c := range compByRoot {
+		comps = append(comps, c)
+	}
+
+	type composed struct {
+		edit     textEdit
+		curStart int
+	}
+	results := make([]composed, 0, len(comps))
+	for _, c := range comps {
+		hasOrig := false
+		oStart, oEnd := 0, 0
+		incOrig := func(a, b int) {
+			if !hasOrig {
+				oStart, oEnd, hasOrig = a, b, true
+				return
+			}
+			if a < oStart {
+				oStart = a
+			}
+			if b > oEnd {
+				oEnd = b
+			}
+		}
+		cStart, cEnd := -1, -1
+		incCur := func(a, b int) {
+			if cStart < 0 {
+				cStart, cEnd = a, b
+				return
+			}
+			if a < cStart {
+				cStart = a
+			}
+			if b > cEnd {
+				cEnd = b
+			}
+		}
+
+		for _, pi := range c.pIdxs {
+			p := normPrev[pi]
+			incOrig(p.start, p.end)
+			incCur(prevCurStart[pi], prevCurEnd[pi])
+		}
+		for _, ni := range c.nIdxs {
+			n := normNext[ni]
+			incCur(n.start, n.end)
+			if n.start == n.end {
+				continue
+			}
+			for _, at := range atoms {
+				if at.curEnd <= n.start || at.curStart >= n.end {
+					continue
+				}
+				if at.isPrev {
+					incOrig(at.origStart, at.origEnd)
+					continue
+				}
+				is := n.start
+				if at.curStart > is {
+					is = at.curStart
+				}
+				ie := n.end
+				if at.curEnd < ie {
+					ie = at.curEnd
+				}
+				incOrig(at.origStart+(is-at.curStart), at.origStart+(ie-at.curStart))
+			}
+		}
+		if !hasOrig {
+			for _, ni := range c.nIdxs {
+				n := normNext[ni]
+				op := mapCurPointToOrig(normPrev, len(orig), n.start)
+				incOrig(op, op)
+			}
+		}
+		if !hasOrig || cStart < 0 {
+			continue
+		}
+
+		local := make([]textEdit, 0, len(c.nIdxs))
+		for _, ni := range c.nIdxs {
+			n := normNext[ni]
+			local = append(local, textEdit{
+				start:   n.start - cStart,
+				end:     n.end - cStart,
+				newText: n.newText,
+			})
+		}
+		finalText := applyTextEdits(cur[cStart:cEnd], local)
+		if finalText == orig[oStart:oEnd] {
+			continue
+		}
+		results = append(results, composed{
+			edit:     textEdit{start: oStart, end: oEnd, newText: finalText},
+			curStart: cStart,
+		})
+	}
+
+	sort.SliceStable(results, func(i, j int) bool {
+		if results[i].edit.start != results[j].edit.start {
+			return results[i].edit.start < results[j].edit.start
+		}
+		if results[i].edit.end != results[j].edit.end {
+			return results[i].edit.end < results[j].edit.end
+		}
+		return results[i].curStart < results[j].curStart
+	})
+	out := make([]textEdit, 0, len(results))
+	for _, r := range results {
+		out = append(out, r.edit)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// normalizeTextEdits applies applyTextEdits' selection semantics to edits and
+// returns sorted, disjoint, non-noop edits. Same-point insertions are combined
+// in stable order; a replacement whose output equals the source slice is
+// dropped while still advancing the overlap cursor.
+func normalizeTextEdits(src string, edits []textEdit) []textEdit {
+	if len(edits) == 0 {
+		return nil
+	}
+	sorted := make([]textEdit, len(edits))
+	copy(sorted, edits)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].start != sorted[j].start {
+			return sorted[i].start < sorted[j].start
+		}
+		return sorted[i].end < sorted[j].end
+	})
+	out := make([]textEdit, 0, len(sorted))
+	cursor := 0
+	for i := 0; i < len(sorted); {
+		ed := sorted[i]
+		if ed.start < 0 || ed.end < ed.start || ed.end > len(src) {
+			i++
+			continue
+		}
+		if ed.start < cursor {
+			i++
+			continue
+		}
+		s := ed.start
+		j := i
+		var ins strings.Builder
+		for j < len(sorted) && sorted[j].start == s && sorted[j].end == s {
+			ins.WriteString(sorted[j].newText)
+			j++
+		}
+		if j < len(sorted) && sorted[j].start == s {
+			rep := sorted[j]
+			if rep.end < s || rep.end > len(src) {
+				i = j + 1
+				continue
+			}
+			if rep.newText == src[s:rep.end] {
+				if ins.Len() > 0 {
+					out = append(out, textEdit{start: s, end: s, newText: ins.String()})
+				}
+			} else {
+				combined := ins.String() + rep.newText
+				if combined != src[s:rep.end] {
+					out = append(out, textEdit{start: s, end: rep.end, newText: combined})
+				}
+			}
+			cursor = rep.end
+			j++
+			for j < len(sorted) && sorted[j].start == s {
+				j++
+			}
+			i = j
+			continue
+		}
+		if ins.Len() > 0 {
+			out = append(out, textEdit{start: s, end: s, newText: ins.String()})
+		}
+		if s > cursor {
+			cursor = s
+		}
+		i = j
+	}
+	return out
+}
+
+// mapCurPointToOrig maps a zero-length insertion point in cur coordinates to
+// an orig position under the normalized prev layer.
+func mapCurPointToOrig(normPrev []textEdit, origLen, pos int) int {
+	curPos, origPos := 0, 0
+	for _, e := range normPrev {
+		untouched := e.start - origPos
+		if pos <= curPos+untouched {
+			return origPos + (pos - curPos)
+		}
+		curPos += untouched
+		origPos = e.start
+		outLen := len(e.newText)
+		if outLen > 0 && pos < curPos+outLen {
+			return e.start
+		}
+		curPos += outLen
+		origPos = e.end
+	}
+	if pos <= curPos+(origLen-origPos) {
+		return origPos + (pos - curPos)
+	}
+	return origLen
 }
 
 // parenRemovalText returns the replacement text for a removed '(' or ')'.

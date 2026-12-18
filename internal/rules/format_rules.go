@@ -2,7 +2,6 @@ package rules
 
 import (
 	"regexp"
-	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -32,50 +31,17 @@ func runFormatRules(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfi
 		}
 		edits, d := formatTrigger(tr, cfg, obj, ws, us, osym)
 		diags = append(diags, d...)
-		for _, ed := range edits {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + ed.start,
-				End:     tr.StartOffset + ed.end,
-				NewText: ed.newText,
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
 	}
 
 	// CODE section: emit per-part SpanEdits localized to edited procedures/var sections.
 	if obj.Code != nil {
 		edits, d := formatCodeSection(obj.Code, cfg, obj, ws, fscope, cs, osym)
 		diags = append(diags, d...)
-		for _, ed := range edits {
-			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   obj.Code.StartOffset + ed.start,
-				End:     obj.Code.StartOffset + ed.end,
-				NewText: ed.newText,
-			})
-		}
+		spanEdits = append(spanEdits, textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, edits)...)
 	}
 
-	sort.Slice(spanEdits, func(i, j int) bool {
-		if spanEdits[i].Start != spanEdits[j].Start {
-			return spanEdits[i].Start < spanEdits[j].Start
-		}
-		return spanEdits[i].End < spanEdits[j].End
-	})
-	// Guarantee strictly non-overlapping edits: skip any later candidate that
-	// overlaps an earlier one, matching ApplyEdits/remapLines semantics.
-	if len(spanEdits) > 1 {
-		filtered := spanEdits[:1]
-		cursor := spanEdits[0].End
-		for _, ed := range spanEdits[1:] {
-			if ed.Start < cursor {
-				continue
-			}
-			filtered = append(filtered, ed)
-			cursor = ed.End
-		}
-		spanEdits = filtered
-	}
-
-	return spanEdits, diags
+	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
 func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, osym *objectSymbols) ([]textEdit, []Diagnostic) {

@@ -84,16 +84,17 @@ flowchart LR
   3. Убрать лишнюю аллокацию `strings.ReplaceAll(b.String(), "()", "")` в `normLineForAlign` (пропускать `()` в одном проходе `strings.Builder` с сохранением точной семантики).
 - **Критерии приёмки:** `testing.AllocsPerRun == 0` для однострочного fast-path; parity-тесты с эталонной реализацией на CRLF и многострочных спанах зелёные; все тесты зелёные.
 
-### E1.3. Точечные `SpanEdit` в остальных правилах и потоковый `ParseCodeSection` (волна 2, по данным `pprof`)
+### E1.3. Точечные `SpanEdit` в остальных правилах и потоковый `ParseCodeSection` (волны 2–3, по данным `pprof`) — ✅ выполнено (`e663c1f`..`cb2447d`)
 - **Зависит от:** E1.1, E1.2
-- **Файлы:** `internal/rules/naming_rules.go`, `internal/rules/parens_rules.go`, `internal/rules/vars_rules.go`, `internal/rules/textconst_rule.go`, `internal/cal/parser.go`, `internal/rules/duplicate_name_rule.go`
+- **Файлы:** `internal/rules/engine.go`, `internal/rules/format_rules.go`, `internal/rules/naming_rules.go`, `internal/rules/parens_rules.go`, `internal/rules/vars_rules.go`, `internal/rules/textconst_rule.go`, `internal/rules/duplicate_name_rule.go`, `internal/rules/linemap.go`, `internal/cal/lexer.go`, `internal/cal/parser.go`
 - **Контекст:** CPU-профиль после волны 1 выявил два реальных узких места: (1) монолитные `SpanEdit` на всю секцию `CODE` в `vars_rules.go`, `textconst_rule.go`, `naming_rules.go` и `parens_rules.go` (54,6% CPU в `Process`, 19% в `ProcessDiff`, причём `CAL010–CAL021` — однострочные правки, которые после дробления попадут в 0-alloc fast-path E1.2); (2) `cal.ParseCodeSection` целиком вызывает `cal.Lex(raw)` по всем процедурам на каждом мутирующем проходе (~50% CPU в `ProcessDiff`, даже когда изменены 2 из 400 процедур).
 - **Шаги:**
-  1. Перевести `naming_rules.go` (`CAL010`–`CAL012`) и `parens_rules.go` (`CAL020`, `CAL021`) на точечные `SpanEdit` по `codeEdits` (вместо `applyTextEdits(obj.Code.Raw, ...)`).
-  2. Перевести `vars_rules.go` (`CAL001`, `CAL002`, `CAL004`, Pass 9) и `textconst_rule.go` (`CAL006`) на точечные `SpanEdit` по затронутым `VAR`/процедурам.
-  3. В `internal/cal/parser.go` заменить полный `Lex(raw)` внутри `ParseCodeSection` на потоковое сканирование тел процедур `BEGIN … END;` без аллокации `[]Token` для тел (лексить только заголовки, атрибуты и `VAR`-секции).
-  4. Проверить и сократить лишнее сканирование нетронутых процедур в diff-режиме для `runDuplicateNameRule` (`CAL041`, 16,6% в `ProcessDiff`) и `runEmptyTriggersAndProcsRule` (Pass 9, 12,3%).
+  1. Перевести `naming_rules.go` (`CAL010`–`CAL012`) и `parens_rules.go` (`CAL020`, `CAL021`, с точным композитором `composeTextEdits` для 3+ вложенных скобок и вставок `" "`) на точечные `SpanEdit` + вынести единый `textEditsToSpanEdits`/`sortAndFilterSpanEdits` в `engine.go`.
+  2. Перевести `vars_rules.go` (`CAL001`, `CAL002`, `CAL004`, Pass 9) и `textconst_rule.go` (`CAL006`) на точечные `SpanEdit` по затронутым `VAR`/процедурам; исправить пересчёт `OriginalLine` в `linemap.go` при точечном удалении целых строк.
+  3. В `internal/cal/parser.go` и `lexer.go` заменить полный `Lex(raw)` внутри `ParseCodeSection`/`ParseTrigger` на потоковое сканирование тел процедур `BEGIN … END;` поверх общего `scanTokenAt` в `lexer.go` + полный parity-тест по всем `testdata`.
+  4. Сократить лишнее сканирование нетронутых процедур в diff-режиме для `runDuplicateNameRule` (`CAL041`, 16,6% в `ProcessDiff`) и `runEmptyTriggersAndProcsRule` (Pass 9, 12,3%).
 - **Критерии приёмки:** все тесты и golden-тесты байт-в-байт зелёные; `ProcessLargeCodeunit/N=400` ускорен минимум в 2 раза, `ProcessDiffLargeCodeunit/N=400` ускорен ощутимо по времени и аллокациям (подтверждено E0.1 и `pprof`).
+- **Фактический результат (vs baseline `4cdf7d9`):** `ProcessLargeCodeunit/N=400` — 415,0 → **187,4 мс** (×2,22, строго линейный рост `400/200 = 1,84×`); `ProcessDiffLargeCodeunit/N=400` — 95,7 → **46,5 мс** (×2,06), память 197,4 → **51,6 МБ** (×3,82 меньше), аллокации 534k → **177k** (×3,01 меньше); `BenchmarkParseCodeSectionLarge` — **1,64 мс** (235,6 МБ/с); доля `remapLines` упала с 54,6% → 3,4% (`Process`) и 19,0% → 1,05% (`ProcessDiff`).
 
 ---
 
