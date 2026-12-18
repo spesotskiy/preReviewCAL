@@ -121,6 +121,14 @@ const (
 	// the corresponding primary key field. The single-Code-PK Setup-table
 	// idiom (GLSetup.GET()) is exempt. Check-only: never modifies file bytes.
 	RuleRecordGetArgs = "CAL063"
+
+	RuleTempPrefix     = "CAL013"
+	RuleRunTrigger     = "CAL022"
+	RuleStrSubstNo     = "CAL023"
+	RuleObjectID       = "CAL024"
+	RuleFilterMask     = "CAL068"
+	RuleRelationLength = "CAL069"
+	RuleTempTrigger    = "CAL071"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -253,6 +261,7 @@ type FileNamingConfig struct {
 }
 
 type RuleConfig struct {
+	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
 	IndentSize int    `json:"indentSize,omitempty"`
@@ -527,6 +536,7 @@ func Load(path string) (*Config, error) {
 // pointer so that omitting it in JSON keeps the default value while an explicit
 // "" clears (disables) the exclusion.
 type rawRuleConfig struct {
+	AutoFix        *bool   `json:"autoFix,omitempty"`
 	Enabled        *bool   `json:"enabled,omitempty"`
 	Suffix         string  `json:"suffix,omitempty"`
 	IndentSize     int     `json:"indentSize,omitempty"`
@@ -705,6 +715,9 @@ func Parse(data []byte) (*Config, error) {
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
 		existing := cfg.Rules[upper]
+		if rc.AutoFix != nil {
+			existing.AutoFix = boolPtr(*rc.AutoFix)
+		}
 		if rc.Enabled != nil {
 			existing.Enabled = boolPtr(*rc.Enabled)
 		}
@@ -807,6 +820,21 @@ func (c *Config) IsRuleEnabled(code string) bool {
 		return true
 	}
 	return *rc.Enabled
+}
+
+// AutoFixEnabled selects edits vs diagnostics for the configurable fixes.
+// CAL052 remains read-only for existing configurations.
+func (c *Config) AutoFixEnabled(code string) bool {
+	if !c.IsRuleEnabled(code) {
+		return false
+	}
+	code = strings.ToUpper(code)
+	if c != nil {
+		if v := c.Rules[code].AutoFix; v != nil {
+			return *v
+		}
+	}
+	return code != RuleRecordAccess
 }
 
 // SetRuleEnabled toggles a rule in-memory.
