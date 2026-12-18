@@ -1,0 +1,428 @@
+package finsql
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"prereviewcal/internal/codec"
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/textpos"
+)
+
+// Runner executes finsql.exe operations strictly one at a time because the
+// NAV development environment locks the database while it runs.
+type Runner struct {
+	cfg       config.FinsqlConfig
+	lang      string
+	now       func() time.Time
+	resultDir string
+	workDir   string
+	opLock    chan struct{}
+}
+
+// Option customizes a Runner.
+type Option func(*Runner)
+
+// WithClock injects a deterministic clock for Date/Time and result timestamps.
+func WithClock(now func() time.Time) Option {
+	return func(r *Runner) {
+		if now != nil {
+			r.now = now
+		}
+	}
+}
+
+// WithLanguage sets the language ("rus" or "enu") used for dateFormat defaults.
+func WithLanguage(lang string) Option {
+	return func(r *Runner) {
+		if norm, ok := config.NormalizeLanguage(lang); ok {
+			r.lang = norm
+		}
+	}
+}
+
+// WithResultDir overrides the directory for .prereviewcal/compile/*.json files.
+func WithResultDir(dir string) Option {
+	return func(r *Runner) {
+		if strings.TrimSpace(dir) != "" {
+			r.resultDir = dir
+		}
+	}
+}
+
+// WithWorkingDir overrides the working directory for finsql.exe and for
+// locating navcommandresult.txt written outside the logfile folder.
+func WithWorkingDir(dir string) Option {
+	return func(r *Runner) {
+		r.workDir = dir
+	}
+}
+
+// NewRunner creates a Runner for cfg.
+func NewRunner(cfg config.FinsqlConfig, opts ...Option) *Runner {
+	r := &Runner{
+		cfg:       cfg,
+		lang:      config.DefaultLanguage,
+		now:       time.Now,
+		resultDir: filepath.Join(".prereviewcal", "compile"),
+		opLock:    make(chan struct{}, 1),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(r)
+		}
+	}
+	if norm, ok := config.NormalizeLanguage(r.lang); ok {
+		r.lang = norm
+	} else {
+		r.lang = config.DefaultLanguage
+	}
+	return r
+}
+
+// Config returns the runner configuration.
+func (r *Runner) Config() config.FinsqlConfig {
+	return r.cfg
+}
+
+func (r *Runner) resolveFinsqlPath() (string, error) {
+	if envPath := strings.TrimSpace(os.Getenv("PREREVIEWCAL_FINSQL")); envPath != "" {
+		return envPath, nil
+	}
+	if p := strings.TrimSpace(r.cfg.Path); p != "" {
+		return p, nil
+	}
+	return "", fmt.Errorf("finsql path is not configured (set finsql.path or PREREVIEWCAL_FINSQL)")
+}
+
+func (r *Runner) acquire(ctx context.Context) (context.Context, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	opCtx, cancel := context.WithTimeout(ctx, r.cfg.EffectiveTimeout())
+	select {
+	case r.opLock <- struct{}{}:
+		release := func() {
+			<-r.opLock
+			cancel()
+		}
+		return opCtx, release, nil
+	case <-opCtx.Done():
+		cancel()
+		return nil, nil, opCtx.Err()
+	}
+}
+
+// ImportFile imports a single UTF-8 NAV object file into the NAV database
+// (importobjects only). The working file is never modified.
+func (r *Runner) ImportFile(ctx context.Context, filePath string) (Result, error) {
+	return r.importFile(ctx, filePath, false)
+}
+
+// CompileFile imports a single UTF-8 NAV object file and compiles it with
+// finsql.exe (importobjects + compileobjects).
+func (r *Runner) CompileFile(ctx context.Context, filePath string) (Result, error) {
+	return r.importFile(ctx, filePath, true)
+}
+
+// ImportAndCompile runs the import pipeline and optionally compiles the object.
+func (r *Runner) ImportAndCompile(ctx context.Context, filePath string, compile bool) (Result, error) {
+	return r.importFile(ctx, filePath, compile)
+}
+
+func (r *Runner) importFile(ctx context.Context, filePath string, doCompile bool) (Result, error) {
+	opCtx, release, err := r.acquire(ctx)
+	if err != nil {
+		return Result{FilePath: filepath.Clean(filePath), OK: false, Diagnostics: []Diagnostic{}}, err
+	}
+	defer release()
+
+	now := r.now()
+	res := Result{
+		FilePath:    filepath.Clean(filePath),
+		Timestamp:   now.Format(time.RFC3339),
+		Diagnostics: []Diagnostic{},
+	}
+	if err := r.cfg.Validate(); err != nil {
+		return res, err
+	}
+
+	rawData, err := os.ReadFile(filePath)
+	if err != nil {
+		return res, fmt.Errorf("read object file: %w", err)
+	}
+	data := rawData
+	if len(data) >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF {
+		data = data[3:]
+	}
+	if !utf8.Valid(data) {
+		return res, fmt.Errorf("object file %s is not valid UTF-8", filePath)
+	}
+	text := string(data)
+
+	obj, err := objectfile.Parse(data)
+	if err != nil {
+		return res, fmt.Errorf("parse %s: %w", filePath, err)
+	}
+	res.ObjectType = obj.ObjectType
+	res.ObjectID = obj.ObjectID
+
+	dateFormat := r.cfg.EffectiveDateFormat(r.lang)
+	prepared, err := PrepareForImport(text, dateFormat, now)
+	if err != nil {
+		return res, fmt.Errorf("prepare import file: %w", err)
+	}
+
+	encoding := r.cfg.EffectiveEncoding()
+	encoded, unrep, encErr := codec.Encode(prepared, encoding)
+	if len(unrep) > 0 {
+		res.OK = false
+		res.Diagnostics = unrepresentableDiagnostics(text, encoding)
+		if _, werr := WriteResult(r.resultDir, res); werr != nil {
+			return res, werr
+		}
+		return res, nil
+	}
+	if encErr != nil {
+		return res, fmt.Errorf("encode import file: %w", encErr)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
+	if err != nil {
+		return res, fmt.Errorf("create finsql temp directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tempImport := filepath.Join(tmpDir, "import.txt")
+	if err := os.WriteFile(tempImport, encoded, 0o600); err != nil {
+		return res, fmt.Errorf("write temporary import file: %w", err)
+	}
+
+	importLog := filepath.Join(tmpDir, "import.log")
+	importOut, err := r.executeFinsql(opCtx, "importobjects", tempImport, "", importLog)
+	if err != nil {
+		return res, err
+	}
+	res.ExitCode = importOut.ExitCode
+	res.CommandResult = importOut.CommandResult.Raw
+	res.OK = importOut.OK
+	importDiags := BindDiagnostics(obj, importOut.Issues)
+	if !importOut.OK {
+		importDiags = ensureFailureDiagnostic(importOut, importDiags, "Import failed")
+	}
+	res.Diagnostics = importDiags
+
+	if !importOut.OK || !doCompile {
+		if _, werr := WriteResult(r.resultDir, res); werr != nil {
+			return res, werr
+		}
+		return res, nil
+	}
+
+	compileLog := filepath.Join(tmpDir, "compile.log")
+	filter := fmt.Sprintf("Type=%s;ID=%d", obj.ObjectType, obj.ObjectID)
+	compileOut, err := r.executeFinsql(opCtx, "compileobjects", "", filter, compileLog)
+	if err != nil {
+		return res, err
+	}
+	res.ExitCode = compileOut.ExitCode
+	res.CommandResult = compileOut.CommandResult.Raw
+	res.OK = compileOut.OK
+	compileDiags := BindDiagnostics(obj, compileOut.Issues)
+	if !compileOut.OK {
+		compileDiags = ensureFailureDiagnostic(compileOut, compileDiags, "Compilation failed")
+	}
+	res.Diagnostics = compileDiags
+
+	if _, werr := WriteResult(r.resultDir, res); werr != nil {
+		return res, werr
+	}
+	return res, nil
+}
+
+func unrepresentableDiagnostics(text, encoding string) []Diagnostic {
+	_, unrep, _ := codec.Encode(text, encoding)
+	idx := textpos.NewLineIndex(text)
+	diags := make([]Diagnostic, 0, len(unrep))
+	for _, u := range unrep {
+		lineIdx := idx.LineOfOffset(u.Offset)
+		pos := idx.OffsetToRunePos(u.Offset)
+		end := u.Offset + utf8.RuneLen(u.Rune)
+		if end <= u.Offset {
+			end = u.Offset + 1
+		}
+		lineStart := idx.LineStart(lineIdx)
+		lineEnd := idx.LineEnd(lineIdx)
+		rawLine := ""
+		if lineStart <= lineEnd && lineEnd <= len(text) {
+			rawLine = text[lineStart:lineEnd]
+		}
+		diags = append(diags, Diagnostic{
+			Message: fmt.Sprintf("character %q (U+%04X) at line %d, column %d is not representable in %s (byte offset %d)",
+				u.Rune, u.Rune, lineIdx+1, pos.Col+1, encoding, u.Offset),
+			Severity: "error",
+			Line:     lineIdx + 1,
+			Start:    u.Offset,
+			End:      end,
+			Raw:      rawLine,
+		})
+	}
+	return diags
+}
+
+func ensureFailureDiagnostic(out processOutcome, diags []Diagnostic, defaultMessage string) []Diagnostic {
+	for _, d := range diags {
+		if d.Severity == "error" {
+			return diags
+		}
+	}
+	msg := ""
+	raw := ""
+	if !out.HadResultFile {
+		msg = "finsql did not create navcommandresult.txt"
+		raw = out.ProcessOutput
+		if raw == "" {
+			raw = out.LogText
+		}
+	} else {
+		msg = strings.TrimSpace(out.CommandResult.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(out.CommandResult.Raw)
+		}
+		if msg == "" {
+			msg = defaultMessage
+		}
+		raw = out.CommandResult.Raw
+		if raw == "" {
+			raw = out.ProcessOutput
+		}
+	}
+	diags = append(diags, Diagnostic{
+		Message:  msg,
+		Severity: "error",
+		Line:     0,
+		Start:    -1,
+		End:      -1,
+		Raw:      raw,
+	})
+	return diags
+}
+
+// ExportObjects runs exportobjects, decodes the result from finsql.encoding,
+// splits multi-object exports, cleans OBJECT-PROPERTIES in each object and
+// writes UTF-8 files named according to naming.
+func (r *Runner) ExportObjects(ctx context.Context, filter, outDir string, naming config.FileNamingConfig) (ExportResult, error) {
+	res := ExportResult{Diagnostics: []Diagnostic{}}
+	opCtx, release, err := r.acquire(ctx)
+	if err != nil {
+		return res, err
+	}
+	defer release()
+
+	if err := r.cfg.Validate(); err != nil {
+		return res, err
+	}
+	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
+	if err != nil {
+		return res, fmt.Errorf("create finsql temp directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	exportFile := filepath.Join(tmpDir, "export.txt")
+	exportLog := filepath.Join(tmpDir, "export.log")
+	out, err := r.executeFinsql(opCtx, "exportobjects", exportFile, filter, exportLog)
+	if err != nil {
+		return res, err
+	}
+	res.ExitCode = out.ExitCode
+	res.CommandResult = out.CommandResult.Raw
+	res.Diagnostics = BindDiagnostics(nil, out.Issues)
+	if !out.OK {
+		res.Diagnostics = ensureFailureDiagnostic(out, res.Diagnostics, "Export failed")
+		res.OK = false
+		return res, nil
+	}
+
+	rawExport, err := os.ReadFile(exportFile)
+	if err != nil {
+		res.OK = false
+		return res, fmt.Errorf("finsql export did not create %s: %w", exportFile, err)
+	}
+	decoded, err := codec.Decode(rawExport, r.cfg.EffectiveEncoding())
+	if err != nil {
+		res.OK = false
+		return res, fmt.Errorf("decode exported objects: %w", err)
+	}
+	decoded = stripBOM(decoded)
+	chunks := splitExportObjects(decoded)
+	if len(chunks) == 0 {
+		res.OK = false
+		return res, fmt.Errorf("exported file contains no NAV objects")
+	}
+	if strings.TrimSpace(outDir) == "" {
+		outDir = "."
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		res.OK = false
+		return res, fmt.Errorf("create export output directory: %w", err)
+	}
+	for _, chunk := range chunks {
+		cleaned, err := CleanForExport(chunk)
+		if err != nil {
+			res.OK = false
+			return res, err
+		}
+		obj, err := objectfile.Parse([]byte(cleaned))
+		if err != nil {
+			res.OK = false
+			return res, fmt.Errorf("parse exported object: %w", err)
+		}
+		filename := naming.FormatFilename(obj.ObjectType, obj.ObjectID, obj.ObjectName)
+		dest := filepath.Join(outDir, filename)
+		if err := os.WriteFile(dest, []byte(cleaned), 0o644); err != nil {
+			res.OK = false
+			return res, fmt.Errorf("write exported object %s: %w", dest, err)
+		}
+		res.Files = append(res.Files, ExportedObject{
+			ObjectType: obj.ObjectType,
+			ObjectID:   obj.ObjectID,
+			ObjectName: obj.ObjectName,
+			FilePath:   dest,
+		})
+	}
+	res.OK = true
+	return res, nil
+}
+
+var exportHeaderRe = regexp.MustCompile(`(?im)^OBJECT[ \t]+(?:Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)[ \t]+\d+\b`)
+
+func splitExportObjects(text string) []string {
+	locs := exportHeaderRe.FindAllStringIndex(text, -1)
+	if len(locs) == 0 {
+		if strings.TrimSpace(text) == "" {
+			return nil
+		}
+		return []string{strings.TrimRight(text, " \t\r\n") + "\r\n"}
+	}
+	chunks := make([]string, 0, len(locs))
+	for i, loc := range locs {
+		start := loc[0]
+		end := len(text)
+		if i+1 < len(locs) {
+			end = locs[i+1][0]
+		}
+		chunk := strings.TrimLeft(text[start:end], "\r\n")
+		chunk = strings.TrimRight(chunk, " \t\r\n") + "\r\n"
+		if strings.TrimSpace(chunk) != "" {
+			chunks = append(chunks, chunk)
+		}
+	}
+	return chunks
+}
