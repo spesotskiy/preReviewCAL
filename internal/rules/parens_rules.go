@@ -353,11 +353,19 @@ func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfi
 		}
 		// Map this pass's edits through the PREVIOUS passes' edits only;
 		// appending them into origEdits first would corrupt later mappings.
+		// Map the inclusive last byte (ed.end-1) + 1 so adjacent earlier
+		// deletions are never swallowed into this edit's range (which would
+		// create overlapping origEdits on 3+ nested parens like "(((a)))").
 		converted := make([]textEdit, 0, len(edits))
 		for _, ed := range edits {
+			origStart := mapCurOffsetToOrig(ed.start, origEdits)
+			origEnd := origStart
+			if ed.end > ed.start {
+				origEnd = mapCurOffsetToOrig(ed.end-1, origEdits) + 1
+			}
 			converted = append(converted, textEdit{
-				start:   mapCurOffsetToOrig(ed.start, origEdits),
-				end:     mapCurOffsetToOrig(ed.end, origEdits),
+				start:   origStart,
+				end:     origEnd,
 				newText: ed.newText,
 			})
 		}

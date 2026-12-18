@@ -778,3 +778,42 @@ func TestNamingParensSpanEditsIdempotentSecondPass(t *testing.T) {
 		})
 	}
 }
+
+func TestNamingParensSpanEdits_CAL021TripleNestedParens(t *testing.T) {
+	src := npCodeunit(50222, `    PROCEDURE FirstProc@1;
+    VAR
+      QtyL@1000 : Integer;
+      TotalL@1001 : Integer;
+    BEGIN
+      TotalL := (((QtyL)));
+      IF (((QtyL > 0))) THEN
+        TotalL := ((((QtyL))));
+    END;
+
+`)
+	obj := npParse(t, src)
+	cfg := config.Default()
+	edits, _ := runRedundantParensRule(obj, cfg, nil)
+	if len(edits) == 0 {
+		t.Fatalf("expected CAL021 edits for triple/quadruple nested parens")
+	}
+	assertValidSpanEdits(t, obj.Raw, edits)
+	for _, ed := range edits {
+		if strings.Contains(obj.Raw[ed.Start:ed.End], "\n") || strings.Contains(ed.NewText, "\n") {
+			t.Errorf("expected single-line edit, got %+v", ed)
+		}
+	}
+	got := string(obj.ApplyEdits(edits))
+	for _, want := range []string{"TotalL := QtyL;", "IF QtyL > 0 THEN"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("expected %q in output:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "(QtyL") || strings.Contains(got, "QtyL)") {
+		t.Errorf("redundant parens remained in output:\n%s", got)
+	}
+	obj2 := npParse(t, got)
+	if edits2, _ := runRedundantParensRule(obj2, cfg, nil); len(edits2) != 0 {
+		t.Errorf("expected 0 edits on second pass, got %+v", edits2)
+	}
+}
