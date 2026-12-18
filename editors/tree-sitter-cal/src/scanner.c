@@ -220,10 +220,11 @@ static bool is_ident_char(int32_t ch) {
  * next token at the start of a line is a safe recovery boundary for an
  * unclosed BEGIN block: PROCEDURE, LOCAL, EVENT, OBJECT or a structural '}'.
  */
-static bool is_recovery_boundary(TSLexer *lexer) {
+static bool is_recovery_boundary(TSLexer *lexer, bool *consumed) {
   static const char *const words[] = {"PROCEDURE", "LOCAL", "EVENT", "OBJECT"};
   int32_t ch = lexer->lookahead;
   if (ch == '}') {
+    lexer->mark_end(lexer);
     return true;
   }
   if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'))) {
@@ -233,6 +234,7 @@ static bool is_recovery_boundary(TSLexer *lexer) {
   size_t len = 0;
   /* mark_end BEFORE consuming the keyword so the anchor is zero-width. */
   lexer->mark_end(lexer);
+  *consumed = true;
   while (len < sizeof(buf) - 1 && is_ident_char(lexer->lookahead)) {
     int32_t c = lexer->lookahead;
     if (c >= 'a' && c <= 'z') {
@@ -288,9 +290,14 @@ bool tree_sitter_cal_external_scanner_scan(void *payload, TSLexer *lexer,
    * section boundary. Valid only when the parser is at the block termination
    * choice; in well-formed files this token is never enabled there. */
   if (valid_symbols[RECOVERY_ANCHOR] && crossed_newline) {
-    if (is_recovery_boundary(lexer)) {
+    bool consumed = false;
+    if (is_recovery_boundary(lexer, &consumed)) {
       lexer->result_symbol = RECOVERY_ANCHOR;
       return true;
+    }
+    if (consumed) {
+      /* Do not fall through with an advanced lookahead (e.g. Foo{comment}). */
+      return false;
     }
   }
 
