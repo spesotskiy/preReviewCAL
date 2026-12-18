@@ -1030,3 +1030,107 @@ func TestDiagnosticRangesNegativeAndFormat(t *testing.T) {
 		t.Fatalf("clean code must produce 0 diagnostics, got %+v", cleanRes.Diagnostics)
 	}
 }
+
+func TestDiagnosticRangesCAL041MultiPass(t *testing.T) {
+	base := strings.ReplaceAll(`OBJECT Codeunit 50998 CAL041 MultiPass
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      GlobalCount@1000 : Integer;
+      ConflictVar@1001 : Integer;
+
+    PROCEDURE Run@1();
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`, "\n", "\r\n")
+	// Incoming adds a pure duplicate GlobalCount (removed in Pass A), a
+	// conflicting ConflictVar (reported in Pass B), and a local GlobalCount
+	// shadowing the global (reported in shadowWarnings after Pass A/B).
+	curr := strings.ReplaceAll(`OBJECT Codeunit 50998 CAL041 MultiPass
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      GlobalCount@1000 : Integer;
+      GlobalCount@1002 : Integer;
+      ConflictVar@1001 : Integer;
+      ConflictVar@1003 : Decimal;
+
+    PROCEDURE Run@1();
+    VAR
+      GlobalCount@1004 : Integer;
+    BEGIN
+      GlobalCount := 1;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`, "\n", "\r\n")
+
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleDuplicateName, true)
+	res, err := ProcessDiff([]byte(base), []byte(curr), cfg, nil)
+	if err != nil {
+		t.Fatalf("ProcessDiff CAL041: %v", err)
+	}
+
+	var sawRemoved, sawConflict, sawShadow bool
+	for _, d := range res.Diagnostics {
+		if d.Rule != config.RuleDuplicateName {
+			continue
+		}
+		if !d.HasRange() || d.End <= d.Start || d.End > len(curr) {
+			t.Fatalf("expected valid byte range for CAL041 diag %+v", d)
+		}
+		got := curr[d.Start:d.End]
+		switch {
+		case d.Fixed && strings.Contains(d.Message, "GlobalCount"):
+			sawRemoved = true
+			if got != "GlobalCount" {
+				t.Errorf("Pass A removed span = %q, want %q", got, "GlobalCount")
+			}
+		case !d.Fixed && strings.Contains(d.Message, "ConflictVar"):
+			sawConflict = true
+			if got != "ConflictVar" {
+				t.Errorf("Pass B conflict span = %q, want %q (shifted by Pass A?)", got, "ConflictVar")
+			}
+		case !d.Fixed && strings.Contains(d.Message, "shadows"):
+			sawShadow = true
+			if got != "GlobalCount" {
+				t.Errorf("shadow warning span = %q, want %q (shifted by Pass A?)", got, "GlobalCount")
+			}
+		}
+	}
+	if !sawRemoved || !sawConflict || !sawShadow {
+		t.Fatalf("expected Pass A removed (%v), Pass B conflict (%v), and shadow (%v) diagnostics; got %+v",
+			sawRemoved, sawConflict, sawShadow, res.Diagnostics)
+	}
+}

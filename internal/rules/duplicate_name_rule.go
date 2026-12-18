@@ -187,12 +187,46 @@ type pendingRename struct {
 }
 
 type dupCtx struct {
-	obj       *objectfile.ObjectFile
-	cfg       *config.Config
-	fscope    *diffscope.FileScope
-	suffix    string
-	diags     []Diagnostic
-	finalCode string // CODE text after Pass A/B/C ("" when unchanged/unavailable)
+	obj        *objectfile.ObjectFile
+	cfg        *config.Config
+	fscope     *diffscope.FileScope
+	suffix     string
+	diags      []Diagnostic
+	finalCode  string         // CODE text after Pass A/B/C ("" when unchanged/unavailable)
+	codeLayers []appliedLayer // edit layers from obj.Code.Raw -> current code
+}
+
+func (c *dupCtx) recordCodeLayer(oldCode string, edits []textEdit, newCode string) {
+	if len(edits) == 0 || oldCode == newCode {
+		return
+	}
+	spans := textEditsToSpanEdits(oldCode, 0, edits)
+	if layer, ok := buildAppliedLayer(oldCode, spans, newCode); ok {
+		c.codeLayers = append(c.codeLayers, layer)
+	}
+}
+
+func (c *dupCtx) remapCodeSpan(codeBase, start, end int) (int, int) {
+	if start < 0 || end < start {
+		return -1, -1
+	}
+	if len(c.codeLayers) == 0 {
+		return start, end
+	}
+	s, e, ok := mapRangeThroughLayers(c.codeLayers, start-codeBase, end-codeBase)
+	if !ok {
+		return -1, -1
+	}
+	return codeBase + s, codeBase + e
+}
+
+func (c *dupCtx) remapCodeDiags(fromIdx, codeBase int) {
+	if len(c.codeLayers) == 0 {
+		return
+	}
+	for i := fromIdx; i < len(c.diags); i++ {
+		c.diags[i].Start, c.diags[i].End = c.remapCodeSpan(codeBase, c.diags[i].Start, c.diags[i].End)
+	}
 }
 
 // dupWhere identifies the declaration scope a CAL041 diagnostic refers to. Each
@@ -1014,6 +1048,7 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 	for pass := 0; pass < dupMaxPasses; pass++ {
 		cs := cal.ParseCodeSection(code)
 		var edits []textEdit
+		diagStart := len(c.diags)
 
 		if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
 			for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
@@ -1038,11 +1073,14 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 			}
 		}
 		edits = append(edits, c.pureProcRemovals(code, cs, codeBase, codeLine)...)
+		c.remapCodeDiags(diagStart, codeBase)
 
 		if len(edits) == 0 {
 			break
 		}
-		code = applyTextEdits(code, edits)
+		nextCode := applyTextEdits(code, edits)
+		c.recordCodeLayer(code, edits, nextCode)
+		code = nextCode
 	}
 
 	// ---- Pass B: conflicts -> error diagnostics or renames. ----
@@ -1050,6 +1088,7 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 	occupied := c.occupiedNames(cs)
 	var editsB []textEdit
 	var pendings []pendingRename
+	diagStartB := len(c.diags)
 
 	if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
 		for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
@@ -1082,9 +1121,15 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 	ed, ps := c.procConflicts(code, cs, codeBase, codeLine, occupied)
 	editsB = append(editsB, ed...)
 	pendings = append(pendings, ps...)
+	c.remapCodeDiags(diagStartB, codeBase)
+	for i := range pendings {
+		pendings[i].spanStart, pendings[i].spanEnd = c.remapCodeSpan(codeBase, pendings[i].spanStart, pendings[i].spanEnd)
+	}
 
 	if len(editsB) > 0 {
-		code = applyTextEdits(code, editsB)
+		nextCode := applyTextEdits(code, editsB)
+		c.recordCodeLayer(code, editsB, nextCode)
+		code = nextCode
 	}
 
 	// ---- Pass C: reference updates for the renames decided in Pass B. ----
@@ -1093,7 +1138,9 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 		csC := cal.ParseCodeSection(code)
 		for _, p := range pendings {
 			codeEdits, trigEdits := c.applyRename(csC, p)
-			code = applyTextEdits(code, codeEdits)
+			nextCode := applyTextEdits(code, codeEdits)
+			c.recordCodeLayer(code, codeEdits, nextCode)
+			code = nextCode
 			for ti, e := range trigEdits {
 				if len(e) > 0 {
 					allTrigEdits[ti] = append(allTrigEdits[ti], e...)
@@ -1656,6 +1703,7 @@ func (c *dupCtx) shadowWarnings() {
 	if c.obj.Code != nil {
 		codeBase = c.obj.Code.StartOffset
 	}
+	shadowStart := len(c.diags)
 	for _, proc := range proceduresOf(cs) {
 		us := c.fscope.ProcScope(proc)
 		if us.Mode == diffscope.ModeSkip {
@@ -1691,6 +1739,7 @@ func (c *dupCtx) shadowWarnings() {
 			}
 		}
 	}
+	c.remapCodeDiags(shadowStart, codeBase)
 	for ti := range c.obj.Triggers {
 		tr := c.obj.Triggers[ti]
 		us := c.fscope.TriggerScope(tr)
