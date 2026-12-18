@@ -114,9 +114,17 @@ func runRelationLengthCheck(obj *objectfile.ObjectFile, cfg *config.Config, ws *
 			continue
 		}
 
+		spanStart, spanEnd := rel.Offset, rel.Offset+len("TableRelation")
+		if eq := strings.IndexByte(obj.Raw[rel.Offset:], '='); eq > 0 {
+			spanEnd = rel.Offset + eq
+			for spanEnd > spanStart && (obj.Raw[spanEnd-1] == ' ' || obj.Raw[spanEnd-1] == '\t') {
+				spanEnd--
+			}
+		}
 		diags = append(diags, newDiag(config.RuleRelationLength, SeverityWarning, line, false,
 			i18n.MsgCAL069RelationLength,
-			field.Name, field.Length, schema.TableName, target.Name, target.Length))
+			field.Name, field.Length, schema.TableName, target.Name, target.Length).
+			withSpan(spanStart, spanEnd))
 	}
 	return diags
 }

@@ -377,7 +377,8 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 
 	diags := []Diagnostic{newDiag(config.RuleHardcodedTextConst, SeverityInfo,
 		obj.LineOfOffset(obj.Code.StartOffset), true,
-		i18n.MsgCAL006LiteralsLifted, nReplaced, len(declLines))}
+		i18n.MsgCAL006LiteralsLifted, nReplaced, len(declLines)).
+		withSpan(obj.Code.StartOffset, obj.Code.StartOffset+len(obj.Code.Raw))}
 	return spanEdits, diags
 }
 

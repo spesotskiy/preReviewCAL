@@ -144,7 +144,8 @@ func cal054CheckEntry(obj *objectfile.ObjectFile, bodyBase int, body string, pai
 		}
 		diags = append(diags, newDiag(config.RuleOptionCaptionCount, SeverityWarning,
 			obj.LineOfOffset(bodyBase+caption.pStart), false,
-			i18n.MsgCAL054OptionCountMismatch, lang.name, lang.count, optionCount))
+			i18n.MsgCAL054OptionCountMismatch, lang.name, lang.count, optionCount).
+			withSpan(bodyBase+caption.pStart, bodyBase+caption.vEnd))
 	}
 	return diags
 }

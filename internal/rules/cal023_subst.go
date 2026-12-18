@@ -98,9 +98,11 @@ func fixStrSubstNo(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Di
 		}
 
 		if fix {
-			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityInfo, line, true, fixedKey, keyArgs...).withProblem(key, keyArgs...))
+			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityInfo, line, true, fixedKey, keyArgs...).withProblem(key, keyArgs...).
+				withSpan(base+st.Start, base+rp.End))
 		} else {
-			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityWarning, line, false, key, keyArgs...))
+			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityWarning, line, false, key, keyArgs...).
+				withSpan(base+st.Start, base+rp.End))
 		}
 		lastEnd = rp.End
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
@@ -27,8 +28,12 @@ type Diagnostic struct {
 	Severity     Severity
 	Line         int
 	OriginalLine int // 1-based line in the original input before earlier fix passes shifted lines
-	Message      string
-	Fixed        bool
+	// Start / End are the 0-based inclusive/exclusive UTF-8 byte offsets in
+	// the original input (-1 when no reliable byte range is known).
+	Start   int
+	End     int
+	Message string
+	Fixed   bool
 	// MessageKey / MessageArgs carry the internal/i18n catalog key and format
 	// arguments so findings can be rendered in the configured language.
 	// Message stays the canonical English rendering (asserted by tests and
@@ -52,11 +57,29 @@ func newDiag(rule string, sev Severity, line int, fixed bool, key string, args .
 		Rule:        rule,
 		Severity:    sev,
 		Line:        line,
+		Start:       -1,
+		End:         -1,
 		Fixed:       fixed,
 		Message:     i18n.FormatENU(key, args...),
 		MessageKey:  key,
 		MessageArgs: args,
 	}
+}
+
+// withSpan attaches a byte range [start, end) to d. Invalid arguments (a
+// negative start or end before start) leave the range unknown (-1, -1).
+func (d Diagnostic) withSpan(start, end int) Diagnostic {
+	if start < 0 || end < start {
+		d.Start, d.End = -1, -1
+		return d
+	}
+	d.Start, d.End = start, end
+	return d
+}
+
+// HasRange reports whether the diagnostic carries a non-negative byte range.
+func (d Diagnostic) HasRange() bool {
+	return d.Start >= 0 && d.End >= d.Start
 }
 
 // withProblem attaches an explicit pre-fix problem catalog key and args to d.
@@ -224,15 +247,170 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 
 // processFile is the shared rule pipeline: cfg is used as-is, so every
 // entry point must apply config.Config.ForFile before calling it.
+// appliedLayer records one edit pass that transformed oldRaw into newRaw.
+// Edits are sorted, non-overlapping and expressed in oldRaw coordinates.
+type appliedLayer struct {
+	edits  []objectfile.SpanEdit
+	oldLen int
+	newLen int
+	valid  bool
+}
+
+// withBodySpanEdits extracts the non-overlapping SpanEdits that applyWithEdits
+// actually applies (same overlap filtering and ordering).
+func withBodySpanEdits(edits []withBodyEdit) []objectfile.SpanEdit {
+	sorted := make([]withBodyEdit, len(edits))
+	copy(sorted, edits)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Start < sorted[j].Start })
+	spans := make([]objectfile.SpanEdit, 0, len(sorted))
+	for _, ed := range sorted {
+		if len(spans) > 0 && ed.Start < spans[len(spans)-1].End {
+			continue
+		}
+		spans = append(spans, ed.SpanEdit)
+	}
+	return spans
+}
+
+// buildAppliedLayer captures the SpanEdits that effectively changed oldRaw into
+// newRaw. It mirrors ObjectFile.ApplyEdits' selection of non-overlapping edits
+// and ignores no-op replacements.
+func buildAppliedLayer(oldRaw string, edits []objectfile.SpanEdit, newRaw string) (appliedLayer, bool) {
+	if len(edits) == 0 || oldRaw == newRaw {
+		return appliedLayer{}, false
+	}
+	sorted := make([]objectfile.SpanEdit, len(edits))
+	copy(sorted, edits)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Start != sorted[j].Start {
+			return sorted[i].Start < sorted[j].Start
+		}
+		return sorted[i].End < sorted[j].End
+	})
+	var applied []objectfile.SpanEdit
+	cursor := 0
+	for _, ed := range sorted {
+		if ed.Start < cursor || ed.Start < 0 || ed.End < ed.Start || ed.End > len(oldRaw) {
+			continue
+		}
+		if ed.Start == ed.End && ed.NewText == "" {
+			continue
+		}
+		if ed.End > ed.Start && oldRaw[ed.Start:ed.End] == ed.NewText {
+			cursor = ed.End
+			continue
+		}
+		// Trim unchanged outer common prefix/suffix (rune-aligned) so later
+		// diagnostics on identical bytes outside the actual change are not
+		// erroneously invalidated. The resulting bytes and length delta are
+		// identical to the original edit.
+		start, end, newText := ed.Start, ed.End, ed.NewText
+		oldSlice := oldRaw[start:end]
+		prefix := 0
+		for prefix < len(oldSlice) && prefix < len(newText) {
+			ro, so := utf8.DecodeRuneInString(oldSlice[prefix:])
+			rn, sn := utf8.DecodeRuneInString(newText[prefix:])
+			if ro != rn || so != sn {
+				break
+			}
+			prefix += so
+		}
+		oldSlice = oldSlice[prefix:]
+		newText = newText[prefix:]
+		start += prefix
+		for len(oldSlice) > 0 && len(newText) > 0 {
+			ro, so := utf8.DecodeLastRuneInString(oldSlice)
+			rn, sn := utf8.DecodeLastRuneInString(newText)
+			if ro != rn || so != sn {
+				break
+			}
+			end -= so
+			oldSlice = oldSlice[:len(oldSlice)-so]
+			newText = newText[:len(newText)-sn]
+		}
+		if start == end && newText == "" {
+			cursor = ed.End
+			continue
+		}
+		applied = append(applied, objectfile.SpanEdit{Start: start, End: end, NewText: newText})
+		cursor = ed.End
+	}
+	if len(applied) == 0 {
+		return appliedLayer{}, false
+	}
+	layer := appliedLayer{edits: applied, oldLen: len(oldRaw), newLen: len(newRaw), valid: true}
+	// Verify that the recorded edits reproduce newRaw's length; if not, fail
+	// closed so stale offsets are never reported.
+	expected := len(oldRaw)
+	for _, ed := range applied {
+		expected += len(ed.NewText) - (ed.End - ed.Start)
+	}
+	if expected != len(newRaw) {
+		layer.valid = false
+	}
+	return layer, true
+}
+
+// mapRangeInLayer maps [start, end) in the layer's output coordinates back to
+// its input coordinates. Only ranges lying entirely inside an untouched gap can
+// be mapped; ranges inside or crossing an edited span are rejected.
+func mapRangeInLayer(layer appliedLayer, start, end int) (int, int, bool) {
+	if !layer.valid || start < 0 || end < start || end > layer.newLen {
+		return -1, -1, false
+	}
+	oldCursor, newCursor := 0, 0
+	for _, ed := range layer.edits {
+		gapOldLen := ed.Start - oldCursor
+		gapNewStart := newCursor
+		gapNewEnd := gapNewStart + gapOldLen
+		if start >= gapNewStart && end <= gapNewEnd {
+			return oldCursor + (start - gapNewStart), oldCursor + (end - gapNewStart), true
+		}
+		editNewStart := gapNewEnd
+		editNewEnd := editNewStart + len(ed.NewText)
+		if start < editNewEnd && end > editNewStart {
+			return -1, -1, false
+		}
+		oldCursor = ed.End
+		newCursor = editNewEnd
+	}
+	if start >= newCursor && end <= layer.newLen {
+		return oldCursor + (start - newCursor), oldCursor + (end - newCursor), true
+	}
+	return -1, -1, false
+}
+
+// mapRangeThroughLayers translates a byte range from the latest buffer back to
+// the original input, returning false if any layer invalidates it.
+func mapRangeThroughLayers(layers []appliedLayer, start, end int) (int, int, bool) {
+	if start < 0 || end < start {
+		return -1, -1, false
+	}
+	s, e := start, end
+	for i := len(layers) - 1; i >= 0; i-- {
+		var ok bool
+		s, e, ok = mapRangeInLayer(layers[i], s, e)
+		if !ok {
+			return -1, -1, false
+		}
+	}
+	return s, e, true
+}
+
 func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
 
+	bomLen := 0
+	if bytes.HasPrefix(input, []byte{0xEF, 0xBB, 0xBF}) {
+		bomLen = 3
+	}
 	head, rdlTail := objectfile.SplitRawLayoutTail(input)
 	current := head
 	lineMap := identityLineMap(head)
 	var allDiags []Diagnostic
+	var layers []appliedLayer
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
 	// Reuses the parsed ObjectFile across consecutive no-op passes.
@@ -253,6 +431,19 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			if diags[i].OriginalLine == 0 && diags[i].Line > 0 {
 				diags[i].OriginalLine = lookupOrigLine(lineMap, diags[i].Line)
 			}
+			d := &diags[i]
+			if d.Start < 0 || d.End < 0 {
+				if d.Start >= 0 || d.End >= 0 {
+					d.Start, d.End = -1, -1
+				}
+				continue
+			}
+			s, e, ok := mapRangeThroughLayers(layers, d.Start, d.End)
+			if !ok || s < 0 || e < s || e+bomLen > len(input) {
+				d.Start, d.End = -1, -1
+				continue
+			}
+			d.Start, d.End = s+bomLen, e+bomLen
 		}
 		return diags
 	}
@@ -265,7 +456,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		allDiags = append(allDiags, mapDiags(diags)...)
 		if len(edits) > 0 {
 			oldRaw := obj.Raw
-			current = obj.ApplyEdits(edits)
+			next := obj.ApplyEdits(edits)
+			if layer, ok := buildAppliedLayer(oldRaw, edits, string(next)); ok {
+				layers = append(layers, layer)
+			}
+			current = next
 			lineMap = remapLines(oldRaw, string(current), edits, lineMap)
 			cachedObj = nil
 		}
@@ -308,7 +503,13 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		if len(edits) > 0 {
 			// CAL005 knows exactly which lines it kept, even when every
 			// statement gained a receiver and no text anchors survived.
-			current, lineMap = applyWithEdits(obj, edits, lineMap)
+			oldRaw := obj.Raw
+			spans := withBodySpanEdits(edits)
+			next, newLineMap := applyWithEdits(obj, edits, lineMap)
+			if layer, ok := buildAppliedLayer(oldRaw, spans, string(next)); ok {
+				layers = append(layers, layer)
+			}
+			current, lineMap = next, newLineMap
 			cachedObj = nil
 		}
 	}

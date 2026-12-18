@@ -113,7 +113,8 @@ func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, cha
 					})
 					diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
 						obj.LineOfOffset(fileBaseOffset+tok.Start), true,
-						i18n.MsgCAL020ExitParens))
+						i18n.MsgCAL020ExitParens).
+						withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tokens[afterLP].End))
 				}
 			}
 			continue
@@ -209,7 +210,8 @@ func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, cha
 			})
 			diags = append(diags, newDiag(config.RuleCallParens, SeverityInfo,
 				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
-				i18n.MsgCAL020AddedParens, name))
+				i18n.MsgCAL020AddedParens, name).
+				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 		}
 	}
 
@@ -336,10 +338,22 @@ func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfi
 			break
 		}
 
+		// Layer mapping body -> cur for diagnostics emitted in this pass.
+		prevEdits := make([]objectfile.SpanEdit, 0, len(origEdits))
+		for _, e := range origEdits {
+			prevEdits = append(prevEdits, objectfile.SpanEdit{Start: e.start, End: e.end, NewText: e.newText})
+		}
+		prevLayer := appliedLayer{edits: prevEdits, oldLen: len(body), newLen: len(cur), valid: true}
+
 		edits := make([]textEdit, 0, len(pairs)*2)
 		for _, p := range pairs {
 			lineNum := obj.LineOfOffset(fileBaseOffset + tokens[p.lpIdx].Start)
-			diags = append(diags, newDiag(config.RuleRedundantParens, SeverityInfo, lineNum, true, p.messageKey))
+			spanStart, spanEnd := -1, -1
+			if s, e, ok := mapRangeInLayer(prevLayer, tokens[p.lpIdx].Start, tokens[p.rpIdx].End); ok {
+				spanStart, spanEnd = fileBaseOffset+s, fileBaseOffset+e
+			}
+			diags = append(diags, newDiag(config.RuleRedundantParens, SeverityInfo, lineNum, true, p.messageKey).
+				withSpan(spanStart, spanEnd))
 			// Remove '(' at lpIdx and ')' at rpIdx, but keep a space when plain removal
 			// would glue two identifiers/keywords/numbers (CAL021: "NOT(_Sales..." -> "NOT _Sales...").
 			edits = append(edits,

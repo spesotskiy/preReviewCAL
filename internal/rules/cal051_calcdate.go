@@ -121,7 +121,8 @@ func checkCalcDateFormulaBody(body string, scope *localScope, obj *objectfile.Ob
 			continue
 		}
 		diags = append(diags, newDiag(config.RuleCalcDateFormula, SeverityWarning,
-			obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...))
+			obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...).
+			withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 	}
 	return diags
 }

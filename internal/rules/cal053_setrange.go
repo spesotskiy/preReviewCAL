@@ -134,7 +134,8 @@ func checkSetRangeFiltersInBody(body string, obj *objectfile.ObjectFile, fileBas
 				continue
 			}
 			diags = append(diags, newDiag(config.RuleSetRangeFilter, SeverityWarning,
-				obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL053FilterOperator, op))
+				obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL053FilterOperator, op).
+				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 			break
 		}
 	}

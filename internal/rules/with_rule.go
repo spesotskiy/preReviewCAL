@@ -140,6 +140,27 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 	var diags []Diagnostic
 	var origins []int
 	cur := body
+	// localLayers track rewrites applied to cur inside this body so diagnostic
+	// spans can be mapped back to the original body offsets.
+	var localLayers []appliedLayer
+	mapSpan := func(start, end int) (int, int) {
+		s, e := start, end
+		for i := len(localLayers) - 1; i >= 0; i-- {
+			var ok bool
+			s, e, ok = mapRangeInLayer(localLayers[i], s, e)
+			if !ok {
+				return -1, -1
+			}
+		}
+		return baseFileOffset + s, baseFileOffset + e
+	}
+	applyLocalEdit := func(start, end int, newText string) {
+		old := cur
+		cur = cur[:start] + newText + cur[end:]
+		if layer, ok := buildAppliedLayer(old, []objectfile.SpanEdit{{Start: start, End: end, NewText: newText}}, cur); ok {
+			localLayers = append(localLayers, layer)
+		}
+	}
 
 	// Iteratively eliminate innermost eligible WITH blocks first so nested WITH resolves accurately!
 	// Task 1.3: a WITH block is eliminated ONLY when its target resolves to a schema from
@@ -211,16 +232,17 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 
 			// A still-unresolved inner WITH inside this block (e.g. skipped because its
 			// schema is unknown) makes prefixing unsafe -> skip this block too.
+			diagStart, diagEnd := mapSpan(tokens[withIdx].Start, tokens[withIdx].End)
 			if containsWithKeyword(tokens, doIdx, endIdx) {
 				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
-					i18n.MsgCAL005InnerWith, recExpr))
+					i18n.MsgCAL005InnerWith, recExpr).withSpan(diagStart, diagEnd))
 				continue
 			}
 
 			schema := resolveWithSchema(recExpr, scope, osym, obj, ws)
 			if schema == nil {
 				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
-					i18n.MsgCAL005NoSchema, recExpr))
+					i18n.MsgCAL005NoSchema, recExpr).withSpan(diagStart, diagEnd))
 				continue
 			}
 
@@ -231,7 +253,8 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 					quoted[k] = "'" + u + "'"
 				}
 				skipDiags = append(skipDiags, newDiag(config.RuleNoWith, SeverityWarning, lineNum, false,
-					i18n.MsgCAL005UnknownIdent, recExpr, strings.Join(quoted, ", "), schema.ObjectType, schema.TableID))
+					i18n.MsgCAL005UnknownIdent, recExpr, strings.Join(quoted, ", "), schema.ObjectType, schema.TableID).
+					withSpan(diagStart, diagEnd))
 				continue
 			}
 
@@ -248,12 +271,8 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 				if inSingleStmtSlot {
 					// Keep BEGIN ... END[;] because WITH was the body of IF/ELSE/FOR/WHILE!
 					// Replace only "WITH <recExpr> DO" + whitespace before BEGIN.
-					var b strings.Builder
-					b.WriteString(cur[:tokens[withIdx].Start])
-					b.WriteString(cur[tokens[beginIdx].Start:fragStart])
-					b.WriteString(prefixed)
-					b.WriteString(cur[fragEnd:])
-					cur = b.String()
+					replacement := cur[tokens[beginIdx].Start:fragStart] + prefixed
+					applyLocalEdit(tokens[withIdx].Start, fragEnd, replacement)
 				} else {
 					// Unwrap WITH ... DO BEGIN ... END;
 					unwrapped, skipped := unwrapWithBeginBody(prefixed, eol, indentSize)
@@ -277,7 +296,7 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 					first += skipped
 					after := tokens[endIdx].Line + strings.Count(cur[fragEnd:suffixStart], "\n")
 					origins = spliceWithLines(origins, header, first, strings.Count(unwrapped, "\n"), after)
-					cur = prefix + unwrapped + cur[suffixStart:]
+					applyLocalEdit(len(prefix), suffixStart, unwrapped)
 				}
 			} else {
 				// Single-statement WITH <RecExpr> DO <Stmt>;
@@ -286,15 +305,15 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 				withIndent := cur[withLineStart:tokens[withIdx].Start]
 				if strings.TrimSpace(withIndent) != "" {
 					// WITH was inline (e.g. "IF x THEN WITH r DO ...") -> replace from WITH to stmt start.
-					cur = cur[:tokens[withIdx].Start] + prefixed + cur[fragEnd:]
+					applyLocalEdit(tokens[withIdx].Start, fragEnd, prefixed)
 				} else {
 					// WITH was at start of line -> replace "WITH ... DO [newline+indent]" with withIndent + prefixedStmt
-					cur = cur[:withLineStart] + withIndent + prefixed + cur[fragEnd:]
+					applyLocalEdit(withLineStart, fragEnd, withIndent+prefixed)
 				}
 			}
 
 			diags = append(diags, newDiag(config.RuleNoWith, SeverityInfo, lineNum, true,
-				i18n.MsgCAL005Replaced, recExpr, recExpr))
+				i18n.MsgCAL005Replaced, recExpr, recExpr).withSpan(diagStart, diagEnd))
 			progress = true
 			break // restart: offsets changed
 		}

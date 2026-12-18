@@ -355,7 +355,8 @@ func (a *cal058Analyzer) cal058Report(idx int, termWord string) {
 		return
 	}
 	a.diags = append(a.diags, newDiag(config.RuleUnreachableCode, SeverityWarning,
-		a.obj.LineOfOffset(a.fileBase+tok.Start), false, i18n.MsgCAL058UnreachableAfter, termWord))
+		a.obj.LineOfOffset(a.fileBase+tok.Start), false, i18n.MsgCAL058UnreachableAfter, termWord).
+		withSpan(a.fileBase+tok.Start, a.fileBase+tok.End))
 }
 
 // cal058AnalyzeBody parses the outer BEGIN...END of one body and reports dead

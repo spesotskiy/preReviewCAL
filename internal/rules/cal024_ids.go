@@ -75,9 +75,11 @@ func fixObjectIDs(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Dia
 
 		if fix {
 			edits = append(edits, objectfile.SpanEdit{Start: b.offset + num.Start, End: b.offset + num.End, NewText: ref})
-			diags = append(diags, newDiag(config.RuleObjectID, SeverityInfo, line, true, i18n.MsgCAL024ObjectIDFixed, args...).withProblem(i18n.MsgCAL024ObjectID, args...))
+			diags = append(diags, newDiag(config.RuleObjectID, SeverityInfo, line, true, i18n.MsgCAL024ObjectIDFixed, args...).withProblem(i18n.MsgCAL024ObjectID, args...).
+				withSpan(b.offset+num.Start, b.offset+num.End))
 		} else {
-			diags = append(diags, newDiag(config.RuleObjectID, SeverityWarning, line, false, i18n.MsgCAL024ObjectID, args...))
+			diags = append(diags, newDiag(config.RuleObjectID, SeverityWarning, line, false, i18n.MsgCAL024ObjectID, args...).
+				withSpan(b.offset+num.Start, b.offset+num.End))
 		}
 	}
 	return edits, diags

@@ -88,7 +88,8 @@ func checkTransferFieldsInBody(b *recordBodyAnalysis) []Diagnostic {
 			continue
 		}
 		line := obj.LineOfOffset(b.offset + tok.Start)
-		diags = append(diags, cal061CompareSchemas(dstSchema, srcSchema, dstTableID, srcTableID, line)...)
+		diags = append(diags, cal061CompareSchemas(dstSchema, srcSchema, dstTableID, srcTableID, line,
+			b.offset+tok.Start, b.offset+tok.End)...)
 	}
 	return diags
 }
@@ -133,7 +134,7 @@ func cal061ArgRecordID(tokens []cal.Token, arg [2]int, scope *localScope, osym *
 // cal061CompareSchemas emits one diagnostic per same-ID field pair of the two
 // table schemas that TRANSFERFIELDS cannot copy safely (ascending Field ID
 // order), all reported on the given call line.
-func cal061CompareSchemas(dstSchema, srcSchema *objectfile.TableSchema, dstTableID, srcTableID int, line int) []Diagnostic {
+func cal061CompareSchemas(dstSchema, srcSchema *objectfile.TableSchema, dstTableID, srcTableID int, line, spanStart, spanEnd int) []Diagnostic {
 	var diags []Diagnostic
 	var ids []int
 	for id := range dstSchema.FieldsByID {
@@ -162,14 +163,16 @@ func cal061CompareSchemas(dstSchema, srcSchema *objectfile.TableSchema, dstTable
 		if dstBase != srcBase && !(dstString && srcString) {
 			diags = append(diags, newDiag(config.RuleTransferFields, SeverityWarning, line, false,
 				i18n.MsgCAL061TypeMismatch,
-				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType))
+				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType).
+				withSpan(spanStart, spanEnd))
 			continue
 		}
 		if dstString && srcString && dstField.Length > 0 &&
 			(srcField.Length == 0 || srcField.Length > dstField.Length) {
 			diags = append(diags, newDiag(config.RuleTransferFields, SeverityWarning, line, false,
 				i18n.MsgCAL061LengthMismatch,
-				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType))
+				id, srcLabel, srcField.Name, srcField.DataType, dstLabel, dstField.Name, dstField.DataType).
+				withSpan(spanStart, spanEnd))
 		}
 	}
 	return diags

@@ -69,8 +69,13 @@ func cal059CheckBody(b *recordBodyAnalysis) []Diagnostic {
 			if b.changedLines != nil && !b.changedLines[tokens[lhsStart].Line] {
 				continue
 			}
+			targetEnd := tokens[i].End
+			if prev := cal.PrevCode(tokens, i-1); prev != -1 {
+				targetEnd = tokens[prev].End
+			}
 			diags = append(diags, newDiag(config.RuleStringTruncation, SeverityWarning,
-				obj.LineOfOffset(b.offset+tokens[lhsStart].Start), false, key, args...))
+				obj.LineOfOffset(b.offset+tokens[lhsStart].Start), false, key, args...).
+				withSpan(b.offset+tokens[lhsStart].Start, b.offset+targetEnd))
 
 		case tok.Kind == cal.TokIdent && strings.EqualFold(tok.Text, "VALIDATE") && !scope.knownName("validate"):
 			if d, ok := cal059CheckValidate(tokens, i, obj, ws, scope, osym, withContextAt(withContexts, i), b.offset); ok {
@@ -327,7 +332,8 @@ func cal059CheckValidate(tokens []cal.Token, tokIdx int, obj *objectfile.ObjectF
 		return Diagnostic{}, false
 	}
 	return newDiag(config.RuleStringTruncation, SeverityWarning,
-		obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, msgArgs...), true
+		obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, msgArgs...).
+		withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End), true
 }
 
 // cal059FieldLen maps a table field to a static source length: Code/Text with

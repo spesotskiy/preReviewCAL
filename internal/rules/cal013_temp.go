@@ -91,7 +91,7 @@ func runTempPrefixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffs
 				if !fs.LineChanged(lineNum) {
 					continue
 				}
-				if d, ok := tempPrefixDeclDiag(gv, lineNum, i18n.MsgCAL013GlobalNotRenamed); ok {
+				if d, ok := tempPrefixDeclDiag(gv, obj.Code.StartOffset, lineNum, i18n.MsgCAL013GlobalNotRenamed); ok {
 					diags = append(diags, d)
 				}
 			}
@@ -113,7 +113,7 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			if !isPlainRecordVar(p) {
 				continue
 			}
-			if d, ok := tempPrefixDeclDiag(p, c.line(base, p.NameStart), i18n.MsgCAL013ParamNotRenamed); ok {
+			if d, ok := tempPrefixDeclDiag(p, base, c.line(base, p.NameStart), i18n.MsgCAL013ParamNotRenamed); ok {
 				diags = append(diags, d)
 			}
 		}
@@ -132,10 +132,11 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			continue
 		}
 		lineNum := c.line(base, lv.NameStart)
+		spanStart, spanEnd := base+lv.NameStart, base+lv.NameEnd
 		if !lv.IsTemporary {
 			if hasTempPrefix(lv.Name) {
 				diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-					i18n.MsgCAL013NonTempPrefix, lv.Name))
+					i18n.MsgCAL013NonTempPrefix, lv.Name).withSpan(spanStart, spanEnd))
 			}
 			continue
 		}
@@ -156,22 +157,22 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		switch {
 		case us.Mode == diffscope.ModePartial:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013PartialDiff, lv.Name, newName))
+				i18n.MsgCAL013PartialDiff, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case hasWith:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013WithBlock, lv.Name))
+				i18n.MsgCAL013WithBlock, lv.Name).withSpan(spanStart, spanEnd))
 		case c.implicitRecordScope():
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013ImplicitRec, lv.Name, newName))
+				i18n.MsgCAL013ImplicitRec, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case len([]rune(newName)) > navMaxIdentLen:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013TooLong, lv.Name, newName))
+				i18n.MsgCAL013TooLong, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case occupied[lowerNew] || c.procName[lowerNew] || newIsOwnField || conflictsGlobalBuiltin(newName) || conflictsGlobalBuiltin(lv.Name):
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013Collision, lv.Name, newName))
+				i18n.MsgCAL013Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case !c.autoFix:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013Suggest, lv.Name, newName))
+				i18n.MsgCAL013Suggest, lv.Name, newName).withSpan(spanStart, spanEnd))
 		default:
 			occupied[lowerNew] = true
 			renames[strings.ToLower(lv.Name)] = newName
@@ -181,7 +182,7 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 				newText: cal.FormatIdent(newName, lv.IsQuoted),
 			})
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityInfo, lineNum, true,
-				i18n.MsgCAL013Renamed, lv.Name, newName))
+				i18n.MsgCAL013Renamed, lv.Name, newName).withSpan(spanStart, spanEnd))
 		}
 	}
 
@@ -223,15 +224,16 @@ func (c *tempPrefixCtx) line(base, offset int) int {
 // tempPrefixDeclDiag reports a warning-only finding for a parameter or global
 // record: notRenamedKey when a TEMPORARY record lacks the prefix, and the
 // non-temporary prefix warning otherwise.
-func tempPrefixDeclDiag(vd *cal.VarDecl, lineNum int, notRenamedKey string) (Diagnostic, bool) {
+func tempPrefixDeclDiag(vd *cal.VarDecl, base, lineNum int, notRenamedKey string) (Diagnostic, bool) {
 	prefixed := hasTempPrefix(vd.Name)
+	spanStart, spanEnd := base+vd.NameStart, base+vd.NameEnd
 	switch {
 	case vd.IsTemporary && !prefixed:
 		return newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-			notRenamedKey, vd.Name, tempRecordName(vd.Name)), true
+			notRenamedKey, vd.Name, tempRecordName(vd.Name)).withSpan(spanStart, spanEnd), true
 	case !vd.IsTemporary && prefixed:
 		return newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-			i18n.MsgCAL013NonTempPrefix, vd.Name), true
+			i18n.MsgCAL013NonTempPrefix, vd.Name).withSpan(spanStart, spanEnd), true
 	}
 	return Diagnostic{}, false
 }

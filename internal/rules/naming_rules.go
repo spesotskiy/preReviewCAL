@@ -76,7 +76,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 			lowerNew := strings.ToLower(newName)
 			lineNum := obj.LineOfOffset(obj.Code.StartOffset + gv.NameStart)
 			msgSkip := func(key string, args ...any) {
-				diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false, key, args...))
+				diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false, key, args...).
+					withSpan(obj.Code.StartOffset+gv.NameStart, obj.Code.StartOffset+gv.NameEnd))
 			}
 			if _, isProc := osym.procs[lowerOld]; isProc || shadowed[lowerOld] {
 				msgSkip(i18n.MsgCAL012GlobalBuiltinShadowed, gv.Name, strings.ToUpper(gv.Name))
@@ -112,7 +113,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				newText: cal.FormatIdent(newName, gv.IsQuoted),
 			})
 			diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
-				i18n.MsgCAL012GlobalBuiltinRenamed, gv.Name, newName, strings.ToUpper(gv.Name)))
+				i18n.MsgCAL012GlobalBuiltinRenamed, gv.Name, newName, strings.ToUpper(gv.Name)).
+				withSpan(obj.Code.StartOffset+gv.NameStart, obj.Code.StartOffset+gv.NameEnd))
 		}
 	}
 
@@ -143,14 +145,15 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				}
 				newName := lv.Name + localSuffix
 				lineNum := obj.LineOfOffset(tr.StartOffset + lv.NameStart)
+				spanStart, spanEnd := tr.StartOffset+lv.NameStart, tr.StartOffset+lv.NameEnd
 				if len([]rune(newName)) > navMaxIdentLen {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-						i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName))
+						i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 					continue
 				}
 				if occupied[strings.ToLower(newName)] {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-						i18n.MsgCAL010Collision, lv.Name, newName))
+						i18n.MsgCAL010Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 					continue
 				}
 				occupied[strings.ToLower(newName)] = true
@@ -162,11 +165,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				})
 				if conflictsGlobalBuiltin(lv.Name) {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
-						i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
+						i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)).withSpan(spanStart, spanEnd))
 				} else {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
 						i18n.MsgCAL010Renamed, lv.Name, newName).withProblem(
-						i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName))
+						i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 				}
 			}
 
@@ -217,7 +220,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						if !strings.HasSuffix(param.Name, paramSuffix) {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning,
 								obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
-								i18n.MsgCAL011EventSubSuffix, proc.Name, param.Name, paramSuffix))
+								i18n.MsgCAL011EventSubSuffix, proc.Name, param.Name, paramSuffix).
+								withSpan(obj.Code.StartOffset+param.NameStart, obj.Code.StartOffset+param.NameEnd))
 						}
 					}
 				} else if !isEventPub && !isSysTrig {
@@ -227,14 +231,15 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						}
 						newName := param.Name + paramSuffix
 						lineNum := obj.LineOfOffset(obj.Code.StartOffset + param.NameStart)
+						spanStart, spanEnd := obj.Code.StartOffset+param.NameStart, obj.Code.StartOffset+param.NameEnd
 						if len([]rune(newName)) > navMaxIdentLen {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, false,
-								i18n.MsgCAL011TooLong, param.Name, paramSuffix, newName))
+								i18n.MsgCAL011TooLong, param.Name, paramSuffix, newName).withSpan(spanStart, spanEnd))
 							continue
 						}
 						if occupied[strings.ToLower(newName)] {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, false,
-								i18n.MsgCAL011Collision, param.Name, newName))
+								i18n.MsgCAL011Collision, param.Name, newName).withSpan(spanStart, spanEnd))
 							continue
 						}
 						occupied[strings.ToLower(newName)] = true
@@ -246,11 +251,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						})
 						if conflictsGlobalBuiltin(param.Name) {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, true,
-								i18n.MsgCAL011BuiltinRename, param.Name, newName, strings.ToUpper(param.Name)))
+								i18n.MsgCAL011BuiltinRename, param.Name, newName, strings.ToUpper(param.Name)).withSpan(spanStart, spanEnd))
 						} else {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityInfo, lineNum, true,
 								i18n.MsgCAL011Renamed, param.Name, newName).withProblem(
-								i18n.MsgCAL011MissingSuffix, param.Name, paramSuffix, newName))
+								i18n.MsgCAL011MissingSuffix, param.Name, paramSuffix, newName).withSpan(spanStart, spanEnd))
 						}
 					}
 				}
@@ -270,14 +275,15 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					}
 					newName := lv.Name + localSuffix
 					lineNum := obj.LineOfOffset(obj.Code.StartOffset + lv.NameStart)
+					spanStart, spanEnd := obj.Code.StartOffset+lv.NameStart, obj.Code.StartOffset+lv.NameEnd
 					if len([]rune(newName)) > navMaxIdentLen {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-							i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName))
+							i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 						continue
 					}
 					if occupied[strings.ToLower(newName)] {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-							i18n.MsgCAL010Collision, lv.Name, newName))
+							i18n.MsgCAL010Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 						continue
 					}
 					occupied[strings.ToLower(newName)] = true
@@ -289,11 +295,11 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					})
 					if conflictsGlobalBuiltin(lv.Name) {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
-							i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)))
+							i18n.MsgCAL010BuiltinRename, lv.Name, newName, strings.ToUpper(lv.Name)).withSpan(spanStart, spanEnd))
 					} else {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityInfo, lineNum, true,
 							i18n.MsgCAL010Renamed, lv.Name, newName).withProblem(
-							i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName))
+							i18n.MsgCAL010MissingSuffix, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 					}
 				}
 			}
@@ -314,10 +320,12 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				switch {
 				case len([]rune(newName)) > navMaxIdentLen:
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-						i18n.MsgCAL010RetTooLong, oldName, strings.ToUpper(oldName), newName))
+						i18n.MsgCAL010RetTooLong, oldName, strings.ToUpper(oldName), newName).
+						withSpan(obj.Code.StartOffset+proc.ReturnVar.NameStart, obj.Code.StartOffset+proc.ReturnVar.NameEnd))
 				case occupied[lowerNew] || newIsOwnField || newIsDataItem:
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
-						i18n.MsgCAL010RetCollision, oldName, strings.ToUpper(oldName), newName))
+						i18n.MsgCAL010RetCollision, oldName, strings.ToUpper(oldName), newName).
+						withSpan(obj.Code.StartOffset+proc.ReturnVar.NameStart, obj.Code.StartOffset+proc.ReturnVar.NameEnd))
 				default:
 					occupied[strings.ToLower(newName)] = true
 					renames[strings.ToLower(oldName)] = newName
@@ -327,7 +335,8 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						newText: cal.FormatIdent(newName, proc.ReturnVar.IsQuoted),
 					})
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, true,
-						i18n.MsgCAL010RetRenamed, oldName, newName, strings.ToUpper(oldName)))
+						i18n.MsgCAL010RetRenamed, oldName, newName, strings.ToUpper(oldName)).
+						withSpan(obj.Code.StartOffset+proc.ReturnVar.NameStart, obj.Code.StartOffset+proc.ReturnVar.NameEnd))
 				}
 			}
 
@@ -541,7 +550,8 @@ func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[i
 			})
 			diags = append(diags, newDiag(config.RuleIdentifierCasing, SeverityInfo,
 				obj.LineOfOffset(fileBaseOffset+tok.Start), true,
-				i18n.MsgCAL012CasingAdjusted, curName, expected))
+				i18n.MsgCAL012CasingAdjusted, curName, expected).
+				withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 		}
 	}
 

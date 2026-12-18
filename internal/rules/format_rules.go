@@ -282,7 +282,15 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// AFTER both commented-code and empty-CASE cleanup, using fresh changedLines.
 	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
 		next, d := removeEmptyMarkerPairs(cur, getChanged(cur), cfg, obj, fileBaseOffset)
-		diags = append(diags, mapBodyDiags(d)...)
+		d = mapBodyDiags(d)
+		for i := range d {
+			if d[i].MessageKey == i18n.MsgCAL035RemovedMarkerPairs {
+				if s, e := rawLineSpanInRaw(obj.Raw, d[i].Line); s >= 0 && e > s {
+					d[i].Start, d[i].End = s, e
+				}
+			}
+		}
+		diags = append(diags, d...)
 		advanceBody(next)
 	}
 

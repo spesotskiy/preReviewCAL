@@ -179,6 +179,8 @@ type pendingRename struct {
 	oldLower    string
 	newName     string
 	line        int // file line of the renamed declaration
+	spanStart   int // absolute obj.Raw byte range of the renamed declaration name
+	spanEnd     int
 	isProc      bool
 	procIdx     int // dupScopeProc: index into cs.Procedures of the renamed procedure
 	keepProcIdx int // dupScopeProc: index into cs.Procedures of the survivor
@@ -206,8 +208,9 @@ const (
 	whereCodeSection                 // CODE section (procedure names)
 )
 
-func (c *dupCtx) diag(sev Severity, fixed bool, line int, key string, args ...any) {
-	c.diags = append(c.diags, newDiag(config.RuleDuplicateName, sev, line, fixed, key, args...))
+func (c *dupCtx) diag(sev Severity, fixed bool, line, spanStart, spanEnd int, key string, args ...any) {
+	c.diags = append(c.diags, newDiag(config.RuleDuplicateName, sev, line, fixed, key, args...).
+		withSpan(spanStart, spanEnd))
 }
 
 // runDuplicateNameRule is the CAL041 pass entry point (engine Pass 0b).
@@ -908,85 +911,85 @@ func isASCIIIdentPart(c byte) bool {
 // varConflict reports a non-identical incoming duplicate that was not renamed.
 // w/wname select the scope-specific key; collide switches to the rename-suffix
 // collision reason.
-func (c *dupCtx) varConflict(name string, line, keepLine int, w dupWhere, wname string, collide bool) {
+func (c *dupCtx) varConflict(name string, line, spanStart, spanEnd, keepLine int, w dupWhere, wname string, collide bool) {
 	switch w {
 	case whereGlobalVar:
 		if collide {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictGlobalSuffix, name, keepLine, c.suffix)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictGlobalSuffix, name, keepLine, c.suffix)
 		} else {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictGlobalDiffer, name, keepLine)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictGlobalDiffer, name, keepLine)
 		}
 	case whereProcVar:
 		if collide {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictProcVarSuffix, name, keepLine, wname, c.suffix)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictProcVarSuffix, name, keepLine, wname, c.suffix)
 		} else {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictProcVarDiffer, name, keepLine, wname)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictProcVarDiffer, name, keepLine, wname)
 		}
 	case whereProcParam:
 		if collide {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictProcParamSuffix, name, keepLine, wname, c.suffix)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictProcParamSuffix, name, keepLine, wname, c.suffix)
 		} else {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictProcParamDiffer, name, keepLine, wname)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictProcParamDiffer, name, keepLine, wname)
 		}
 	case whereTrigVar:
 		if collide {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictTrigVarSuffix, name, keepLine, wname, c.suffix)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictTrigVarSuffix, name, keepLine, wname, c.suffix)
 		} else {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictTrigVarDiffer, name, keepLine, wname)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictTrigVarDiffer, name, keepLine, wname)
 		}
 	default: // whereCodeSection
 		if collide {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictCodeSuffix, name, keepLine, c.suffix)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictCodeSuffix, name, keepLine, c.suffix)
 		} else {
-			c.diag(SeverityError, false, line, i18n.MsgCAL041ConflictCodeDiffer, name, keepLine)
+			c.diag(SeverityError, false, line, spanStart, spanEnd, i18n.MsgCAL041ConflictCodeDiffer, name, keepLine)
 		}
 	}
 }
 
 // dupRemoved reports the automatic removal of one pure duplicate declaration.
-func (c *dupCtx) dupRemoved(name string, line int, w dupWhere, wname string) {
+func (c *dupCtx) dupRemoved(name string, line, spanStart, spanEnd int, w dupWhere, wname string) {
 	switch w {
 	case whereGlobalVar:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RemovedGlobal, name)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RemovedGlobal, name)
 	case whereProcVar:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RemovedProcVar, name, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RemovedProcVar, name, wname)
 	case whereProcParam:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RemovedProcParam, name, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RemovedProcParam, name, wname)
 	case whereTrigVar:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RemovedTrigVar, name, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RemovedTrigVar, name, wname)
 	default: // whereCodeSection
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RemovedCode, name)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RemovedCode, name)
 	}
 }
 
 // dupRenamed reports a conflicting declaration that was renamed with the
 // configured suffix (CODE-section procedures have their own message, emitted by
 // procConflicts).
-func (c *dupCtx) dupRenamed(name, newName string, line int, w dupWhere, wname string) {
+func (c *dupCtx) dupRenamed(name, newName string, line, spanStart, spanEnd int, w dupWhere, wname string) {
 	switch w {
 	case whereGlobalVar:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RenamedGlobal, name, newName)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RenamedGlobal, name, newName)
 	case whereProcVar:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RenamedProcVar, name, newName, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RenamedProcVar, name, newName, wname)
 	case whereProcParam:
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RenamedProcParam, name, newName, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RenamedProcParam, name, newName, wname)
 	default: // whereTrigVar
-		c.diag(SeverityInfo, true, line, i18n.MsgCAL041RenamedTrigVar, name, newName, wname)
+		c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041RenamedTrigVar, name, newName, wname)
 	}
 }
 
 // resolveRenameName applies the renameSuffix policy for one conflicting
 // declaration: returns the new name, or ok=false when renaming is disabled or
 // would collide (with an error diagnostic emitted in both cases).
-func (c *dupCtx) resolveRenameName(name, lower string, occupied map[string]bool, line, keepLine int, w dupWhere, wname string) (string, bool) {
+func (c *dupCtx) resolveRenameName(name, lower string, occupied map[string]bool, line, spanStart, spanEnd, keepLine int, w dupWhere, wname string) (string, bool) {
 	if c.suffix == "" {
-		c.varConflict(name, line, keepLine, w, wname, false)
+		c.varConflict(name, line, spanStart, spanEnd, keepLine, w, wname, false)
 		return "", false
 	}
 	newName := name + c.suffix
 	newLower := strings.ToLower(newName)
 	if newLower == lower || occupied[newLower] || conflictsGlobalBuiltin(newName) {
-		c.varConflict(name, line, keepLine, w, wname, true)
+		c.varConflict(name, line, spanStart, spanEnd, keepLine, w, wname, true)
 		return "", false
 	}
 	occupied[newLower] = true
@@ -1014,7 +1017,7 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 
 		if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
 			for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
-				edits = append(edits, c.pureVarRemovals(code, cs.GlobalVars, codeLine, info, whereGlobalVar, "")...)
+				edits = append(edits, c.pureVarRemovals(code, cs.GlobalVars, codeBase, codeLine, info, whereGlobalVar, "")...)
 			}
 		}
 		for pi := range cs.Procedures {
@@ -1025,16 +1028,16 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 			}
 			if proc.LocalVars != nil && len(proc.LocalVars.Decls) > 1 {
 				for _, info := range findVarDupGroups(proc.LocalVars.Decls, us.OldLocalDeclTexts) {
-					edits = append(edits, c.pureVarRemovals(code, proc.LocalVars, codeLine, info, whereProcVar, proc.Name)...)
+					edits = append(edits, c.pureVarRemovals(code, proc.LocalVars, codeBase, codeLine, info, whereProcVar, proc.Name)...)
 				}
 			}
 			if len(proc.Params) > 1 {
 				for _, info := range findVarDupGroups(proc.Params, us.OldParamDeclTexts) {
-					edits = append(edits, c.pureParamRemovals(code, proc, codeLine, info, whereProcParam, proc.Name)...)
+					edits = append(edits, c.pureParamRemovals(code, proc, codeBase, codeLine, info, whereProcParam, proc.Name)...)
 				}
 			}
 		}
-		edits = append(edits, c.pureProcRemovals(code, cs, codeLine)...)
+		edits = append(edits, c.pureProcRemovals(code, cs, codeBase, codeLine)...)
 
 		if len(edits) == 0 {
 			break
@@ -1050,7 +1053,7 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 
 	if cs.GlobalVars != nil && len(cs.GlobalVars.Decls) > 1 {
 		for _, info := range findVarDupGroups(cs.GlobalVars.Decls, c.fscope.OldGlobalDeclTexts) {
-			ed, ps := c.varConflicts(code, codeLine, info, dupScopeGlobal, -1, occupied, whereGlobalVar, "")
+			ed, ps := c.varConflicts(code, codeBase, codeLine, info, dupScopeGlobal, -1, occupied, whereGlobalVar, "")
 			editsB = append(editsB, ed...)
 			pendings = append(pendings, ps...)
 		}
@@ -1063,20 +1066,20 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 		}
 		if proc.LocalVars != nil && len(proc.LocalVars.Decls) > 1 {
 			for _, info := range findVarDupGroups(proc.LocalVars.Decls, us.OldLocalDeclTexts) {
-				ed, ps := c.varConflicts(code, codeLine, info, dupScopeUnit, pi, occupied, whereProcVar, proc.Name)
+				ed, ps := c.varConflicts(code, codeBase, codeLine, info, dupScopeUnit, pi, occupied, whereProcVar, proc.Name)
 				editsB = append(editsB, ed...)
 				pendings = append(pendings, ps...)
 			}
 		}
 		if len(proc.Params) > 1 {
 			for _, info := range findVarDupGroups(proc.Params, us.OldParamDeclTexts) {
-				ed, ps := c.varConflicts(code, codeLine, info, dupScopeUnit, pi, occupied, whereProcParam, proc.Name)
+				ed, ps := c.varConflicts(code, codeBase, codeLine, info, dupScopeUnit, pi, occupied, whereProcParam, proc.Name)
 				editsB = append(editsB, ed...)
 				pendings = append(pendings, ps...)
 			}
 		}
 	}
-	ed, ps := c.procConflicts(code, cs, codeLine, occupied)
+	ed, ps := c.procConflicts(code, cs, codeBase, codeLine, occupied)
 	editsB = append(editsB, ed...)
 	pendings = append(pendings, ps...)
 
@@ -1119,7 +1122,7 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 
 // pureVarRemovals removes incoming VAR declarations identical (normalized) to a
 // surviving declaration of the same section.
-func (c *dupCtx) pureVarRemovals(raw string, vs *cal.VarSection, codeLine func(int) int, info dupInfo, w dupWhere, wname string) []textEdit {
+func (c *dupCtx) pureVarRemovals(raw string, vs *cal.VarSection, codeBase int, codeLine func(int) int, info dupInfo, w dupWhere, wname string) []textEdit {
 	var edits []textEdit
 	survivors := make(map[string]bool)
 	for i, vd := range info.decls {
@@ -1129,7 +1132,7 @@ func (c *dupCtx) pureVarRemovals(raw string, vs *cal.VarSection, codeLine func(i
 		}
 		if survivors[info.norms[i]] {
 			edits = append(edits, buildVarRemovalEdits(raw, vs, []*cal.VarDecl{vd}, false, 4)...)
-			c.dupRemoved(vd.Name, codeLine(vd.NameStart), w, wname)
+			c.dupRemoved(vd.Name, codeLine(vd.NameStart), codeBase+vd.NameStart, codeBase+vd.NameEnd, w, wname)
 			continue
 		}
 		survivors[info.norms[i]] = true
@@ -1138,7 +1141,7 @@ func (c *dupCtx) pureVarRemovals(raw string, vs *cal.VarSection, codeLine func(i
 }
 
 // pureParamRemovals removes incoming parameters identical to a surviving one.
-func (c *dupCtx) pureParamRemovals(code string, proc *cal.ProcDecl, codeLine func(int) int, info dupInfo, w dupWhere, wname string) []textEdit {
+func (c *dupCtx) pureParamRemovals(code string, proc *cal.ProcDecl, codeBase int, codeLine func(int) int, info dupInfo, w dupWhere, wname string) []textEdit {
 	var edits []textEdit
 	survivors := make(map[string]bool)
 	for i, vd := range info.decls {
@@ -1148,7 +1151,7 @@ func (c *dupCtx) pureParamRemovals(code string, proc *cal.ProcDecl, codeLine fun
 		}
 		if survivors[info.norms[i]] {
 			edits = append(edits, paramRemovalEdit(code, proc, vd))
-			c.dupRemoved(vd.Name, codeLine(vd.NameStart), w, wname)
+			c.dupRemoved(vd.Name, codeLine(vd.NameStart), codeBase+vd.NameStart, codeBase+vd.NameEnd, w, wname)
 			continue
 		}
 		survivors[info.norms[i]] = true
@@ -1182,7 +1185,7 @@ func paramRemovalEdit(code string, proc *cal.ProcDecl, vd *cal.VarDecl) textEdit
 
 // pureProcRemovals removes incoming procedures identical (normalized, incl. the
 // whole BEGIN..END body) to a surviving one.
-func (c *dupCtx) pureProcRemovals(code string, cs *cal.CodeSection, codeLine func(int) int) []textEdit {
+func (c *dupCtx) pureProcRemovals(code string, cs *cal.CodeSection, codeBase int, codeLine func(int) int) []textEdit {
 	order, byName := groupProcsByName(cs)
 	var edits []textEdit
 	for _, k := range order {
@@ -1207,7 +1210,7 @@ func (c *dupCtx) pureProcRemovals(code string, cs *cal.CodeSection, codeLine fun
 			}
 			if survivors[norms[i]] {
 				edits = append(edits, textEdit{start: p.StartOffset, end: procRemovalEnd(code, p.EndOffset)})
-				c.dupRemoved(p.Name, codeLine(p.NameStart), whereCodeSection, "")
+				c.dupRemoved(p.Name, codeLine(p.NameStart), codeBase+p.NameStart, codeBase+p.NameEnd, whereCodeSection, "")
 				continue
 			}
 			survivors[norms[i]] = true
@@ -1218,7 +1221,7 @@ func (c *dupCtx) pureProcRemovals(code string, cs *cal.CodeSection, codeLine fun
 
 // procConflicts reports (or renames, with renameSuffix) incoming procedures that
 // share a name with a surviving procedure but are not identical.
-func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeLine func(int) int, occupied map[string]bool) ([]textEdit, []pendingRename) {
+func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeBase int, codeLine func(int) int, occupied map[string]bool) ([]textEdit, []pendingRename) {
 	order, byName := groupProcsByName(cs)
 	var edits []textEdit
 	var pendings []pendingRename
@@ -1249,7 +1252,8 @@ func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeLine func(i
 			survivors[norms[i]] = true
 			p := cs.Procedures[pi]
 			line := codeLine(p.NameStart)
-			newName, ok := c.resolveRenameName(p.Name, k, occupied, line, keepLine, whereCodeSection, "")
+			spanStart, spanEnd := codeBase+p.NameStart, codeBase+p.NameEnd
+			newName, ok := c.resolveRenameName(p.Name, k, occupied, line, spanStart, spanEnd, keepLine, whereCodeSection, "")
 			if !ok {
 				continue
 			}
@@ -1259,11 +1263,13 @@ func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeLine func(i
 				oldLower:    k,
 				newName:     newName,
 				line:        line,
+				spanStart:   spanStart,
+				spanEnd:     spanEnd,
 				isProc:      true,
 				procIdx:     pi,
 				keepProcIdx: idxs[keepIdx],
 			})
-			c.diag(SeverityInfo, true, line, i18n.MsgCAL041ProcRenamed, p.Name, keepLine, newName)
+			c.diag(SeverityInfo, true, line, spanStart, spanEnd, i18n.MsgCAL041ProcRenamed, p.Name, keepLine, newName)
 		}
 	}
 	return edits, pendings
@@ -1272,7 +1278,7 @@ func (c *dupCtx) procConflicts(code string, cs *cal.CodeSection, codeLine func(i
 // varConflicts turns conflicting (non-identical) incoming duplicates of a VAR
 // declaration group into rename edits + pending reference renames, or into error
 // diagnostics when renameSuffix is unset.
-func (c *dupCtx) varConflicts(code string, codeLine func(int) int, info dupInfo, scope, procIdx int, occupied map[string]bool, w dupWhere, wname string) ([]textEdit, []pendingRename) {
+func (c *dupCtx) varConflicts(code string, codeBase int, codeLine func(int) int, info dupInfo, scope, procIdx int, occupied map[string]bool, w dupWhere, wname string) ([]textEdit, []pendingRename) {
 	var edits []textEdit
 	var pendings []pendingRename
 	keepLine := codeLine(info.decls[info.keepIdx].NameStart)
@@ -1287,13 +1293,14 @@ func (c *dupCtx) varConflicts(code string, codeLine func(int) int, info dupInfo,
 		}
 		survivors[info.norms[i]] = true
 		line := codeLine(vd.NameStart)
-		newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, keepLine, w, wname)
+		spanStart, spanEnd := codeBase+vd.NameStart, codeBase+vd.NameEnd
+		newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, spanStart, spanEnd, keepLine, w, wname)
 		if !ok {
 			continue
 		}
 		edits = append(edits, textEdit{start: vd.NameStart, end: vd.NameEnd, newText: cal.FormatIdent(newName, vd.IsQuoted)})
-		pendings = append(pendings, pendingRename{scope: scope, targetProc: procIdx, targetTrig: -1, oldLower: info.lower, newName: newName, line: line})
-		c.dupRenamed(vd.Name, newName, line, w, wname)
+		pendings = append(pendings, pendingRename{scope: scope, targetProc: procIdx, targetTrig: -1, oldLower: info.lower, newName: newName, line: line, spanStart: spanStart, spanEnd: spanEnd})
+		c.dupRenamed(vd.Name, newName, line, spanStart, spanEnd, w, wname)
 	}
 	return edits, pendings
 }
@@ -1379,19 +1386,20 @@ func (c *dupCtx) processTrigger(ti int) []objectfile.SpanEdit {
 				continue
 			}
 			line := lineOf(vd)
+			spanStart, spanEnd := tr.StartOffset+vd.NameStart, tr.StartOffset+vd.NameEnd
 			if survivors[info.norms[i]] {
 				edits = append(edits, buildVarRemovalEdits(tr.Raw, td.LocalVars, []*cal.VarDecl{vd}, true, tr.BaseIndent)...)
-				c.dupRemoved(vd.Name, line, whereTrigVar, tr.Name)
+				c.dupRemoved(vd.Name, line, spanStart, spanEnd, whereTrigVar, tr.Name)
 				continue
 			}
 			survivors[info.norms[i]] = true
-			newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, keepLine, whereTrigVar, tr.Name)
+			newName, ok := c.resolveRenameName(vd.Name, info.lower, occupied, line, spanStart, spanEnd, keepLine, whereTrigVar, tr.Name)
 			if !ok {
 				continue
 			}
 			edits = append(edits, textEdit{start: vd.NameStart, end: vd.NameEnd, newText: cal.FormatIdent(newName, vd.IsQuoted)})
-			pendings = append(pendings, pendingRename{scope: dupScopeTrig, targetProc: -1, targetTrig: ti, oldLower: info.lower, newName: newName, line: line})
-			c.dupRenamed(vd.Name, newName, line, whereTrigVar, tr.Name)
+			pendings = append(pendings, pendingRename{scope: dupScopeTrig, targetProc: -1, targetTrig: ti, oldLower: info.lower, newName: newName, line: line, spanStart: spanStart, spanEnd: spanEnd})
+			c.dupRenamed(vd.Name, newName, line, spanStart, spanEnd, whereTrigVar, tr.Name)
 		}
 	}
 	if len(pendings) > 0 && td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
@@ -1464,7 +1472,7 @@ func (c *dupCtx) applyRename(cs *cal.CodeSection, p pendingRename) ([]textEdit, 
 	}
 
 	if p.isProc && c.obj.ExternalRefs[p.oldLower] {
-		c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutPropsRef, p.oldLower)
+		c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutPropsRef, p.oldLower)
 	}
 	c.warnOutsideRefs(p, outside)
 	return codeEdits, out
@@ -1499,20 +1507,20 @@ func (c *dupCtx) warnOutsideRefs(p pendingRename, outside []int) {
 	lineList := strings.Join(lines, ", ")
 	switch {
 	case extra > 0 && p.isProc:
-		c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutProcMore, p.oldLower, p.newName, lineList, extra)
+		c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutProcMore, p.oldLower, p.newName, lineList, extra)
 	case extra > 0:
-		c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutDeclMore, p.oldLower, p.newName, lineList, extra)
+		c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutDeclMore, p.oldLower, p.newName, lineList, extra)
 	case p.isProc:
 		if len(dedup) > 1 {
-			c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutProcMany, p.oldLower, p.newName, lineList)
+			c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutProcMany, p.oldLower, p.newName, lineList)
 		} else {
-			c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutProcOne, p.oldLower, p.newName, lineList)
+			c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutProcOne, p.oldLower, p.newName, lineList)
 		}
 	default:
 		if len(dedup) > 1 {
-			c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutDeclMany, p.oldLower, p.newName, lineList)
+			c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutDeclMany, p.oldLower, p.newName, lineList)
 		} else {
-			c.diag(SeverityWarning, false, p.line, i18n.MsgCAL041OutDeclOne, p.oldLower, p.newName, lineList)
+			c.diag(SeverityWarning, false, p.line, p.spanStart, p.spanEnd, i18n.MsgCAL041OutDeclOne, p.oldLower, p.newName, lineList)
 		}
 	}
 }
@@ -1666,9 +1674,11 @@ func (c *dupCtx) shadowWarnings() {
 			}
 			if isParam {
 				c.diag(SeverityWarning, false, c.obj.LineOfOffset(codeBase+vd.NameStart),
+					codeBase+vd.NameStart, codeBase+vd.NameEnd,
 					i18n.MsgCAL041ShadowProcParam, vd.Name, proc.Name, g.Name)
 			} else {
 				c.diag(SeverityWarning, false, c.obj.LineOfOffset(codeBase+vd.NameStart),
+					codeBase+vd.NameStart, codeBase+vd.NameEnd,
 					i18n.MsgCAL041ShadowProcVar, vd.Name, proc.Name, g.Name)
 			}
 		}
@@ -1700,6 +1710,7 @@ func (c *dupCtx) shadowWarnings() {
 				continue
 			}
 			c.diag(SeverityWarning, false, c.obj.LineOfOffset(tr.StartOffset+vd.NameStart),
+				tr.StartOffset+vd.NameStart, tr.StartOffset+vd.NameEnd,
 				i18n.MsgCAL041ShadowTrigVar, vd.Name, tr.Name, g.Name)
 		}
 	}

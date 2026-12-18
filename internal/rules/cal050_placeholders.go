@@ -158,16 +158,17 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 			if maxPh == numValue {
 				return
 			}
+			spanStart, spanEnd := baseOffset+tok.Start, baseOffset+tok.End
 			switch {
 			case numValue < maxPh:
 				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
-					i18n.MsgCAL050TooFewArgs, subject, maxPh, numValue))
+					i18n.MsgCAL050TooFewArgs, subject, maxPh, numValue).withSpan(spanStart, spanEnd))
 			case maxPh == 0:
 				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
-					i18n.MsgCAL050NoPlaceholders, subject, numValue))
+					i18n.MsgCAL050NoPlaceholders, subject, numValue).withSpan(spanStart, spanEnd))
 			default:
 				diags = append(diags, newDiag(config.RuleStringPlaceholders, SeverityWarning, line, false,
-					i18n.MsgCAL050TooManyArgs, subject, numValue, maxPh))
+					i18n.MsgCAL050TooManyArgs, subject, numValue, maxPh).withSpan(spanStart, spanEnd))
 			}
 		}
 

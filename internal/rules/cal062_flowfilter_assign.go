@@ -42,7 +42,8 @@ func checkFlowFilterAssignBody(b *recordBodyAnalysis) []Diagnostic {
 		}
 		diags = append(diags, newDiag(config.RuleFlowFilterAssign, SeverityWarning,
 			obj.LineOfOffset(b.offset+t.Start), false,
-			i18n.MsgCAL062DirectAssign, tf.Name, tableName))
+			i18n.MsgCAL062DirectAssign, tf.Name, tableName).
+			withSpan(b.offset+t.Start, b.offset+t.End))
 	}
 
 	// resolveField maps a (possibly qualified) field-reference token to its

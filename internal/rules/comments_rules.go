@@ -136,6 +136,8 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 	removedLines := map[int]bool{}
 	nBlock, nCode := 0, 0
 	firstBlockLine, firstCodeLine := 0, 0
+	firstBlockStart, firstBlockEnd := 0, 0
+	firstCodeStart, firstCodeEnd := 0, 0
 
 	for _, tok := range cal.Lex(body) {
 		switch tok.Kind {
@@ -158,6 +160,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			}
 			if firstBlockLine == 0 || first < firstBlockLine {
 				firstBlockLine = first
+				firstBlockStart, firstBlockEnd = tok.Start, tok.End
 			}
 			nBlock++
 		case cal.TokLineComment:
@@ -183,6 +186,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 				removedLines[ln] = true
 				if firstCodeLine == 0 || ln < firstCodeLine {
 					firstCodeLine = ln
+					firstCodeStart, firstCodeEnd = tok.Start, tok.End
 				}
 				nCode++
 			}
@@ -203,18 +207,26 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			if firstBlockLine > 0 {
 				ln = baseLine + firstBlockLine - 1
 			}
+			spanStart, spanEnd := -1, -1
+			if firstBlockLine > 0 && firstBlockEnd > firstBlockStart {
+				spanStart, spanEnd = fileBaseOffset+firstBlockStart, fileBaseOffset+firstBlockEnd
+			}
 			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
 				ln, true,
-				i18n.MsgCAL035RemovedBlockComments, nBlock))
+				i18n.MsgCAL035RemovedBlockComments, nBlock).withSpan(spanStart, spanEnd))
 		}
 		if nCode > 0 {
 			ln := baseLine
 			if firstCodeLine > 0 {
 				ln = baseLine + firstCodeLine - 1
 			}
+			spanStart, spanEnd := -1, -1
+			if firstCodeLine > 0 && firstCodeEnd > firstCodeStart {
+				spanStart, spanEnd = fileBaseOffset+firstCodeStart, fileBaseOffset+firstCodeEnd
+			}
 			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
 				ln, true,
-				i18n.MsgCAL035RemovedCommentedCode, nCode))
+				i18n.MsgCAL035RemovedCommentedCode, nCode).withSpan(spanStart, spanEnd))
 		}
 	}
 
@@ -354,10 +366,48 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 	if firstPairLine > 0 {
 		ln += firstPairLine - 1
 	}
+	// The caller (formatCodeBody) refines this range from the mapped original
+	// line because body offsets may have shifted after earlier cleanup passes.
 	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
 		ln, true,
 		i18n.MsgCAL035RemovedMarkerPairs, nPairs)}
 	return out, diags
+}
+
+// rawLineSpanInRaw returns the byte range of the trimmed content of 1-based
+// line lineNo in raw (without the line terminator), or (-1, -1).
+func rawLineSpanInRaw(raw string, lineNo int) (int, int) {
+	if lineNo <= 0 {
+		return -1, -1
+	}
+	start := 0
+	for cur := 1; cur < lineNo; cur++ {
+		idx := strings.IndexByte(raw[start:], '\n')
+		if idx < 0 {
+			return -1, -1
+		}
+		start += idx + 1
+	}
+	if start >= len(raw) {
+		return -1, -1
+	}
+	end := len(raw)
+	if idx := strings.IndexByte(raw[start:], '\n'); idx >= 0 {
+		end = start + idx
+	}
+	for end > start && (raw[end-1] == '\r' || raw[end-1] == '\n') {
+		end--
+	}
+	for start < end && (raw[start] == ' ' || raw[start] == '\t') {
+		start++
+	}
+	for end > start && (raw[end-1] == ' ' || raw[end-1] == '\t') {
+		end--
+	}
+	if end <= start {
+		return -1, -1
+	}
+	return start, end
 }
 
 func wsOnly(s string) bool { return strings.TrimSpace(s) == "" }

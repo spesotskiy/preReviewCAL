@@ -163,7 +163,8 @@ func checkCommitCommentsInBody(body string, fileBaseOffset int, obj *objectfile.
 			continue
 		}
 		diags = append(diags, newDiag(config.RuleCommitComment, SeverityWarning,
-			obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL056CommitNoComment))
+			obj.LineOfOffset(fileBaseOffset+tok.Start), false, i18n.MsgCAL056CommitNoComment).
+			withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 	}
 	return diags
 }

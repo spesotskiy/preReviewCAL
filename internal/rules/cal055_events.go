@@ -33,14 +33,15 @@ func runEventSignatureRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 		// AA0207: event subscribers must be LOCAL.
 		if proc.IsEventSubscriber() && !proc.IsLocal && !proc.IsEvent {
 			line := obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart)
+			spanStart, spanEnd := obj.Code.StartOffset+proc.NameStart, obj.Code.StartOffset+proc.NameEnd
 			if headerStartsWithProcedure(obj.Code.Raw, proc.HeaderStart) {
 				at := obj.Code.StartOffset + proc.HeaderStart
 				edits = append(edits, objectfile.SpanEdit{Start: at, End: at, NewText: "LOCAL "})
 				diags = append(diags, newDiag(config.RuleEventSignature, SeverityInfo, line, true,
-					i18n.MsgCAL055SubscriberNotLocal, proc.Name))
+					i18n.MsgCAL055SubscriberNotLocal, proc.Name).withSpan(spanStart, spanEnd))
 			} else {
 				diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning, line, false,
-					i18n.MsgCAL055SubscriberNotLocal, proc.Name))
+					i18n.MsgCAL055SubscriberNotLocal, proc.Name).withSpan(spanStart, spanEnd))
 			}
 		}
 		// LC0073: handled flags of event publishers must be passed by VAR.
@@ -51,7 +52,8 @@ func runEventSignatureRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 				}
 				diags = append(diags, newDiag(config.RuleEventSignature, SeverityWarning,
 					obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
-					i18n.MsgCAL055HandledNotByVar, param.Name, proc.Name))
+					i18n.MsgCAL055HandledNotByVar, param.Name, proc.Name).
+					withSpan(obj.Code.StartOffset+param.NameStart, obj.Code.StartOffset+param.NameEnd))
 			}
 		}
 	}

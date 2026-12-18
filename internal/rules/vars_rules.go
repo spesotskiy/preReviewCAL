@@ -180,7 +180,8 @@ func runUnusedParamRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *di
 			if !refs[strings.ToLower(param.Name)] {
 				diags = append(diags, newDiag(config.RuleUnusedParam, SeverityWarning,
 					obj.LineOfOffset(obj.Code.StartOffset+param.NameStart), false,
-					i18n.MsgCAL003UnusedParam, param.Name, proc.Name))
+					i18n.MsgCAL003UnusedParam, param.Name, proc.Name).
+					withSpan(obj.Code.StartOffset+param.NameStart, obj.Code.StartOffset+param.NameEnd))
 			}
 		}
 	}
@@ -248,11 +249,13 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 						toRemove = append(toRemove, vd)
 						renames[lower] = g.Name
 						diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
-							i18n.MsgCAL004TextConstReused, vd.Name, g.Name))
+							i18n.MsgCAL004TextConstReused, vd.Name, g.Name).
+							withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 						continue
 					}
 					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
-						i18n.MsgCAL004SuffixConflict, vd.Name, g.Name, localSuffix))
+						i18n.MsgCAL004SuffixConflict, vd.Name, g.Name, localSuffix).
+						withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 					continue
 				}
 				_, procConflict := osym.procs[newLower]
@@ -260,7 +263,8 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 				_, diConflict := osym.dataItems[newLower]
 				if procConflict || fieldConflict || diConflict || obj.ExternalRefs[newLower] || scope.vars[newLower] != nil {
 					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
-						i18n.MsgCAL004SymbolConflict, vd.Name, stripped, localSuffix))
+						i18n.MsgCAL004SymbolConflict, vd.Name, stripped, localSuffix).
+						withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 					continue
 				}
 				newName = stripped
@@ -271,11 +275,13 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 				if g.IsTextConst && g.TypeText == vd.TypeText {
 					toRemove = append(toRemove, vd)
 					diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
-						i18n.MsgCAL004TextConstReused, vd.Name, g.Name))
+						i18n.MsgCAL004TextConstReused, vd.Name, g.Name).
+						withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 					continue
 				}
 				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityWarning, lineNum, false,
-					i18n.MsgCAL004GlobalConflict, vd.Name))
+					i18n.MsgCAL004GlobalConflict, vd.Name).
+					withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 				continue
 			}
 
@@ -290,10 +296,12 @@ func runLocalTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 
 			if renamed {
 				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
-					i18n.MsgCAL004MovedRenamed, vd.Name, newName))
+					i18n.MsgCAL004MovedRenamed, vd.Name, newName).
+					withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 			} else {
 				diags = append(diags, newDiag(config.RuleLocalTextConst, SeverityInfo, lineNum, true,
-					i18n.MsgCAL004Moved, vd.Name))
+					i18n.MsgCAL004Moved, vd.Name).
+					withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 			}
 		}
 
@@ -397,7 +405,8 @@ func removeUnusedVars(raw string, vs *cal.VarSection, used map[string]bool, elig
 			toRemove = append(toRemove, vd)
 			diags = append(diags, newDiag(ruleCode, SeverityInfo,
 				obj.LineOfOffset(fileBaseOffset+vd.NameStart), true,
-				i18n.MsgCAL001UnusedVarRemoved, vd.Name))
+				i18n.MsgCAL001UnusedVarRemoved, vd.Name).
+				withSpan(fileBaseOffset+vd.NameStart, fileBaseOffset+vd.NameEnd))
 		}
 	}
 
@@ -494,7 +503,8 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 		if hasComments {
 			diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning,
 				obj.LineOfOffset(tr.StartOffset), false,
-				i18n.MsgCAL001TriggerCommentOnly, tr.Name, tr.SectionName))
+				i18n.MsgCAL001TriggerCommentOnly, tr.Name, tr.SectionName).
+				withSpan(tr.StartOffset, tr.EndOffset))
 			continue
 		}
 		if td.LocalVars != nil && len(td.LocalVars.Decls) > 0 {
@@ -507,7 +517,8 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 		spanEdits = append(spanEdits, objectfile.SpanEdit{Start: start, End: end, NewText: repl})
 		diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo,
 			obj.LineOfOffset(start), true,
-			i18n.MsgCAL001TriggerRemoved, tr.Name, tr.SectionName))
+			i18n.MsgCAL001TriggerRemoved, tr.Name, tr.SectionName).
+			withSpan(start, end))
 	}
 
 	if obj.Code != nil {
@@ -711,13 +722,17 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 					continue
 				}
 				line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
-				dels = append(dels, span{proc.StartOffset, procRemovalEnd(code, proc.EndOffset)})
+				procEnd := procRemovalEnd(code, proc.EndOffset)
+				spanStart, spanEnd := currentCodeSpan(obj.Code.StartOffset, origDels, proc.StartOffset, proc.EndOffset)
+				dels = append(dels, span{proc.StartOffset, procEnd})
 				if hasComments {
 					diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
-						i18n.MsgCAL001LocalProcCommentOnlyRmvd, proc.Name))
+						i18n.MsgCAL001LocalProcCommentOnlyRmvd, proc.Name).
+						withSpan(spanStart, spanEnd))
 				} else {
 					diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityInfo, line, true,
-						i18n.MsgCAL001LocalProcRemoved, proc.Name))
+						i18n.MsgCAL001LocalProcRemoved, proc.Name).
+						withSpan(spanStart, spanEnd))
 				}
 			}
 			if len(dels) == 0 {
@@ -770,17 +785,21 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 			continue
 		}
 		line := obj.LineOfOffset(obj.Code.StartOffset) + strings.Count(code[:proc.StartOffset], "\n")
+		spanStart, spanEnd := currentCodeSpan(obj.Code.StartOffset, origDels, proc.StartOffset, proc.EndOffset)
 		if !proc.IsLocal {
 			if hasComments {
 				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
-					i18n.MsgCAL001GlobalProcCommentOnly, proc.Name))
+					i18n.MsgCAL001GlobalProcCommentOnly, proc.Name).
+					withSpan(spanStart, spanEnd))
 			} else {
 				diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
-					i18n.MsgCAL001GlobalProcEmpty, proc.Name))
+					i18n.MsgCAL001GlobalProcEmpty, proc.Name).
+					withSpan(spanStart, spanEnd))
 			}
 		} else {
 			diags = append(diags, newDiag(config.RuleUnusedLocalVar, SeverityWarning, line, false,
-				i18n.MsgCAL001LocalProcReferenced, proc.Name))
+				i18n.MsgCAL001LocalProcReferenced, proc.Name).
+				withSpan(spanStart, spanEnd))
 		}
 	}
 
@@ -799,6 +818,19 @@ func runEmptyProcsRule(obj *objectfile.ObjectFile, fscope *diffscope.FileScope) 
 		})
 	}
 	return edits, diags, true
+}
+
+// currentCodeSpan maps a byte range in `code` (already stripped of the
+// sorted, non-overlapping deletions in dels) back to absolute offsets in
+// ObjectFile.Raw for the CODE section starting at codeBase.
+func currentCodeSpan(codeBase int, dels [][2]int, start, end int) (int, int) {
+	if end <= start {
+		p := originalPosOfCurrentByte(start, dels)
+		return codeBase + p, codeBase + p
+	}
+	s := originalPosOfCurrentByte(start, dels)
+	e := originalPosOfCurrentByte(end-1, dels) + 1
+	return codeBase + s, codeBase + e
 }
 
 // originalPosOfCurrentByte maps a byte index in a string already stripped of

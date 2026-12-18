@@ -234,7 +234,8 @@ func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
 			return false
 		}
 		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning,
-			b.obj.LineOfOffset(b.offset+t.Start), false, key, args...))
+			b.obj.LineOfOffset(b.offset+t.Start), false, key, args...).
+			withSpan(b.offset+t.Start, b.offset+t.End))
 		return true
 	}
 
@@ -559,7 +560,8 @@ func fixCountComparisons(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagno
 		}
 		edits = append(edits, objectfile.SpanEdit{Start: b.offset + first.Start, End: b.offset + last.End, NewText: replacement})
 		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning, b.obj.LineOfOffset(b.offset+first.Start),
-			true, i18n.MsgCAL052CountFixed, m.display).withProblem(i18n.MsgCAL052CountIsEmpty, m.display))
+			true, i18n.MsgCAL052CountFixed, m.display).withProblem(i18n.MsgCAL052CountIsEmpty, m.display).
+			withSpan(b.offset+first.Start, b.offset+last.End))
 	})
 	return edits, diags
 }

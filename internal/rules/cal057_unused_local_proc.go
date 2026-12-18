@@ -80,7 +80,8 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		}
 		line := obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart)
 		diags = append(diags, newDiag(config.RuleUnusedLocalProc, SeverityWarning, line, false,
-			i18n.MsgCAL057UnusedLocalProc, proc.Name))
+			i18n.MsgCAL057UnusedLocalProc, proc.Name).
+			withSpan(obj.Code.StartOffset+proc.NameStart, obj.Code.StartOffset+proc.NameEnd))
 	}
 	return diags
 }

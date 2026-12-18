@@ -44,7 +44,8 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 		edits = append(edits, objectfile.SpanEdit{Start: obj.ObjectIDStart, End: obj.ObjectIDEnd, NewText: newText})
 		diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityInfo,
 			obj.LineOfOffset(obj.ObjectIDStart), true,
-			i18n.MsgCAL040RenumberedFileRename, renum.ObjectType, renum.OldID, renum.NewID, renum.NewFileName))
+			i18n.MsgCAL040RenumberedFileRename, renum.ObjectType, renum.OldID, renum.NewID, renum.NewFileName).
+			withSpan(obj.ObjectIDStart, obj.ObjectIDEnd))
 		for _, re := range []*regexp.Regexp{objRefTableRe, objRefPropRe, objRefCallRe} {
 			e, d := renumberReferences(obj, re, renum.OldID, renum.NewID, fscope, "Object")
 			edits = append(edits, e...)
@@ -107,7 +108,8 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 			next++
 			edits = append(edits, objectfile.SpanEdit{Start: e.Start, End: e.End, NewText: strconv.Itoa(newID)})
 			diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityInfo,
-				line, true, i18n.MsgCAL040Renumbered, kind, e.Value, newID))
+				line, true, i18n.MsgCAL040Renumbered, kind, e.Value, newID).
+				withSpan(e.Start, e.End))
 			// Element ID references are ambiguous after a duplicate split:
 			// references to the retained copy must NOT be rewritten blindly.
 			if kind == "Control" {
@@ -118,7 +120,8 @@ func runCAL040Rule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffs
 					}
 					diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityWarning,
 						obj.LineOfOffset(m[2]), false,
-						i18n.MsgCAL040AmbiguousRef, kind, e.Value, newID))
+						i18n.MsgCAL040AmbiguousRef, kind, e.Value, newID).
+						withSpan(m[2], m[3]))
 				}
 			}
 		}
@@ -147,7 +150,8 @@ func renumberReferences(obj *objectfile.ObjectFile, re *regexp.Regexp, oldID, ne
 			continue
 		}
 		diags = append(diags, newDiag(config.RuleNumericIDUniqueness, SeverityWarning,
-			line, false, i18n.MsgCAL040OutsideChangedRef, kind, oldID, newID))
+			line, false, i18n.MsgCAL040OutsideChangedRef, kind, oldID, newID).
+			withSpan(m[2], m[3]))
 	}
 	return edits, diags
 }

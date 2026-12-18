@@ -91,7 +91,8 @@ func cal060CheckBody(b *recordBodyAnalysis) []Diagnostic {
 			}
 			diags = append(diags, newDiag(config.RuleCalcFieldsTarget, SeverityWarning,
 				obj.LineOfOffset(b.offset+at.Start), false, i18n.MsgCAL060NonFlowField,
-				strings.ToUpper(tok.IdentName()), at.IdentName(), schema.TableName, tf.FieldClass, fieldType))
+				strings.ToUpper(tok.IdentName()), at.IdentName(), schema.TableName, tf.FieldClass, fieldType).
+				withSpan(b.offset+at.Start, b.offset+at.End))
 		}
 	}
 	return diags

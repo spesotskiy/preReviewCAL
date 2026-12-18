@@ -232,12 +232,14 @@ func fixRunTrigger(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Di
 		label := recordCallLabel(recv, method)
 		if !fix {
 			diags = append(diags, newDiag(config.RuleRunTrigger, SeverityWarning, line, false,
-				i18n.MsgCAL022RunTriggerMissing, label))
+				i18n.MsgCAL022RunTriggerMissing, label).
+				withSpan(b.offset+tok.Start, b.offset+tok.End))
 			continue
 		}
 		edits = append(edits, objectfile.SpanEdit{Start: at, End: at, NewText: insert})
 		diags = append(diags, newDiag(config.RuleRunTrigger, SeverityInfo, line, true,
-			i18n.MsgCAL022RunTriggerFixed, label))
+			i18n.MsgCAL022RunTriggerFixed, label).
+			withSpan(b.offset+tok.Start, b.offset+tok.End))
 	}
 	return sortAndFilterSpanEdits(edits), diags
 }
@@ -284,7 +286,8 @@ func checkFilterMask(b *recordBodyAnalysis) []Diagnostic {
 		}
 		line := b.obj.LineOfOffset(b.offset + tok.Start)
 		diags = append(diags, newDiag(config.RuleFilterMask, SeverityWarning, line, false,
-			i18n.MsgCAL068OperatorPlaceholder, op, placeholder))
+			i18n.MsgCAL068OperatorPlaceholder, op, placeholder).
+			withSpan(b.offset+tok.Start, b.offset+tok.End))
 	}
 	return diags
 }
@@ -340,7 +343,8 @@ func checkTempTrigger(b *recordBodyAnalysis) []Diagnostic {
 		}
 		line := b.obj.LineOfOffset(b.offset + tok.Start)
 		diags = append(diags, newDiag(config.RuleTempTrigger, SeverityWarning, line, false,
-			i18n.MsgCAL071TempRunTrigger, recv.name, recordCallLabel(recv, method)))
+			i18n.MsgCAL071TempRunTrigger, recv.name, recordCallLabel(recv, method)).
+			withSpan(b.offset+tok.Start, b.offset+tok.End))
 	}
 	return diags
 }

@@ -86,7 +86,8 @@ func checkRecordGetArgsInBody(b *recordBodyAnalysis) []Diagnostic {
 		}
 		emit := func(key string, args ...any) {
 			diags = append(diags, newDiag(config.RuleRecordGetArgs, SeverityWarning,
-				obj.LineOfOffset(b.offset+tok.Start), false, key, args...))
+				obj.LineOfOffset(b.offset+tok.Start), false, key, args...).
+				withSpan(b.offset+tok.Start, b.offset+tok.End))
 		}
 
 		args := cal063ArgRanges(tokens, lpIdx, rpIdx)
