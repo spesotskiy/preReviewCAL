@@ -3,7 +3,6 @@ package cal
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // AttrDecl represents a C/AL procedure attribute such as [EventSubscriber(...)].
@@ -134,7 +133,7 @@ func ParseCodeSection(raw string) *CodeSection {
 	}
 
 	var b codeBuf
-	first, _, _ := scanTokenAt(raw, pos)
+	first, _ := tokenAt(raw, pos)
 
 	// Optional global VAR section at top of CODE.
 	if first.IsWord("VAR") {
@@ -151,8 +150,8 @@ func ParseCodeSection(raw string) *CodeSection {
 
 		// Collect attributes: [AttrName] or [AttrName(...)]
 		for pos < len(raw) {
-			tok, _, _ := scanTokenAt(raw, pos)
-			if tok.Kind != TokLBracket {
+			tok, ok := tokenAt(raw, pos)
+			if !ok || tok.Kind != TokLBracket {
 				break
 			}
 			b.reset(raw, pos)
@@ -164,7 +163,7 @@ func ParseCodeSection(raw string) *CodeSection {
 			break
 		}
 
-		tok, _, _ := scanTokenAt(raw, pos)
+		tok, _ := tokenAt(raw, pos)
 
 		// Documentation trigger: BEGIN ... END.
 		if tok.IsWord("BEGIN") {
@@ -191,15 +190,16 @@ func ParseCodeSection(raw string) *CodeSection {
 			}
 			if nextPos <= pos {
 				// Defensive progress guarantee for malformed input.
-				_, end, _ := scanTokenAt(raw, pos)
-				nextPos = end
+				if _, end, _, ok := scanTokenAt(raw, pos); ok {
+					nextPos = end
+				}
 			}
 			pos = skipTrivia(raw, nextPos)
 			continue
 		}
 
 		// Unexpected token: advance safely to avoid infinite loop.
-		_, end, ok := scanTokenAt(raw, pos)
+		_, end, _, ok := scanTokenAt(raw, pos)
 		if !ok || end <= pos {
 			break
 		}
@@ -222,7 +222,7 @@ func ParseTrigger(raw string) *TriggerDecl {
 	}
 
 	var b codeBuf
-	first, _, _ := scanTokenAt(raw, pos)
+	first, _ := tokenAt(raw, pos)
 	if first.IsWord("VAR") {
 		b.reset(raw, pos)
 		vs, nextIdx := parseVarSection(raw, &b, 0)
@@ -233,7 +233,7 @@ func ParseTrigger(raw string) *TriggerDecl {
 	if pos >= len(raw) {
 		return td
 	}
-	tok, _, _ := scanTokenAt(raw, pos)
+	tok, _ := tokenAt(raw, pos)
 	if tok.IsWord("BEGIN") {
 		td.BodyStart = tok.Start
 		if endEnd, ok := scanMatchingEndRaw(raw, tok.Start); ok {
@@ -308,440 +308,35 @@ func (b *codeBuf) indexStart(idx int) int {
 	return b.toks[idx].Start
 }
 
-// skipTrivia advances past whitespace, newlines, line comments, and nested
-// block comments, mirroring the trivia tokens produced by Lex.
-func skipTrivia(raw string, pos int) int {
-	n := len(raw)
-	for pos < n {
-		switch raw[pos] {
-		case ' ', '\t', '\n':
-			pos++
-		case '\r':
-			if pos+1 < n && raw[pos+1] == '\n' {
-				pos += 2
-			} else {
-				return pos
-			}
-		case '/':
-			if pos+1 < n && raw[pos+1] == '/' {
-				pos += 2
-				for pos < n && raw[pos] != '\n' && raw[pos] != '\r' {
-					pos++
-				}
-			} else {
-				return pos
-			}
-		case '{':
-			depth := 1
-			pos++
-			for pos < n && depth > 0 {
-				if raw[pos] == '{' {
-					depth++
-				} else if raw[pos] == '}' {
-					depth--
-				}
-				pos++
-			}
-		default:
-			return pos
-		}
-	}
-	return pos
-}
-
-// nextCodeToken returns the next non-trivia token at or after pos and the byte
-// position immediately after it.
-func nextCodeToken(raw string, pos int) (Token, int, bool) {
-	pos = skipTrivia(raw, pos)
-	if pos >= len(raw) {
-		return Token{}, pos, false
-	}
-	return scanTokenAt(raw, pos)
-}
-
-func makeToken(kind TokenKind, src string, start, end int) Token {
-	return Token{Kind: kind, Text: src[start:end], Start: start, End: end}
-}
-
-// scanTokenAt scans one token starting at start, mirroring Lex's tokenization
-// rules without allocating line/column metadata. Trivia tokens are returned to
-// the caller as well; use nextCodeToken to skip them.
-func scanTokenAt(src string, start int) (Token, int, bool) {
-	n := len(src)
-	if start < 0 || start >= n {
-		return Token{}, start, false
-	}
-	i := start
-	ch := src[i]
-
-	// Newline (\r\n or \n)
-	if ch == '\r' && i+1 < n && src[i+1] == '\n' {
-		return makeToken(TokNewline, src, start, i+2), i + 2, true
-	}
-	if ch == '\n' {
-		return makeToken(TokNewline, src, start, i+1), i + 1, true
-	}
-
-	// Horizontal whitespace
-	if ch == ' ' || ch == '\t' {
-		j := i + 1
-		for j < n && (src[j] == ' ' || src[j] == '\t') {
-			j++
-		}
-		return makeToken(TokWhitespace, src, start, j), j, true
-	}
-
-	// Fast ASCII identifier path
-	if ch < utf8.RuneSelf && asciiIdentStart[ch] {
-		j := i + 1
-		for j < n && src[j] < utf8.RuneSelf && asciiIdentPart[src[j]] {
-			j++
-		}
-		if j < n && src[j] >= utf8.RuneSelf {
-			for j < n {
-				if src[j] < utf8.RuneSelf {
-					if asciiIdentPart[src[j]] {
-						j++
-						continue
-					}
-					break
-				}
-				r2, sz2 := utf8.DecodeRuneInString(src[j:])
-				if isIdentPartRune(r2) {
-					j += sz2
-				} else {
-					break
-				}
-			}
-		}
-		return makeToken(TokIdent, src, start, j), j, true
-	}
-
-	// Line comment //
-	if ch == '/' && i+1 < n && src[i+1] == '/' {
-		j := i + 2
-		for j < n && src[j] != '\n' && src[j] != '\r' {
-			j++
-		}
-		return makeToken(TokLineComment, src, start, j), j, true
-	}
-
-	// Block comment { ... } (supports nested braces in C/AL)
-	if ch == '{' {
-		j := i + 1
-		depth := 1
-		for j < n && depth > 0 {
-			if src[j] == '{' {
-				depth++
-			} else if src[j] == '}' {
-				depth--
-			}
-			j++
-		}
-		return makeToken(TokBlockComment, src, start, j), j, true
-	}
-
-	// String literal '...' (doubled '' escapes quote)
-	if ch == '\'' {
-		j := i + 1
-		for j < n {
-			if src[j] == '\'' {
-				if j+1 < n && src[j+1] == '\'' {
-					j += 2
-					continue
-				}
-				j++
-				break
-			}
-			if src[j] == '\n' {
-				break
-			}
-			j++
-		}
-		return makeToken(TokString, src, start, j), j, true
-	}
-
-	// Quoted identifier "..." (doubled "" escapes quote)
-	if ch == '"' {
-		j := i + 1
-		for j < n {
-			if src[j] == '"' {
-				if j+1 < n && src[j+1] == '"' {
-					j += 2
-					continue
-				}
-				j++
-				break
-			}
-			if src[j] == '\n' {
-				break
-			}
-			j++
-		}
-		return makeToken(TokQuotedIdent, src, start, j), j, true
-	}
-
-	// Number / Date / Time / DateTime literal
-	if ch >= '0' && ch <= '9' {
-		j := i + 1
-		for j < n && src[j] >= '0' && src[j] <= '9' {
-			j++
-		}
-		// Decimal part (avoid consuming '..' range operator)
-		if j < n && src[j] == '.' && (j+1 >= n || src[j+1] != '.') && (j+1 < n && src[j+1] >= '0' && src[j+1] <= '9') {
-			j++
-			for j < n && src[j] >= '0' && src[j] <= '9' {
-				j++
-			}
-		}
-		// Optional C/AL literal suffix: DT, D, T, L
-		if j+1 < n && (src[j] == 'D' || src[j] == 'd') && (src[j+1] == 'T' || src[j+1] == 't') && !isIdentPartByte(src, j+2) {
-			j += 2
-		} else if j < n && (src[j] == 'D' || src[j] == 'd' || src[j] == 'T' || src[j] == 't' || src[j] == 'L' || src[j] == 'l') && !isIdentPartByte(src, j+1) {
-			j++
-		}
-		return makeToken(TokNumber, src, start, j), j, true
-	}
-
-	// Non-ASCII identifier
-	if ch >= utf8.RuneSelf {
-		r, size := utf8.DecodeRuneInString(src[i:])
-		if isIdentStartRune(r) {
-			j := i + size
-			for j < n {
-				if src[j] < utf8.RuneSelf {
-					if asciiIdentPart[src[j]] {
-						j++
-						continue
-					}
-					break
-				}
-				r2, sz2 := utf8.DecodeRuneInString(src[j:])
-				if isIdentPartRune(r2) {
-					j += sz2
-				} else {
-					break
-				}
-			}
-			return makeToken(TokIdent, src, start, j), j, true
-		}
-		return makeToken(TokOther, src, start, i+size), i + size, true
-	}
-
-	// Two-char operators
-	if i+1 < n {
-		var kind TokenKind
-		switch ch {
-		case ':':
-			if src[i+1] == '=' {
-				kind = TokAssign
-			} else if src[i+1] == ':' {
-				kind = TokScope
-			}
-		case '+':
-			if src[i+1] == '=' {
-				kind = TokPlusAssign
-			}
-		case '-':
-			if src[i+1] == '=' {
-				kind = TokMinusAssign
-			}
-		case '*':
-			if src[i+1] == '=' {
-				kind = TokMulAssign
-			}
-		case '/':
-			if src[i+1] == '=' {
-				kind = TokDivAssign
-			}
-		case '<':
-			if src[i+1] == '>' {
-				kind = TokNE
-			} else if src[i+1] == '=' {
-				kind = TokLE
-			}
-		case '>':
-			if src[i+1] == '=' {
-				kind = TokGE
-			}
-		case '.':
-			if src[i+1] == '.' {
-				kind = TokRange
-			}
-		}
-		if kind != 0 {
-			return makeToken(kind, src, start, i+2), i + 2, true
-		}
-	}
-
-	// Single-char ASCII operators & punctuation
-	var kind TokenKind
-	switch ch {
-	case '=':
-		kind = TokEQ
-	case '<':
-		kind = TokLT
-	case '>':
-		kind = TokGT
-	case '+':
-		kind = TokPlus
-	case '-':
-		kind = TokMinus
-	case '*':
-		kind = TokStar
-	case '/':
-		kind = TokSlash
-	case '.':
-		kind = TokDot
-	case ',':
-		kind = TokComma
-	case ';':
-		kind = TokSemi
-	case ':':
-		kind = TokColon
-	case '@':
-		kind = TokAt
-	case '(':
-		kind = TokLParen
-	case ')':
-		kind = TokRParen
-	case '[':
-		kind = TokLBracket
-	case ']':
-		kind = TokRBracket
-	default:
-		kind = TokOther
-	}
-	return makeToken(kind, src, start, i+1), i + 1, true
-}
-
 // scanMatchingEndRaw finds the byte offset just after the END token matching
 // the BEGIN at beginStart. It mirrors scanMatchingEnd's depth rules exactly
 // (BEGIN/CASE increment, END decrements; strings, quoted identifiers, line
-// comments, and nested block comments are skipped) without allocating tokens.
+// comments, and nested block comments are skipped) by streaming tokens from
+// the shared lexer scanner without allocating a token slice.
 func scanMatchingEndRaw(raw string, beginStart int) (int, bool) {
 	depth := 0
 	n := len(raw)
 	i := beginStart
 	for i < n {
-		ch := raw[i]
-		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
-			i++
-			continue
+		kind, end, _, ok := scanTokenAt(raw, i)
+		if !ok {
+			return 0, false
 		}
-		if ch < utf8.RuneSelf && asciiIdentStart[ch] {
-			start := i
-			i++
-			for i < n && raw[i] < utf8.RuneSelf && asciiIdentPart[raw[i]] {
-				i++
-			}
-			if i < n && raw[i] >= utf8.RuneSelf {
-				for i < n {
-					if raw[i] < utf8.RuneSelf {
-						if asciiIdentPart[raw[i]] {
-							i++
-							continue
-						}
-						break
-					}
-					r2, sz2 := utf8.DecodeRuneInString(raw[i:])
-					if isIdentPartRune(r2) {
-						i += sz2
-					} else {
-						break
-					}
-				}
-			}
-			word := raw[start:i]
+		if kind == TokIdent {
+			word := raw[i:end]
 			if strings.EqualFold(word, "BEGIN") || strings.EqualFold(word, "CASE") {
 				depth++
 			} else if strings.EqualFold(word, "END") {
 				depth--
 				if depth == 0 {
-					return i, true
+					return end, true
 				}
 			}
-			continue
 		}
-		if ch >= utf8.RuneSelf {
-			r, size := utf8.DecodeRuneInString(raw[i:])
-			if isIdentStartRune(r) {
-				start := i
-				i += size
-				for i < n {
-					if raw[i] < utf8.RuneSelf {
-						if asciiIdentPart[raw[i]] {
-							i++
-							continue
-						}
-						break
-					}
-					r2, sz2 := utf8.DecodeRuneInString(raw[i:])
-					if isIdentPartRune(r2) {
-						i += sz2
-					} else {
-						break
-					}
-				}
-				word := raw[start:i]
-				if strings.EqualFold(word, "BEGIN") || strings.EqualFold(word, "CASE") {
-					depth++
-				} else if strings.EqualFold(word, "END") {
-					depth--
-					if depth == 0 {
-						return i, true
-					}
-				}
-				continue
-			}
-			i += size
-			continue
-		}
-		if ch == '\'' || ch == '"' {
-			quote := ch
-			i++
-			for i < n {
-				if raw[i] == quote {
-					if i+1 < n && raw[i+1] == quote {
-						i += 2
-						continue
-					}
-					i++
-					break
-				}
-				if raw[i] == '\n' {
-					break
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '{' {
-			commentDepth := 1
-			i++
-			for i < n && commentDepth > 0 {
-				if raw[i] == '{' {
-					commentDepth++
-				} else if raw[i] == '}' {
-					commentDepth--
-				}
-				i++
-			}
-			continue
-		}
-		if ch == '/' && i+1 < n && raw[i+1] == '/' {
-			i += 2
-			for i < n && raw[i] != '\n' && raw[i] != '\r' {
-				i++
-			}
-			continue
-		}
-		// Numbers and punctuation cannot contain keyword identifiers.
-		i++
+		i = end
 	}
 	return 0, false
 }
-
 func parseAttribute(raw string, b *codeBuf, lbracketIdx int) (AttrDecl, int) {
 	first, _ := b.at(lbracketIdx)
 	start := first.Start
