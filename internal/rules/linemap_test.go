@@ -65,12 +65,13 @@ func remapLinesReference(oldRaw, newRaw string, edits []objectfile.SpanEdit, old
 			oldLine++
 			newLine++
 		}
-		if newLine < len(newMap) && newMap[newLine] == 0 {
+		oldSpanNL := countNewlinesStr(oldRaw[ed.Start:ed.End])
+		newSpanNL := countNewlinesStr(ed.NewText)
+		deletesWholeLines := oldSpanNL > 0 && ed.NewText == "" && ed.Start == lineStartByte(oldRaw, ed.Start)
+		if !deletesWholeLines && newLine < len(newMap) && newMap[newLine] == 0 {
 			newMap[newLine] = lookupOrigLine(oldMap, oldLine)
 		}
 
-		oldSpanNL := countNewlinesStr(oldRaw[ed.Start:ed.End])
-		newSpanNL := countNewlinesStr(ed.NewText)
 		oldEndLine := oldLine + oldSpanNL
 		newEndLine := newLine + newSpanNL
 
@@ -643,5 +644,265 @@ func TestFormattingPassDiagnosticsPointToActualChangedLines(t *testing.T) {
 	}
 	if gotSpacing != wantSpacingLine {
 		t.Errorf("CAL032 SourceLine() = %d, want %d (not BEGIN line %d)", gotSpacing, wantSpacingLine, lineOf("    BEGIN"))
+	}
+}
+
+// joinLines terminates every line with nl, including the last one.
+func joinLines(nl string, lines ...string) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString(l)
+		b.WriteString(nl)
+	}
+	return b.String()
+}
+
+// lineSpanBytes returns the byte range of lines[from:to] (0-based, half-open)
+// when every line is terminated by nl, so the span covers whole lines.
+func lineSpanBytes(lines []string, nl string, from, to int) (int, int) {
+	start := 0
+	for _, l := range lines[:from] {
+		start += len(l) + len(nl)
+	}
+	end := start
+	for _, l := range lines[from:to] {
+		end += len(l) + len(nl)
+	}
+	return start, end
+}
+
+// assertRemap checks remapLines against an explicit 1-based expected map and
+// requires the localized implementation to agree with the full-file reference.
+func assertRemap(t *testing.T, oldRaw string, edits []objectfile.SpanEdit, want []int) {
+	t.Helper()
+	oldMap := identityLineMap([]byte(oldRaw))
+	newRaw := applySpanEdits(oldRaw, edits)
+	got := remapLines(oldRaw, newRaw, edits, oldMap)
+	if !slices.Equal(got, want) {
+		t.Fatalf("remapLines = %v, want %v\nold=%q\nnew=%q\nedits=%+v", got, want, oldRaw, newRaw, edits)
+	}
+	if ref := remapLinesReference(oldRaw, newRaw, edits, oldMap); !slices.Equal(got, ref) {
+		t.Fatalf("remapLines = %v, reference = %v", got, ref)
+	}
+}
+
+func TestRemapLinesWholeLineDeletionMapsSurvivingLine(t *testing.T) {
+	for _, nl := range []string{"\r\n", "\n"} {
+		t.Run(fmt.Sprintf("%q", nl), func(t *testing.T) {
+			lines := []string{"l1", "l2", "l3", "l4"}
+			s, e := lineSpanBytes(lines, nl, 1, 2)
+			assertRemap(t, joinLines(nl, lines...), []objectfile.SpanEdit{{Start: s, End: e}}, []int{0, 1, 3, 4, 5})
+		})
+	}
+}
+
+func TestRemapLinesTwoAdjacentWholeLineDeletions(t *testing.T) {
+	for _, nl := range []string{"\r\n", "\n"} {
+		t.Run(fmt.Sprintf("%q", nl), func(t *testing.T) {
+			lines := []string{"l1", "l2", "l3", "l4", "l5"}
+			s1, e1 := lineSpanBytes(lines, nl, 1, 2)
+			s2, e2 := lineSpanBytes(lines, nl, 2, 3)
+			if e1 != s2 {
+				t.Fatalf("edits not adjacent: first ends at %d, second starts at %d", e1, s2)
+			}
+			edits := []objectfile.SpanEdit{{Start: s1, End: e1}, {Start: s2, End: e2}}
+			assertRemap(t, joinLines(nl, lines...), edits, []int{0, 1, 4, 5, 6})
+		})
+	}
+}
+
+func TestRemapLinesWholeLineDeletionAtEOF(t *testing.T) {
+	for _, nl := range []string{"\r\n", "\n"} {
+		t.Run(fmt.Sprintf("trailing %q", nl), func(t *testing.T) {
+			lines := []string{"l1", "l2", "l3"}
+			s, e := lineSpanBytes(lines, nl, 2, 3)
+			assertRemap(t, joinLines(nl, lines...), []objectfile.SpanEdit{{Start: s, End: e}}, []int{0, 1, 2, 4})
+		})
+	}
+
+	t.Run("without trailing newline", func(t *testing.T) {
+		oldRaw := "l1\r\nl2\r\nl3"
+		s := mustIndex(t, oldRaw, "l2")
+		assertRemap(t, oldRaw, []objectfile.SpanEdit{{Start: s, End: len(oldRaw)}}, []int{0, 1, 3})
+	})
+
+	t.Run("first and only line", func(t *testing.T) {
+		assertRemap(t, "l1\r\nl2\r\nl3\r\n", []objectfile.SpanEdit{{Start: 0, End: 4}}, []int{0, 2, 3, 4})
+		assertRemap(t, "l1\r\n", []objectfile.SpanEdit{{Start: 0, End: 4}}, []int{0, 2})
+	})
+}
+
+func TestRemapLinesWholeLineDeletionFollowedByReplacement(t *testing.T) {
+	lines := []string{"l1", "l2", "l3", "l4"}
+	oldRaw := joinLines("\r\n", lines...)
+	s1, e1 := lineSpanBytes(lines, "\r\n", 1, 2)
+	s2 := e1
+
+	t.Run("single-line replacement on surviving line", func(t *testing.T) {
+		edits := []objectfile.SpanEdit{
+			{Start: s1, End: e1},
+			{Start: s2, End: s2 + len("l3"), NewText: "L3X"},
+		}
+		assertRemap(t, oldRaw, edits, []int{0, 1, 3, 4, 5})
+	})
+
+	t.Run("multi-line replacement starting on surviving line", func(t *testing.T) {
+		edits := []objectfile.SpanEdit{
+			{Start: s1, End: e1},
+			{Start: s2, End: s2 + len("l3\r\nl4"), NewText: "L3\r\nL4"},
+		}
+		assertRemap(t, oldRaw, edits, []int{0, 1, 3, 4, 5})
+	})
+}
+
+func TestRemapLinesPureMultiLineJoinKeepsFirstLine(t *testing.T) {
+	lines := []string{"a", "b", "c", "d"}
+	oldRaw := joinLines("\r\n", lines...)
+	s := mustIndex(t, oldRaw, "b")
+	e := mustIndex(t, oldRaw, "c") + len("c")
+	assertRemap(t, oldRaw, []objectfile.SpanEdit{{Start: s, End: e, NewText: "BC"}}, []int{0, 1, 2, 4, 5})
+}
+
+func TestRemapLinesMidLineDeletionSpanningNewlineKeepsPrefixLine(t *testing.T) {
+	oldRaw := joinLines("\r\n", "l1", "l2", "l3")
+	s := mustIndex(t, oldRaw, "2")
+	e := mustIndex(t, oldRaw, "l3") + len("l3")
+	// "l" survives on new line 2 and keeps old line 2; old line 3 is consumed.
+	assertRemap(t, oldRaw, []objectfile.SpanEdit{{Start: s, End: e}}, []int{0, 1, 2, 4})
+}
+
+func TestRemapLinesSingleLineEditsKeepZeroAllocFastPath(t *testing.T) {
+	oldRaw := joinLines("\r\n", "alpha beta", "gamma delta", "epsilon")
+	oldMap := identityLineMap([]byte(oldRaw))
+	edits := []objectfile.SpanEdit{
+		{Start: mustIndex(t, oldRaw, "alpha"), End: mustIndex(t, oldRaw, "alpha") + len("alpha"), NewText: "ALPHA"},
+		{Start: mustIndex(t, oldRaw, "beta"), End: mustIndex(t, oldRaw, "beta") + len("beta"), NewText: ""},
+		{Start: mustIndex(t, oldRaw, "delta"), End: mustIndex(t, oldRaw, "delta") + len("delta"), NewText: "DELTA"},
+		{Start: mustIndex(t, oldRaw, "epsilon"), End: mustIndex(t, oldRaw, "epsilon"), NewText: "X"},
+	}
+	newRaw := applySpanEdits(oldRaw, edits)
+
+	got := remapLines(oldRaw, newRaw, edits, oldMap)
+	if !slices.Equal(got, oldMap) || &got[0] != &oldMap[0] {
+		t.Fatalf("single-line edits did not return oldMap: got=%v old=%v", got, oldMap)
+	}
+
+	var sink []int
+	allocs := testing.AllocsPerRun(100, func() {
+		sink = remapLines(oldRaw, newRaw, edits, oldMap)
+	})
+	if allocs != 0 {
+		t.Fatalf("single-line fast path allocs = %v, want 0", allocs)
+	}
+	if !slices.Equal(sink, oldMap) {
+		t.Fatalf("fast-path result mismatch: got=%v old=%v", sink, oldMap)
+	}
+}
+
+func TestRemapLinesMultiLineReplacementAlignsLines(t *testing.T) {
+	oldRaw := joinLines("\r\n", "a", "b", "c", "d")
+	s := mustIndex(t, oldRaw, "b")
+	e := mustIndex(t, oldRaw, "c") + len("c")
+
+	t.Run("inserted line attaches to preceding line", func(t *testing.T) {
+		assertRemap(t, oldRaw, []objectfile.SpanEdit{{Start: s, End: e, NewText: "B\r\nX\r\nC"}}, []int{0, 1, 2, 2, 3, 4, 5})
+	})
+	t.Run("content-only change keeps one-to-one mapping", func(t *testing.T) {
+		assertRemap(t, oldRaw, []objectfile.SpanEdit{{Start: s, End: e, NewText: "b\r\nC"}}, []int{0, 1, 2, 3, 4, 5})
+	})
+}
+
+// firstQuotedName returns the first 'quoted' identifier in a diagnostic message.
+func firstQuotedName(msg string) string {
+	i := strings.IndexByte(msg, '\'')
+	if i < 0 {
+		return ""
+	}
+	j := strings.IndexByte(msg[i+1:], '\'')
+	if j < 0 {
+		return ""
+	}
+	return msg[i+1 : i+1+j]
+}
+
+func TestProcessDiffLargeCodeunitOriginalLinesAfterWholeLineDeletions(t *testing.T) {
+	cfg := config.Default()
+	ws := scaleWorkspace(t)
+	base := generateLargeCodeunit(50)
+	current := generateMutatedLargeCodeunit(50)
+	res, err := ProcessDiff(base, current, cfg, ws)
+	if err != nil {
+		t.Fatalf("ProcessDiff failed: %v", err)
+	}
+
+	lines := strings.Split(string(current), "\r\n")
+	lineOf := func(sub string) int {
+		t.Helper()
+		for i, l := range lines {
+			if strings.Contains(l, sub) {
+				return i + 1
+			}
+		}
+		t.Fatalf("substring %q not found in current input", sub)
+		return 0
+	}
+	if got := lineOf("ConfirmMsg50@1005 :"); got != 1548 {
+		t.Fatalf("ConfirmMsg50 declaration is at line %d in current, want 1548", got)
+	}
+	if got := lineOf("TotalQty50@1006 :"); got != 1549 {
+		t.Fatalf("TotalQty50 declaration is at line %d in current, want 1549", got)
+	}
+
+	// Each expectation must be reported at the exact 1-based line of the
+	// original input. Lines after CAL001/CAL004 deletions must not shift.
+	expectations := []struct {
+		rule, msg, anchor string
+	}{
+		{config.RuleUnusedLocalVar, "'UnusedLocal50'", "UnusedLocal50@1004"},
+		{config.RuleLocalTextConst, "'ConfirmMsg50'", "ConfirmMsg50@1005 :"},
+		{config.RuleLocalVarSuffix, "'ItemLedgEntry50'", "ItemLedgEntry50@1003"},
+		{config.RuleLocalVarSuffix, "'TotalQty50'", "TotalQty50@1006 :"},
+		{config.RuleUnusedParam, "'UnusedParam50'", "procedure Process50@50("},
+		{config.RuleNoWith, "itemledgentry50", "with itemledgentry50 do begin"},
+		{config.RuleIdentifierCasing, "'confirmmsg50'", "if confirm(confirmmsg50"},
+		{config.RuleBlankLinesAndSemicols, "", "usedglobal:=50;;"},
+		{config.RuleRedundantParens, "", "if (itemno50='') then"},
+		{config.RuleRedundantParens, "", "if ((totalqty50>0) and"},
+		{config.RuleRedundantParens, "", "result:=(totalqty50);"},
+	}
+	for _, want := range expectations {
+		wantLine := lineOf(want.anchor)
+		found := false
+		for _, d := range res.Diagnostics {
+			if d.Rule == want.rule && strings.Contains(d.Message, want.msg) && d.SourceLine() == wantLine {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("no %s diagnostic (message contains %q) with SourceLine()=%d (%s)", want.rule, want.msg, wantLine, want.anchor)
+		}
+	}
+
+	// Every diagnostic that names a declaration must point at a line
+	// declaring that name in the original input.
+	for _, d := range res.Diagnostics {
+		switch d.Rule {
+		case config.RuleUnusedLocalVar, config.RuleUnusedParam, config.RuleLocalTextConst, config.RuleLocalVarSuffix, config.RuleParamSuffix:
+		default:
+			continue
+		}
+		name := firstQuotedName(d.Message)
+		if name == "" {
+			continue
+		}
+		if d.SourceLine() < 1 || d.SourceLine() > len(lines) {
+			t.Errorf("%s %q SourceLine()=%d out of range", d.Rule, name, d.SourceLine())
+			continue
+		}
+		src := strings.ToLower(lines[d.SourceLine()-1])
+		if !strings.Contains(src, strings.ToLower(name)) {
+			t.Errorf("%s %q SourceLine()=%d points at %q", d.Rule, name, d.SourceLine(), strings.TrimSpace(lines[d.SourceLine()-1]))
+		}
 	}
 }
