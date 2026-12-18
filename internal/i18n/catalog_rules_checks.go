@@ -15,13 +15,14 @@ const (
 	MsgCAL050TooManyArgs    = "rule.cal050.too-many-args"
 
 	// CAL051 (AL AA0462): CALCDATE date formulas must use <...> tokens.
-	MsgCAL051FormulaLiteral     = "rule.cal051.formula-literal"
-	MsgCAL051FormulaStrSubstNo  = "rule.cal051.formula-strsubstno"
-	MsgCAL051FormulaTextConst   = "rule.cal051.formula-textconst"
+	MsgCAL051FormulaLiteral    = "rule.cal051.formula-literal"
+	MsgCAL051FormulaStrSubstNo = "rule.cal051.formula-strsubstno"
+	MsgCAL051FormulaTextConst  = "rule.cal051.formula-textconst"
 
 	// CAL052 (AL AA0181 / AA0233 / LC0081): Record data-access patterns.
 	MsgCAL052PositioningWithNext = "rule.cal052.positioning-with-next"
 	MsgCAL052CountIsEmpty        = "rule.cal052.count-isempty"
+	MsgCAL052CountFixed          = "rule.cal052.count-fixed"
 	MsgCAL052FieldsIsEmpty       = "rule.cal052.fields-isempty"
 	MsgCAL052FindWithoutNext     = "rule.cal052.find-without-next"
 
@@ -59,10 +60,10 @@ const (
 	MsgCAL062DirectAssign = "rule.cal062.direct-assign"
 
 	// CAL063 (AL LC0075): Record.GET primary key argument mismatches.
-	MsgCAL063GetNoArgs     = "rule.cal063.get-no-args"
-	MsgCAL063GetArgCount   = "rule.cal063.get-arg-count"
-	MsgCAL063GetArgType    = "rule.cal063.get-arg-type"
-	MsgCAL063GetArgLength  = "rule.cal063.get-arg-length"
+	MsgCAL063GetNoArgs    = "rule.cal063.get-no-args"
+	MsgCAL063GetArgCount  = "rule.cal063.get-arg-count"
+	MsgCAL063GetArgType   = "rule.cal063.get-arg-type"
+	MsgCAL063GetArgLength = "rule.cal063.get-arg-length"
 )
 
 func init() {
@@ -94,6 +95,10 @@ func init() {
 		MsgCAL052PositioningWithNext: {
 			ENU: "%s() on '%s' should not be used with NEXT(); use FINDSET() or FIND('-')/FIND('+') instead (AA0233)",
 			RUS: "%s() у '%s' не следует использовать с NEXT(); вместо него используйте FINDSET() или FIND('-')/FIND('+') (AA0233)",
+		},
+		MsgCAL052CountFixed: {
+			ENU: "replaced the COUNT() comparison on '%s' with an ISEMPTY() check (LC0081)",
+			RUS: "сравнение COUNT() с нулём для «%s» заменено проверкой ISEMPTY() (LC0081)",
 		},
 		MsgCAL052CountIsEmpty: {
 			ENU: "use ISEMPTY() instead of COUNT() to check record existence on '%s' (LC0081)",

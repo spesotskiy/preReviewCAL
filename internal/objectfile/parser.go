@@ -44,13 +44,14 @@ type CodeBlock struct {
 
 // TableField holds a field parsed from a Table's FIELDS section.
 type TableField struct {
-	ID         int
-	Name       string
-	DataType   string // raw type token from FIELDS, e.g. "Code20", "Text50", "Decimal", "BLOB"
-	BaseType   string // normalized base type, e.g. "Code", "Text", "Decimal", "BLOB"
-	Length     int    // declared max length for Text/Code fields (e.g. 20 for Code20), 0 otherwise
-	FieldClass string // "Normal" (default), "FlowField", or "FlowFilter"
-	Enabled    bool   // false when column 2 is "No", true otherwise
+	ID            int
+	Name          string
+	DataType      string         // raw type token from FIELDS, e.g. "Code20", "Text50", "Decimal", "BLOB"
+	BaseType      string         // normalized base type, e.g. "Code", "Text", "Decimal", "BLOB"
+	Length        int            // declared max length for Text/Code fields (e.g. 20 for Code20), 0 otherwise
+	FieldClass    string         // "Normal" (default), "FlowField", or "FlowFilter"
+	Enabled       bool           // false when column 2 is "No", true otherwise
+	TableRelation *TableRelation // parsed TableRelation property, nil when absent
 }
 
 // DataItemDecl holds a Report DATASET DataItem or XMLport Table element.
@@ -71,24 +72,24 @@ type ElementID struct {
 
 // ObjectFile is the lossless Level-1 representation of a NAV 2017 .txt object file.
 type ObjectFile struct {
-	Raw           string
-	LineEnding    string // "\r\n" or "\n"
-	HadBOM        bool
-	ObjectType    string
-	ObjectID      int
-	ObjectIDStart int // byte offset of the OBJECT header ID digits (0 when unknown)
-	ObjectIDEnd   int
-	ObjectName    string
-	ObjectSubtype string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
-	SourceTable   int    // TableNo / SourceTable ID if present (or ObjectID for Table)
-	Sections      []Section
-	Code          *CodeBlock
-	Triggers      []TriggerBlock
-	TableFields   []TableField
-	PrimaryKey    []string // primary key field names in declared order (first entry in Table KEYS)
-	DataItems     []DataItemDecl
-	ElementIDs    []ElementID   // all numeric IDs with byte offsets (CAL040)
-	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
+	Raw              string
+	LineEnding       string // "\r\n" or "\n"
+	HadBOM           bool
+	ObjectType       string
+	ObjectID         int
+	ObjectIDStart    int // byte offset of the OBJECT header ID digits (0 when unknown)
+	ObjectIDEnd      int
+	ObjectName       string
+	ObjectSubtype    string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
+	SourceTable      int    // TableNo / SourceTable ID if present (or ObjectID for Table)
+	Sections         []Section
+	Code             *CodeBlock
+	Triggers         []TriggerBlock
+	TableFields      []TableField
+	PrimaryKey       []string // primary key field names in declared order (first entry in Table KEYS)
+	DataItems        []DataItemDecl
+	ElementIDs       []ElementID     // all numeric IDs with byte offsets (CAL040)
+	ExternalRefs     map[string]bool // lowercased identifiers referenced in non-C/AL sections
 	HasRDLData       bool
 	schema           *TableSchema             // lazily built and cached by SchemaFromObject
 	codeSection      *cal.CodeSection         // lazily parsed and cached by CodeSection
@@ -999,7 +1000,7 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 	}
 
 	if sectionName == "FIELDS" && obj.ObjectType == "Table" {
-		obj.TableFields = parseTableFields(cleaned)
+		obj.TableFields = parseTableFields(cleaned, bodyOffset)
 	}
 
 	if sectionName == "KEYS" && obj.ObjectType == "Table" {
@@ -1110,11 +1111,18 @@ func ParseFieldDataType(raw string) (baseType string, length int) {
 	}
 }
 
-// extractTopLevelBraceEntries returns the inner slice (between '{' and '}')
+// braceEntrySpan is one top-level '{ ... }' entry inside a metadata section
+// body, retaining the byte offset of its inner text for property line lookup.
+type braceEntrySpan struct {
+	body  string
+	start int
+}
+
+// extractTopLevelBraceEntrySpans returns the inner slice (between '{' and '}')
 // of each top-level '{ ... }' entry inside a metadata section body whose
-// embedded triggers have already been masked.
-func extractTopLevelBraceEntries(body string) []string {
-	var entries []string
+// embedded triggers have already been masked, together with its start offset.
+func extractTopLevelBraceEntrySpans(body string) []braceEntrySpan {
+	var entries []braceEntrySpan
 	n := len(body)
 	i := 0
 	for i < n {
@@ -1171,7 +1179,7 @@ func extractTopLevelBraceEntries(body string) []string {
 				if bracketDepth == 0 {
 					depth--
 					if depth == 0 {
-						entries = append(entries, body[start:i])
+						entries = append(entries, braceEntrySpan{body: body[start:i], start: start})
 					}
 				}
 			}
@@ -1181,10 +1189,17 @@ func extractTopLevelBraceEntries(body string) []string {
 	return entries
 }
 
-// splitEntryParts splits a NAV metadata entry body on ';' outside quotes and
-// brackets '[...]', preserving empty columns.
-func splitEntryParts(entry string) []string {
-	var parts []string
+// entryPartSpan is one ';'-delimited part of a metadata entry, retaining its
+// offset relative to the entry body.
+type entryPartSpan struct {
+	text  string
+	start int
+}
+
+// splitEntryPartSpans splits a NAV metadata entry body on ';' outside quotes
+// and brackets '[...]', preserving empty columns and their offsets.
+func splitEntryPartSpans(entry string) []entryPartSpan {
+	var parts []entryPartSpan
 	n := len(entry)
 	start := 0
 	inSingle := false
@@ -1232,41 +1247,45 @@ func splitEntryParts(entry string) []string {
 			}
 		case ';':
 			if bracketDepth == 0 && parenDepth == 0 {
-				parts = append(parts, entry[start:i])
+				parts = append(parts, entryPartSpan{text: entry[start:i], start: start})
 				start = i + 1
 			}
 		}
 	}
-	parts = append(parts, entry[start:])
+	parts = append(parts, entryPartSpan{text: entry[start:], start: start})
 	return parts
 }
 
-func parseTableFields(body string) []TableField {
+func parseTableFields(body string, bodyOffset int) []TableField {
 	var fields []TableField
-	for _, entry := range extractTopLevelBraceEntries(body) {
-		parts := splitEntryParts(entry)
+	for _, entrySpan := range extractTopLevelBraceEntrySpans(body) {
+		entry := entrySpan.body
+		parts := splitEntryPartSpans(entry)
 		if len(parts) < 4 {
 			continue
 		}
-		id, err := strconv.Atoi(strings.TrimSpace(parts[0]))
+		id, err := strconv.Atoi(strings.TrimSpace(parts[0].text))
 		if err != nil {
 			continue
 		}
-		enabled := !strings.EqualFold(strings.TrimSpace(parts[1]), "No")
-		name := strings.TrimSpace(parts[2])
-		dt := strings.TrimSpace(parts[3])
+		enabled := !strings.EqualFold(strings.TrimSpace(parts[1].text), "No")
+		name := strings.TrimSpace(parts[2].text)
+		dt := strings.TrimSpace(parts[3].text)
 		if name == "" {
 			continue
 		}
 		baseType, length := ParseFieldDataType(dt)
 		fieldClass := "Normal"
-		for _, prop := range parts[4:] {
+		var relation *TableRelation
+		for pi := 4; pi < len(parts); pi++ {
+			prop := parts[pi].text
 			eq := strings.IndexByte(prop, '=')
 			if eq < 0 {
 				continue
 			}
 			key := strings.TrimSpace(prop[:eq])
-			if strings.EqualFold(key, "FieldClass") {
+			switch {
+			case strings.EqualFold(key, "FieldClass"):
 				val := strings.TrimSpace(prop[eq+1:])
 				switch strings.ToLower(val) {
 				case "flowfield":
@@ -1280,31 +1299,42 @@ func parseTableFields(body string) []TableField {
 						fieldClass = val
 					}
 				}
+			case strings.EqualFold(key, "TableRelation"):
+				lead := len(prop) - len(strings.TrimLeft(prop, " \t\r\n"))
+				parsed := ParseTableRelation(strings.TrimSpace(prop[eq+1:]))
+				parsed.Offset = bodyOffset + entrySpan.start + parts[pi].start + lead
+				if relation != nil {
+					// Duplicate TableRelation property: ambiguous, skip the field.
+					parsed.Valid = false
+					parsed.Conditional = true
+				}
+				relation = &parsed
 			}
 		}
 		fields = append(fields, TableField{
-			ID:         id,
-			Name:       name,
-			DataType:   dt,
-			BaseType:   baseType,
-			Length:     length,
-			FieldClass: fieldClass,
-			Enabled:    enabled,
+			ID:            id,
+			Name:          name,
+			DataType:      dt,
+			BaseType:      baseType,
+			Length:        length,
+			FieldClass:    fieldClass,
+			Enabled:       enabled,
+			TableRelation: relation,
 		})
 	}
 	return fields
 }
 
 func parsePrimaryKey(body string) []string {
-	entries := extractTopLevelBraceEntries(body)
+	entries := extractTopLevelBraceEntrySpans(body)
 	if len(entries) == 0 {
 		return nil
 	}
-	parts := splitEntryParts(entries[0])
+	parts := splitEntryPartSpans(entries[0].body)
 	if len(parts) < 2 {
 		return nil
 	}
-	return splitCommaFieldNames(parts[1])
+	return splitCommaFieldNames(parts[1].text)
 }
 
 func splitCommaFieldNames(s string) []string {

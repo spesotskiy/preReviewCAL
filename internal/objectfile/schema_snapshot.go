@@ -25,6 +25,7 @@ type SchemaSource struct {
 	ID         int
 	Path       string // optional descriptive path, also used by ListObjects
 	Read       func() ([]byte, error)
+	duplicate  bool // multiple disk paths with this key
 }
 
 // PrepareWorkspaceIndex creates a read-only schema inventory for parallel rule
@@ -52,6 +53,7 @@ func PrepareWorkspaceIndex(naming config.FileNamingConfig, overlayInputs [][]byt
 			return nil, fmt.Errorf("schema overlay %d has invalid object ID %d", n, obj.ObjectID)
 		}
 		if idx.loaded[key] {
+			idx.ambiguous[key] = true
 			continue
 		}
 		idx.byKey[key] = SchemaFromObject(obj)
@@ -67,7 +69,11 @@ func PrepareWorkspaceIndex(naming config.FileNamingConfig, overlayInputs [][]byt
 			continue
 		}
 		if _, exists := idx.sources[key]; exists {
+			idx.ambiguous[key] = true
 			continue
+		}
+		if source.duplicate {
+			idx.ambiguous[key] = true
 		}
 		idx.sources[key] = source
 		idx.sourceLoads[key] = &sourceLoad{}
@@ -108,17 +114,18 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 		return filepath.ToSlash(ri) < filepath.ToSlash(rj)
 	})
 	var sources []SchemaSource
-	seen := make(map[schemaKey]bool)
+	seen := make(map[schemaKey]int)
 	for _, path := range paths {
 		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))
 		if !ok || objType == "" || id <= 0 {
 			continue
 		}
 		key := schemaKey{indexType(objType), id}
-		if seen[key] {
+		if prior, ok := seen[key]; ok {
+			sources[prior].duplicate = true
 			continue
 		}
-		seen[key] = true
+		seen[key] = len(sources)
 		sourcePath := path
 		sources = append(sources, SchemaSource{
 			ObjectType: objType,

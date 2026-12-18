@@ -51,7 +51,7 @@ func TestTextConstSuffixesByContext(t *testing.T) {
 		"CONFIRM(TextConst3Qst, FALSE)":                             "qst",
 		"STRSUBSTNO(TextConst4Msg, AmountP);":                       "strsubstno",
 		"DIALOG.UPDATE(TextConst5Msg, 10);":                         "dialog",
-		"ERROR(STRSUBSTNO(TextConst6Err, AmountP));":               "nested: ERROR context dominates the STRSUBSTNO template",
+		"ERROR(TextConst6Err, AmountP);":                           "CAL023 unwraps STRSUBSTNO after CAL006 chooses the ERROR suffix",
 	}
 	for frag := range checks {
 		if !strings.Contains(out, frag) {

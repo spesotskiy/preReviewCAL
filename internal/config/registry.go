@@ -63,7 +63,7 @@ type RuleMeta struct {
 	// (processFile in internal/rules/engine.go): 0 CAL040, 1 CAL041, 2 CAL005,
 	// 3 CAL001, 4 CAL004, 5 CAL006, 6 CAL002, 7 CAL003, 8 CAL010/CAL011,
 	// 9 CAL012, 10 CAL020, 11 CAL021, 12 format pass (CAL030-CAL035),
-	// 13 CAL055 (event-signature), 14 read-only checks (CAL050-CAL054, CAL056-CAL063).
+	// 13 CAL055, 14 final diagnostics. CAL052 also has an optional fix before formatting.
 	Phase int
 	// Scope is how much of the workspace the rule needs.
 	Scope RuleScope
@@ -81,8 +81,12 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleLocalVarSuffix, Name: "local-var-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleParamSuffix, Name: "param-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleIdentifierCasing, Name: "identifier-casing", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 9, Scope: ScopeObject},
+	{ID: RuleTempPrefix, Name: "temp-prefix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleCallParens, Name: "call-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 10, Scope: ScopeUnit},
 	{ID: RuleRedundantParens, Name: "redundant-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},
+	{ID: RuleRunTrigger, Name: "explicit-run-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},
+	{ID: RuleStrSubstNo, Name: "redundant-strsubstno", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},
+	{ID: RuleObjectID, Name: "symbolic-object-id", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeWorkspace},
 	{ID: RuleIndentation, Name: "indentation", Category: CategoryFormat, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 12, Scope: ScopeUnit},
 	{ID: RuleBeginPlacement, Name: "begin-placement", Category: CategoryFormat, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 12, Scope: ScopeUnit},
 	{ID: RuleSpacing, Name: "spacing", Category: CategoryFormat, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 12, Scope: ScopeUnit},
@@ -93,7 +97,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleDuplicateName, Name: "duplicate-name", Category: CategoryCleanup, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 1, Scope: ScopeObject},
 	{ID: RuleStringPlaceholders, Name: "string-placeholders", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
-	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleSetRangeFilter, Name: "setrange-filter", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleOptionCaptionCount, Name: "option-caption-count", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
 	{ID: RuleEventSignature, Name: "event-signature", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 13, Scope: ScopeUnit},
@@ -105,6 +109,9 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleTransferFields, Name: "transfer-fields", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleFlowFilterAssign, Name: "flowfilter-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleRecordGetArgs, Name: "record-get-args", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleFilterMask, Name: "filter-mask", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleRelationLength, Name: "relation-length", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 }
 
 // ruleMetaIndex maps a canonical rule code to its position in ruleMetaTable.

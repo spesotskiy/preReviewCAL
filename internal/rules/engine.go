@@ -367,6 +367,14 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runTempPrefixRule(obj, cfg, fscope)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 6: CAL012 (identifier-casing).
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
@@ -388,6 +396,44 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
 			return runRedundantParensRule(obj, cfg, fscope)
 		}); err != nil {
+			return nil, err
+		}
+	}
+
+	// Reuse tokenized bodies across no-op passes. A successful edit
+	// invalidates cachedObj and the corresponding offsets and bindings.
+	var analyzed *objectfile.ObjectFile
+	var bodies recordBodyCache
+	bodyPass := func(fn func(*recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic)) error {
+		return runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			if analyzed != obj {
+				analyzed, bodies = obj, analyzeRecordBodies(obj, ws, fscope)
+			}
+			return bodies.apply(fn)
+		})
+	}
+	for _, rule := range []struct {
+		code string
+		run  func(*recordBodyAnalysis, bool) ([]objectfile.SpanEdit, []Diagnostic)
+	}{
+		{config.RuleRunTrigger, fixRunTrigger},
+		{config.RuleStrSubstNo, fixStrSubstNo},
+		{config.RuleObjectID, fixObjectIDs},
+	} {
+		if !cfg.IsRuleEnabled(rule.code) {
+			continue
+		}
+		fix := cfg.AutoFixEnabled(rule.code)
+		if err := bodyPass(func(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
+			return rule.run(b, fix)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	// Pass 10 still reports comparisons that were not safe to replace.
+	if cfg.AutoFixEnabled(config.RuleRecordAccess) {
+		if err := bodyPass(fixCountComparisons); err != nil {
 			return nil, err
 		}
 	}
@@ -464,8 +510,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
 	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
-	recordChecks := recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
+	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
+	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	recordChecks := filterMaskCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -473,7 +522,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		pass10Start := len(allDiags)
 		var recordBodies recordBodyCache
 		if recordChecks {
-			recordBodies = analyzeRecordBodies(finalObj, ws, fscope)
+			if analyzed == finalObj {
+				recordBodies = bodies
+			} else {
+				recordBodies = analyzeRecordBodies(finalObj, ws, fscope)
+			}
 		}
 		if overlongCheck {
 			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
@@ -516,6 +569,15 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if recordGetArgsCheck {
 			allDiags = append(allDiags, recordBodies.check(checkRecordGetArgsInBody)...)
+		}
+		if filterMaskCheck {
+			allDiags = append(allDiags, recordBodies.check(checkFilterMask)...)
+		}
+		if relationCheck {
+			allDiags = append(allDiags, runRelationLengthCheck(finalObj, cfg, ws, fscope)...)
+		}
+		if tempTriggerCheck {
+			allDiags = append(allDiags, recordBodies.check(checkTempTrigger)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
