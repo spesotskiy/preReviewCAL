@@ -37,8 +37,12 @@ const (
 	RuleLocalVarSuffix        = "CAL010"
 	RuleParamSuffix           = "CAL011"
 	RuleIdentifierCasing      = "CAL012"
+	RuleTempPrefix            = "CAL013"
 	RuleCallParens            = "CAL020"
 	RuleRedundantParens       = "CAL021"
+	RuleRunTrigger            = "CAL022"
+	RuleStrSubstNo            = "CAL023"
+	RuleObjectID              = "CAL024"
 	RuleIndentation           = "CAL030"
 	RuleBeginPlacement        = "CAL031"
 	RuleSpacing               = "CAL032"
@@ -65,8 +69,8 @@ const (
 	RuleCalcDateFormula = "CAL051"
 	// RuleRecordAccess (CAL052) checks Record data-access patterns (AL AA0181 +
 	// AA0233 + LC0081): FINDSET without NEXT, GET/FINDFIRST/FINDLAST used with
-	// NEXT, and existence checks that should use ISEMPTY. Check-only: never
-	// modifies file bytes.
+	// NEXT, and existence checks that should use ISEMPTY. AutoFix opts in to
+	// rewriting standalone COUNT comparisons.
 	RuleRecordAccess = "CAL052"
 	// RuleSetRangeFilter (CAL053, AL LC0008) warns (check-only) when a
 	// SETRANGE FromValue/ToValue argument contains C/AL filter expression
@@ -122,10 +126,6 @@ const (
 	// idiom (GLSetup.GET()) is exempt. Check-only: never modifies file bytes.
 	RuleRecordGetArgs = "CAL063"
 
-	RuleTempPrefix     = "CAL013"
-	RuleRunTrigger     = "CAL022"
-	RuleStrSubstNo     = "CAL023"
-	RuleObjectID       = "CAL024"
 	RuleFilterMask     = "CAL068"
 	RuleRelationLength = "CAL069"
 	RuleTempTrigger    = "CAL071"
@@ -261,6 +261,7 @@ type FileNamingConfig struct {
 }
 
 type RuleConfig struct {
+	// AutoFix overrides the edit policy for CAL013, CAL022–024 and CAL052.
 	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
@@ -829,6 +830,11 @@ func (c *Config) AutoFixEnabled(code string) bool {
 		return false
 	}
 	code = strings.ToUpper(code)
+	switch code {
+	case RuleTempPrefix, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleRecordAccess:
+	default:
+		return false
+	}
 	if c != nil {
 		if v := c.Rules[code].AutoFix; v != nil {
 			return *v

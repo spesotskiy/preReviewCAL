@@ -18,8 +18,12 @@
 | [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; защита от конфликта с builtin; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L168), [builtin_conflict_test.go](internal/rules/builtin_conflict_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; издатели событий исключены; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L143), [events_rules_test.go](internal/rules/events_rules_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL012](#cal012) | Приводит регистр идентификаторов к объявлению | [rules_test.go](internal/rules/rules_test.go#L24), [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) |
+| [CAL013](#cal013) | Добавляет префикс Temp временным локальным Record | [cal013_temp_test.go](internal/rules/cal013_temp_test.go) |
 | [CAL020](#cal020) | Добавляет `()` к вызовам без аргументов, убирает у `EXIT()`; типобезопасен и не трогает DotNet/Automation/OCX | [rules_test.go](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [type_safe_methods_test.go](internal/rules/type_safe_methods_test.go) |
 | [CAL021](#cal021) | Удаляет избыточные скобки без склейки токенов | [rules_test.go](internal/rules/rules_test.go#L24), [parens_rules_test.go](internal/rules/parens_rules_test.go) |
+| [CAL022](#cal022) | Указывает значение RunTrigger при пропущенном аргументе | [record_calls_test.go](internal/rules/record_calls_test.go) |
+| [CAL023](#cal023) | Убирает вложенный STRSUBSTNO в простых сообщениях | [cal023_subst_test.go](internal/rules/cal023_subst_test.go) |
+| [CAL024](#cal024) | Подставляет имя объекта вместо числового ID в вызовах | [cal024_ids_test.go](internal/rules/cal024_ids_test.go) |
 | [CAL030](#cal030) | Отступы блоков (`+2`), выравнивание маркеров `<<`/`>>`, лимит 132 символа и переносы строк | [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [line_wrap_test.go](internal/rules/line_wrap_test.go) |
 | [CAL031](#cal031) | Размещение `IF`/`THEN`/`ELSE`, `CASE`, `REPEAT`, разделение `;`, многострочный `IN [...]`, снятие лишних `BEGIN...END` | [control_flow_format_test.go](internal/rules/control_flow_format_test.go), [begin_end_cleanup_test.go](internal/rules/begin_end_cleanup_test.go) |
 | [CAL032](#cal032) | Пробелы вокруг операторов, запятых, скобок и inline-комментариев `{...}` | [spacing_rules_test.go](internal/rules/spacing_rules_test.go) |
@@ -30,7 +34,7 @@
 | [CAL041](#cal041) | Уникальность имён в области видимости после git-слияний (только diff-режим; опция `renameSuffix`) | [cal041_test.go](internal/rules/cal041_test.go) |
 | [CAL050](#cal050) | Только warning (AL AA0131): несовпадение числа плейсхолдеров `%1..%99` и аргументов в `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` | [cal050_placeholders_test.go](internal/rules/cal050_placeholders_test.go) |
 | [CAL051](#cal051) | Только warning (AL AA0462): формула даты в `CALCDATE(...)` должна быть в угловых скобках `<...>` | [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) |
-| [CAL052](#cal052) | Только warning (AL AA0181, AA0233, LC0081): `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
+| [CAL052](#cal052) | Опциональный автофикс для `COUNT` (AL AA0181, AA0233, LC0081) — `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `\|`, `&`, `<`/`>`, ведущий `@`) в `SETRANGE` вместо `SETFILTER` | [cal053_setrange_test.go](internal/rules/cal053_setrange_test.go) |
 | [CAL054](#cal054) | Только warning (AL AA0224): число опций в `OptionCaptionML` не совпадает с `OptionString` | [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) |
 | [CAL055](#cal055) | Только warning (AL AA0207, LC0073): `[EventSubscriber]` должен быть `LOCAL`; `Handled`/`IsHandled` издателя — по `VAR` | [cal055_events_test.go](internal/rules/cal055_events_test.go) |
@@ -42,10 +46,13 @@
 | [CAL061](#cal061) | Только warning (AL LC0044): несовместимость типов или длин полей при `TRANSFERFIELDS` | [cal061_transferfields_test.go](internal/rules/cal061_transferfields_test.go) |
 | [CAL062](#cal062) | Только warning (AL LC0074): прямая запись (`:=`, `+=`, `VALIDATE`) в `FlowFilter`-поле | [cal062_flowfilter_assign_test.go](internal/rules/cal062_flowfilter_assign_test.go) |
 | [CAL063](#cal063) | Только warning (AL LC0075): число, типы и длина аргументов `Record.GET()` против первичного ключа | [cal063_record_get_test.go](internal/rules/cal063_record_get_test.go) |
+| [CAL068](#cal068) | Только warning — маски с плейсхолдерами в SETFILTER | [record_calls_test.go](internal/rules/record_calls_test.go) |
+| [CAL069](#cal069) | Только warning — поле короче связанного поля TableRelation | [cal069_relation_test.go](internal/rules/cal069_relation_test.go) |
+| [CAL071](#cal071) | Только warning — запуск триггера на временной записи | [record_calls_test.go](internal/rules/record_calls_test.go) |
 
 ---
 
-## 1. Переменные, параметры и `WITH` (CAL001–CAL012)
+## 1. Переменные, параметры и `WITH` (CAL001–CAL013)
 
 <a id="cal001"></a>
 ### CAL001 — неиспользуемые локальные переменные, пустые триггеры и процедуры
@@ -478,7 +485,18 @@
 
 ---
 
-## 2. Скобки вызовов (CAL020–CAL021)
+<a id="cal013"></a>
+### CAL013 — префикс Temp у временных записей (AA0073, AA0237)
+
+В локальной секции `VAR` объявление `ItemL@1 : TEMPORARY Record 27;` становится `TempItemL@1 : TEMPORARY Record 27;`. Ссылки на переменную меняются вместе с объявлением. Числовой идентификатор и суффикс сохраняются. При конфликте имён или превышении лимита в 30 символов правило оставляет предупреждение.
+
+Для глобальных переменных и параметров правило выдаёт только предупреждение. Переименование также пропускается в частичном diff, в процедурах событий, при неразрешённом `WITH` и при риске конфликта с полями неявного `Rec`.
+
+Префикс `Temp` у обычного Record требует ручной проверки. Возможно, в объявлении пропустили `TEMPORARY`. Автоматически менять тип записи опасно.
+
+---
+
+## 2. Вызовы (CAL020–CAL024)
 
 <a id="cal020"></a>
 ### CAL020 — `()` для вызовов без аргументов
@@ -564,6 +582,30 @@
 ```
 
 **Тесты:** [cal021_redundant_parens](testdata/cases/cal021_redundant_parens/input/c50021%20-%20Redundant%20Parens.txt), [parens_rules_test.go](internal/rules/parens_rules_test.go)
+
+---
+
+<a id="cal022"></a>
+### CAL022 — явный RunTrigger (LC0040)
+
+Для методов Record `INSERT`, `MODIFY`, `DELETE`, `DELETEALL` и `MODIFYALL` правило подставляет значение по умолчанию `FALSE`. Явные аргументы, включая переменные и `TRUE`, сохраняются.
+
+```cal
+CustomerL.MODIFY();                       // до
+CustomerL.MODIFY(FALSE);                  // после
+CustomerL.MODIFYALL(Blocked, TRUE);       // до
+CustomerL.MODIFYALL(Blocked, TRUE, FALSE); // после
+```
+
+<a id="cal023"></a>
+### CAL023 — вложенный STRSUBSTNO (AA0231)
+
+Встроенные `ERROR`, `MESSAGE` и `CONFIRM` умеют подставлять аргументы сами. Для простого шаблона с `%1` правило преобразует `ERROR(STRSUBSTNO(ItemErr, NoL))` в `ERROR(ItemErr, NoL)`. В `CONFIRM` ответ по умолчанию остаётся вторым аргументом. Правило пропускает неоднозначные шаблоны и форматирование с `#`.
+
+<a id="cal024"></a>
+### CAL024 — символьные ссылки на объекты (LC0012)
+
+Правило проверяет первый аргумент `CODEUNIT.RUN`, `PAGE.RUN`, `PAGE.RUNMODAL`, `REPORT.RUN`, `REPORT.RUNMODAL`, `XMLPORT.RUN` и `RecordRef.OPEN`. Если в `--symbols-dir` объект Codeunit 80 называется Sales-Post, то `CODEUNIT.RUN(80, SalesHeaderL)` становится `CODEUNIT.RUN(CODEUNIT::"Sales-Post", SalesHeaderL)`. Динамические выражения, свойства и типы переменных сохраняются.
 
 ---
 
@@ -919,7 +961,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 ---
 
-## 5. Диагностические правила — только warning (CAL050–CAL063)
+## 5. Проверки кода и схемы (CAL050–CAL071)
 
 Все правила этого раздела **не изменяют код** и выдают только предупреждения с точными номерами строк итогового файла. В diff-режиме нетронутые процедуры и триггеры пропускаются, а в частично изменённых проверяются только изменённые строки (если ниже не указано иное).
 
@@ -995,6 +1037,8 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 <a id="cal052"></a>
 ### CAL052 — паттерны доступа к Record (AL AA0181, AA0233, LC0081)
+
+При `"autoFix": true` отдельные сравнения с явным получателем преобразуются в `ISEMPTY()` или `NOT ISEMPTY()`. Например, `IF ItemL.COUNT() > 0 THEN` становится `IF NOT ItemL.ISEMPTY() THEN`. Сравнения с комментариями внутри, многострочные выражения и вызовы позиционирования не исправляются. См. [тесты автофикса](internal/rules/cal052_fix_test.go).
 
 Проверяет только `Record`-получателей (включая DataItems, неявный `Rec` и запись из [`WITH`](#with-record-checks)):
 
@@ -1239,6 +1283,23 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 ```
 
 **Тесты:** [cal063_record_get_test.go](internal/rules/cal063_record_get_test.go)
+
+---
+
+<a id="cal068"></a>
+### CAL068 — маски в SETFILTER (LC0050)
+
+Вызов `CustomerL.SETFILTER(Name, '*%1*', SearchTextL)` требует проверки. При сочетании маски с плейсхолдером подстановка может дать неожиданный результат. Правило оставляет текст фильтра без изменений.
+
+<a id="cal069"></a>
+### CAL069 — длина поля TableRelation (LC0076)
+
+Если поле `Code[10]` с `TableRelation=Customer` ссылается на первичный ключ `Code[20]`, часть допустимых номеров клиентов не поместится. Проверка использует схему из `--symbols-dir`. Для ссылки без явного поля требуется первичный ключ из одного поля. Условные связи и выражения с `WHERE` пропускаются. Длина поля автоматически не меняется.
+
+<a id="cal071"></a>
+### CAL071 — триггеры временных записей (LC0078)
+
+`TempLineL.INSERT(TRUE)` для `TEMPORARY Record` запускает триггер, который может изменить данные в других таблицах. Правило предупреждает о явном `TRUE` и сохраняет исходный вызов.
 
 ---
 

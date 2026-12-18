@@ -89,6 +89,10 @@ type WorkspaceIndex struct {
 	sourceLoads map[schemaKey]*sourceLoad
 	loaded      map[schemaKey]bool
 	frozen      bool
+	ambiguous   map[schemaKey]bool
+	// A prepared workspace has a fixed inventory shared by all objects.
+	tableNamesOnce sync.Once
+	tableNames     map[string]int
 }
 
 // NewWorkspaceIndex scans dir recursively for object .txt files matching the
@@ -96,6 +100,7 @@ type WorkspaceIndex struct {
 func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceIndex {
 	idx := &WorkspaceIndex{
 		naming:      naming,
+		ambiguous:   make(map[schemaKey]bool),
 		byKey:       make(map[schemaKey]*TableSchema),
 		byPath:      make(map[schemaKey]string),
 		sources:     make(map[schemaKey]SchemaSource),
@@ -103,7 +108,11 @@ func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceInd
 		loaded:      make(map[schemaKey]bool),
 	}
 	for _, source := range SymbolsDirSources(dir, naming) {
-		idx.byPath[schemaKey{indexType(source.ObjectType), source.ID}] = source.Path
+		key := schemaKey{indexType(source.ObjectType), source.ID}
+		idx.byPath[key] = source.Path
+		if source.duplicate {
+			idx.ambiguous[key] = true
+		}
 	}
 	return idx
 }
@@ -198,6 +207,9 @@ func (idx *WorkspaceIndex) RegisterObject(obj *ObjectFile) {
 	key := schemaKey{indexType(obj.ObjectType), obj.ObjectID}
 	ts := SchemaFromObject(obj)
 	idx.mu.Lock()
+	if old := idx.byKey[key]; old != nil && !strings.EqualFold(old.TableName, ts.TableName) {
+		idx.ambiguous[key] = true
+	}
 	idx.byKey[key] = ts
 	idx.loaded[key] = true
 	idx.mu.Unlock()
@@ -280,4 +292,15 @@ func (idx *WorkspaceIndex) cacheMissing(key schemaKey) {
 	idx.mu.Lock()
 	idx.loaded[key] = true
 	idx.mu.Unlock()
+}
+
+// AmbiguousID distinguishes a deterministic lookup winner from a safe
+// target for source rewrites. Overlays still take priority over fallbacks.
+func (idx *WorkspaceIndex) AmbiguousID(objectType string, id int) bool {
+	if idx == nil {
+		return false
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	return idx.ambiguous[schemaKey{indexType(objectType), id}]
 }

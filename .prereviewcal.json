@@ -60,8 +60,12 @@
     "CAL010": { "enabled": true, "suffix": "L", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
     "CAL011": { "enabled": true, "suffix": "P", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
     "CAL012": { "enabled": true, "placement": "summary" },
+    "CAL013": { "enabled": true, "autoFix": true, "placement": "summary" },
     "CAL020": { "enabled": true, "placement": "summary" },
     "CAL021": { "enabled": true, "placement": "summary" },
+    "CAL022": { "enabled": true, "autoFix": true, "placement": "summary" },
+    "CAL023": { "enabled": true, "autoFix": true, "placement": "summary" },
+    "CAL024": { "enabled": true, "autoFix": true, "placement": "summary" },
     "CAL030": { "enabled": true, "indentSize": 2, "placement": "summary" },
     "CAL031": { "enabled": true, "placement": "summary" },
     "CAL032": { "enabled": true, "placement": "summary" },
@@ -72,7 +76,7 @@
     "CAL041": { "enabled": true, "renameSuffix": "", "placement": "inline", "severity": "error" },
     "CAL050": { "enabled": true, "placement": "inline" },
     "CAL051": { "enabled": true, "placement": "inline", "severity": "error" },
-    "CAL052": { "enabled": true, "placement": "inline" },
+    "CAL052": { "enabled": true, "autoFix": true, "placement": "inline" },
     "CAL053": { "enabled": true, "placement": "inline" },
     "CAL054": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL055": { "enabled": true, "placement": "inline" },
@@ -83,6 +87,9 @@
     "CAL060": { "enabled": true, "placement": "inline" },
     "CAL061": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL062": { "enabled": true, "placement": "inline" },
-    "CAL063": { "enabled": true, "placement": "inline", "severity": "error" }
+    "CAL063": { "enabled": true, "placement": "inline", "severity": "error" },
+    "CAL068": { "enabled": true, "placement": "inline" },
+    "CAL069": { "enabled": true, "placement": "inline" },
+    "CAL071": { "enabled": true, "placement": "inline" }
   }
 }

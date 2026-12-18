@@ -18,8 +18,8 @@ import (
 var registryRuleIDs = []string{
 	config.RuleUnusedLocalVar, config.RuleUnusedGlobalVar, config.RuleUnusedParam,
 	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleNoWith,
-	config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleIdentifierCasing,
-	config.RuleCallParens, config.RuleRedundantParens, config.RuleIndentation,
+	config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleIdentifierCasing,
+	config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleObjectID, config.RuleIndentation,
 	config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing,
 	config.RuleBlankLinesAndSemicols, config.RuleCommentedCode,
 	config.RuleNumericIDUniqueness, config.RuleDuplicateName,
@@ -28,14 +28,16 @@ var registryRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleTempTrigger,
 }
 
 var readOnlyRuleIDs = []string{
-	config.RuleStringPlaceholders, config.RuleCalcDateFormula, config.RuleRecordAccess,
+	config.RuleStringPlaceholders, config.RuleCalcDateFormula,
 	config.RuleSetRangeFilter, config.RuleOptionCaptionCount, config.RuleEventSignature,
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleTempTrigger,
 }
 
 var formatRuleIDs = []string{
@@ -189,6 +191,7 @@ func TestRegistryMatchesConfigDefaults(t *testing.T) {
 
 func TestDefaultPlacementInlineSet(t *testing.T) {
 	wantInline := map[string]bool{
+		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleTempTrigger: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true, config.RuleDuplicateName: true,
 		config.RuleStringPlaceholders: true, config.RuleCalcDateFormula: true, config.RuleRecordAccess: true,
 		config.RuleSetRangeFilter: true, config.RuleOptionCaptionCount: true, config.RuleEventSignature: true,
@@ -261,8 +264,8 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleNumericIDUniqueness, config.RuleDuplicateName, config.RuleNoWith,
 		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst,
 		config.RuleUnusedGlobalVar, config.RuleUnusedParam,
-		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleIdentifierCasing,
-		config.RuleCallParens, config.RuleRedundantParens,
+		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleIdentifierCasing,
+		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleObjectID,
 		config.RuleCommentedCode, config.RuleKeywordCasing, config.RuleBlankLinesAndSemicols,
 		config.RuleSpacing, config.RuleBeginPlacement, config.RuleIndentation,
 		config.RuleStringPlaceholders, config.RuleCalcDateFormula, config.RuleRecordAccess,
@@ -270,6 +273,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
+		config.RuleFilterMask, config.RuleRelationLength, config.RuleTempTrigger,
 	}
 	prev := -1
 	for _, id := range engineOrder {
@@ -296,6 +300,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 
 func TestScopeAssignments(t *testing.T) {
 	wantWorkspace := map[string]bool{
+		config.RuleObjectID: true, config.RuleRelationLength: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true,
 		config.RuleStringTruncation: true, config.RuleCalcFieldsTarget: true,
 		config.RuleTransferFields: true, config.RuleFlowFilterAssign: true,

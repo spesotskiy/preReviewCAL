@@ -8,12 +8,12 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/i18n"
+	"prereviewcal/internal/objectfile"
 )
 
-// CAL052 (AA0181 + AA0233 + LC0081): check-only diagnostics for Record
-// data-access patterns. It NEVER modifies file bytes: all diagnostics carry
-// SeverityWarning with Fixed == false and are produced in Pass 10 on the
-// fully transformed final file.
+// CAL052 (AA0181 + AA0233 + LC0081): only exact COUNT comparisons
+// on explicit Record receivers are eligible for the opt-in autofix.
+// All other findings remain diagnostics on the final file.
 //
 //   - AA0181: FINDSET() / FIND('-') / FIND('+') never followed by NEXT() on
 //     the same record receiver in the unit (unless the record is passed to
@@ -395,66 +395,11 @@ func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
 	}
 
 	// LC0081 case 3a: COUNT() compared with 0.
-	for i := range tokens {
-		tok := &tokens[i]
-		if tok.Kind != cal.TokIdent {
-			continue
+	visitCountComparisons(b, func(m countComparison) {
+		if m.standalone(tokens) {
+			emit(i18n.MsgCAL052CountIsEmpty, m.method, m.display)
 		}
-		if !strings.EqualFold(tok.Text, "COUNT") {
-			continue
-		}
-		display := ""
-		startIdx := i
-		prev := cal.PrevCode(tokens, i-1)
-		if prev != -1 && tokens[prev].Kind == cal.TokScope {
-			continue
-		}
-		if prev != -1 && tokens[prev].Kind == cal.TokDot {
-			rIdx := cal.PrevCode(tokens, prev-1)
-			_, ok := cal052RecordReceiver(tokens, rIdx, scope, osym)
-			if !ok {
-				continue
-			}
-			display, startIdx = cal052Display(tokens, rIdx), rIdx
-		} else {
-			ctx := withContextAt(withContexts, i)
-			if ctx.schema != nil {
-				display = ctx.name
-			} else if !ctx.active && osym.hasOwnRec {
-				display = "Rec"
-			} else {
-				continue
-			}
-			if vd, isVar := scope.lookupVar("count"); isVar && !strings.EqualFold(vd.BaseType, "Record") {
-				continue
-			}
-		}
-		end := i
-		if nc := cal.NextCode(tokens, i+1); nc != -1 && tokens[nc].Kind == cal.TokLParen {
-			cp := cal052MatchCloseParen(tokens, nc)
-			if cp == -1 {
-				continue
-			}
-			end = cp
-		}
-		if cmp := cal.NextCode(tokens, end+1); cmp != -1 {
-			switch tokens[cmp].Kind {
-			case cal.TokEQ, cal.TokNE, cal.TokGT:
-				if nv := cal.NextCode(tokens, cmp+1); cal052IsZero(tokens, nv) {
-					emit(i18n.MsgCAL052CountIsEmpty, i, display)
-					continue
-				}
-			}
-		}
-		if cmp := cal.PrevCode(tokens, startIdx-1); cmp != -1 {
-			switch tokens[cmp].Kind {
-			case cal.TokEQ, cal.TokNE, cal.TokLT:
-				if nv := cal.PrevCode(tokens, cmp-1); cal052IsZero(tokens, nv) {
-					emit(i18n.MsgCAL052CountIsEmpty, i, display)
-				}
-			}
-		}
-	}
+	})
 
 	// LC0081 case 3b (locals only) and AA0181; LC0081 wins on a shared line.
 	lc0081Idx := make(map[int]bool)
@@ -487,4 +432,134 @@ func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
 
 	sort.SliceStable(diags, func(a, b int) bool { return diags[a].Line < diags[b].Line })
 	return diags
+}
+
+type countComparison struct {
+	first, last, method, receiver, operator int
+	display                                 string
+}
+
+func visitCountComparisons(b *recordBodyAnalysis, visit func(countComparison)) {
+	scope, osym := b.scope, b.scope.osym
+	tokens, withContexts := b.tokens, b.withContexts
+	for i := range tokens {
+		tok := &tokens[i]
+		if tok.Kind != cal.TokIdent {
+			continue
+		}
+		if !strings.EqualFold(tok.Text, "COUNT") {
+			continue
+		}
+		display := ""
+		startIdx := i
+		prev := cal.PrevCode(tokens, i-1)
+		if prev != -1 && tokens[prev].Kind == cal.TokScope {
+			continue
+		}
+		if prev != -1 && tokens[prev].Kind == cal.TokDot {
+			rIdx := cal.PrevCode(tokens, prev-1)
+			_, ok := cal052RecordReceiver(tokens, rIdx, scope, osym)
+			if !ok || tokens[rIdx].Kind == cal.TokRBracket {
+				continue
+			}
+			display, startIdx = cal052Display(tokens, rIdx), rIdx
+		} else {
+			ctx := withContextAt(withContexts, i)
+			if ctx.schema != nil {
+				display = ctx.name
+			} else if !ctx.active && osym.hasOwnRec {
+				display = "Rec"
+			} else {
+				continue
+			}
+			if vd, isVar := scope.lookupVar("count"); isVar && !strings.EqualFold(vd.BaseType, "Record") {
+				continue
+			}
+		}
+		end := i
+		if nc := cal.NextCode(tokens, i+1); nc != -1 && tokens[nc].Kind == cal.TokLParen {
+			cp := cal052MatchCloseParen(tokens, nc)
+			if cp == -1 || cal.NextCode(tokens, nc+1) != cp {
+				continue
+			}
+			end = cp
+		}
+		if cmp := cal.NextCode(tokens, end+1); cmp != -1 {
+			switch tokens[cmp].Kind {
+			case cal.TokEQ, cal.TokNE, cal.TokGT:
+				if nv := cal.NextCode(tokens, cmp+1); cal052IsZero(tokens, nv) {
+					visit(countComparison{startIdx, nv, i, startIdx, cmp, display})
+					continue
+				}
+			}
+		}
+		if cmp := cal.PrevCode(tokens, startIdx-1); cmp != -1 {
+			switch tokens[cmp].Kind {
+			case cal.TokEQ, cal.TokNE, cal.TokLT:
+				if nv := cal.PrevCode(tokens, cmp-1); cal052IsZero(tokens, nv) {
+					visit(countComparison{nv, end, i, startIdx, cmp, display})
+				}
+			}
+		}
+	}
+}
+
+// Only replace a complete comparison. In "N + R.COUNT() > 0" the
+// left operand is an arithmetic expression, so token adjacency isn't enough.
+func (m countComparison) standalone(t []cal.Token) bool {
+	if p := cal.PrevCode(t, m.first-1); p >= 0 {
+		switch t[p].Kind {
+		case cal.TokLParen, cal.TokComma, cal.TokAssign:
+		default:
+			if !t[p].IsWord("IF") && !t[p].IsWord("WHILE") && !t[p].IsWord("UNTIL") {
+				return false
+			}
+		}
+	}
+	if n := cal.NextCode(t, m.last+1); n >= 0 {
+		switch t[n].Kind {
+		case cal.TokRParen, cal.TokComma, cal.TokSemi:
+		default:
+			return t[n].IsWord("THEN") || t[n].IsWord("DO") || t[n].IsWord("END") || t[n].IsWord("ELSE")
+		}
+	}
+	return true
+}
+
+func fixCountComparisons(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
+	var edits []objectfile.SpanEdit
+	var diags []Diagnostic
+	t := b.tokens
+	visitCountComparisons(b, func(m countComparison) {
+		first, last := t[m.first], t[m.last]
+		if m.receiver == m.method || first.Line != last.Line || !m.standalone(t) ||
+			(b.changedLines != nil && !b.changedLines[first.Line]) {
+			return
+		}
+		// Bare COUNT can also be a field. Leave ambiguous bare names
+		// and references in unexpanded WITH blocks for manual review.
+		if withContextAt(b.withContexts, m.method).active {
+			return
+		}
+		if n := cal.NextCode(t, m.method+1); n < 0 || t[n].Kind != cal.TokLParen {
+			_, id, _ := directReceiverInfo(t, m.receiver, b.scope, b.scope.osym)
+			schema := lookupTableSchema(b.obj, b.ws, id)
+			if schema == nil || schema.HasField("COUNT") || schema.HasProc("COUNT") {
+				return
+			}
+		}
+		for _, tok := range t[m.first : m.last+1] {
+			if tok.IsComment() {
+				return
+			}
+		}
+		replacement := t[m.receiver].Text + ".ISEMPTY()"
+		if t[m.operator].Kind != cal.TokEQ {
+			replacement = "NOT " + replacement
+		}
+		edits = append(edits, objectfile.SpanEdit{Start: b.offset + first.Start, End: b.offset + last.End, NewText: replacement})
+		diags = append(diags, newDiag(config.RuleRecordAccess, SeverityWarning, b.obj.LineOfOffset(b.offset+first.Start),
+			true, i18n.MsgCAL052CountFixed, m.display).withProblem(i18n.MsgCAL052CountIsEmpty, m.display))
+	})
+	return edits, diags
 }

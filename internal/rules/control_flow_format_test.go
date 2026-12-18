@@ -354,7 +354,7 @@ func TestIfThenSemicolonEndToEnd(t *testing.T) {
 `
 	_, out := processTestObject(t, src)
 	want := "      IF _SalesHeaderL.FIND('-') THEN;\n" +
-		"      IF ChangeLogEntryTmpL.INSERT() THEN; // LCG SVD NAV-40167 31.10.2024"
+		"      IF ChangeLogEntryTmpL.INSERT(FALSE) THEN; // LCG SVD NAV-40167 31.10.2024"
 	if !strings.Contains(out, want) {
 		t.Fatalf("IF ... THEN; e2e mismatch:\n--- WANT ---\n%s\n--- GOT ---\n%s", want, out)
 	}

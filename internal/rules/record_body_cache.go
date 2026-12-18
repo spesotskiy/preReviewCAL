@@ -6,7 +6,7 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-// The six record checks share one read-only analysis, even for bodies with
+// Call fixes and record checks share one read-only analysis, even for bodies with
 // no WITH (nil withContexts).
 type recordBodyAnalysis struct {
 	obj          *objectfile.ObjectFile
@@ -74,4 +74,15 @@ func (bodies recordBodyCache) check(fn func(*recordBodyAnalysis) []Diagnostic) [
 		diags = append(diags, fn(&bodies[i])...)
 	}
 	return diags
+}
+
+func (bodies recordBodyCache) apply(fn func(*recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic)) ([]objectfile.SpanEdit, []Diagnostic) {
+	var edits []objectfile.SpanEdit
+	var diags []Diagnostic
+	for i := range bodies {
+		e, d := fn(&bodies[i])
+		edits = append(edits, e...)
+		diags = append(diags, d...)
+	}
+	return edits, diags
 }

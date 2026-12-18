@@ -723,3 +723,16 @@ func TestApplyRuleFilterOnlyInitializesNilRulesMap(t *testing.T) {
 		t.Fatalf("rules outside only must be disabled")
 	}
 }
+
+func TestRuleAutoFixConfig(t *testing.T) {
+	cfg, err := Parse([]byte(`{"rules":{"cal052":{"autoFix":true},"CAL013":{"autoFix":false},"CAL022":{"enabled":false,"autoFix":true}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Default().AutoFixEnabled(RuleRecordAccess) || !cfg.AutoFixEnabled(RuleRecordAccess) || cfg.AutoFixEnabled(RuleTempPrefix) || cfg.AutoFixEnabled(RuleRunTrigger) || !cfg.AutoFixEnabled(RuleObjectID) || !cfg.AutoFixEnabled(RuleStrSubstNo) {
+		t.Fatal("unexpected autoFix policy")
+	}
+	if _, err := Parse([]byte(`{"rules":{"CAL022":{"autoFix":"yes"}}}`)); err == nil {
+		t.Fatal("autoFix must be a JSON boolean")
+	}
+}
