@@ -1,0 +1,12 @@
+id = "cal"
+name = "C/AL (NAV 2017)"
+version = "0.1.0"
+schema_version = 1
+authors = ["spesotskiy"]
+description = "C/AL (NAV 2017) support for Zed: syntax highlighting, outline, folds, indents, brackets, text objects and embedded XML for RDLDATA/WORDLAYOUT. No LSP yet."
+repository = "https://github.com/spesotskiy/preReviewCAL"
+
+[grammars.cal]
+repository = "https://github.com/spesotskiy/preReviewCAL"
+path = "editors/tree-sitter-cal"
+rev = "ce865eef7c14481ee795d2aed0aa689a40814058"

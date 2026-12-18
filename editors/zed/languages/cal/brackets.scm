@@ -1,0 +1,7 @@
+; Bracket pairs for NAV 2017 C/AL (Zed: every pattern is an @open/@close pair)
+((brace_open) @open (brace_close) @close)
+("(" @open ")" @close)
+("[" @open "]" @close)
+((kw_begin) @open (kw_end) @close)
+((kw_case) @open (kw_end) @close)
+((kw_repeat) @open (kw_until) @close)
