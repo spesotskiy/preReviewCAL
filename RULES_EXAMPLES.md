@@ -19,6 +19,7 @@
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; издатели событий исключены; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L143), [events_rules_test.go](internal/rules/events_rules_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL012](#cal012) | Приводит регистр идентификаторов к объявлению | [rules_test.go](internal/rules/rules_test.go#L24), [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) |
 | [CAL013](#cal013) | Добавляет префикс Temp временным локальным Record | [cal013_temp_test.go](internal/rules/cal013_temp_test.go) |
+| [CAL015](#cal015) | Опциональный автофикс (AL AA0021): стабильная сортировка локальных объявлений `VAR` по группам типов | [cal015_var_order_test.go](internal/rules/cal015_var_order_test.go) |
 | [CAL020](#cal020) | Добавляет `()` к вызовам без аргументов, убирает у `EXIT()`; типобезопасен и не трогает DotNet/Automation/OCX | [rules_test.go](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [type_safe_methods_test.go](internal/rules/type_safe_methods_test.go) |
 | [CAL021](#cal021) | Удаляет избыточные скобки без склейки токенов | [rules_test.go](internal/rules/rules_test.go#L24), [parens_rules_test.go](internal/rules/parens_rules_test.go) |
 | [CAL022](#cal022) | Указывает значение RunTrigger при пропущенном аргументе | [record_calls_test.go](internal/rules/record_calls_test.go) |
@@ -32,7 +33,7 @@
 | [CAL035](#cal035) | Удаляет отдельные `{...}`-блоки, закомментированный `//`-код и пустые пары маркеров `<<`/`>>` | [comments_rules_test.go](internal/rules/comments_rules_test.go) |
 | [CAL040](#cal040) | Уникальность числовых ID объектов, секций и `@anchor` после git-слияний (`--priority-ref`) | [cal040_test.go](internal/cli/cal040_test.go), [uniqueness_test.go](internal/uniqueness/uniqueness_test.go) |
 | [CAL041](#cal041) | Уникальность имён в области видимости после git-слияний (только diff-режим; опция `renameSuffix`) | [cal041_test.go](internal/rules/cal041_test.go) |
-| [CAL050](#cal050) | Только warning (AL AA0131): несовпадение числа плейсхолдеров `%1..%99` и аргументов в `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` | [cal050_placeholders_test.go](internal/rules/cal050_placeholders_test.go) |
+| [CAL050](#cal050) | Только warning (AL AA0131): несовпадение числа плейсхолдеров `%1..%99` (и `#1###` в `STRSUBSTNO`) и аргументов в `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` | [cal050_placeholders_test.go](internal/rules/cal050_placeholders_test.go) |
 | [CAL051](#cal051) | Только warning (AL AA0462): формула даты в `CALCDATE(...)` должна быть в угловых скобках `<...>` | [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) |
 | [CAL052](#cal052) | Опциональный автофикс для `COUNT` (AL AA0181, AA0233, LC0081) — `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `\|`, `&`, `<`/`>`, ведущий `@`) в `SETRANGE` вместо `SETFILTER` | [cal053_setrange_test.go](internal/rules/cal053_setrange_test.go) |
@@ -48,6 +49,7 @@
 | [CAL063](#cal063) | Только warning (AL LC0075): число, типы и длина аргументов `Record.GET()` против первичного ключа | [cal063_record_get_test.go](internal/rules/cal063_record_get_test.go) |
 | [CAL068](#cal068) | Только warning — маски с плейсхолдерами в SETFILTER | [record_calls_test.go](internal/rules/record_calls_test.go) |
 | [CAL069](#cal069) | Только warning — поле короче связанного поля TableRelation | [cal069_relation_test.go](internal/rules/cal069_relation_test.go) |
+| [CAL070](#cal070) | Только warning (AL LC0017): прямая запись в `FlowField` без поясняющего комментария | [cal070_flowfield_assign_test.go](internal/rules/cal070_flowfield_assign_test.go) |
 | [CAL071](#cal071) | Только warning — запуск триггера на временной записи | [record_calls_test.go](internal/rules/record_calls_test.go) |
 
 ---
@@ -493,6 +495,35 @@
 Для глобальных переменных и параметров правило выдаёт только предупреждение. Переименование также пропускается в частичном diff, в процедурах событий, при неразрешённом `WITH` и при риске конфликта с полями неявного `Rec`.
 
 Префикс `Temp` у обычного Record требует ручной проверки. Возможно, в объявлении пропустили `TEMPORARY`. Автоматически менять тип записи опасно.
+
+---
+
+<a id="cal015"></a>
+### CAL015 — порядок локальных переменных по типам (AL AA0021)
+
+Проверяет порядок объявлений в локальных блоках `VAR` процедур и триггеров (по умолчанию `autoFix: false` — только предупреждение; при `autoFix: true` выполняет стабильную перестановку целых строк объявлений с сохранением `@ID`). Порядок групп типов: `Record` (включая `TEMPORARY Record` и `ARRAY OF Record`), `Report`, `Codeunit`, `XMLport`, `Page`, `Query`, `Form`/`Dataport`, сложные системные типы NAV (`BigText`, `InStream`, `DotNet` и др.), далее скаляры и прочие типы. Внутри группы исходный порядок сохраняется. Глобальные `VAR`, параметры, блоки с комментариями/маркерами изменений и `ModePartial`/`ModeSkip` не затрагиваются.
+
+**Исходный код:**
+
+```cal
+    VAR
+      IntL@1000 : Integer;             // НАРУШЕНИЕ: скаляр перед Record
+      CustL@1001 : Record 18;
+      FlagL@1002 : Boolean;
+      ItemL@1003 : Record 27;
+```
+
+**Исправленный код (при `autoFix: true`):**
+
+```cal
+    VAR
+      CustL@1001 : Record 18;
+      ItemL@1003 : Record 27;
+      IntL@1000 : Integer;
+      FlagL@1002 : Boolean;
+```
+
+**Тесты:** [cal015_var_order_test.go](internal/rules/cal015_var_order_test.go)
 
 ---
 
@@ -968,7 +999,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal050"></a>
 ### CAL050 — плейсхолдеры формата против аргументов (AL AA0131)
 
-Проверяет неквалифицированные вызовы `STRSUBSTNO`, `ERROR`, `MESSAGE`, `CONFIRM` (у `CONFIRM` аргумент 1 — `Default : Boolean`, значения начинаются с индекса 2). Формат берётся из строкового литерала или `TextConst` (проверяется каждый язык, сегменты `@@@` пропускаются). Прочие выражения пропускаются.
+Проверяет неквалифицированные вызовы `STRSUBSTNO`, `ERROR`, `MESSAGE`, `CONFIRM` (у `CONFIRM` аргумент 1 — `Default : Boolean`, значения начинаются с индекса 2). Для `STRSUBSTNO` дополнительно учитываются форматные поля фиксированной ширины `#1`, `#1###`, `###2####` (одиночные `#` без номера остаются текстом; в `ERROR`/`MESSAGE`/`CONFIRM` `#N` не считается плейсхолдером). Формат берётся из строкового литерала или `TextConst` (проверяется каждый язык, сегменты `@@@` пропускаются). Прочие выражения пропускаются.
 
 ```cal
     VAR
@@ -1295,6 +1326,19 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 ### CAL069 — длина поля TableRelation (LC0076)
 
 Если поле `Code[10]` с `TableRelation=Customer` ссылается на первичный ключ `Code[20]`, часть допустимых номеров клиентов не поместится. Проверка использует схему из `--symbols-dir`. Для ссылки без явного поля требуется первичный ключ из одного поля. Условные связи и выражения с `WHERE` пропускаются. Длина поля автоматически не меняется.
+
+<a id="cal070"></a>
+### CAL070 — прямая запись в `FlowField` без пояснения (AL LC0017)
+
+Предупреждает о прямом присваивании (`:=`, `+=`, `-=`, `*=`, `/=`) в поле со свойством `FieldClass=FlowField` без поясняющего комментария (на той же строке или непосредственно строкой выше). Служебные маркеры изменений (например, `// LCG PSY NAV-12345 18.12.26 <<`) сами по себе не считаются пояснением. Чтения, `CALCFIELDS`, обычные поля, `FlowFilter` (остаётся в `CAL062`) и неизвестные схемы молча пропускаются.
+
+```cal
+      CustomerL.Balance := 0;                          // НАРУШЕНИЕ: запись в FlowField без пояснения
+      CustomerL.Balance := 0; // cached subtotal       // НЕ трогать: есть пояснение
+      CustomerL.CALCFIELDS(Balance);                   // НЕ трогать
+```
+
+**Тесты:** [cal070_flowfield_assign_test.go](internal/rules/cal070_flowfield_assign_test.go)
 
 <a id="cal071"></a>
 ### CAL071 — триггеры временных записей (LC0078)

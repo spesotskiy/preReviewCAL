@@ -64,7 +64,7 @@ func t15Line(src, marker string) int {
 
 func t15WantDiag(t *testing.T, d Diagnostic, sev Severity, line int, fixed bool, key string) {
 	t.Helper()
-	if d.Rule != ruleCodeCAL015 || d.Severity != sev || d.Line != line || d.Fixed != fixed || d.MessageKey != key {
+	if d.Rule != config.RuleLocalVarOrder || d.Severity != sev || d.Line != line || d.Fixed != fixed || d.MessageKey != key {
 		t.Fatalf("diag = %+v, want rule CAL015 severity %s line %d fixed %t key %s", d, sev, line, fixed, key)
 	}
 }
@@ -274,7 +274,7 @@ func TestCAL015TemporaryRecordGroupsWithRecordStably(t *testing.T) {
 		t.Fatalf("want 2 edits and 2 diagnostics, edits=%+v diags=%+v", edits, diags)
 	}
 	for _, d := range diags {
-		if d.Rule != ruleCodeCAL015 || d.Severity != SeverityInfo || !d.Fixed {
+		if d.Rule != config.RuleLocalVarOrder || d.Severity != SeverityInfo || !d.Fixed {
 			t.Fatalf("bad diag %+v", d)
 		}
 	}
@@ -841,7 +841,7 @@ func TestCAL015JointChainWithCAL001CAL004CAL010CAL013(t *testing.T) {
 	}
 	cal015First := 0
 	for _, d := range firstDiags {
-		if d.Rule == ruleCodeCAL015 {
+		if d.Rule == config.RuleLocalVarOrder {
 			cal015First++
 			if !d.Fixed || d.Severity != SeverityInfo {
 				t.Fatalf("first chain CAL015 diag must be a fixed info, got %+v", d)
@@ -859,7 +859,7 @@ func TestCAL015JointChainWithCAL001CAL004CAL010CAL013(t *testing.T) {
 	second, secondDiags := chain(first)
 	t15WantText(t, second, first)
 	for _, d := range secondDiags {
-		if d.Rule == ruleCodeCAL015 {
+		if d.Rule == config.RuleLocalVarOrder {
 			t.Fatalf("second chain must not emit CAL015, got %+v", d)
 		}
 	}

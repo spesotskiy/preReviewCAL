@@ -621,6 +621,16 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	// Pass 5c: CAL015 (local-var-order) — after CAL001/CAL004/CAL010/CAL013.
+	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
+		autoFix := cfg.AutoFixEnabled(config.RuleLocalVarOrder)
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runLocalVarOrderRule(obj, cfg, fscope, autoFix)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 6: CAL012 (identifier-casing).
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
@@ -758,8 +768,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
 	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
+	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
-	recordChecks := filterMaskCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
 	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
@@ -821,6 +832,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if relationCheck {
 			allDiags = append(allDiags, runRelationLengthCheck(finalObj, cfg, ws, fscope)...)
+		}
+		if flowFieldCheck {
+			allDiags = append(allDiags, recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
+				return checkFlowFieldAssignBody(u, cfg)
+			})...)
 		}
 		if tempTriggerCheck {
 			allDiags = append(allDiags, recordBodies.check(checkTempTrigger)...)
@@ -1006,6 +1022,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
 		collect(runTempPrefixRuleAnalyze(obj, cfg, fscope))
 	}
+	// Pass 5c: CAL015 local VAR declaration order.
+	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
+		collect(runLocalVarOrderRuleAnalyze(obj, cfg, fscope))
+	}
 	// Pass 6: CAL012 identifier casing.
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
 		collect(runIdentifierCasingRuleAnalyze(obj, cfg, fscope))
@@ -1113,8 +1133,9 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
 	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
+	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
-	recordChecks := filterMaskCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
 	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
@@ -1171,6 +1192,11 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		if relationCheck {
 			collect(runRelationLengthCheck(obj, cfg, ws, fscope))
+		}
+		if flowFieldCheck {
+			collect(recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
+				return checkFlowFieldAssignBody(u, cfg)
+			}))
 		}
 		if tempTriggerCheck {
 			collect(recordBodies.check(checkTempTrigger))
@@ -1284,6 +1310,7 @@ func CollectFixAllEdits(inputLen int, diags []Diagnostic) []TextEdit {
 				continue
 			}
 			selected = append(selected, fix.Edits...)
+			break
 		}
 	}
 	sort.SliceStable(selected, func(i, j int) bool {

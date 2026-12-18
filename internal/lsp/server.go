@@ -231,9 +231,11 @@ func (s *Server) initialize(msg incomingMessage) {
 		return
 	}
 	var params InitializeParams
-	if err := json.Unmarshal(msg.Params, &params); err != nil {
-		s.writeError(msg.ID, CodeInvalidParams, "invalid initialize params: "+err.Error(), nil)
-		return
+	if trimmed := bytes.TrimSpace(msg.Params); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &params); err != nil {
+			s.writeError(msg.ID, CodeInvalidParams, "invalid initialize params: "+err.Error(), nil)
+			return
+		}
 	}
 	encoding := negotiatePositionEncoding(params.Capabilities)
 

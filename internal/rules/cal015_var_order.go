@@ -33,8 +33,6 @@ import (
 //
 // The sort is stable (sort.SliceStable): declarations within one group keep
 // their original relative order; names and @IDs are never re-sorted.
-const ruleCodeCAL015 = "CAL015"
-
 const (
 	cal015RankRecord = iota
 	cal015RankReport
@@ -74,11 +72,21 @@ var cal015ComplexTypes = map[string]bool{
 	"mediaset":          true,
 }
 
-// runLocalVarOrderRule implements CAL015. autoFix is passed explicitly so
-// both modes can be exercised before the rule is wired into engine.go via
-// cfg.AutoFixEnabled(config.RuleLocalVarOrder); cfg is reserved for that
-// wiring and is not consulted here.
+// runLocalVarOrderRule implements CAL015.
 func runLocalVarOrderRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, autoFix bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runLocalVarOrderRuleMode(obj, cfg, fscope, autoFix, false)
+}
+
+// runLocalVarOrderRuleAnalyze is the read-only ModeAnalyze variant of CAL015.
+// When cfg.AutoFixEnabled(CAL015) is true, diagnostics carry a structured Fix
+// reordering the VAR block in original-input coordinates; otherwise Fixes is nil.
+func runLocalVarOrderRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	autoFix := cfg != nil && cfg.AutoFixEnabled(config.RuleLocalVarOrder)
+	_, diags := runLocalVarOrderRuleMode(obj, cfg, fscope, autoFix, true)
+	return diags
+}
+
+func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, autoFix, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj == nil {
 		return nil, nil
 	}
@@ -91,7 +99,7 @@ func runLocalVarOrderRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		edits, d := checkLocalVarOrder(obj, tr.Raw, tr.StartOffset, td.LocalVars, autoFix)
+		edits, d := checkLocalVarOrder(obj, tr.Raw, tr.StartOffset, td.LocalVars, autoFix, analyze)
 		spanEdits = append(spanEdits, edits...)
 		diags = append(diags, d...)
 	}
@@ -104,7 +112,7 @@ func runLocalVarOrderRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 				if us == nil || us.Mode != diffscope.ModeFull {
 					continue
 				}
-				edits, d := checkLocalVarOrder(obj, obj.Code.Raw, obj.Code.StartOffset, proc.LocalVars, autoFix)
+				edits, d := checkLocalVarOrder(obj, obj.Code.Raw, obj.Code.StartOffset, proc.LocalVars, autoFix, analyze)
 				spanEdits = append(spanEdits, edits...)
 				diags = append(diags, d...)
 			}
@@ -118,7 +126,7 @@ func runLocalVarOrderRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 // offsets refer to (CODE section or trigger block) and base its absolute file
 // offset. It returns at most one SpanEdit covering exactly the declaration
 // lines and at most one diagnostic for the first out-of-order declaration.
-func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *cal.VarSection, autoFix bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *cal.VarSection, autoFix, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if vs == nil || len(vs.Decls) < 2 {
 		return nil, nil
 	}
@@ -140,6 +148,9 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 			return nil, nil
 		}
 		if strings.Trim(raw[vd.StartOffset:vd.NameStart], " \t") != "" {
+			return nil, nil
+		}
+		if !strings.HasSuffix(raw[vd.StartOffset:vd.EndOffset], "\n") {
 			return nil, nil
 		}
 		if i > 0 && decls[i-1].EndOffset != vd.StartOffset {
@@ -180,7 +191,7 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 
 	if !autoFix {
 		return nil, []Diagnostic{
-			newDiag(ruleCodeCAL015, SeverityWarning, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).withSpan(spanStart, spanEnd),
+			newDiag(config.RuleLocalVarOrder, SeverityWarning, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).withSpan(spanStart, spanEnd),
 		}
 	}
 
@@ -188,13 +199,21 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 	for _, vd := range sorted {
 		b.WriteString(raw[vd.StartOffset:vd.EndOffset])
 	}
-	return []objectfile.SpanEdit{{
-			Start:   base + first.StartOffset,
-			End:     base + last.EndOffset,
-			NewText: b.String(),
-		}}, []Diagnostic{
-			newDiag(ruleCodeCAL015, SeverityInfo, lineNum, true, i18n.MsgCAL015Reordered, bad.Name).withSpan(spanStart, spanEnd),
-		}
+	edit := objectfile.SpanEdit{
+		Start:   base + first.StartOffset,
+		End:     base + last.EndOffset,
+		NewText: b.String(),
+	}
+	if analyze {
+		d := newDiag(config.RuleLocalVarOrder, SeverityWarning, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).
+			withSpan(spanStart, spanEnd)
+		d = attachDiagnosticFix(d, "Sort local VAR declarations by type",
+			TextEdit{Start: edit.Start, End: edit.End, NewText: edit.NewText})
+		return nil, []Diagnostic{d}
+	}
+	return []objectfile.SpanEdit{edit}, []Diagnostic{
+		newDiag(config.RuleLocalVarOrder, SeverityInfo, lineNum, true, i18n.MsgCAL015Reordered, bad.Name).withSpan(spanStart, spanEnd),
+	}
 }
 
 // cal015TypeRank returns the AA0021-style group rank of a declaration.

@@ -24,7 +24,6 @@ import (
 // Reads of a FlowField, CALCFIELDS/SETRANGE/SETFILTER calls, writes to
 // Normal fields and FlowFilter fields (FlowFilter stays CAL062 only),
 // unresolvable receivers and unknown table schemas are never flagged.
-const ruleCodeCAL070 = "CAL070"
 
 // runFlowFieldAssignCheck scans all record bodies of obj for CAL070
 // violations (convenience wrapper around checkFlowFieldAssignBody for
@@ -140,7 +139,7 @@ func checkFlowFieldAssignBody(u *recordBodyAnalysis, cfg *config.Config) []Diagn
 		if tableName == "" {
 			tableName = "Table " + strconv.Itoa(tableID)
 		}
-		diags = append(diags, newDiag(ruleCodeCAL070, SeverityWarning,
+		diags = append(diags, newDiag(config.RuleFlowFieldAssign, SeverityWarning,
 			obj.LineOfOffset(u.offset+ft.Start), false,
 			i18n.MsgCAL070FlowFieldAssign, tf.Name, tableName).
 			withSpan(u.offset+ft.Start, u.offset+ft.End))

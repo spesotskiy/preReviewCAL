@@ -70,7 +70,7 @@ func cal070Run(t *testing.T, src string, ws *objectfile.WorkspaceIndex) []Diagno
 func cal070Diags(diags []Diagnostic) []Diagnostic {
 	var out []Diagnostic
 	for _, d := range diags {
-		if d.Rule == ruleCodeCAL070 {
+		if d.Rule == config.RuleFlowFieldAssign {
 			out = append(out, d)
 		}
 	}

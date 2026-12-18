@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -213,26 +212,12 @@ func loadFinsqlCLIConfig(explicit, searchDir string) (*config.Config, config.Fin
 	if err != nil {
 		return nil, config.FinsqlConfig{}, "", err
 	}
-	rawData, err := os.ReadFile(configPath)
-	if err != nil {
-		return nil, config.FinsqlConfig{}, "", err
-	}
-	var raw struct {
-		Finsql json.RawMessage `json:"finsql"`
-	}
-	if err := json.Unmarshal(rawData, &raw); err != nil {
-		return nil, config.FinsqlConfig{}, "", fmt.Errorf("parse config finsql section: %w", err)
-	}
-	fin, err := config.MergeFinsql(config.DefaultFinsql(), raw.Finsql)
-	if err != nil {
-		return nil, config.FinsqlConfig{}, "", err
-	}
 	dir := filepath.Dir(configPath)
 	absDir, err := filepath.Abs(dir)
 	if err == nil {
 		dir = absDir
 	}
-	return root, fin, dir, nil
+	return root, root.Finsql, dir, nil
 }
 
 func discoverConfigFile(target string) string {

@@ -38,6 +38,11 @@ const (
 	RuleParamSuffix           = "CAL011"
 	RuleIdentifierCasing      = "CAL012"
 	RuleTempPrefix            = "CAL013"
+	// RuleLocalVarOrder (CAL015, AL AA0021) checks that local VAR declarations
+	// in procedures and triggers are ordered by NAV type group (Record, Report,
+	// Codeunit, XMLport, Page, Query, Form/Dataport, complex/system types,
+	// scalars/others). Diagnostic-only by default; autoFix is opt-in.
+	RuleLocalVarOrder         = "CAL015"
 	RuleCallParens            = "CAL020"
 	RuleRedundantParens       = "CAL021"
 	RuleRunTrigger            = "CAL022"
@@ -128,9 +133,13 @@ const (
 	// idiom (GLSetup.GET()) is exempt. Check-only: never modifies file bytes.
 	RuleRecordGetArgs = "CAL063"
 
-	RuleFilterMask     = "CAL068"
-	RuleRelationLength = "CAL069"
-	RuleTempTrigger    = "CAL071"
+	RuleFilterMask      = "CAL068"
+	RuleRelationLength  = "CAL069"
+	// RuleFlowFieldAssign (CAL070, AL LC0017) warns (check-only) on direct
+	// assignments (:=, +=, -=, *=, /=) to a FlowField without an explanatory
+	// comment.
+	RuleFlowFieldAssign = "CAL070"
+	RuleTempTrigger     = "CAL071"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -263,7 +272,7 @@ type FileNamingConfig struct {
 }
 
 type RuleConfig struct {
-	// AutoFix overrides the edit policy for CAL013, CAL022–024 and CAL052.
+	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–024 and CAL052.
 	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
@@ -441,6 +450,7 @@ type Config struct {
 	Diff          DiffConfig            `json:"diff"`
 	Uniqueness    UniquenessConfig      `json:"uniqueness"`
 	Review        ReviewConfig          `json:"review"`
+	Finsql        FinsqlConfig          `json:"finsql"`
 	Rules         map[string]RuleConfig `json:"rules"`
 }
 
@@ -511,7 +521,8 @@ func Default() *Config {
 			PostSummaryWhenClean: boolPtr(true),
 			FailOn:               FailOnError,
 		},
-		Rules: rules,
+		Finsql: DefaultFinsql(),
+		Rules:  rules,
 	}
 }
 
@@ -574,7 +585,8 @@ func Parse(data []byte) (*Config, error) {
 			FailOn               string `json:"failOn"`
 			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
-		Rules map[string]rawRuleConfig `json:"rules"`
+		Finsql json.RawMessage          `json:"finsql"`
+		Rules  map[string]rawRuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -715,6 +727,13 @@ func Parse(data []byte) (*Config, error) {
 			cfg.Review.WarnExitCode = *raw.Review.WarnExitCode
 		}
 	}
+	if trimmed := strings.TrimSpace(string(raw.Finsql)); trimmed != "" && trimmed != "null" {
+		fin, err := MergeFinsql(cfg.Finsql, raw.Finsql)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Finsql = fin
+	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
 		existing := cfg.Rules[upper]
@@ -826,14 +845,14 @@ func (c *Config) IsRuleEnabled(code string) bool {
 }
 
 // AutoFixEnabled selects edits vs diagnostics for the configurable fixes.
-// CAL052 remains read-only for existing configurations.
+// CAL015 and CAL052 remain read-only by default unless explicitly opted in.
 func (c *Config) AutoFixEnabled(code string) bool {
 	if !c.IsRuleEnabled(code) {
 		return false
 	}
 	code = strings.ToUpper(code)
 	switch code {
-	case RuleTempPrefix, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleRecordAccess:
+	case RuleTempPrefix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleRecordAccess:
 	default:
 		return false
 	}
@@ -842,7 +861,7 @@ func (c *Config) AutoFixEnabled(code string) bool {
 			return *v
 		}
 	}
-	return code != RuleRecordAccess
+	return code != RuleRecordAccess && code != RuleLocalVarOrder
 }
 
 // SetRuleEnabled toggles a rule in-memory.
