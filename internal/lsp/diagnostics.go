@@ -8,6 +8,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/rules"
+	"prereviewcal/internal/syntax"
 	"prereviewcal/internal/textpos"
 )
 
@@ -94,6 +95,9 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 		s.runTier1(ctx, key, snap, gen)
 	})
 	s.onWorkspaceOverlayChanged(key, snap, true)
+	if s.finsql != nil {
+		s.finsql.OnDidSave(snap)
+	}
 	return nil
 }
 
@@ -221,6 +225,10 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 			effective.Rules[meta.ID] = rc
 		}
 	}
+	// Instant syntax diagnostics from the lossless CST (E10.1): published even
+	// when objectfile.Parse cannot parse an incomplete buffer during typing.
+	syntaxDiags := syntaxDiagnosticsForSnapshot(snap, enc)
+
 	res, err := rules.ProcessWithOptions(
 		[]byte(snap.Text),
 		effective,
@@ -231,7 +239,7 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 		s.log.Debug("lsp analysis skipped for unparseable document", "uri", snap.URI, "err", err)
 		return documentAnalysis{
 			raw:        []rules.Diagnostic{},
-			lsp:        []LSPDiagnostic{},
+			lsp:        syntaxDiags,
 			cfg:        effective,
 			showFormat: showFormat,
 		}
@@ -240,8 +248,53 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 	if raw == nil {
 		raw = []rules.Diagnostic{}
 	}
-	lsp := ConvertDiagnostics(snap.Text, raw, effective, enc, showFormat)
-	return documentAnalysis{raw: raw, lsp: lsp, cfg: effective, showFormat: showFormat}
+	ruleDiags := ConvertDiagnostics(snap.Text, raw, effective, enc, showFormat)
+	return documentAnalysis{
+		raw:        raw,
+		lsp:        combineLSPDiagnostics(syntaxDiags, ruleDiags),
+		cfg:        effective,
+		showFormat: showFormat,
+	}
+}
+
+func syntaxDiagnosticsForSnapshot(snap DocumentSnapshot, enc PositionEncoding) []LSPDiagnostic {
+	tree := syntax.Parse([]byte(snap.Text))
+	if tree == nil || len(tree.Diagnostics) == 0 {
+		return []LSPDiagnostic{}
+	}
+	conv := snap.Converter(enc)
+	textLen := len(snap.Text)
+	out := make([]LSPDiagnostic, 0, len(tree.Diagnostics))
+	for _, d := range tree.Diagnostics {
+		start, end := d.Start, d.End
+		if start < 0 {
+			start = 0
+		}
+		if start > textLen {
+			start = textLen
+		}
+		if end < start {
+			end = start
+		}
+		if end > textLen {
+			end = textLen
+		}
+		code := d.Code
+		if code == "" {
+			code = syntax.DiagCodeSyntax
+		}
+		out = append(out, LSPDiagnostic{
+			Range: Range{
+				Start: conv.OffsetToPosition(start),
+				End:   conv.OffsetToPosition(end),
+			},
+			Severity: DiagnosticSeverityError,
+			Code:     code,
+			Source:   "prereviewcal",
+			Message:  d.Message,
+		})
+	}
+	return out
 }
 
 // publishDiagnosticsNow sends textDocument/publishDiagnostics. diags is always

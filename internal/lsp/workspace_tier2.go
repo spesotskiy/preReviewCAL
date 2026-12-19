@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"prereviewcal/internal/config"
@@ -79,7 +81,8 @@ func (s *Server) initWorkspace(root string) {
 		dirs = append(dirs, loaded.Config.SymbolsDir)
 	}
 	st := workspace.NewStore(loaded.Config.FileNaming)
-	if _, err := st.LoadDirs(dirs...); err != nil {
+	cacheDir := filepath.Join(root, ".prereviewcal", "cache")
+	if _, err := st.LoadDirsCached(cacheDir, dirs...); err != nil {
 		s.log.Debug("lsp workspace load failed", "root", root, "err", err)
 	}
 	s.mu.Lock()
@@ -87,6 +90,13 @@ func (s *Server) initWorkspace(root string) {
 		s.workspaceStore = st
 	}
 	s.mu.Unlock()
+	if s.finsql != nil {
+		baseDir := loaded.ConfigDir
+		if baseDir == "" {
+			baseDir = root
+		}
+		s.finsql.StartWatch(filepath.Join(baseDir, ".prereviewcal", "compile"), 0)
+	}
 }
 
 func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, immediate bool) {
@@ -135,6 +145,12 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 	for _, ev := range p.Changes {
 		path, ok := FileURIToPath(ev.URI)
 		if !ok || path == "" {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(path), ".json") {
+			if s.finsql != nil && ev.Type != FileChangeTypeDeleted {
+				s.finsql.HandleWatchedFile(path)
+			}
 			continue
 		}
 		var snap *workspace.Snapshot
