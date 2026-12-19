@@ -157,6 +157,13 @@ type ServerCapabilities struct {
 	DocumentRangeFormattingProvider bool                   `json:"documentRangeFormattingProvider,omitempty"`
 	DocumentSymbolProvider          bool                   `json:"documentSymbolProvider,omitempty"`
 	WorkspaceSymbolProvider         bool                   `json:"workspaceSymbolProvider,omitempty"`
+	DefinitionProvider              bool                   `json:"definitionProvider,omitempty"`
+	ReferencesProvider              bool                   `json:"referencesProvider,omitempty"`
+	HoverProvider                   bool                   `json:"hoverProvider,omitempty"`
+	RenameProvider                  *RenameOptions         `json:"renameProvider,omitempty"`
+	CompletionProvider              *CompletionOptions     `json:"completionProvider,omitempty"`
+	InlayHintProvider               bool                   `json:"inlayHintProvider,omitempty"`
+	SemanticTokensProvider          *SemanticTokensOptions `json:"semanticTokensProvider,omitempty"`
 	ExecuteCommandProvider          *ExecuteCommandOptions `json:"executeCommandProvider,omitempty"`
 }
 
@@ -331,4 +338,193 @@ type PublishDiagnosticsParams struct {
 // CancelParams is the params of the $/cancelRequest notification.
 type CancelParams struct {
 	ID json.RawMessage `json:"id"`
+}
+
+// TextDocumentPositionParams identifies a position inside a text document.
+type TextDocumentPositionParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Position     Position               `json:"position"`
+}
+
+// DefinitionParams is the params of textDocument/definition.
+type DefinitionParams struct {
+	TextDocumentPositionParams
+}
+
+// ReferenceContext controls whether textDocument/references includes the declaration.
+type ReferenceContext struct {
+	IncludeDeclaration bool `json:"includeDeclaration"`
+}
+
+// ReferenceParams is the params of textDocument/references.
+type ReferenceParams struct {
+	TextDocumentPositionParams
+	Context ReferenceContext `json:"context"`
+}
+
+// MarkupKind constants for Hover and CompletionItem documentation.
+const (
+	MarkupKindPlainText = "plaintext"
+	MarkupKindMarkdown  = "markdown"
+)
+
+// MarkupContent is human-readable content in plaintext or markdown.
+type MarkupContent struct {
+	Kind  string `json:"kind"`
+	Value string `json:"value"`
+}
+
+// HoverParams is the params of textDocument/hover.
+type HoverParams struct {
+	TextDocumentPositionParams
+}
+
+// Hover is the result of textDocument/hover.
+type Hover struct {
+	Contents MarkupContent `json:"contents"`
+	Range    *Range        `json:"range,omitempty"`
+}
+
+// RenameOptions is the server capability for renameProvider.
+type RenameOptions struct {
+	PrepareProvider bool `json:"prepareProvider,omitempty"`
+}
+
+// PrepareRenameParams is the params of textDocument/prepareRename.
+type PrepareRenameParams struct {
+	TextDocumentPositionParams
+}
+
+// PrepareRenameResult is the result of textDocument/prepareRename.
+type PrepareRenameResult struct {
+	Range       Range  `json:"range"`
+	Placeholder string `json:"placeholder"`
+}
+
+// RenameParams is the params of textDocument/rename.
+type RenameParams struct {
+	TextDocumentPositionParams
+	NewName string `json:"newName"`
+}
+
+// CompletionTriggerKind constants (LSP 3.17).
+const (
+	CompletionTriggerKindInvoked                         = 1
+	CompletionTriggerKindTriggerCharacter                = 2
+	CompletionTriggerKindTriggerForIncompleteCompletions = 3
+)
+
+// CompletionContext describes how completion was triggered.
+type CompletionContext struct {
+	TriggerKind      int    `json:"triggerKind"`
+	TriggerCharacter string `json:"triggerCharacter,omitempty"`
+}
+
+// CompletionParams is the params of textDocument/completion.
+type CompletionParams struct {
+	TextDocumentPositionParams
+	Context *CompletionContext `json:"context,omitempty"`
+}
+
+// CompletionOptions is the server capability for completionProvider.
+type CompletionOptions struct {
+	TriggerCharacters []string `json:"triggerCharacters,omitempty"`
+}
+
+// CompletionItemKind constants (LSP 3.17).
+const (
+	CompletionItemKindText          = 1
+	CompletionItemKindMethod        = 2
+	CompletionItemKindFunction      = 3
+	CompletionItemKindConstructor   = 4
+	CompletionItemKindField         = 5
+	CompletionItemKindVariable      = 6
+	CompletionItemKindClass         = 7
+	CompletionItemKindInterface     = 8
+	CompletionItemKindModule        = 9
+	CompletionItemKindProperty      = 10
+	CompletionItemKindUnit          = 11
+	CompletionItemKindValue         = 12
+	CompletionItemKindEnum          = 13
+	CompletionItemKindKeyword       = 14
+	CompletionItemKindSnippet       = 15
+	CompletionItemKindEnumMember    = 20
+	CompletionItemKindConstant      = 21
+	CompletionItemKindStruct        = 22
+	CompletionItemKindTypeParameter = 25
+)
+
+// InsertTextFormat constants (LSP 3.17).
+const (
+	InsertTextFormatPlainText = 1
+	InsertTextFormatSnippet   = 2
+)
+
+// CompletionItem is one suggestion returned by textDocument/completion.
+type CompletionItem struct {
+	Label            string         `json:"label"`
+	Kind             int            `json:"kind,omitempty"`
+	Detail           string         `json:"detail,omitempty"`
+	Documentation    *MarkupContent `json:"documentation,omitempty"`
+	SortText         string         `json:"sortText,omitempty"`
+	FilterText       string         `json:"filterText,omitempty"`
+	InsertText       string         `json:"insertText,omitempty"`
+	InsertTextFormat int            `json:"insertTextFormat,omitempty"`
+	TextEdit         *TextEdit      `json:"textEdit,omitempty"`
+}
+
+// CompletionList is the list response of textDocument/completion.
+type CompletionList struct {
+	IsIncomplete bool             `json:"isIncomplete"`
+	Items        []CompletionItem `json:"items"`
+}
+
+// InlayHintKind constants (LSP 3.17).
+const (
+	InlayHintKindType      = 1
+	InlayHintKindParameter = 2
+)
+
+// InlayHintParams is the params of textDocument/inlayHint.
+type InlayHintParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Range        Range                  `json:"range"`
+}
+
+// InlayHint is one inline editor hint (LSP 3.17).
+type InlayHint struct {
+	Position     Position `json:"position"`
+	Label        string   `json:"label"`
+	Kind         int      `json:"kind,omitempty"`
+	PaddingLeft  bool     `json:"paddingLeft,omitempty"`
+	PaddingRight bool     `json:"paddingRight,omitempty"`
+}
+
+// SemanticTokensLegend defines token types and modifiers advertised in initialize.
+type SemanticTokensLegend struct {
+	TokenTypes     []string `json:"tokenTypes"`
+	TokenModifiers []string `json:"tokenModifiers"`
+}
+
+// SemanticTokensOptions is the server capability for semanticTokensProvider.
+type SemanticTokensOptions struct {
+	Legend SemanticTokensLegend `json:"legend"`
+	Full   bool                 `json:"full,omitempty"`
+	Range  bool                 `json:"range,omitempty"`
+}
+
+// SemanticTokensParams is the params of textDocument/semanticTokens/full.
+type SemanticTokensParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// SemanticTokensRangeParams is the params of textDocument/semanticTokens/range.
+type SemanticTokensRangeParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Range        Range                  `json:"range"`
+}
+
+// SemanticTokens is the delta-encoded token payload (5 ints per token).
+type SemanticTokens struct {
+	Data []uint32 `json:"data"`
 }

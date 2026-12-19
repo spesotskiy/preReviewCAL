@@ -69,6 +69,11 @@ type Server struct {
 	analysisMu sync.Mutex
 	analysis   map[string]*analysisState
 
+	// semMu guards the per-document parsed/semantic cache shared by E11.1
+	// navigation, hover, completion, rename, inlayHint and semanticTokens.
+	semMu    sync.Mutex
+	semCache map[string]*docSemantic
+
 	// state is touched only by the Serve read loop.
 	state lifecycle
 	wg    sync.WaitGroup
@@ -101,6 +106,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
 		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
 		analysis:       make(map[string]*analysisState),
+		semCache:       make(map[string]*docSemantic),
 		encoding:       PositionEncodingUTF16,
 		pending:        make(map[string]*inflight),
 		configLoader:   LoadConfigFile,
@@ -111,6 +117,12 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.registerDocumentSymbols()
 	s.registerWorkspaceSymbols()
 	s.registerWorkspaceHandlers()
+	s.registerNavigation()
+	s.registerHover()
+	s.registerRename()
+	s.registerCompletion()
+	s.registerInlayHints()
+	s.registerSemanticTokens()
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	s.HandleRequest("workspace/executeCommand", s.finsql.HandleExecuteCommand)
 	return s
@@ -186,6 +198,7 @@ func (s *Server) Serve(in io.Reader) int {
 		if s.finsql != nil {
 			s.finsql.Stop()
 		}
+		s.clearIncrementalCaches()
 		s.wg.Wait()
 	}()
 
@@ -357,6 +370,19 @@ func (s *Server) initialize(msg incomingMessage) {
 			DocumentRangeFormattingProvider: true,
 			DocumentSymbolProvider:          true,
 			WorkspaceSymbolProvider:         true,
+			DefinitionProvider:              true,
+			ReferencesProvider:              true,
+			HoverProvider:                   true,
+			RenameProvider:                  &RenameOptions{PrepareProvider: true},
+			CompletionProvider: &CompletionOptions{
+				TriggerCharacters: []string{".", ":"},
+			},
+			InlayHintProvider: true,
+			SemanticTokensProvider: &SemanticTokensOptions{
+				Legend: DefaultSemanticTokensLegend(),
+				Full:   true,
+				Range:  true,
+			},
 			ExecuteCommandProvider: &ExecuteCommandOptions{
 				Commands: []string{CommandFinsqlCompile},
 			},
