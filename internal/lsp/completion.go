@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/semantic"
 )
@@ -87,16 +88,52 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 	if !ok || doc == nil {
 		return compEmptyList(), nil
 	}
+	var cfg *config.Config
+	if loaded, err := s.ResolveConfig(doc.Path); err == nil && loaded.Config != nil {
+		cfg = loaded.Config
+	}
 	offset := doc.OffsetAt(p.Position)
-	return compComplete(doc, offset), nil
+	return compCompleteWithConfig(doc, offset, cfg), nil
 }
 
 func compEmptyList() CompletionList {
 	return CompletionList{IsIncomplete: false, Items: []CompletionItem{}}
 }
 
+// compMergeTriggerSnippets upgrades matching bare trigger properties (such as
+// OnValidate/OnLookup) to their E11.2 snippet templates without duplicating
+// labels, and appends any additional trigger snippets (such as OnAction).
+func compMergeTriggerSnippets(props, tpls []CompletionItem) []CompletionItem {
+	byLabel := make(map[string]CompletionItem, len(tpls))
+	used := make(map[string]bool, len(tpls))
+	for _, t := range tpls {
+		byLabel[strings.ToLower(t.Label)] = t
+	}
+	out := make([]CompletionItem, 0, len(props)+len(tpls))
+	for _, p := range props {
+		k := strings.ToLower(p.Label)
+		if t, ok := byLabel[k]; ok {
+			out = append(out, t)
+			used[k] = true
+			continue
+		}
+		out = append(out, p)
+	}
+	for _, t := range tpls {
+		k := strings.ToLower(t.Label)
+		if !used[k] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func compComplete(doc *docSemantic, offset int) CompletionList {
-	if doc == nil || doc.Obj == nil {
+	return compCompleteWithConfig(doc, offset, nil)
+}
+
+func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) CompletionList {
+	if doc == nil {
 		return compEmptyList()
 	}
 	if offset < 0 {
@@ -104,6 +141,13 @@ func compComplete(doc *docSemantic, offset int) CompletionList {
 	}
 	if offset > len(doc.Raw) {
 		offset = len(doc.Raw)
+	}
+	if doc.Obj == nil {
+		items := csideTemplateCompletions(doc, offset, cfg)
+		if items == nil {
+			return compEmptyList()
+		}
+		return CompletionList{Items: items}
 	}
 
 	// Embedded triggers take precedence over the enclosing FIELDS/CONTROLS
@@ -130,7 +174,16 @@ func compComplete(doc *docSemantic, offset int) CompletionList {
 			return CompletionList{Items: compCompleteCode(doc, offset, trigStart)}
 		}
 		if compPropertyArea(doc, sec, offset) {
-			return CompletionList{Items: compCompleteProperties(doc.Raw, offset, sec.Name)}
+			items := compCompleteProperties(doc.Raw, offset, sec.Name)
+			if tpls := csideTemplateCompletions(doc, offset, cfg); len(tpls) > 0 {
+				items = compMergeTriggerSnippets(items, tpls)
+			}
+			return CompletionList{Items: items}
+		}
+		return compEmptyList()
+	case "PROPERTIES", "DATASET":
+		if tpls := csideTemplateCompletions(doc, offset, cfg); len(tpls) > 0 {
+			return CompletionList{Items: tpls}
 		}
 		return compEmptyList()
 	default:

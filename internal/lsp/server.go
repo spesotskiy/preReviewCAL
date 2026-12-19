@@ -362,6 +362,7 @@ func (s *Server) initialize(msg incomingMessage) {
 			CodeActionProvider: &CodeActionOptions{
 				CodeActionKinds: []string{
 					CodeActionKindQuickFix,
+					CodeActionKindRefactorExtract,
 					CodeActionKindSourceFixAllPreReviewCAL,
 					CodeActionKindFinsqlCompile,
 				},

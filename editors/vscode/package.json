@@ -1,7 +1,7 @@
 {
   "name": "prereviewcal",
   "displayName": "PreReviewCAL (C/AL for NAV 2017)",
-  "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal language server (diagnostics, formatting and code actions when available).",
+  "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql).",
   "version": "0.2.0",
   "publisher": "spesotskiy",
   "private": true,

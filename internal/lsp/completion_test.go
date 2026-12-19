@@ -605,8 +605,13 @@ func TestCompFieldProperties(t *testing.T) {
 	if len(list.Items) != len(compFieldProperties) {
 		t.Fatalf("field property count = %d, want %d", len(list.Items), len(compFieldProperties))
 	}
-	for _, name := range []string{"TableRelation", "OptionString", "CaptionML", "FieldClass", "OnValidate", "SQL Data Type"} {
+	for _, name := range []string{"TableRelation", "OptionString", "CaptionML", "FieldClass", "SQL Data Type"} {
 		compRequireItem(t, list.Items, name, CompletionItemKindProperty, "Field property", name)
+	}
+	// E11.2 upgrades trigger properties to snippet templates.
+	onVal := compRequireItem(t, list.Items, "OnValidate", CompletionItemKindSnippet, "Table trigger", "")
+	if onVal.InsertTextFormat != InsertTextFormatSnippet || !strings.Contains(onVal.InsertText, "OnValidate=BEGIN") {
+		t.Fatalf("expected OnValidate snippet, got %+v", onVal)
 	}
 	compRequireAbsent(t, list.Items, "SourceExpr")
 	compRequireAbsent(t, list.Items, "Importance")
@@ -644,13 +649,18 @@ func TestCompControlProperties(t *testing.T) {
 }
 `
 	list := compCompleteMarked(t, st, PositionEncodingUTF16, doc)
-	if len(list.Items) != len(compControlProperties) {
-		t.Fatalf("control property count = %d, want %d", len(list.Items), len(compControlProperties))
+	// compControlProperties + OnAction trigger snippet added by E11.2.
+	if len(list.Items) != len(compControlProperties)+1 {
+		t.Fatalf("control property count = %d, want %d", len(list.Items), len(compControlProperties)+1)
 	}
 	for _, name := range []string{"SourceExpr", "Visible", "Importance", "ToolTipML", "Name"} {
 		compRequireItem(t, list.Items, name, CompletionItemKindProperty, "Control property", name)
 	}
-	compRequireItem(t, list.Items, "OnValidate", CompletionItemKindProperty, "Control property", "OnValidate")
+	onVal := compRequireItem(t, list.Items, "OnValidate", CompletionItemKindSnippet, "Page trigger", "")
+	if onVal.InsertTextFormat != InsertTextFormatSnippet || !strings.Contains(onVal.InsertText, "OnValidate=BEGIN") {
+		t.Fatalf("expected OnValidate snippet, got %+v", onVal)
+	}
+	compRequireItem(t, list.Items, "OnAction", CompletionItemKindSnippet, "Page trigger", "")
 	compRequireAbsent(t, list.Items, "CalcFormula")
 	compRequireAbsent(t, list.Items, "OptionString")
 }
