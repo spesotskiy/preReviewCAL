@@ -674,6 +674,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	}{
 		{config.RuleRunTrigger, fixRunTrigger},
 		{config.RuleStrSubstNo, fixStrSubstNo},
+		{config.RuleFieldCaption, fixMessageCaptions},
 		{config.RuleObjectID, fixObjectIDs},
 	} {
 		if !cfg.IsRuleEnabled(rule.code) {
@@ -770,8 +771,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
 	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -840,6 +842,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if tempTriggerCheck {
 			allDiags = append(allDiags, recordBodies.check(checkTempTrigger)...)
+		}
+		if isHandledResetCheck {
+			allDiags = append(allDiags, runIsHandledResetCheck(finalObj, cfg, fscope)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
@@ -1054,6 +1059,7 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	}{
 		{config.RuleRunTrigger, fixRunTriggerAnalyze},
 		{config.RuleStrSubstNo, fixStrSubstNoAnalyze},
+		{config.RuleFieldCaption, fixMessageCaptionsAnalyze},
 		{config.RuleObjectID, fixObjectIDsAnalyze},
 	} {
 		if !cfg.IsRuleEnabled(rule.code) {
@@ -1135,8 +1141,9 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
 	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
 			recordBodies = ensureBodies()
@@ -1200,6 +1207,9 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		if tempTriggerCheck {
 			collect(recordBodies.check(checkTempTrigger))
+		}
+		if isHandledResetCheck {
+			collect(runIsHandledResetCheck(obj, cfg, fscope))
 		}
 	}
 

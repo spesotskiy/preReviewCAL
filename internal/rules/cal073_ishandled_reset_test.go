@@ -71,7 +71,7 @@ func cal073Run(t *testing.T, src string, cfg *config.Config, fscope *diffscope.F
 func cal073Diags(diags []Diagnostic) []Diagnostic {
 	var out []Diagnostic
 	for _, d := range diags {
-		if d.Rule == ruleCodeCAL073 {
+		if d.Rule == config.RuleIsHandledReset {
 			out = append(out, d)
 		}
 	}

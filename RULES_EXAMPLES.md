@@ -25,6 +25,7 @@
 | [CAL022](#cal022) | Указывает значение RunTrigger при пропущенном аргументе | [record_calls_test.go](internal/rules/record_calls_test.go) |
 | [CAL023](#cal023) | Убирает вложенный STRSUBSTNO в простых сообщениях | [cal023_subst_test.go](internal/rules/cal023_subst_test.go) |
 | [CAL024](#cal024) | Подставляет имя объекта вместо числового ID в вызовах | [cal024_ids_test.go](internal/rules/cal024_ids_test.go) |
+| [CAL025](#cal025) | Опциональный автофикс (AL AA0448): `FIELDNAME`→`FIELDCAPTION` и `TABLENAME`→`TABLECAPTION` в аргументах `ERROR`/`MESSAGE`/`CONFIRM` | [cal025_captions_test.go](internal/rules/cal025_captions_test.go) |
 | [CAL030](#cal030) | Отступы блоков (`+2`), выравнивание маркеров `<<`/`>>`, лимит 132 символа и переносы строк | [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [line_wrap_test.go](internal/rules/line_wrap_test.go) |
 | [CAL031](#cal031) | Размещение `IF`/`THEN`/`ELSE`, `CASE`, `REPEAT`, разделение `;`, многострочный `IN [...]`, снятие лишних `BEGIN...END` | [control_flow_format_test.go](internal/rules/control_flow_format_test.go), [begin_end_cleanup_test.go](internal/rules/begin_end_cleanup_test.go) |
 | [CAL032](#cal032) | Пробелы вокруг операторов, запятых, скобок и inline-комментариев `{...}` | [spacing_rules_test.go](internal/rules/spacing_rules_test.go) |
@@ -51,6 +52,7 @@
 | [CAL069](#cal069) | Только warning — поле короче связанного поля TableRelation | [cal069_relation_test.go](internal/rules/cal069_relation_test.go) |
 | [CAL070](#cal070) | Только warning (AL LC0017): прямая запись в `FlowField` без поясняющего комментария | [cal070_flowfield_assign_test.go](internal/rules/cal070_flowfield_assign_test.go) |
 | [CAL071](#cal071) | Только warning — запуск триггера на временной записи | [record_calls_test.go](internal/rules/record_calls_test.go) |
+| [CAL073](#cal073) | Только warning (AL LC0071): сброс `VAR`-параметра `IsHandled` в `[EventSubscriber]` (`:= FALSE` или `CLEAR`) | [cal073_ishandled_reset_test.go](internal/rules/cal073_ishandled_reset_test.go) |
 
 ---
 
@@ -637,6 +639,18 @@ CustomerL.MODIFYALL(Blocked, TRUE, FALSE); // после
 ### CAL024 — символьные ссылки на объекты (LC0012)
 
 Правило проверяет первый аргумент `CODEUNIT.RUN`, `PAGE.RUN`, `PAGE.RUNMODAL`, `REPORT.RUN`, `REPORT.RUNMODAL`, `XMLPORT.RUN` и `RecordRef.OPEN`. Если в `--symbols-dir` объект Codeunit 80 называется Sales-Post, то `CODEUNIT.RUN(80, SalesHeaderL)` становится `CODEUNIT.RUN(CODEUNIT::"Sales-Post", SalesHeaderL)`. Динамические выражения, свойства и типы переменных сохраняются.
+
+<a id="cal025"></a>
+### CAL025 — локализованные подписи в сообщениях (AL AA0448)
+
+В непосредственных аргументах подстановки встроенных `ERROR`, `MESSAGE` и `CONFIRM` (в `CONFIRM` пропускается аргумент ответа по умолчанию) предлагает заменить `FIELDNAME` на `FIELDCAPTION` и `TABLENAME` на `TABLECAPTION` у подтверждённой переменной `Record` (или неявного `Rec` в таблице/странице). По умолчанию `autoFix: false` (только предупреждение); при `autoFix: true` заменяется только токен имени метода. Вложенные вызовы, `Dialog.OPEN`, пользовательские методы таблицы, неоднозначный `WITH` и прочие получатели не затрагиваются.
+
+```cal
+      ERROR(RequiredErr, CustomerL.FIELDNAME(Name));   // до (autoFix: true -> FIELDCAPTION)
+      MESSAGE(InfoMsg, CustomerL.TABLENAME());         // до (autoFix: true -> TABLECAPTION)
+```
+
+**Тесты:** [cal025_captions_test.go](internal/rules/cal025_captions_test.go)
 
 ---
 
@@ -1344,6 +1358,23 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 ### CAL071 — триггеры временных записей (LC0078)
 
 `TempLineL.INSERT(TRUE)` для `TEMPORARY Record` запускает триггер, который может изменить данные в других таблицах. Правило предупреждает о явном `TRUE` и сохраняет исходный вызов.
+
+<a id="cal073"></a>
+### CAL073 — сброс флага `IsHandled` в подписчике событий (AL LC0071)
+
+Предупреждает (без изменения файла), если в теле `[EventSubscriber]` сбрасывается `VAR`-параметр флага (`IsHandled`, `Handled`, с учётом суффикса параметров из конфига) через `IsHandled := FALSE` или `CLEAR(IsHandled)`. Издатели событий (`[Integration]`/`[Business]`), обычные процедуры, `IsHandled := TRUE`, выражения (`IsHandled OR CondL`), одноимённые поля (`Rec.IsHandled`) и `WITH` не затрагиваются.
+
+```cal
+    [EventSubscriber(Codeunit,50010,OnBeforePost)]
+    LOCAL PROCEDURE HandleBeforePost@1(VAR IsHandled@1000 : Boolean);
+    BEGIN
+      IsHandled := FALSE;    // НАРУШЕНИЕ: сброс флага обработанного события
+      CLEAR(IsHandled);      // НАРУШЕНИЕ: сброс через CLEAR
+      IsHandled := TRUE;     // НЕ трогать
+    END;
+```
+
+**Тесты:** [cal073_ishandled_reset_test.go](internal/rules/cal073_ishandled_reset_test.go)
 
 ---
 

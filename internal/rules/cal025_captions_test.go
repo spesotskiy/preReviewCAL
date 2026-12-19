@@ -256,7 +256,7 @@ func TestCAL025FixesExact(t *testing.T) {
 				t.Fatalf("want one edit and one diagnostic, got %d edits and %+v", edits, diags)
 			}
 			d := diags[0]
-			if d.Rule != ruleCodeCAL025 || d.Line != line || !d.Fixed || d.Severity != SeverityInfo {
+			if d.Rule != config.RuleFieldCaption || d.Line != line || !d.Fixed || d.Severity != SeverityInfo {
 				t.Fatalf("unexpected fix diagnostic: %+v (want line %d)", d, line)
 			}
 			off := strings.Index(src, c.in) + strings.Index(c.in, c.method)
@@ -289,7 +289,7 @@ func TestCAL025CheckModeWarningsOnly(t *testing.T) {
 			}
 			d := diags[0]
 			off := strings.Index(src, c.in) + strings.Index(c.in, c.method)
-			if d.Rule != ruleCodeCAL025 || d.Severity != SeverityWarning || d.Fixed || d.Line != mustLineOf(t, src, c.in) {
+			if d.Rule != config.RuleFieldCaption || d.Severity != SeverityWarning || d.Fixed || d.Line != mustLineOf(t, src, c.in) {
 				t.Fatalf("unexpected check diagnostic: %+v", d)
 			}
 			if d.Start != off || d.End != off+len(c.method) {

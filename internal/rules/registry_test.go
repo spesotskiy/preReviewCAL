@@ -19,7 +19,7 @@ var registryRuleIDs = []string{
 	config.RuleUnusedLocalVar, config.RuleUnusedGlobalVar, config.RuleUnusedParam,
 	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleNoWith,
 	config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
-	config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleObjectID, config.RuleIndentation,
+	config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID, config.RuleIndentation,
 	config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing,
 	config.RuleBlankLinesAndSemicols, config.RuleCommentedCode,
 	config.RuleNumericIDUniqueness, config.RuleDuplicateName,
@@ -28,7 +28,7 @@ var registryRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
 }
 
 var readOnlyRuleIDs = []string{
@@ -37,7 +37,7 @@ var readOnlyRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
 }
 
 var formatRuleIDs = []string{
@@ -191,7 +191,7 @@ func TestRegistryMatchesConfigDefaults(t *testing.T) {
 
 func TestDefaultPlacementInlineSet(t *testing.T) {
 	wantInline := map[string]bool{
-		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true,
+		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true, config.RuleDuplicateName: true,
 		config.RuleStringPlaceholders: true, config.RuleCalcDateFormula: true, config.RuleRecordAccess: true,
 		config.RuleSetRangeFilter: true, config.RuleOptionCaptionCount: true, config.RuleEventSignature: true,
@@ -265,7 +265,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst,
 		config.RuleUnusedGlobalVar, config.RuleUnusedParam,
 		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
-		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleObjectID,
+		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID,
 		config.RuleCommentedCode, config.RuleKeywordCasing, config.RuleBlankLinesAndSemicols,
 		config.RuleSpacing, config.RuleBeginPlacement, config.RuleIndentation,
 		config.RuleEventSignature,
@@ -274,7 +274,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger,
+		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
 	}
 	prev := -1
 	for _, id := range engineOrder {

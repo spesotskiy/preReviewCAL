@@ -165,6 +165,20 @@ func (s *Server) computeDiagnostics(snap DocumentSnapshot, loaded LoadedConfig, 
 	}
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
 	effective := EffectiveConfig(cfg, matchPath)
+	if !loaded.LSP.ShowFormatDiagnostics {
+		for _, meta := range config.AllRuleMeta() {
+			if meta.Category != config.CategoryFormat {
+				continue
+			}
+			rc, ok := effective.Rules[meta.ID]
+			if !ok {
+				continue
+			}
+			disabled := false
+			rc.Enabled = &disabled
+			effective.Rules[meta.ID] = rc
+		}
+	}
 	res, err := rules.ProcessWithOptions(
 		[]byte(snap.Text),
 		effective,

@@ -1,8 +1,6 @@
 package lsp
 
 import (
-	"bytes"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,23 +42,8 @@ func LoadConfigFile(workspaceRoot, docPath string) (LoadedConfig, error) {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	lspCfg := config.DefaultLSP()
-	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 {
-		var raw struct {
-			LSP json.RawMessage `json:"lsp"`
-		}
-		if err := json.Unmarshal(trimmed, &raw); err != nil {
-			return LoadedConfig{}, err
-		}
-		if len(raw.LSP) > 0 {
-			lspCfg, err = config.MergeLSP(lspCfg, raw.LSP)
-			if err != nil {
-				return LoadedConfig{}, err
-			}
-		}
-	}
 	resolveSymbolsDir(cfg, dir)
-	return LoadedConfig{Config: cfg, ConfigDir: dir, LSP: lspCfg}, nil
+	return LoadedConfig{Config: cfg, ConfigDir: dir, LSP: cfg.LSP}, nil
 }
 
 func findConfigFile(workspaceRoot, docPath string) string {

@@ -67,6 +67,7 @@
     "CAL022": { "enabled": true, "autoFix": true, "placement": "summary" },
     "CAL023": { "enabled": true, "autoFix": true, "placement": "summary" },
     "CAL024": { "enabled": true, "autoFix": true, "placement": "summary" },
+    "CAL025": { "enabled": true, "autoFix": false, "placement": "summary" },
     "CAL030": { "enabled": true, "indentSize": 2, "placement": "summary" },
     "CAL031": { "enabled": true, "placement": "summary" },
     "CAL032": { "enabled": true, "placement": "summary" },
@@ -92,6 +93,7 @@
     "CAL068": { "enabled": true, "placement": "inline" },
     "CAL069": { "enabled": true, "placement": "inline" },
     "CAL070": { "enabled": true, "placement": "inline" },
-    "CAL071": { "enabled": true, "placement": "inline" }
+    "CAL071": { "enabled": true, "placement": "inline" },
+    "CAL073": { "enabled": true, "placement": "inline" }
   }
 }

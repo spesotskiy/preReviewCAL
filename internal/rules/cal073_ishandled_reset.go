@@ -29,7 +29,6 @@ import (
 // non-VAR handled parameters, same-named locals, and same-named record fields
 // (qualified Rec.IsHandled, or an unqualified name inside an active WITH block
 // where it may refer to a field of the WITH target).
-const ruleCodeCAL073 = "CAL073"
 
 // runIsHandledResetCheck scans [EventSubscriber] procedures of obj for resets
 // of their VAR handled parameters (CAL073). Nil obj yields no diagnostics;
@@ -69,8 +68,13 @@ func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		if len(handled) == 0 {
 			continue
 		}
-		bodyBase := obj.Code.StartOffset + proc.BodyStart
-		body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+		bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
+		bodyBase := obj.Code.StartOffset + bodyLineStart
+		body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+		var changedLines map[int]bool
+		if us != nil && us.Mode == diffscope.ModePartial {
+			changedLines = us.ChangedBodyLines(body)
+		}
 		scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
 		tokens := cal.Lex(body)
 		withContexts := lexicalWithContexts(tokens, obj, nil, scope, osym)
@@ -84,8 +88,7 @@ func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 					!isMemberAccess(tokens, i) &&
 					!withContextAt(withContexts, i).active {
 					if d, ok := cal073AssignReset(obj, tokens, i, bodyBase, param, proc); ok {
-						if us == nil || us.Mode != diffscope.ModePartial ||
-							fscope.LineChanged(d.Line) {
+						if changedLines == nil || changedLines[tok.Line] {
 							diags = append(diags, d)
 						}
 						continue
@@ -97,8 +100,7 @@ func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 				!isMemberAccess(tokens, i) &&
 				!withContextAt(withContexts, i).active {
 				if d, ok := cal073ClearReset(obj, tokens, i, bodyBase, handled, proc); ok {
-					if us == nil || us.Mode != diffscope.ModePartial ||
-						fscope.LineChanged(d.Line) {
+					if changedLines == nil || changedLines[tok.Line] {
 						diags = append(diags, d)
 					}
 				}
@@ -161,7 +163,7 @@ func cal073AssignReset(obj *objectfile.ObjectFile, tokens []cal.Token, lhsIdx, b
 	lhs := &tokens[lhsIdx]
 	falseTok := &tokens[falseIdx]
 	line := obj.LineOfOffset(bodyBase + lhs.Start)
-	return newDiag(ruleCodeCAL073, SeverityWarning, line, false,
+	return newDiag(config.RuleIsHandledReset, SeverityWarning, line, false,
 		i18n.MsgCAL073IsHandledReset, param.Name, proc.Name).
 		withSpan(bodyBase+lhs.Start, bodyBase+falseTok.End), true
 }
@@ -193,7 +195,7 @@ func cal073ClearReset(obj *objectfile.ObjectFile, tokens []cal.Token, clearIdx, 
 	clearTok := &tokens[clearIdx]
 	rpTok := &tokens[rpIdx]
 	line := obj.LineOfOffset(bodyBase + clearTok.Start)
-	return newDiag(ruleCodeCAL073, SeverityWarning, line, false,
+	return newDiag(config.RuleIsHandledReset, SeverityWarning, line, false,
 		i18n.MsgCAL073IsHandledReset, param.Name, proc.Name).
 		withSpan(bodyBase+clearTok.Start, bodyBase+rpTok.End), true
 }

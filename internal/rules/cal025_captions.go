@@ -10,10 +10,6 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-// ruleCodeCAL025 is the local rule code. The engine wiring replaces it with
-// config.RuleFieldCaption.
-const ruleCodeCAL025 = "CAL025"
-
 // CAL025 (AL AA0448, opt-in autoFix): an immediate substitution argument of the
 // built-in ERROR / MESSAGE (arguments after the format) or CONFIRM (arguments
 // after the format and the default answer) that is a FIELDNAME / TABLENAME call
@@ -107,13 +103,13 @@ func fixMessageCaptionsMode(b *recordBodyAnalysis, fix, analyze bool) ([]objectf
 			line := b.obj.LineOfOffset(b.offset + method.Start)
 			start, end := b.offset+method.Start, b.offset+method.End
 			if !fix {
-				diags = append(diags, newDiag(ruleCodeCAL025, SeverityWarning, line, false, problemKey, label).
+				diags = append(diags, newDiag(config.RuleFieldCaption, SeverityWarning, line, false, problemKey, label).
 					withSpan(start, end))
 				continue
 			}
 			edit := objectfile.SpanEdit{Start: start, End: end, NewText: replacement}
 			edits = append(edits, edit)
-			d := newDiag(ruleCodeCAL025, SeverityInfo, line, true, fixedKey, label).
+			d := newDiag(config.RuleFieldCaption, SeverityInfo, line, true, fixedKey, label).
 				withProblem(problemKey, label).withSpan(start, end)
 			if analyze {
 				d = attachDiagnosticFix(d, "Replace "+call.name+" with "+replacement,
