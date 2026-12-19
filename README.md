@@ -8,6 +8,7 @@
 
 - [Каталог правил](#каталог-правил)
 - [Команды](#команды)
+- [Редакторы (Zed и VS Code) и LSP-сервер](#редакторы-zed-и-vs-code-и-lsp-сервер)
 - [Язык вывода](#язык-вывода)
 - [Режимы работы](#режимы-работы)
 - [Интеграция с GitLab (CE v19.5+)](#интеграция-с-gitlab-ce-v195)
@@ -59,7 +60,23 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 .\prereviewcal.exe finsql export --filter "Type=Codeunit;ID=50000" --out-dir ./objects/
 ```
 
-Языковой сервер (`lsp`) работает по JSON-RPC 2.0 / LSP 3.17 поверх stdio (`didOpen`, инкрементальный `didChange`, `didSave`, `didClose`, `publishDiagnostics` в UTF-8 и UTF-16). План развития редакторских возможностей см. в [TASKS_EDITOR.md](TASKS_EDITOR.md), очередь правил — в [rules-roadmap.md](rules-roadmap.md).
+## Редакторы (Zed и VS Code) и LSP-сервер
+
+Начиная с `v0.2.0` PreReviewCAL работает как полноценный языковой сервер C/AL (JSON-RPC 2.0 / LSP 3.17 поверх stdio, UTF-8 и UTF-16) для **Zed** и **VS Code**:
+
+- **Диагностики (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`) на базе CST без потерь, быстрый инкрементальный кэш анализа процедур/триггеров (`< 30 мс` при правке процедуры в 400-процедурном объекте), кросс-файловые проверки (`CAL005`, `CAL024`, `CAL059`–`CAL063`, `CAL069` и др.) на несохранённых буферах.
+- **Форматирование:** `textDocument/formatting` и `textDocument/rangeFormatting` (`formatOnSave`, минимальные правки, без удаления закомментированного кода `CAL035`).
+- **Исправления и действия C/SIDE:** `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), компиляция `Compile in NAV`.
+- **Навигация и рефакторинг:** `definition`, `references` (включая кросс-файловые процедуры и поля таблиц), `hover` (тип, длина, `OptionString`, `TableRelation`, сигнатуры, `TextConst`), безопасный `prepareRename` / `rename` (лимит 30 символов, коллизии, встроенные функции), `documentSymbol` и `workspace/symbol` (с gob-кэшем).
+- **Подсказки и подсветка:** `completion` (переменные, поля `Record`, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны 6 типов объектов и стандартных триггеров), `inlayHint` (имена параметров и индексы `Option`), `semanticTokens/full` и `range`.
+- **Компиляция в NAV 2017:** `prereviewcal finsql import|compile|export`, Code Action `Compile in NAV`, `compileOnSave`, наблюдение за `.prereviewcal/compile/*.json` с публикацией диагностик `source = "finsql"`.
+
+Документация по редакторам:
+- Расширение **Zed**: [editors/zed/README.md](editors/zed/README.md)
+- Расширение **VS Code**: [editors/vscode/README.md](editors/vscode/README.md)
+- Настройка `tasks.json` для `finsql`: [docs/EDITOR_TASKS.md](docs/EDITOR_TASKS.md)
+- Чек-лист ручной проверки в Zed и VS Code: [docs/EDITOR_MANUAL_CHECKLIST.md](docs/EDITOR_MANUAL_CHECKLIST.md)
+- Архитектурный план и статус: [TASKS_EDITOR.md](TASKS_EDITOR.md), очередь правил — [rules-roadmap.md](rules-roadmap.md).
 
 ## Язык вывода
 

@@ -53,9 +53,11 @@ jobs:
         run: npm test
       - name: Validate all testdata .txt files and parse performance
         run: node scripts/test-testdata.mjs
+      - name: Validate Zed extension queries and manifest
+        run: node ../zed/scripts/validate-queries.mjs
 
   build:
-    needs: test
+    needs: [test, tree-sitter]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -65,6 +67,12 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - name: Set up Rust (wasm32-wasip1)
+        run: rustup target add wasm32-wasip1
       - name: Set build metadata
         shell: bash
         run: |
@@ -104,7 +112,45 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build \
             -ldflags "${LDFLAGS}" \
             -o dist/prereviewcal.exe ./cmd/prereviewcal
-          (cd dist && sha256sum prereviewcal.exe prereviewcal-linux-amd64 > SHA256SUMS)
+      - name: Build VS Code extension (.vsix)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd editors/vscode
+            npm ci
+            npm run compile
+            npx vsce package --out "../../dist/prereviewcal-vscode-${VERSION}.vsix"
+          )
+      - name: Build Zed extension bundle (.zip + wasm)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd editors/zed
+            cargo check
+            cargo build --release --target wasm32-wasip1
+          )
+          rm -rf dist/zed-stage
+          mkdir -p dist/zed-stage
+          cp editors/zed/extension.toml editors/zed/Cargo.toml editors/zed/README.md dist/zed-stage/
+          cp -r editors/zed/src editors/zed/languages editors/zed/scripts dist/zed-stage/
+          cp editors/zed/target/wasm32-wasip1/release/zed_cal.wasm dist/zed-stage/extension.wasm
+          (cd dist/zed-stage && zip -r "../prereviewcal-zed-${VERSION}.zip" .)
+          rm -rf dist/zed-stage
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum \
+              prereviewcal.exe \
+              prereviewcal-linux-amd64 \
+              "prereviewcal-vscode-${VERSION}.vsix" \
+              "prereviewcal-zed-${VERSION}.zip" \
+              > SHA256SUMS
+          )
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -112,25 +158,26 @@ jobs:
           path: |
             dist/prereviewcal.exe
             dist/prereviewcal-linux-amd64
+            dist/prereviewcal-vscode-*.vsix
+            dist/prereviewcal-zed-*.zip
             dist/SHA256SUMS
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          ASSETS=(
+            dist/prereviewcal.exe
+            dist/prereviewcal-linux-amd64
+            "dist/prereviewcal-vscode-${VERSION}.vsix"
+            "dist/prereviewcal-zed-${VERSION}.zip"
+            dist/SHA256SUMS
+            .prereviewcal.json
+          )
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" \
-              dist/prereviewcal.exe \
-              dist/prereviewcal-linux-amd64 \
-              dist/SHA256SUMS \
-              .prereviewcal.json \
-              --clobber
+            gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" \
-              dist/prereviewcal.exe \
-              dist/prereviewcal-linux-amd64 \
-              dist/SHA256SUMS \
-              .prereviewcal.json \
+            gh release create "${GITHUB_REF_NAME}" "${ASSETS[@]}" \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi

@@ -3,13 +3,13 @@ name = "C/AL (NAV 2017)"
 version = "0.2.0"
 schema_version = 1
 authors = ["spesotskiy"]
-description = "C/AL (NAV 2017) support for Zed: syntax highlighting, outline, folds, indents, brackets, text objects, embedded XML for RDLDATA/WORDLAYOUT, and the prereviewcal language server (LSP diagnostics, formatting, code actions, document symbols)."
+description = "C/AL (NAV 2017) support for Zed: tree-sitter highlighting, outline, folds, indents, embedded XML for RDLDATA/WORDLAYOUT, and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql)."
 repository = "https://github.com/spesotskiy/preReviewCAL"
 
 [grammars.cal]
 repository = "https://github.com/spesotskiy/preReviewCAL"
 path = "editors/tree-sitter-cal"
-rev = "ce865eef7c14481ee795d2aed0aa689a40814058"
+rev = "57b8ae5eba9c80e1a593ddef2c2e2ffd3f924916"
 
 [language_servers.prereviewcal]
 name = "PreReviewCAL"

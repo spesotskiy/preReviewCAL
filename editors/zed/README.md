@@ -17,11 +17,13 @@
 - **Text objects**: процедуры и триггеры (функции), объект (класс), комментарии.
 - **Вложенный XML**: содержимое `RDLDATA` и `WORDLAYOUT` подсвечивается как XML (injections).
 
-### Языковой сервер (E6.2)
+### Языковой сервер (`v0.2.0`)
 
-- Zed запускает `prereviewcal lsp` для языка C/AL (`[language_servers.prereviewcal]` в `extension.toml`). Сервер работает через stdio.
-- **Диагностики** при открытии, изменении, сохранении и закрытии документа. Включение диагностик форматирования (`CAL035`): `initialization_options.showFormatDiagnostics` (по умолчанию выключено).
-- **Форматирование, быстрые исправления (`source.fixAll.prereviewcal`) и document symbols** сервер в текущей версии пока не отдаёт: в `initialize` объявлены только синхронизация документов и `positionEncoding`. Эти возможности относятся к E4.3–E4.5. Пример настроек ниже уже готов к ним, но до выхода E4.3–E4.5 форматирование и исправления на сохранении ничего не меняют.
+- Zed запускает `prereviewcal lsp` для языка C/AL (`[language_servers.prereviewcal]` в `extension.toml`). Сервер работает через stdio (UTF-8 / UTF-16).
+- **Диагностики (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`), правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах), кросс-файловые проверки на несохранённых буферах, а также публикация ошибок компиляции `finsql` из `.prereviewcal/compile/*.json` (`source = "finsql"`). Включение диагностик форматирования (`CAL030`–`CAL034`): `initialization_options.showFormatDiagnostics` (по умолчанию выключено).
+- **Форматирование:** `textDocument/formatting` и `textDocument/rangeFormatting` (`format_on_save`), без удаления `CAL035`.
+- **Быстрые исправления и действия C/SIDE:** `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на заголовке `OBJECT`.
+- **Навигация, подсказки, рефакторинг и подсветка:** `documentSymbol` / `workspace/symbol`, `definition` / `references`, `hover`, `prepareRename` / `rename`, `completion` (включая шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `semanticTokens/full` и `range`.
 
 ## Структура
 
@@ -82,6 +84,10 @@ editors/zed/
   "languages": {
     "C/AL": {
       "format_on_save": "on",
+      "semantic_tokens": "combined",
+      "inlay_hints": {
+        "enabled": true
+      },
       "code_actions_on_format": {
         "source.fixAll.prereviewcal": true
       }
@@ -90,9 +96,8 @@ editors/zed/
 }
 ```
 
-- `format_on_save` и `code_actions_on_format` начнут работать после E4.3 и E4.4 на стороне сервера.
-- `showFormatDiagnostics: true` показывает диагностики форматирования `CAL035`.
-- Для semantic tokens (E11) добавьте в `languages` → `C/AL` строку `"semantic_tokens": "combined"`. До E11 сервер их не отдаёт, и настройка ничего не меняет.
+- `format_on_save`, `code_actions_on_format`, `semantic_tokens: "combined"` и `inlay_hints` работают с сервером `prereviewcal` `v0.2.0+`.
+- `showFormatDiagnostics: true` показывает диагностики форматирования (`CAL030`–`CAL034`).
 
 Если путь к бинарнику не задан, расширение возьмёт `prereviewcal` из `PATH` или скачает релиз. Внутренний контур без GitHub:
 
@@ -137,7 +142,7 @@ editors/zed/
 ```
 
 - Запуск: палитра команд → `task: spawn` → нужная задача. Если `prereviewcal` нет в `PATH`, укажите полный путь в `command`.
-- Задачи Zed не превращают вывод в диагностики (у них нет problem matchers). Ошибки компиляции видны в терминале задачи. Результаты записываются в `.prereviewcal/compile/<Type><ID>.json`. Публикация их как диагностик в редакторе относится к E12.2.
+- Результаты компиляции записываются в `.prereviewcal/compile/<Type><ID>.json`, за которыми следит LSP-сервер и автоматически публикует ошибки с источником `finsql` прямо в редакторе. Также доступен Code Action **Compile in NAV** на строке `OBJECT`. Подробнее — в [docs/EDITOR_TASKS.md](../../docs/EDITOR_TASKS.md).
 
 ## Установка как dev extension на Windows
 
@@ -162,7 +167,7 @@ editors/zed/
 ### Вариант 2: напрямую
 
 1. `zed: install dev extension` → выберите папку `editors/zed` этого репозитория. Zed соберёт Rust-часть из `src/` и `Cargo.toml`.
-2. Zed возьмёт грамматику из `[grammars.cal]`: `repository = https://github.com/spesotskiy/preReviewCAL`, `rev = ce865eef7c14481ee795d2aed0aa689a40814058`. Этот коммит должен быть доступен на GitHub. Если его там ещё нет, используйте вариант 1.
+2. Zed возьмёт грамматику из `[grammars.cal]`: `repository = https://github.com/spesotskiy/preReviewCAL`, `rev = 57b8ae5eba9c80e1a593ddef2c2e2ffd3f924916`. Этот коммит уже есть на GitHub; при локальных правках в грамматике используйте вариант 1.
 
 ## Сборка Rust-части вручную
 
@@ -217,13 +222,10 @@ node editors/zed/scripts/validate-queries.mjs
 
 ## Известные ограничения
 
-- **Ручная проверка в GUI Zed на Windows** не выполнена. Проверены конфиги, запросы и сборка dev-копии; сценарий «установка → диагностика → форматирование → быстрое исправление» нужно пройти вручную.
-- **Rust-часть (E6.2)** в среде разработки не компилировалась (нет `rustc`/`cargo`). Первый `cargo check` и `cargo build --target wasm32-wasip1` нужно выполнить на машине с Rust.
-- Форматирование, быстрые исправления и document symbols зависят от E4.3–E4.5 на стороне сервера (см. выше).
-- Semantic tokens: после E11.
+- **Ручная проверка в GUI Zed на Windows** выполняется по чек-листу [docs/EDITOR_MANUAL_CHECKLIST.md](../../docs/EDITOR_MANUAL_CHECKLIST.md).
+- Сборка Rust-части (`cargo check` и `cargo build --release --target wasm32-wasip1`) и архива `prereviewcal-zed-<версия>.zip` выполняется в CI (`.github/workflows/go.yml`).
 - Загрузка из `download_url` не передаёт заголовки авторизации (ограничение WASM-песочницы Zed).
 - Старые `prereviewcal-<версия>/` не очищаются автоматически.
 - Автоотступы не охватывают `IF ... THEN` без `BEGIN` (однострочное тело без отступа).
 - Outline для строк `FIELDS`/`KEYS`/`CONTROLS` берёт первое значение строки, а не имя элемента; для полей это обычно номер поля.
 - `not_in` в `brackets` работает по областям (`string`, `comment`), которые задаются в `overrides.scm`. Этот файл пока не добавлен, поэтому автозакрытие кавычек внутри строк и комментариев не отключается.
-- Задачи `tasks.json` не дают диагностик; результаты компиляции — в `.prereviewcal/compile/` (E12.2).
