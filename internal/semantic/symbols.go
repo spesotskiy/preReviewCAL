@@ -3,6 +3,7 @@ package semantic
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/objectfile"
@@ -125,7 +126,14 @@ func canonicalBaseType(base string) string {
 	if b == "" {
 		return ""
 	}
-	switch strings.ToLower(b) {
+	var keyBuf [16]byte
+	var key string
+	if low, ok := appendASCIILower(keyBuf[:0], b); ok {
+		key = string(low)
+	} else {
+		key = strings.ToLower(b)
+	}
+	switch key {
 	case "record":
 		return "Record"
 	case "codeunit":
@@ -155,14 +163,130 @@ func canonicalBaseType(base string) string {
 	case "ocx":
 		return "OCX"
 	}
-	if parsed, _ := objectfile.ParseFieldDataType(b); parsed != "" && !strings.EqualFold(parsed, b) {
+	if parsed, _ := parseFieldDataType(b); parsed != "" && !strings.EqualFold(parsed, b) {
 		return parsed
 	}
 	return b
 }
 
+// appendASCIILower appends the ASCII-lowercased s to dst. ok is false when s
+// has non-ASCII bytes or does not fit in dst, in which case callers must fall
+// back to strings.ToLower, which applies Unicode case mapping.
+func appendASCIILower(dst []byte, s string) ([]byte, bool) {
+	if len(s) > cap(dst) {
+		return nil, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return nil, false
+		}
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst, true
+}
+
+// parseFieldDataType returns the same result as objectfile.ParseFieldDataType.
+// ASCII Code/Text forms (Code, Code20, Code[20]) and keyword scalars are
+// resolved without regexp or allocation; every other input is delegated.
+func parseFieldDataType(raw string) (string, int) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return objectfile.ParseFieldDataType(s)
+		}
+	}
+	if len(s) >= 4 && (strings.EqualFold(s[:4], "code") || strings.EqualFold(s[:4], "text")) {
+		base := "Text"
+		if strings.EqualFold(s[:4], "code") {
+			base = "Code"
+		}
+		rest := s[4:]
+		if rest == "" {
+			return base, 0
+		}
+		digits := rest
+		if len(rest) >= 3 && rest[0] == '[' && rest[len(rest)-1] == ']' {
+			digits = rest[1 : len(rest)-1]
+		}
+		if !isASCIIDigits(digits) {
+			return objectfile.ParseFieldDataType(s)
+		}
+		length := 0
+		if n, err := strconv.Atoi(digits); err == nil && n > 0 {
+			length = n
+		}
+		return base, length
+	}
+	var keyBuf [16]byte
+	low, ok := appendASCIILower(keyBuf[:0], s)
+	if !ok {
+		return s, 0
+	}
+	switch string(low) {
+	case "integer":
+		return "Integer", 0
+	case "biginteger":
+		return "BigInteger", 0
+	case "decimal":
+		return "Decimal", 0
+	case "boolean":
+		return "Boolean", 0
+	case "option":
+		return "Option", 0
+	case "blob":
+		return "BLOB", 0
+	case "date":
+		return "Date", 0
+	case "time":
+		return "Time", 0
+	case "datetime":
+		return "DateTime", 0
+	case "dateformula":
+		return "DateFormula", 0
+	case "guid":
+		return "GUID", 0
+	case "recordid":
+		return "RecordID", 0
+	case "duration":
+		return "Duration", 0
+	case "tablefilter":
+		return "TableFilter", 0
+	case "media":
+		return "Media", 0
+	case "mediaset":
+		return "MediaSet", 0
+	}
+	return s, 0
+}
+
+func isASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func schemaTypeKind(base string) bool {
-	switch strings.ToLower(base) {
+	var keyBuf [16]byte
+	var key string
+	if low, ok := appendASCIILower(keyBuf[:0], base); ok {
+		key = string(low)
+	} else {
+		key = strings.ToLower(base)
+	}
+	switch key {
 	case "record", "codeunit", "page", "report", "query", "xmlport", "port", "table":
 		return true
 	}
@@ -184,7 +308,7 @@ func TypeFromVarDecl(vd *cal.VarDecl, obj *objectfile.ObjectFile, ws *objectfile
 	}
 	t := Type{BaseType: canonicalBaseType(base), SubtypeID: vd.SubtypeID, IsTemporary: vd.IsTemporary}
 	if strings.EqualFold(t.BaseType, "Code") || strings.EqualFold(t.BaseType, "Text") {
-		if parsed, length := objectfile.ParseFieldDataType(vd.TypeText); strings.EqualFold(parsed, t.BaseType) {
+		if parsed, length := parseFieldDataType(vd.TypeText); strings.EqualFold(parsed, t.BaseType) {
 			t.Length = length
 		}
 	}
@@ -202,7 +326,7 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 		return Type{}
 	}
 	// Bracket/compact scalar forms are handled by the shared field parser.
-	if parsed, length := objectfile.ParseFieldDataType(trimmed); strings.EqualFold(parsed, "Code") || strings.EqualFold(parsed, "Text") {
+	if parsed, length := parseFieldDataType(trimmed); strings.EqualFold(parsed, "Code") || strings.EqualFold(parsed, "Text") {
 		return Type{BaseType: parsed, Length: length}
 	}
 	toks := TokenizeCode(trimmed)
@@ -263,7 +387,7 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 	}
 	t := Type{BaseType: canonicalBaseType(base), SubtypeID: subtype, IsTemporary: isTemp}
 	if strings.EqualFold(t.BaseType, "Code") || strings.EqualFold(t.BaseType, "Text") {
-		if parsed, length := objectfile.ParseFieldDataType(trimmed); parsed != "" {
+		if parsed, length := parseFieldDataType(trimmed); parsed != "" {
 			t.BaseType = parsed
 			t.Length = length
 		}
@@ -285,26 +409,40 @@ func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *Object
 // procedure (events and duplicates included, last one wins) and global/procedure
 // types resolved through ws, each computed once.
 func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection, ws *objectfile.WorkspaceIndex, bound bool) *ObjectSymbols {
-	o := &ObjectSymbols{
-		Globals:        make(map[string]*Symbol),
-		Procs:          make(map[string]*Symbol),
-		DataItems:      make(map[string]*Symbol),
-		OwnFields:      make(map[string]*Symbol),
-		FieldOptions:   make(map[string][]string),
-		PublicProcs:    make(map[string]objectfile.ProcSignature),
-		ProcSignatures: make(map[string]*ProcSignature),
-	}
 	if obj == nil {
-		return o
+		return &ObjectSymbols{
+			Globals:        make(map[string]*Symbol),
+			Procs:          make(map[string]*Symbol),
+			DataItems:      make(map[string]*Symbol),
+			OwnFields:      make(map[string]*Symbol),
+			FieldOptions:   make(map[string][]string),
+			PublicProcs:    make(map[string]objectfile.ProcSignature),
+			ProcSignatures: make(map[string]*ProcSignature),
+		}
 	}
-	o.ObjectType = obj.ObjectType
-	o.ObjectID = obj.ObjectID
-	o.ObjectName = obj.ObjectName
-	o.SourceTable = obj.SourceTable
-	o.HasOwnRec = obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0
-	o.ObjectSchema = objectfile.SchemaFromObject(obj)
-	o.FieldOptions = o.ObjectSchema.FieldOptions
-	o.PublicProcs = o.ObjectSchema.ProcSignatures
+	schema := objectfile.SchemaFromObject(obj)
+	nGlobals, nProcs := 0, 0
+	if cs != nil {
+		if cs.GlobalVars != nil {
+			nGlobals = len(cs.GlobalVars.Decls)
+		}
+		nProcs = len(cs.Procedures)
+	}
+	o := &ObjectSymbols{
+		ObjectType:     obj.ObjectType,
+		ObjectID:       obj.ObjectID,
+		ObjectName:     obj.ObjectName,
+		SourceTable:    obj.SourceTable,
+		HasOwnRec:      obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0,
+		ObjectSchema:   schema,
+		Globals:        make(map[string]*Symbol, nGlobals),
+		Procs:          make(map[string]*Symbol, nProcs),
+		DataItems:      make(map[string]*Symbol, len(obj.DataItems)),
+		OwnFields:      make(map[string]*Symbol, len(schema.Fields)),
+		FieldOptions:   schema.FieldOptions,
+		PublicProcs:    schema.ProcSignatures,
+		ProcSignatures: make(map[string]*ProcSignature, nProcs),
+	}
 	codeBase := 0
 	if obj.Code != nil {
 		codeBase = obj.Code.StartOffset
@@ -348,7 +486,7 @@ func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection, ws *obj
 			}
 			o.Procs[sym.Lower] = sym
 			if !bound {
-				sig := signatureForProc(obj, p, ws, o.PublicProcs)
+				sig := signatureForProc(obj, p, ws, o.PublicProcs, sym.Lower)
 				sym.Type = sig.ReturnType
 				o.ProcSignatures[sym.Lower] = sig
 			}
@@ -359,7 +497,7 @@ func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection, ws *obj
 					continue
 				}
 				lower := strings.ToLower(p.Name)
-				sig := signatureForProc(obj, p, ws, o.PublicProcs)
+				sig := signatureForProc(obj, p, ws, o.PublicProcs, lower)
 				o.ProcSignatures[lower] = sig
 				if sym := o.Procs[lower]; sym != nil {
 					sym.Type = sig.ReturnType
@@ -428,7 +566,7 @@ func fieldBaseType(f *objectfile.TableField) string {
 
 // signatureForProc derives a procedure signature from the declaration. E8.1
 // public signatures (when available) are authoritative for public procedures.
-func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfile.WorkspaceIndex, publics map[string]objectfile.ProcSignature) *ProcSignature {
+func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfile.WorkspaceIndex, publics map[string]objectfile.ProcSignature, lower string) *ProcSignature {
 	if p == nil {
 		return nil
 	}
@@ -444,7 +582,7 @@ func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfil
 	}
 	// Use the cached E8.1 public signature (including unnamed return types)
 	// when it has an entry for this procedure.
-	if ps, ok := publics[strings.ToLower(p.Name)]; ok {
+	if ps, ok := publics[lower]; ok {
 		if sig.ReturnText == "" && ps.ReturnType != "" {
 			sig.ReturnText = ps.ReturnType
 			sig.ReturnType = ParseTypeText(ps.ReturnType, obj, ws)
@@ -459,6 +597,9 @@ func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfil
 	for _, vd := range p.Params {
 		if vd == nil {
 			continue
+		}
+		if sig.Params == nil {
+			sig.Params = make([]ParamSignature, 0, len(p.Params))
 		}
 		sig.Params = append(sig.Params, ParamSignature{
 			Name: vd.Name, Type: TypeFromVarDecl(vd, obj, ws), TypeText: vd.TypeText, IsVar: vd.IsVarParam,
