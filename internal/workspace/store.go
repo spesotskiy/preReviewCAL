@@ -159,7 +159,7 @@ func (st *Store) SetOverlay(uri, path, text string) (*Snapshot, []ObjectKey) {
 	if entry != nil {
 		touched = append(touched, entry.Key)
 	}
-	return st.rebuildLocked(touched...)
+	return st.publishLocked(false, touched...)
 }
 
 // RemoveOverlay closes an open editor buffer so the disk version (if any)
@@ -182,9 +182,9 @@ func (st *Store) RemoveOverlay(uri string) (*Snapshot, []ObjectKey) {
 	}
 	delete(st.overlays, rec.key)
 	if rec.entry != nil {
-		return st.rebuildLocked(rec.entry.Key)
+		return st.publishLocked(false, rec.entry.Key)
 	}
-	return st.rebuildLocked()
+	return st.publishLocked(false)
 }
 
 // NotifyFileChanged incrementally reloads one watched .txt file (new, modified
@@ -250,45 +250,9 @@ func (st *Store) NotifyFileDeleted(path string) (*Snapshot, []ObjectKey) {
 	return st.rebuildLocked(old.entry.Key)
 }
 
-// rebuildLocked constructs and publishes a new immutable Snapshot from the
-// current disk/overlay records, reusing unchanged Entry pointers, and returns
-// the sorted keys whose winning entry/ambiguity changed plus any touched keys.
-func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
-	prev := st.snap.Load()
-
-	ovs := make([]*overlayRecord, 0, len(st.overlays))
-	for _, rec := range st.overlays {
-		ovs = append(ovs, rec)
-	}
-	sort.Slice(ovs, func(i, j int) bool {
-		if ovs[i].uri != ovs[j].uri {
-			return ovs[i].uri < ovs[j].uri
-		}
-		if ovs[i].path != ovs[j].path {
-			return ovs[i].path < ovs[j].path
-		}
-		return ovs[i].key < ovs[j].key
-	})
-
-	uriSeen := make(map[string]bool)
-	var openURIs []string
-	var overlayAll []*Entry
-	var openOverlayEntries []*Entry
-	overlayByKey := make(map[ObjectKey][]*overlayRecord)
-	for _, rec := range ovs {
-		if !uriSeen[rec.uri] {
-			uriSeen[rec.uri] = true
-			openURIs = append(openURIs, rec.uri)
-		}
-		if rec.entry == nil {
-			continue
-		}
-		overlayAll = append(overlayAll, rec.entry)
-		openOverlayEntries = append(openOverlayEntries, rec.entry)
-		overlayByKey[rec.entry.Key] = append(overlayByKey[rec.entry.Key], rec)
-	}
-	sort.Strings(openURIs)
-
+// sortedDiskEntriesLocked orders immutable entries winner-first for each key.
+// Only disk changes can change this order. Overlays reuse the previous slice.
+func (st *Store) sortedDiskEntriesLocked() []*Entry {
 	diskRecs := make([]*diskRecord, 0, len(st.diskFiles))
 	for _, rec := range st.diskFiles {
 		if rec != nil && rec.entry != nil {
@@ -308,22 +272,67 @@ func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
 		return diskRecs[i].path < diskRecs[j].path
 	})
 	diskAll := make([]*Entry, 0, len(diskRecs))
-	diskByKey := make(map[ObjectKey][]*diskRecord)
 	for _, rec := range diskRecs {
 		diskAll = append(diskAll, rec.entry)
-		diskByKey[rec.entry.Key] = append(diskByKey[rec.entry.Key], rec)
 	}
+	return diskAll
+}
 
-	entries := make(map[ObjectKey]*Entry, len(diskByKey)+len(overlayByKey))
-	ambiguous := make(map[ObjectKey]bool)
-	for key, recs := range diskByKey {
-		if len(recs) == 0 {
+// rebuildLocked publishes the result of a disk change or bulk load.
+func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
+	return st.publishLocked(true, touched...)
+}
+
+// publishLocked builds an immutable snapshot and returns affected object keys.
+// For a single overlay edit only its previous and current keys can change.
+func (st *Store) publishLocked(diskChanged bool, touched ...ObjectKey) (*Snapshot, []ObjectKey) {
+	prev := st.snap.Load()
+
+	ovs := make([]*overlayRecord, 0, len(st.overlays))
+	for _, rec := range st.overlays {
+		ovs = append(ovs, rec)
+	}
+	sort.Slice(ovs, func(i, j int) bool {
+		if ovs[i].uri != ovs[j].uri {
+			return ovs[i].uri < ovs[j].uri
+		}
+		if ovs[i].path != ovs[j].path {
+			return ovs[i].path < ovs[j].path
+		}
+		return ovs[i].key < ovs[j].key
+	})
+
+	uriSeen := make(map[string]bool)
+	var openURIs []string
+	var overlayAll []*Entry
+	overlayByKey := make(map[ObjectKey][]*overlayRecord)
+	for _, rec := range ovs {
+		if !uriSeen[rec.uri] {
+			uriSeen[rec.uri] = true
+			openURIs = append(openURIs, rec.uri)
+		}
+		if rec.entry == nil {
 			continue
 		}
-		entries[key] = recs[0].entry
-		if len(recs) > 1 {
-			ambiguous[key] = true
+		overlayAll = append(overlayAll, rec.entry)
+		overlayByKey[rec.entry.Key] = append(overlayByKey[rec.entry.Key], rec)
+	}
+	sort.Strings(openURIs)
+
+	var diskAll []*Entry
+	if diskChanged || prev == nil {
+		diskAll = st.sortedDiskEntriesLocked()
+	} else {
+		diskAll = prev.diskAll
+	}
+	entries := make(map[ObjectKey]*Entry, len(diskAll)+len(overlayByKey))
+	ambiguous := make(map[ObjectKey]bool)
+	for _, entry := range diskAll {
+		if entries[entry.Key] != nil {
+			ambiguous[entry.Key] = true
+			continue
 		}
+		entries[entry.Key] = entry
 	}
 	for key, recs := range overlayByKey {
 		if len(recs) == 0 {
@@ -348,7 +357,7 @@ func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
 		entries:            entries,
 		ambiguous:          ambiguous,
 		openURIs:           openURIs,
-		openOverlayEntries: openOverlayEntries,
+		openOverlayEntries: overlayAll,
 		overlayAll:         overlayAll,
 		diskAll:            diskAll,
 	}
@@ -360,7 +369,7 @@ func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
 			changed[k] = true
 		}
 	}
-	if prev != nil {
+	if diskChanged && prev != nil {
 		for key, oldEntry := range prev.entries {
 			newEntry, ok := entries[key]
 			if !ok || newEntry != oldEntry || prev.ambiguous[key] != ambiguous[key] {
@@ -377,7 +386,7 @@ func (st *Store) rebuildLocked(touched ...ObjectKey) (*Snapshot, []ObjectKey) {
 				changed[key] = true
 			}
 		}
-	} else {
+	} else if prev == nil {
 		for key := range entries {
 			changed[key] = true
 		}

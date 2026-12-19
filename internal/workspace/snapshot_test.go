@@ -266,6 +266,9 @@ func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 	// A single overlay overrides disk ambiguity and takes effect.
 	const uri = "file:///overlay/t50990.txt"
 	snapOverlay, changed := store.SetOverlay(uri, pathA, tableSource(acceptanceTableID, "Overlay", acceptanceField, 5))
+	if len(snapOverlay.diskAll) != 2 || &snap.diskAll[0] != &snapOverlay.diskAll[0] {
+		t.Fatal("an overlay edit should reuse the sorted disk inventory")
+	}
 	if !hasObjectKey(changed, "Table", acceptanceTableID) {
 		t.Fatalf("overlay changed = %v", changed)
 	}
@@ -297,6 +300,9 @@ func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapSingle, _ := store.NotifyFileDeleted(pathB)
+	if len(snapSingle.diskAll) != 1 || len(snapOverlay.diskAll) != 2 || snapOverlay.diskAll[1].Path != pathB {
+		t.Fatal("disk deletion must publish a new inventory without changing old snapshots")
+	}
 	if snapSingle.AmbiguousID("Table", acceptanceTableID) {
 		t.Fatal("ambiguity should clear after dirB duplicate deletion")
 	}
