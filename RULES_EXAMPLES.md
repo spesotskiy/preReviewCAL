@@ -19,6 +19,7 @@
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; издатели событий исключены; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L143), [events_rules_test.go](internal/rules/events_rules_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL012](#cal012) | Приводит регистр идентификаторов к объявлению | [rules_test.go](internal/rules/rules_test.go#L24), [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) |
 | [CAL013](#cal013) | Добавляет префикс Temp временным локальным Record | [cal013_temp_test.go](internal/rules/cal013_temp_test.go) |
+| [CAL014](#cal014) | Проверяет суффикс глобальной TextConst по её использованию | [cal014_textconst_suffix_test.go](internal/rules/cal014_textconst_suffix_test.go) |
 | [CAL015](#cal015) | Опциональный автофикс (AL AA0021): стабильная сортировка локальных объявлений `VAR` по группам типов | [cal015_var_order_test.go](internal/rules/cal015_var_order_test.go) |
 | [CAL020](#cal020) | Добавляет `()` к вызовам без аргументов, убирает у `EXIT()`; типобезопасен и не трогает DotNet/Automation/OCX | [rules_test.go](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [type_safe_methods_test.go](internal/rules/type_safe_methods_test.go) |
 | [CAL021](#cal021) | Удаляет избыточные скобки без склейки токенов | [rules_test.go](internal/rules/rules_test.go#L24), [parens_rules_test.go](internal/rules/parens_rules_test.go) |
@@ -498,6 +499,24 @@
 Для глобальных переменных и параметров правило выдаёт только предупреждение. Переименование также пропускается в частичном diff, в процедурах событий, при неразрешённом `WITH` и при риске конфликта с полями неявного `Rec`.
 
 Префикс `Temp` у обычного Record требует ручной проверки. Возможно, в объявлении пропустили `TEMPORARY`. Автоматически менять тип записи опасно.
+
+---
+
+<a id="cal014"></a>
+### CAL014 — суффикс глобальной TextConst (AA0074)
+
+После CAL004 и CAL006 правило собирает все ссылки на константу в процедурах и триггерах. `ERROR` и второй аргумент `FIELDERROR` требуют `Err`, `CONFIRM` — `Qst`, `MESSAGE` и `STRMENU` — `Msg`. Вложенный `STRSUBSTNO` наследует роль внешнего вызова.
+
+При `"CAL014": {"autoFix": true}` объявление и все связанные ссылки переименовываются вместе. В этом примере `Text001` станет `Text001Err` в обеих строках.
+
+```cal
+      Text001@1000 : TextConst 'ENU=Missing %1;RUS=Нет %1';
+      ERROR(STRSUBSTNO(Text001,No));
+```
+
+По умолчанию выдаётся предупреждение. Правило сохраняет идентификаторы `@ID`, кавычки и переводы. Оно пропускает смешанные роли, внешние ссылки, неоднозначные обращения, конфликты имён, имена длиннее 30 символов после правки и неполный diff. Если для проверки конфликта нужна отсутствующая схема таблицы, переименование недоступно. В редакторе это отдельная правка, исключённая из `source.fixAll`.
+
+**Тесты** [классификация](internal/rules/cal014_textconst_suffix_test.go) и [интеграция](internal/rules/wave9_integration_test.go).
 
 ---
 

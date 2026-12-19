@@ -15,6 +15,7 @@ import (
 
 // tcFrame is one enclosing call/bracket context while scanning a body.
 type tcFrame struct {
+	open      int    // opening token index in the current body
 	fn        string // uppercase name of the called function ("DIALOG.UPDATE" -> "UPDATE")
 	argIdx    int    // current top-level argument index inside the call
 	qualified bool   // call has a receiver ("Recv.FN(...)")
@@ -31,7 +32,7 @@ type tcFrame struct {
 // Suffix by the enclosing call: ERROR/FIELDERROR -> Err, CONFIRM -> Qst,
 // MESSAGE/STRSUBSTNO/STRMENU/DIALOG.* and other expressions -> Msg.
 //
-// Skipped: literals without spaces ('', 'OPEN', 'Selection', '<>0', 'NAV-46640'),
+// Skipped: literals without spaces (”, 'OPEN', 'Selection', '<>0', 'NAV-46640'),
 // all-uppercase/punctuation codes ('SOME CODE 5') and placeholder templates with no
 // letters ('%1 %2 - %3, %4, %5'); CASE labels, comparison operands and IN-lists;
 // technical contexts (SETFILTER, SETRANGE, 3rd argument of FORMAT, CALCDATE,
@@ -356,8 +357,10 @@ func tcWalkFrames(tokens []cal.Token, excludedFn func(names ...string) bool, vis
 		switch tok.Kind {
 		case cal.TokLParen:
 			fn, qualFn := "", ""
+			qualified := false
 			if prev := cal.PrevCode(tokens, i-1); prev != -1 &&
 				(tokens[prev].Kind == cal.TokIdent || tokens[prev].Kind == cal.TokQuotedIdent) {
+				qualified = tokens[prev].Kind == cal.TokQuotedIdent || isMemberAccess(tokens, prev)
 				fn = strings.ToUpper(tokens[prev].IdentName())
 				dot := cal.PrevCode(tokens, prev-1)
 				if dot != -1 && tokens[dot].Kind == cal.TokDot {
@@ -367,7 +370,7 @@ func tcWalkFrames(tokens []cal.Token, excludedFn func(names ...string) bool, vis
 					}
 				}
 			}
-			stack = append(stack, &tcFrame{fn: fn, qualified: qualFn != "", excl: excludedFn(fn, qualFn)})
+			stack = append(stack, &tcFrame{open: i, fn: fn, qualified: qualified, excl: excludedFn(fn, qualFn)})
 			continue
 		case cal.TokRParen:
 			if len(stack) > 0 {

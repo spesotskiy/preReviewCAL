@@ -11,12 +11,21 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
+func runTextConstSuffixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runTextConstSuffixRuleMode(obj, cfg, nil, fs, nil, false)
+}
+
+func runTextConstSuffixRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) []Diagnostic {
+	_, ds := runTextConstSuffixRuleMode(obj, cfg, nil, fs, nil, true)
+	return ds
+}
+
 func cal014Cfg(autoFix bool) *config.Config {
 	cfg := config.Default()
 	v := autoFix
-	rc := cfg.Rules[cal014RuleCode]
+	rc := cfg.Rules[config.RuleTextConstSuffix]
 	rc.AutoFix = &v
-	cfg.Rules[cal014RuleCode] = rc
+	cfg.Rules[config.RuleTextConstSuffix] = rc
 	return cfg
 }
 
@@ -89,7 +98,7 @@ func cal014WantText(t *testing.T, got, want string) {
 
 func cal014WantDiag(t *testing.T, d Diagnostic, sev Severity, line int, fixed bool, key string) {
 	t.Helper()
-	if d.Rule != cal014RuleCode || d.Severity != sev || d.Line != line || d.Fixed != fixed || d.MessageKey != key {
+	if d.Rule != config.RuleTextConstSuffix || d.Severity != sev || d.Line != line || d.Fixed != fixed || d.MessageKey != key {
 		t.Fatalf("diag = %+v, want rule CAL014 severity %s line %d fixed %t key %s", d, sev, line, fixed, key)
 	}
 }

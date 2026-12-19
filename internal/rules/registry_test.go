@@ -17,7 +17,7 @@ import (
 // exactly this set, so a rule added to config.go without metadata fails here.
 var registryRuleIDs = []string{
 	config.RuleUnusedLocalVar, config.RuleUnusedGlobalVar, config.RuleUnusedParam,
-	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleNoWith,
+	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleTextConstSuffix, config.RuleNoWith,
 	config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
 	config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID, config.RuleIndentation,
 	config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing,
@@ -262,7 +262,7 @@ func TestReadOnlyRulesAreNotFixable(t *testing.T) {
 func TestPhaseOrderMatchesEngine(t *testing.T) {
 	engineOrder := []string{
 		config.RuleNumericIDUniqueness, config.RuleDuplicateName, config.RuleNoWith,
-		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst,
+		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleTextConstSuffix,
 		config.RuleUnusedGlobalVar, config.RuleUnusedParam,
 		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
 		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID,

@@ -21,7 +21,7 @@
 | 03 | [x] | CAL070 | Запись в FlowField без пояснения ([тесты](internal/rules/cal070_flowfield_assign_test.go)) | Диагностика | Малый | LC0017 |
 | 04 | [x] | CAL073 | Сброс `IsHandled` в подписчике ([тесты](internal/rules/cal073_ishandled_reset_test.go)) | Диагностика | Малый | LC0071 |
 | 05 | [x] | CAL025 | Локализованные имена полей и таблиц в сообщениях ([тесты](internal/rules/cal025_captions_test.go)) | Опция | Малый | AA0448 |
-| 06 | [ ] | CAL014 | Суффиксы существующих TextConst по использованию | Опция | Средний | AA0074 |
+| 06 | [x] | [CAL014](internal/rules/cal014_textconst_suffix_test.go) | Суффиксы существующих TextConst по использованию | Опция | Средний | AA0074 |
 | 07 | [x] | [CAL051, расширение](internal/rules/cal051_fix_test.go) | Независимые от языка литералы `CALCDATE` | Опция | Средний | AA0462 |
 | 08 | [x] | [CAL074](internal/rules/cal074_empty_action_test.go) | Действие страницы без обработчика и запуска объекта | Диагностика | Средний | AA0194 |
 | 09 | [ ] | CAL072 | Несовпадение `VAR` у подписчика и издателя | Диагностика | Большой | LC0065 |

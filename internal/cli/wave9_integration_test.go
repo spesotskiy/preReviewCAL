@@ -44,7 +44,7 @@ func TestCLIWave9RuleSelection(t *testing.T) {
 	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
 		t.Fatal(err)
 	}
-	ids := []string{"CAL051", "CAL074"}
+	ids := []string{"CAL014", "CAL051", "CAL074"}
 	for _, id := range ids {
 		for _, filter := range []string{"--only", "--skip"} {
 			var out, stderr bytes.Buffer

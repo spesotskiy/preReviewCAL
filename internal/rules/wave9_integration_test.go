@@ -72,3 +72,65 @@ func TestWave9ScopedRecordAcrossPasses(t *testing.T) {
 		}
 	}
 }
+
+func TestWave9CAL014QuotedAtomicRename(t *testing.T) {
+	src := strings.ReplaceAll(cal014Codeunit(cal014Body("", "      ERROR(Text001);\n      ERROR(STRSUBSTNO(Text001,Qty));\n")), "Text001", `"Text ""A"""`)
+	want := strings.ReplaceAll(src, `"Text ""A"""`, `"Text ""A""Err"`)
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled("CAL014", true)
+	if cfg.AutoFixEnabled("CAL014") {
+		t.Fatal("CAL014 must be opt-in")
+	}
+	r, err := Process([]byte(src), cfg, nil)
+	if err != nil || r.Changed || len(r.Diagnostics) != 1 || r.Diagnostics[0].Fixed {
+		t.Fatalf("default: %+v %v", r, err)
+	}
+	cfg.Rules["CAL014"] = cal014Cfg(true).Rules["CAL014"]
+	r, err = Process([]byte(src), cfg, nil)
+	if err != nil || string(r.Output) != want || len(r.Diagnostics) != 1 || !r.Diagnostics[0].Fixed {
+		t.Fatalf("fix: %s %+v %v", r.Output, r.Diagnostics, err)
+	}
+	a, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+	if err != nil || a.Changed || len(a.Diagnostics) != 1 || len(a.Diagnostics[0].Fixes) != 1 {
+		t.Fatalf("analysis: %+v %v", a, err)
+	}
+	edits := a.Diagnostics[0].Fixes[0].Edits
+	if len(edits) != 3 || string(ApplyTextEditsBytes(a.Output, edits)) != want || len(CollectFixAllEdits(len(src), a.Diagnostics)) != 0 {
+		t.Fatalf("non-atomic rename or unsafe fixAll: %+v", edits)
+	}
+}
+
+func TestWave9CAL014ImplicitSchema(t *testing.T) {
+	src := strings.Replace(cal014Codeunit(cal014Body("", "      ERROR(Text001);\n")), "OBJECT Codeunit", "OBJECT Page", 1)
+	src = strings.Replace(src, "  PROPERTIES\n  {", "  PROPERTIES\n  {\n    SourceTable=Table50991;", 1)
+	cfg := config.AllDisabled()
+	cfg.Rules["CAL014"] = cal014Cfg(true).Rules["CAL014"]
+	a, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+	if err != nil || len(a.Diagnostics) != 1 || len(a.Diagnostics[0].Fixes) != 0 {
+		t.Fatalf("unknown SourceTable: %+v %v", a, err)
+	}
+	for _, field := range []string{"Text001", "Text001Err", "Other"} {
+		ws := testWorkspace(t)
+		table := cal014Parse(t, "OBJECT Table 50991 T\n{\n  FIELDS\n  {\n    { 1; ;"+field+";Integer }\n  }\n}\n")
+		ws.RegisterTable(table)
+		if !ws.LookupTable(50991).HasField(field) {
+			t.Fatalf("bad fixture for field %s", field)
+		}
+		r, err := Process([]byte(src), cfg, ws)
+		want := src
+		if field == "Other" {
+			want = strings.ReplaceAll(src, "Text001", "Text001Err")
+		}
+		if err != nil || string(r.Output) != want {
+			t.Fatalf("field %s: %s %v", field, r.Output, err)
+		}
+	}
+}
+
+func TestWave9CAL014RejectsAmbiguousCalls(t *testing.T) {
+	for _, call := range []string{"ERROR(STRSUBSTNO(Text001, Qty) + 'extra');", "ERROR('extra' + STRSUBSTNO(Text001, Qty));", "UPDATE(Text001);", "SHOW(Text001);", "GetObj().ERROR(Text001);", "Rows[1].ERROR(Text001);", `"ERROR"(Text001);`} {
+		cal014AssertNoop(t, cal014Codeunit(cal014Body("", "      "+call+"\n")), nil)
+	}
+	src := cal014Codeunit(cal014Body("", "      ERROR(Text001);\n") + "    PROCEDURE ERROR@2(T@1 : Text);\n    BEGIN\n    END;\n")
+	cal014AssertNoop(t, src, nil)
+}

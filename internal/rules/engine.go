@@ -588,6 +588,15 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	// CAL014 needs the complete set of globals after CAL004 and CAL006.
+	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runTextConstSuffixRuleMode(obj, cfg, ws, fscope, lineMap, false)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 4b: CAL002 (unused-global-var) & CAL003 (unused-param).
 	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
@@ -1023,6 +1032,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	// Pass 4: CAL006 (hardcoded TextConst).
 	if cfg.IsRuleEnabled(config.RuleHardcodedTextConst) {
 		_, d := runHardcodedTextConstRule(obj, cfg, fscope)
+		collect(d)
+	}
+	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
+		_, d := runTextConstSuffixRuleMode(obj, cfg, ws, fscope, nil, true)
 		collect(d)
 	}
 	// Pass 4b: CAL002 (unused global variables) & CAL003 (unused parameters).

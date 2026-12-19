@@ -38,6 +38,7 @@ const (
 	RuleParamSuffix        = "CAL011"
 	RuleIdentifierCasing   = "CAL012"
 	RuleTempPrefix         = "CAL013"
+	RuleTextConstSuffix    = "CAL014"
 	// RuleLocalVarOrder (CAL015, AL AA0021) checks that local VAR declarations
 	// in procedures and triggers are ordered by NAV type group (Record, Report,
 	// Codeunit, XMLport, Page, Query, Form/Dataport, complex/system types,
@@ -75,7 +76,7 @@ const (
 	RuleStringPlaceholders = "CAL050"
 	// RuleCalcDateFormula (CAL051, AL AA0462) warns when an unqualified builtin
 	// CALCDATE() call uses a string date formula whose tokens are not enclosed
-	// in angle brackets <...>. Check-only, never modifies file bytes.
+	// in angle brackets <...>. Only verified ENU offsets allow opt-in edits.
 	RuleCalcDateFormula = "CAL051"
 	// RuleRecordAccess (CAL052) checks Record data-access patterns (AL AA0181 +
 	// AA0233 + LC0081): FINDSET without NEXT, GET/FINDFIRST/FINDLAST used with
@@ -286,7 +287,7 @@ type RuleConfig struct {
 	// target NAV installation, without quotes or angle brackets.
 	SourceLocale     string   `json:"sourceLocale,omitempty"`
 	VerifiedFormulas []string `json:"verifiedFormulas,omitempty"`
-	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–025 and CAL051–052.
+	// AutoFix overrides the edit policy for CAL013–015, CAL022–025 and CAL051–052.
 	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
@@ -875,7 +876,7 @@ func (c *Config) IsRuleEnabled(code string) bool {
 }
 
 // AutoFixEnabled selects edits vs diagnostics for the configurable fixes.
-// CAL015, CAL025, CAL051 and CAL052 remain read-only by default unless explicitly opted in.
+// CAL014, CAL015, CAL025, CAL051 and CAL052 remain read-only by default unless explicitly opted in.
 func (c *Config) AutoFixEnabled(code string) bool {
 	if !c.IsRuleEnabled(code) {
 		return false
@@ -888,7 +889,7 @@ func (c *Config) AutoFixEnabled(code string) bool {
 		}
 		rc := c.Rules[code]
 		return rc.AutoFix != nil && *rc.AutoFix && strings.EqualFold(rc.SourceLocale, "ENU") && len(rc.VerifiedFormulas) > 0
-	case RuleTempPrefix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleFieldCaption, RuleRecordAccess:
+	case RuleTempPrefix, RuleTextConstSuffix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleFieldCaption, RuleRecordAccess:
 	default:
 		return false
 	}
@@ -897,7 +898,7 @@ func (c *Config) AutoFixEnabled(code string) bool {
 			return *v
 		}
 	}
-	return code != RuleRecordAccess && code != RuleLocalVarOrder && code != RuleFieldCaption
+	return code != RuleTextConstSuffix && code != RuleRecordAccess && code != RuleLocalVarOrder && code != RuleFieldCaption
 }
 
 // SetRuleEnabled toggles a rule in-memory.

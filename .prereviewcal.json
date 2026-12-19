@@ -61,6 +61,7 @@
     "CAL011": { "enabled": true, "suffix": "P", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
     "CAL012": { "enabled": true, "placement": "summary" },
     "CAL013": { "enabled": true, "autoFix": true, "placement": "summary" },
+    "CAL014": { "enabled": true, "autoFix": false, "placement": "summary" },
     "CAL015": { "enabled": true, "autoFix": false, "placement": "summary" },
     "CAL020": { "enabled": true, "placement": "summary" },
     "CAL021": { "enabled": true, "placement": "summary" },
