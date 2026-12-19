@@ -154,6 +154,10 @@ func (m *Model) fieldSymbol(schema *objectfile.TableSchema, name string) *Symbol
 			return own
 		}
 	}
+	key := extFieldKey{schema: schema, lower: lower}
+	if sym := m.extFields[key]; sym != nil {
+		return sym
+	}
 	f := schema.Field(name)
 	canonical := name
 	if f != nil && f.Name != "" {
@@ -175,7 +179,7 @@ func (m *Model) fieldSymbol(schema *objectfile.TableSchema, name string) *Symbol
 	if strings.EqualFold(typ.BaseType, "Option") {
 		typ.OptionValues = schema.FieldOptions[lower]
 	}
-	return &Symbol{
+	sym := &Symbol{
 		Name:       canonical,
 		Lower:      strings.ToLower(canonical),
 		Kind:       SymField,
@@ -186,6 +190,13 @@ func (m *Model) fieldSymbol(schema *objectfile.TableSchema, name string) *Symbol
 		DeclStart: -1,
 		DeclEnd:   -1,
 	}
+	if !m.bound {
+		if m.extFields == nil {
+			m.extFields = make(map[extFieldKey]*Symbol)
+		}
+		m.extFields[key] = sym
+	}
+	return sym
 }
 
 func (m *Model) procSymbolForSchema(schema *objectfile.TableSchema, name string) *Symbol {

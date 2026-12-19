@@ -312,6 +312,13 @@ type appliedLayer struct {
 	oldLen int
 	newLen int
 	valid  bool
+	// editNewStarts[i]/editNewEnds[i] cache the edit's interval in output
+	// (new) coordinates so mapRangeInLayer can binary-search instead of
+	// scanning all edits. They are populated together by buildAppliedLayer;
+	// callers constructing appliedLayer literals directly (e.g.
+	// parens_rules.go) leave them nil and get the linear fallback.
+	editNewStarts []int
+	editNewEnds   []int
 }
 
 // withBodySpanEdits extracts the non-overlapping SpanEdits that applyWithEdits
@@ -396,7 +403,25 @@ func buildAppliedLayer(oldRaw string, edits []objectfile.SpanEdit, newRaw string
 	if len(applied) == 0 {
 		return appliedLayer{}, false
 	}
-	layer := appliedLayer{edits: applied, oldLen: len(oldRaw), newLen: len(newRaw), valid: true}
+	editNewStarts := make([]int, len(applied))
+	editNewEnds := make([]int, len(applied))
+	oldCursor, newCursor := 0, 0
+	for i, ed := range applied {
+		editNewStart := newCursor + (ed.Start - oldCursor)
+		editNewEnd := editNewStart + len(ed.NewText)
+		editNewStarts[i] = editNewStart
+		editNewEnds[i] = editNewEnd
+		oldCursor = ed.End
+		newCursor = editNewEnd
+	}
+	layer := appliedLayer{
+		edits:         applied,
+		oldLen:        len(oldRaw),
+		newLen:        len(newRaw),
+		valid:         true,
+		editNewStarts: editNewStarts,
+		editNewEnds:   editNewEnds,
+	}
 	// Verify that the recorded edits reproduce newRaw's length; if not, fail
 	// closed so stale offsets are never reported.
 	expected := len(oldRaw)
@@ -416,6 +441,50 @@ func mapRangeInLayer(layer appliedLayer, start, end int) (int, int, bool) {
 	if !layer.valid || start < 0 || end < start || end > layer.newLen {
 		return -1, -1, false
 	}
+	if len(layer.editNewStarts) == len(layer.edits) && len(layer.editNewEnds) == len(layer.edits) {
+		return mapRangeInLayerIndexed(layer, start, end)
+	}
+	return mapRangeInLayerLinear(layer, start, end)
+}
+
+// mapRangeInLayerIndexed is the O(log E) path using the precomputed new-span
+// index. It reproduces mapRangeInLayerLinear's exact boundary semantics: a
+// range lying in an untouched gap (including a zero-length range at a gap's
+// right edge) maps through that gap, while a range intersecting any edit span
+// is rejected.
+func mapRangeInLayerIndexed(layer appliedLayer, start, end int) (int, int, bool) {
+	starts := layer.editNewStarts
+	ends := layer.editNewEnds
+	n := len(layer.edits)
+	// First edit whose new span starts at or after the end of the range.
+	m := sort.Search(n, func(i int) bool { return starts[i] >= end })
+	if m < n {
+		if m > 0 && ends[m-1] > start {
+			return -1, -1, false
+		}
+		oldCursor, newCursor := 0, 0
+		if m > 0 {
+			oldCursor = layer.edits[m-1].End
+			newCursor = ends[m-1]
+		}
+		return oldCursor + (start - newCursor), oldCursor + (end - newCursor), true
+	}
+	// Range ends after the start of every edit (or there are no edits):
+	// only the trailing gap can contain it.
+	if n == 0 {
+		return start, end, true
+	}
+	if start < ends[n-1] {
+		return -1, -1, false
+	}
+	oldCursor := layer.edits[n-1].End
+	newCursor := ends[n-1]
+	return oldCursor + (start - newCursor), oldCursor + (end - newCursor), true
+}
+
+// mapRangeInLayerLinear is the original edit-scan fallback used for layers
+// built without the precomputed index.
+func mapRangeInLayerLinear(layer appliedLayer, start, end int) (int, int, bool) {
 	oldCursor, newCursor := 0, 0
 	for _, ed := range layer.edits {
 		gapOldLen := ed.Start - oldCursor

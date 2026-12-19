@@ -339,9 +339,39 @@ func tokensChangedOK(tokens []cal.Token, fromIdx, toIdx int, changedLines map[in
 	return true
 }
 
+// containsCaseFold reports whether s contains "case" ignoring simple Unicode
+// case folding (matching strings.EqualFold for a CASE keyword), without
+// allocating. ASCII 'c'/'a'/'s'/'e' are checked directly; UTF-8 U+017F (long s)
+// is the only non-ASCII rune that simple-folds to one of those letters.
+func containsCaseFold(s string) bool {
+	for i := 0; i+3 < len(s); i++ {
+		if s[i] != 'c' && s[i] != 'C' {
+			continue
+		}
+		if s[i+1] != 'a' && s[i+1] != 'A' {
+			continue
+		}
+		j := i + 2
+		if j < len(s) && (s[j] == 's' || s[j] == 'S') {
+			j++
+		} else if j+1 < len(s) && s[j] == 0xC5 && s[j+1] == 0xBF { // U+017F ſ
+			j += 2
+		} else {
+			continue
+		}
+		if j < len(s) && (s[j] == 'e' || s[j] == 'E') {
+			return true
+		}
+	}
+	return false
+}
+
 // applyCaseCleanup removes empty CASE parts per task 6.1. Returns the rewritten
 // body and diagnostics (lines are relative to fileBaseOffset in obj).
 func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	if !containsCaseFold(body) {
+		return body, nil
+	}
 	cur := body
 	var diags []Diagnostic
 

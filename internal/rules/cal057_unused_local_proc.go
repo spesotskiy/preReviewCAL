@@ -28,6 +28,11 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 	if len(cs.Procedures) == 0 {
 		return nil
 	}
+	// Reference collection below lexes the whole object, so it runs only when
+	// at least one procedure could be reported.
+	if !hasCAL057Candidate(cs.Procedures, fscope) {
+		return nil
+	}
 
 	// Object-level reference space: non-C/AL sections and all embedded triggers
 	// (same approach as runEmptyProcsRule).
@@ -54,14 +59,7 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 
 	var diags []Diagnostic
 	for i, proc := range cs.Procedures {
-		if !proc.IsLocal || proc.Name == "" {
-			continue
-		}
-		if proc.IsEvent || proc.IsEventPublisher() || proc.IsEventSubscriber() ||
-			proc.HasHandlerOrTestAttribute() || cal.IsSystemTriggerName(proc.Name) {
-			continue
-		}
-		if us := fscope.ProcScope(proc); us.Mode != diffscope.ModeFull {
+		if !isCAL057Candidate(proc, fscope) {
 			continue
 		}
 		lower := strings.ToLower(proc.Name)
@@ -84,4 +82,27 @@ func runUnusedLocalProcRule(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			withSpan(obj.Code.StartOffset+proc.NameStart, obj.Code.StartOffset+proc.NameEnd))
 	}
 	return diags
+}
+
+// isCAL057Candidate reports whether proc is a LOCAL procedure that CAL057 can
+// report: it is not an event, handler/test or system trigger, and it is in a
+// ModeFull unit. Only candidates need the object-wide reference scan.
+func isCAL057Candidate(proc *cal.ProcDecl, fscope *diffscope.FileScope) bool {
+	if !proc.IsLocal || proc.Name == "" {
+		return false
+	}
+	if proc.IsEvent || proc.IsEventPublisher() || proc.IsEventSubscriber() ||
+		proc.HasHandlerOrTestAttribute() || cal.IsSystemTriggerName(proc.Name) {
+		return false
+	}
+	return fscope.ProcScope(proc).Mode == diffscope.ModeFull
+}
+
+func hasCAL057Candidate(procs []*cal.ProcDecl, fscope *diffscope.FileScope) bool {
+	for _, proc := range procs {
+		if isCAL057Candidate(proc, fscope) {
+			return true
+		}
+	}
+	return false
 }

@@ -2,6 +2,7 @@ package diffscope
 
 import (
 	"strings"
+	"sync"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/linediff"
@@ -91,11 +92,21 @@ type FileScope struct {
 	ChangedLines  map[int]bool
 	procScopes    map[string]*UnitScope
 	triggerScopes map[string]*UnitScope
-	// oldGlobals / oldProcs hold the normalized declaration texts of the base
-	// version's global VAR block and CODE procedures, keyed by lowercased name
-	// (occurrence order preserved). Used by CAL041. nil when no base version.
+	// oldGlobals holds the normalized declaration texts of the base version's
+	// global VAR block, keyed by lowercased name (occurrence order preserved).
+	// Used by CAL041. nil when no base version.
 	oldGlobals map[string][]string
-	oldProcs   map[string][]string
+	// oldProcRaws holds the raw base procedure texts (occurrence order
+	// preserved), keyed by lowercased name. Normalizing every procedure in
+	// Build would run a full cal.Lex over every body, yet CAL041 only asks
+	// for the normalized texts of procedures whose name is duplicated in the
+	// current file, so normalization happens lazily in OldProcTexts.
+	oldProcRaws map[string][]string
+	// oldProcMu serializes the lazy computation/caching in OldProcTexts so
+	// concurrent callers cannot race on oldProcs.
+	oldProcMu sync.Mutex
+	// oldProcs caches normalized procedure texts computed by OldProcTexts.
+	oldProcs map[string][]string
 }
 
 // HasDiff reports whether the file was processed in diff mode with an
@@ -114,12 +125,32 @@ func (fs *FileScope) OldGlobalDeclTexts(name string) []string {
 }
 
 // OldProcTexts returns the normalized base-version texts of the CODE procedures
-// with the given name (nil when unknown).
+// with the given name (nil when unknown). Normalized texts are computed lazily
+// from the raw base procedure texts on first use and then cached; safe for
+// concurrent use.
 func (fs *FileScope) OldProcTexts(name string) []string {
 	if fs == nil {
 		return nil
 	}
-	return fs.oldProcs[strings.ToLower(name)]
+	k := strings.ToLower(name)
+	fs.oldProcMu.Lock()
+	defer fs.oldProcMu.Unlock()
+	if texts, ok := fs.oldProcs[k]; ok {
+		return texts
+	}
+	raws := fs.oldProcRaws[k]
+	if len(raws) == 0 {
+		return nil
+	}
+	texts := make([]string, len(raws))
+	for i, raw := range raws {
+		texts[i] = cal.NormalizeSignature(raw, true)
+	}
+	if fs.oldProcs == nil {
+		fs.oldProcs = make(map[string][]string)
+	}
+	fs.oldProcs[k] = texts
+	return texts
 }
 
 // LineChanged reports whether the given 1-based line of the current file was
@@ -199,7 +230,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 			fs.triggerScopes[key] = &UnitScope{Mode: ModeFull}
 			continue
 		}
-		if normalizeEOL(baseTr.Raw) == normalizeEOL(currTr.Raw) {
+		if baseTr.Raw == currTr.Raw || normalizeEOL(baseTr.Raw) == normalizeEOL(currTr.Raw) {
 			fs.triggerScopes[key] = &UnitScope{Mode: ModeSkip}
 			continue
 		}
@@ -242,16 +273,19 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 					baseByID[bp.ID] = bp
 				}
 			}
-			// CAL041: normalized declaration inventory of the base CODE section.
+			// CAL041: declaration inventory of the base CODE section. Raw
+			// procedure texts are kept verbatim (occurrence order preserved)
+			// and normalized lazily by OldProcTexts on first use, since
+			// most names are never queried.
 			fs.oldGlobals = normalizedDeclTexts(baseCS.GlobalVars)
-			fs.oldProcs = make(map[string][]string, len(baseCS.Procedures))
+			fs.oldProcRaws = make(map[string][]string, len(baseCS.Procedures))
 			for _, bp := range baseCS.Procedures {
 				if bp.Name == "" || bp.IsEvent || bp.EndOffset <= bp.StartOffset {
 					continue
 				}
 				k := strings.ToLower(bp.Name)
-				fs.oldProcs[k] = append(fs.oldProcs[k],
-					cal.NormalizeSignature(baseObj.Code.Raw[bp.StartOffset:bp.EndOffset], true))
+				fs.oldProcRaws[k] = append(fs.oldProcRaws[k],
+					baseObj.Code.Raw[bp.StartOffset:bp.EndOffset])
 			}
 		}
 
@@ -268,7 +302,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 
 			baseProcRaw := baseObj.Code.Raw[bp.StartOffset:bp.EndOffset]
 			currProcRaw := currObj.Code.Raw[cp.StartOffset:cp.EndOffset]
-			if normalizeEOL(baseProcRaw) == normalizeEOL(currProcRaw) {
+			if baseProcRaw == currProcRaw || normalizeEOL(baseProcRaw) == normalizeEOL(currProcRaw) {
 				fs.procScopes[key] = &UnitScope{Mode: ModeSkip}
 				continue
 			}
@@ -366,6 +400,9 @@ func normalizedParamTexts(params []*cal.VarDecl) map[string][]string {
 }
 
 func normalizeEOL(s string) string {
+	if strings.IndexByte(s, '\r') == -1 {
+		return s
+	}
 	return strings.ReplaceAll(s, "\r\n", "\n")
 }
 

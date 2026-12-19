@@ -5,6 +5,9 @@ import (
 	"testing"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
+	"prereviewcal/internal/objectfile"
 )
 
 // onlyCAL057Config returns a config with every rule disabled except CAL057,
@@ -497,5 +500,192 @@ func TestCAL057DiffModeScope(t *testing.T) {
 	}
 	if warnCountFor(res.Diagnostics, "NewDead") != 1 {
 		t.Errorf("newly added unused local procedure must warn in diff mode:\n%v", cal057Diagnostics(res.Diagnostics))
+	}
+}
+
+// Diff mode: the only unused LOCAL PROCEDURE is untouched (ModeSkip) while a
+// public procedure is changed (ModeFull). Nothing may be reported.
+func TestCAL057DiffOnlySkippedLocalNoDiagnostics(t *testing.T) {
+	base := `OBJECT Codeunit 50079 CAL057 Skip Only Local
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Main@1();
+    BEGIN
+      MESSAGE('v1');
+    END;
+
+    LOCAL PROCEDURE OldDead@2();
+    BEGIN
+      MESSAGE('legacy dead logic');
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	modified := strings.Replace(base, "MESSAGE('v1')", "MESSAGE('v2')", 1)
+	cfg := onlyCAL057Config()
+	fscope, err := diffscope.Build([]byte(base), []byte(modified), cfg.Diff.MaxOldFunctionLines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := fscope.ProcScope(procDeclOf(t, modified, "OldDead")).Mode; m != diffscope.ModeSkip {
+		t.Fatalf("untouched LOCAL procedure must be ModeSkip, got %v", m)
+	}
+	if m := fscope.ProcScope(procDeclOf(t, modified, "Main")).Mode; m != diffscope.ModeFull {
+		t.Fatalf("changed public procedure must be ModeFull, got %v", m)
+	}
+	res, err := ProcessDiff([]byte(base), []byte(modified), cfg, testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diags := cal057Diagnostics(res.Diagnostics); len(diags) != 0 {
+		t.Errorf("skipped unused LOCAL procedure must not warn, got %v", diags)
+	}
+}
+
+// The reference-scan fast path: a file has candidates only while some LOCAL
+// procedure is in a ModeFull unit.
+func TestCAL057CandidatePredicate(t *testing.T) {
+	obj, err := objectfile.Parse([]byte(cal057DeadProcCU))
+	if err != nil {
+		t.Fatal(err)
+	}
+	procs := obj.CodeSection().Procedures
+	if !hasCAL057Candidate(procs, diffscope.FullFileScope()) {
+		t.Error("full scope: unused LOCAL DeadHelper must be a candidate")
+	}
+	identical, err := diffscope.Build([]byte(cal057DeadProcCU), []byte(cal057DeadProcCU), config.Default().Diff.MaxOldFunctionLines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasCAL057Candidate(procs, identical) {
+		t.Error("identical diff: every procedure is ModeSkip, so there must be no candidate")
+	}
+}
+
+// Exact span and message key of the CAL057 warning on the procedure name.
+func TestCAL057ExactSpanAndKey(t *testing.T) {
+	res, err := Process([]byte(cal057DeadProcCU), onlyCAL057Config(), testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	diags := cal057Diagnostics(res.Diagnostics)
+	if len(diags) != 1 {
+		t.Fatalf("expected exactly one CAL057 diagnostic, got %v", diags)
+	}
+	d := diags[0]
+	if d.Rule != config.RuleUnusedLocalProc || d.MessageKey != i18n.MsgCAL057UnusedLocalProc {
+		t.Errorf("rule/key = %q/%q, want %q/%q", d.Rule, d.MessageKey, config.RuleUnusedLocalProc, i18n.MsgCAL057UnusedLocalProc)
+	}
+	wantStart := strings.Index(cal057DeadProcCU, "DeadHelper@2")
+	if d.Start != wantStart || d.End != wantStart+len("DeadHelper") {
+		t.Errorf("span = [%d,%d), want [%d,%d)", d.Start, d.End, wantStart, wantStart+len("DeadHelper"))
+	}
+	if got := cal057DeadProcCU[d.Start:d.End]; got != "DeadHelper" {
+		t.Errorf("span text = %q, want %q", got, "DeadHelper")
+	}
+}
+
+// A LOCAL procedure called only by another unused LOCAL procedure counts as
+// referenced; only the outer, unreferenced one is reported.
+func TestCAL057ChainOnlyOuterWarns(t *testing.T) {
+	src := `OBJECT Codeunit 50080 CAL057 Chain
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Main@1();
+    BEGIN
+      MESSAGE('main');
+    END;
+
+    LOCAL PROCEDURE Inner@2();
+    BEGIN
+      MESSAGE('inner');
+    END;
+
+    LOCAL PROCEDURE Outer@3();
+    BEGIN
+      Inner();
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res, err := Process([]byte(src), onlyCAL057Config(), testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if warnCountFor(res.Diagnostics, "Outer") != 1 {
+		t.Errorf("unreferenced outer local procedure must warn, got %v", cal057Diagnostics(res.Diagnostics))
+	}
+	if warnCountFor(res.Diagnostics, "Inner") != 0 {
+		t.Errorf("local procedure called from another procedure must not warn, got %v", cal057Diagnostics(res.Diagnostics))
+	}
+}
+
+// Without any candidate LOCAL procedure (only an event subscriber is LOCAL),
+// the rule stays silent.
+func TestCAL057OnlySubscriberLocalSilent(t *testing.T) {
+	src := `OBJECT Codeunit 50081 CAL057 Only Subscriber
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Main@1();
+    BEGIN
+      MESSAGE('main');
+    END;
+
+    [EventSubscriber(Codeunit,50076,OnAfterCalc)]
+    LOCAL PROCEDURE HandleSub@2(XP@1000 : Integer);
+    BEGIN
+      MESSAGE('%1', XP);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	res, err := Process([]byte(src), onlyCAL057Config(), testWorkspace(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diags := cal057Diagnostics(res.Diagnostics); len(diags) != 0 {
+		t.Errorf("event subscriber must not warn, got %v", diags)
 	}
 }

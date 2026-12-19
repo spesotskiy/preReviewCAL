@@ -504,6 +504,91 @@ func TestCal056DiffModePartial(t *testing.T) {
 	wantCal056At(t, res, curr, "      COMMIT();\n    END;", 1)
 }
 
+// Mixed-case statement and call forms are reported with their exact token span.
+func TestCal056MixedCaseExactSpan(t *testing.T) {
+	content := `    PROCEDURE MixedStmt@1();
+    BEGIN
+      Commit;
+    END;
+
+    PROCEDURE MixedCall@2();
+    BEGIN
+      cOmMiT();
+    END;
+`
+	res := runCal056(t, content)
+	src := cal056Header + content + cal056Footer
+	if n := countDiag(res.Diagnostics, config.RuleCommitComment); n != 2 {
+		t.Fatalf("expected 2 CAL056 warnings for mixed-case COMMIT, got %d: %+v", n, res.Diagnostics)
+	}
+	cases := []struct{ stmt, span string }{
+		{"Commit;", "Commit"},
+		{"cOmMiT();", "cOmMiT"},
+	}
+	var got []Diagnostic
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleCommitComment {
+			got = append(got, d)
+		}
+	}
+	for i, c := range cases {
+		d := got[i]
+		if d.Severity != SeverityWarning || d.Fixed {
+			t.Errorf("%q: must be an unfixed warning, got %+v", c.stmt, d)
+		}
+		if want := lineOfNth(t, src, c.stmt, 1); d.Line != want {
+			t.Errorf("%q: line = %d, want %d", c.stmt, d.Line, want)
+		}
+		start := strings.Index(src, c.stmt)
+		if d.Start != start || d.End != start+len(c.span) {
+			t.Errorf("%q: span = [%d,%d), want [%d,%d)", c.stmt, d.Start, d.End, start, start+len(c.span))
+		}
+		if txt := src[d.Start:d.End]; txt != c.span {
+			t.Errorf("%q: span text = %q, want %q", c.stmt, txt, c.span)
+		}
+	}
+}
+
+// Lowercase text, comments and longer identifiers that merely contain the word
+// "commit" are never call statements.
+func TestCal056CommitSubstringsIgnored(t *testing.T) {
+	content := `    PROCEDURE Texts@1();
+    BEGIN
+      Message('commit');
+      // commit
+      { commit }
+      CommitDate := 1;
+      Tx.commit;
+    END;
+`
+	res := runCal056(t, content)
+	if n := countDiag(res.Diagnostics, config.RuleCommitComment); n != 0 {
+		t.Fatalf("'commit' inside text, comments or identifiers must not be reported, got %+v", res.Diagnostics)
+	}
+}
+
+// A local variable named Commit shadows the built-in only in its own procedure.
+func TestCal056LocalVarShadowIsPerProcedure(t *testing.T) {
+	content := `    PROCEDURE Shadowed@1();
+    VAR
+      Commit@1000 : Boolean;
+    BEGIN
+      Commit;
+    END;
+
+    PROCEDURE NotShadowed@2();
+    BEGIN
+      COMMIT;
+    END;
+`
+	res := runCal056(t, content)
+	if n := countDiag(res.Diagnostics, config.RuleCommitComment); n != 1 {
+		t.Fatalf("expected exactly 1 CAL056 warning (only the unshadowed COMMIT), got %+v", res.Diagnostics)
+	}
+	src := cal056Header + content + cal056Footer
+	wantCal056At(t, res, src, "COMMIT;", 1)
+}
+
 // procDeclOf locates a CODE procedure by name in a parsed object file.
 func procDeclOf(t *testing.T, src, name string) *cal.ProcDecl {
 	t.Helper()

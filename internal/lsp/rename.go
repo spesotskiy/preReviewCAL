@@ -12,7 +12,6 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/syntax"
 	"prereviewcal/internal/workspace"
 )
 
@@ -504,7 +503,7 @@ func renameBindRaw(raw []byte, wsIdx *objectfile.WorkspaceIndex) *semantic.Model
 	if obj == nil {
 		return nil
 	}
-	return semantic.BindTree(syntax.Parse(head), obj, wsIdx)
+	return semantic.Bind(obj, wsIdx)
 }
 
 func renameEntryFile(e *workspace.Entry, spans []renameSpan, enc PositionEncoding) renameFile {

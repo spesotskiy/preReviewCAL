@@ -22,6 +22,16 @@ type Model struct {
 	Units      []*Unit
 	Scopes     []*Scope
 	References []*Reference
+
+	// extFields caches external table field symbols per (schema, lower name).
+	// It is written only while bindObject runs and read-only once bound is set.
+	extFields map[extFieldKey]*Symbol
+	bound     bool
+}
+
+type extFieldKey struct {
+	schema *objectfile.TableSchema
+	lower  string
 }
 
 // Bind builds the semantic model from the object's CODE/trigger declarations
@@ -58,9 +68,9 @@ func bindObject(tree *syntax.Tree, obj *objectfile.ObjectFile, ws *objectfile.Wo
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	syms := BuildObjectSymbols(obj, cs)
+	syms := buildObjectSymbols(obj, cs, ws, true)
 	m.Symbols = syms
-	m.enrichSymbols(cs)
+	m.enrichSymbols()
 	m.fillOwnFieldPositions()
 	m.fillDataItemPositions()
 
@@ -176,6 +186,7 @@ func bindObject(tree *syntax.Tree, obj *objectfile.ObjectFile, ws *objectfile.Wo
 			m.References = append(m.References, unit.References[i])
 		}
 	}
+	m.bound = true
 	return m
 }
 
@@ -219,27 +230,9 @@ func makeVarSymbol(vd *cal.VarDecl, kind SymbolKind, base int, obj *objectfile.O
 	}
 }
 
-func (m *Model) enrichSymbols(cs *cal.CodeSection) {
+func (m *Model) enrichSymbols() {
 	if m.Obj == nil || m.Symbols == nil {
 		return
-	}
-	for _, sym := range m.Symbols.Globals {
-		if sym.Decl != nil {
-			sym.Type = TypeFromVarDecl(sym.Decl, m.Obj, m.WS)
-		}
-	}
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			if proc == nil {
-				continue
-			}
-			lower := strings.ToLower(proc.Name)
-			sig := signatureForProc(m.Obj, proc, m.WS, m.Symbols.PublicProcs)
-			m.Symbols.ProcSignatures[lower] = sig
-			if sym := m.Symbols.Procs[lower]; sym != nil {
-				sym.Type = sig.ReturnType
-			}
-		}
 	}
 	for _, sym := range m.Symbols.Procs {
 		sym.Type = resolveTypeSchema(sym.Type, m.Obj, m.WS)

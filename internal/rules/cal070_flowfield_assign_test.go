@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"prereviewcal/internal/config"
@@ -398,4 +399,240 @@ func TestCAL070NilSafety(t *testing.T) {
 	if len(cal070Diags(diags)) != 1 {
 		t.Errorf("nil cfg/fscope: expected 1 CAL070, got %+v", diags)
 	}
+}
+
+// Several FlowField writes in one body: each is judged by its own neighbourhood
+// (comment above, marker-only above, trailing comment), with exact spans.
+func TestCAL070MultipleWritesPerBody(t *testing.T) {
+	src := cal070Src(`    PROCEDURE Mixed@1();
+    BEGIN
+      // temporary in-memory total for report
+      CustomerL.Balance := 0;
+      CustomerL.Balance := 1;
+      // LCG PSY NAV-12345 18.12.26 <<
+      CustomerL.Balance := 2;
+      CustomerL.Balance := 3; // cached for display
+    END;
+
+`)
+	diags := cal070Run(t, src, nil)
+	if len(diags) != 2 {
+		t.Fatalf("expected 2 CAL070 diagnostics (unexplained and marker-only writes), got %+v", diags)
+	}
+	for i, stmt := range []string{"CustomerL.Balance := 1;", "CustomerL.Balance := 2;"} {
+		d := diags[i]
+		if d.Rule != config.RuleFlowFieldAssign {
+			t.Errorf("diag %d rule = %q, want %q", i, d.Rule, config.RuleFlowFieldAssign)
+		}
+		if want := mustLineOf(t, src, stmt); d.Line != want {
+			t.Errorf("diag %d line = %d, want %d (line of %q)", i, d.Line, want, stmt)
+		}
+		wantStart := strings.Index(src, stmt) + len("CustomerL.")
+		if d.Start != wantStart || d.End != wantStart+len("Balance") {
+			t.Errorf("diag %d span = [%d,%d), want [%d,%d)", i, d.Start, d.End, wantStart, wantStart+len("Balance"))
+		}
+		if got := src[d.Start:d.End]; got != "Balance" {
+			t.Errorf("diag %d span text = %q, want %q", i, got, "Balance")
+		}
+	}
+}
+
+// A comment above the body's first line, or a write on the first body line
+// itself, is judged exactly as before (trailing comment only).
+func TestCAL070FirstBodyLine(t *testing.T) {
+	src := cal070Src(`    PROCEDURE FirstLineOK@1();
+    BEGIN CustomerL.Balance := 0; // cached for display
+    END;
+
+    PROCEDURE FirstLineFlagged@2();
+    BEGIN CustomerL.Balance := 1;
+    END;
+
+`)
+	expectOneCAL070(t, src, cal070Run(t, src, nil), `CustomerL.Balance := 1;`, "Balance")
+}
+
+// A marker-free explanation above a marker line justifies the write; a blank
+// line between the explanation and the write breaks the justification.
+func TestCAL070ExplanationAboveMarker(t *testing.T) {
+	src := cal070Src(`    PROCEDURE Explained@1();
+    BEGIN
+      // temporary in-memory total for report
+      // LCG PSY NAV-12345 18.12.26 <<
+      CustomerL.Balance := 0;
+    END;
+
+`)
+	expectNoCAL070(t, cal070Run(t, src, nil))
+
+	src = cal070Src(`    PROCEDURE Separated@1();
+    BEGIN
+      // temporary in-memory total for report
+
+      CustomerL.Balance := 0;
+    END;
+
+`)
+	expectOneCAL070(t, src, cal070Run(t, src, nil), `CustomerL.Balance := 0;`, "Balance")
+}
+
+// Comments after the body end (and everything in a long tail after it) never
+// justify or add diagnostics for a write inside the body.
+func TestCAL070TailAfterBodyIgnored(t *testing.T) {
+	var tail strings.Builder
+	tail.WriteString("    PROCEDURE Tail@2();\n    BEGIN\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&tail, "      TotalL := TotalL + %d;\n", i)
+	}
+	tail.WriteString("    END;\n\n")
+	src := cal070Src(`    PROCEDURE Target@1();
+    BEGIN
+      CustomerL.Balance := 0;
+    END;
+    // Explanation placed after the Target body must not justify its write.
+
+` + tail.String())
+	expectOneCAL070(t, src, cal070Run(t, src, nil), `CustomerL.Balance := 0;`, "Balance")
+}
+
+// A body without FlowField writes must not pay for the text after it: the
+// same body followed by a long tail allocates no more than without the tail.
+func TestCAL070NoWriteBodyIgnoresTailCost(t *testing.T) {
+	const body = "    PROCEDURE Target@1();\n    BEGIN\n      TotalL := 0;\n    END;\n\n"
+	var tail strings.Builder
+	tail.WriteString("    PROCEDURE Tail@2();\n    BEGIN\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&tail, "      TotalL := TotalL + %d;\n", i)
+	}
+	tail.WriteString("    END;\n\n")
+
+	cfg := cal070Config()
+	measure := func(src string) float64 {
+		obj, err := objectfile.Parse([]byte(cal070Src(src)))
+		if err != nil {
+			t.Fatalf("objectfile.Parse: %v", err)
+		}
+		bodies := analyzeRecordBodies(obj, nil, diffscope.FullFileScope())
+		if len(bodies) == 0 {
+			t.Fatal("expected at least one analyzed body")
+		}
+		if n := len(checkFlowFieldAssignBody(&bodies[0], cfg)); n != 0 {
+			t.Fatalf("write-free body must yield no diagnostics, got %d", n)
+		}
+		return testing.AllocsPerRun(50, func() {
+			checkFlowFieldAssignBody(&bodies[0], cfg)
+		})
+	}
+	short := measure(body)
+	long := measure(body + tail.String())
+	if long > short {
+		t.Errorf("allocations for a write-free body grew with trailing text: %v with tail vs %v without", long, short)
+	}
+}
+
+// Hand-built analyses without endOffset (or with an end before the offset) fall
+// back to the last token's end and must yield the same diagnostics.
+func TestCAL070BodyEndFallback(t *testing.T) {
+	src := cal070Src(`    PROCEDURE Justified@1();
+    BEGIN
+      // temporary in-memory total for report
+      CustomerL.Balance := 0;
+      CustomerL.Balance := 1;
+    END;
+
+    PROCEDURE Other@2();
+    BEGIN
+      // another justified write
+      CustomerL.Balance := 2;
+    END;
+
+`)
+	obj, err := objectfile.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("objectfile.Parse: %v", err)
+	}
+	cfg := cal070Config()
+	bodies := analyzeRecordBodies(obj, nil, diffscope.FullFileScope())
+	if len(bodies) != 2 {
+		t.Fatalf("expected 2 analyzed bodies, got %d", len(bodies))
+	}
+	for i := range bodies {
+		want := checkFlowFieldAssignBody(&bodies[i], cfg)
+		if i == 0 {
+			expectOneCAL070(t, src, want, `CustomerL.Balance := 1;`, "Balance")
+		}
+		for _, end := range []int{0, bodies[i].offset - 1} {
+			u := bodies[i]
+			u.endOffset = end
+			if got := checkFlowFieldAssignBody(&u, cfg); !sameCAL070(got, want) {
+				t.Errorf("body %d with endOffset=%d: got %+v, want %+v", i, end, got, want)
+			}
+		}
+	}
+}
+
+func sameCAL070(a, b []Diagnostic) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Line != b[i].Line || a[i].Start != b[i].Start || a[i].End != b[i].End || a[i].Rule != b[i].Rule {
+			return false
+		}
+	}
+	return true
+}
+
+// Explicit marker pattern is cached per pattern; default and custom patterns
+// stay independent, and concurrent use is race-free.
+func TestCAL070MarkerRECache(t *testing.T) {
+	def := cal070MarkerRE(nil)
+	if def == nil {
+		t.Fatal("default marker regexp must compile")
+	}
+	if got := cal070MarkerRE(config.Default()); got != def {
+		t.Errorf("default config must reuse the cached default regexp")
+	}
+
+	cfg := config.Default()
+	cfg.Comments.CodeMarkerPattern = `^\s*//\s*TICKET-\d+`
+	custom := cal070MarkerRE(cfg)
+	if custom == nil || custom == def {
+		t.Fatalf("custom pattern must compile to its own regexp (got %p, default %p)", custom, def)
+	}
+	if cal070MarkerRE(cfg) != custom {
+		t.Errorf("custom pattern must reuse the cached regexp")
+	}
+	if !custom.MatchString("// TICKET-42") {
+		t.Errorf("custom marker pattern must match its own marker")
+	}
+	if custom.MatchString("// temporary in-memory total") {
+		t.Errorf("custom marker pattern must not match ordinary explanations")
+	}
+	if def.MatchString("// TICKET-42") {
+		t.Errorf("default marker regexp must not pick up the custom pattern")
+	}
+	for _, m := range []string{"// LCG PSY NAV-12345 18.12.26 <<", "// LCG PSY NAV-12345 <<"} {
+		if !custom.MatchString(m) || !def.MatchString(m) {
+			t.Errorf("extended LCG marker %q must match with both patterns", m)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			if g%2 == 0 {
+				if cal070MarkerRE(cfg) != custom {
+					t.Errorf("concurrent custom lookup returned a different regexp")
+				}
+				return
+			}
+			if cal070MarkerRE(nil) != def {
+				t.Errorf("concurrent default lookup returned a different regexp")
+			}
+		}(g)
+	}
+	wg.Wait()
 }

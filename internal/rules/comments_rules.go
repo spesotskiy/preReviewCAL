@@ -547,15 +547,33 @@ func linesAllChanged(changed map[int]bool, first, last int) bool {
 // re-spaced (task 6.3). Lines with code + inline {...} are NOT protected so
 // their code tokens and block openers (e.g. BEGIN) are still formatted normally.
 func blockCommentLineSet(text string) map[int]bool {
-	tokens := cal.Lex(text)
-	codeLines := map[int]bool{}
+	if strings.IndexByte(text, '{') == -1 {
+		return nil
+	}
+	return blockCommentLineSetFromTokens(cal.Lex(text))
+}
+
+// blockCommentLineSetFromTokens builds the same protected-line set as
+// blockCommentLineSet from tokens the caller already lexed.
+func blockCommentLineSetFromTokens(tokens []cal.Token) map[int]bool {
+	hasBlock := false
+	for i := range tokens {
+		if tokens[i].Kind == cal.TokBlockComment {
+			hasBlock = true
+			break
+		}
+	}
+	if !hasBlock {
+		return nil
+	}
+	codeLines := make(map[int]bool)
 	for _, tok := range tokens {
 		if tok.IsTrivia() || tok.Kind == cal.TokEOF {
 			continue
 		}
 		codeLines[tok.Line] = true
 	}
-	set := map[int]bool{}
+	set := make(map[int]bool)
 	for _, tok := range tokens {
 		if tok.Kind != cal.TokBlockComment {
 			continue

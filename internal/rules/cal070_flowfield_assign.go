@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
@@ -49,38 +50,29 @@ func checkFlowFieldAssignBody(u *recordBodyAnalysis, cfg *config.Config) []Diagn
 	obj, ws := u.obj, u.ws
 	scope, osym := u.scope, u.scope.osym
 	tokens := u.tokens
-	markerRE := cal070MarkerRE(cfg)
 
-	// Comment maps, built exactly as in checkCommitCommentsInBody (CAL056),
-	// so commitJustified can be reused verbatim.
-	lineComments := make(map[int][]int) // 1-based line -> TokLineComment indices on it
-	blockCover := make(map[int]int)     // 1-based line -> first TokBlockComment token covering it
-	codeLine := make(map[int]bool)
-	for idx, tok := range tokens {
-		switch tok.Kind {
-		case cal.TokLineComment:
-			lineComments[tok.Line] = append(lineComments[tok.Line], idx)
-		case cal.TokBlockComment:
-			last := tok.Line + strings.Count(tok.Text, "\n")
-			for ln := tok.Line; ln <= last; ln++ {
-				if _, dup := blockCover[ln]; !dup {
-					blockCover[ln] = idx
-				}
-			}
-		default:
-			if !tok.IsTrivia() {
-				codeLine[tok.Line] = true
-			}
+	// Justification context (comment maps, body lines, marker regexp) is needed
+	// only for a FlowField write that passes the checks below, so it is built
+	// lazily, once per body. commitJustified is shared with CAL056 unchanged.
+	var (
+		lineComments map[int][]int
+		blockCover   map[int]int
+		codeLine     map[int]bool
+		lines        []string
+		markerRE     *regexp.Regexp
+		justifyReady bool
+	)
+	prepareJustification := func() {
+		justifyReady = true
+		lineComments, blockCover, codeLine = buildCommentMaps(tokens)
+		// Body lines for commitJustified's upward walk. u.offset is the byte
+		// offset of the body slice in obj.Raw, so slicing from there keeps the
+		// token-relative line numbering (index 0 = body line 1). The slice ends
+		// at the body end: the walk never looks past the write's own line.
+		if u.offset >= 0 && u.offset <= len(obj.Raw) {
+			lines = splitLinesKeepEOL(obj.Raw[u.offset:u.bodyEnd()])
 		}
-	}
-	// Body lines for commitJustified's upward walk. u.offset is the byte
-	// offset of the body slice in obj.Raw, so slicing from there keeps the
-	// token-relative line numbering (index 0 = body line 1). Trailing lines
-	// past the body end are never consulted: the walk stops at the first
-	// code/blank line and token lines are body-relative.
-	var lines []string
-	if u.offset >= 0 && u.offset <= len(obj.Raw) {
-		lines = splitLinesKeepEOL(obj.Raw[u.offset:])
+		markerRE = cal070MarkerRE(cfg)
 	}
 
 	// resolveField mirrors CAL062: the receiver before a '.' must resolve to
@@ -132,6 +124,9 @@ func checkFlowFieldAssignBody(u *recordBodyAnalysis, cfg *config.Config) []Diagn
 		if u.changedLines != nil && !u.changedLines[ft.Line] {
 			continue
 		}
+		if !justifyReady {
+			prepareJustification()
+		}
 		if commitJustified(tokens, lineComments, blockCover, codeLine, lines, ft.Line, markerRE) {
 			continue
 		}
@@ -153,19 +148,28 @@ func checkFlowFieldAssignBody(u *recordBodyAnalysis, cfg *config.Config) []Diagn
 // "// LCG PSY NAV-12345 <<". Such a comment alone is never an explanation.
 const cal070MarkerExtendedPattern = `^\s*//\s*LCG\s+[A-Za-z]{2,4}\s+(?:[A-Za-z]+-?\d+)(?:\s+\d{2}\.\d{2}\.\d{2,4})?(?:\s*(?:<<|>>).*)?$`
 
+// cal070MarkerCache maps a marker pattern to its compiled regexp, so that the
+// per-body lookups in checkFlowFieldAssignBody do not recompile it.
+var cal070MarkerCache sync.Map // map[string]*regexp.Regexp
+
 // cal070MarkerRE returns the configured change-marker pattern (falling back
 // to the default when cfg or its pattern is unset: an empty regexp would
 // match every comment and wrongly suppress all explanations), OR-ed with
-// cal070MarkerExtendedPattern.
+// cal070MarkerExtendedPattern. Compiled regexps are cached per pattern and
+// safe for concurrent use.
 func cal070MarkerRE(cfg *config.Config) *regexp.Regexp {
 	pattern := config.DefaultCodeMarkerPattern
 	if cfg != nil && cfg.Comments.CodeMarkerPattern != "" {
 		pattern = cfg.Comments.CodeMarkerPattern
+	}
+	if v, ok := cal070MarkerCache.Load(pattern); ok {
+		return v.(*regexp.Regexp)
 	}
 	combined := "(?:" + pattern + ")|(?:" + cal070MarkerExtendedPattern + ")"
 	markerRE, err := regexp.Compile(combined)
 	if err != nil {
 		markerRE, _ = regexp.Compile(pattern)
 	}
-	return markerRE
+	actual, _ := cal070MarkerCache.LoadOrStore(pattern, markerRE)
+	return actual.(*regexp.Regexp)
 }
