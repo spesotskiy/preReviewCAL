@@ -254,15 +254,33 @@ func ParseTrigger(raw string) *TriggerDecl {
 // tokenizes as far as callers ask for, allowing procedure bodies to be skipped
 // without lexing or buffering their tokens.
 type codeBuf struct {
-	raw  string
-	pos  int
-	toks []Token
+	raw   string
+	pos   int
+	toks  []Token
+	decls []VarDecl
 }
 
 func (b *codeBuf) reset(raw string, pos int) {
 	b.raw = raw
 	b.pos = pos
 	b.toks = b.toks[:0]
+}
+
+// newVarDecl stores v in a slab of VarDecls and returns a pointer to it. A full
+// slab is replaced rather than regrown, so previously returned pointers stay
+// valid while declarations of one parse share a few large allocations.
+func (b *codeBuf) newVarDecl(v VarDecl) *VarDecl {
+	if len(b.decls) == cap(b.decls) {
+		next := 2 * cap(b.decls)
+		if next < 8 {
+			next = 8
+		} else if next > 64 {
+			next = 64
+		}
+		b.decls = make([]VarDecl, 0, next)
+	}
+	b.decls = append(b.decls, v)
+	return &b.decls[len(b.decls)-1]
 }
 
 func (b *codeBuf) ensure(idx int) bool {
@@ -318,6 +336,31 @@ func scanMatchingEndRaw(raw string, beginStart int) (int, bool) {
 	n := len(raw)
 	i := beginStart
 	for i < n {
+		if c := raw[i]; c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			i++
+			continue
+		}
+		if end, ok := scanASCIIIdentEnd(raw, i); ok {
+			switch end - i {
+			case 5:
+				if strings.EqualFold(raw[i:end], "BEGIN") {
+					depth++
+				}
+			case 4:
+				if strings.EqualFold(raw[i:end], "CASE") {
+					depth++
+				}
+			case 3:
+				if strings.EqualFold(raw[i:end], "END") {
+					depth--
+					if depth == 0 {
+						return end, true
+					}
+				}
+			}
+			i = end
+			continue
+		}
 		kind, end, _, ok := scanTokenAt(raw, i)
 		if !ok {
 			return 0, false
@@ -337,6 +380,25 @@ func scanMatchingEndRaw(raw string, beginStart int) (int, bool) {
 	}
 	return 0, false
 }
+
+// scanASCIIIdentEnd returns the end of the identifier token starting at i when
+// it is pure ASCII and not followed by a non-ASCII byte. Otherwise ok is false
+// and the caller must use scanTokenAt, which handles Unicode identifier tails.
+func scanASCIIIdentEnd(raw string, i int) (int, bool) {
+	if raw[i] >= 0x80 || !asciiIdentStart[raw[i]] {
+		return 0, false
+	}
+	n := len(raw)
+	j := i + 1
+	for j < n && raw[j] < 0x80 && asciiIdentPart[raw[j]] {
+		j++
+	}
+	if j < n && raw[j] >= 0x80 {
+		return 0, false
+	}
+	return j, true
+}
+
 func parseAttribute(raw string, b *codeBuf, lbracketIdx int) (AttrDecl, int) {
 	first, _ := b.at(lbracketIdx)
 	start := first.Start
@@ -462,14 +524,14 @@ func parseProcedure(raw string, b *codeBuf, idx int, attrs []AttrDecl, procStart
 				i = scanUntilSemi(b, i)
 			} else if cur.Kind == TokIdent || cur.Kind == TokQuotedIdent {
 				// Named return variable: "Result : Boolean;"
-				rv := &VarDecl{
+				rv := b.newVarDecl(VarDecl{
 					Name:        cur.IdentName(),
 					RawName:     cur.Text,
 					IsQuoted:    cur.Kind == TokQuotedIdent,
 					NameStart:   cur.Start,
 					NameEnd:     cur.End,
 					StartOffset: cur.Start,
-				}
+				})
 				next := b.nextCode(i + 1)
 				if next != -1 {
 					if at, ok := b.at(next); ok && at.Kind == TokAt {
@@ -592,7 +654,7 @@ func parseParamList(raw string, b *codeBuf, startIdx, rpIdx int) []*VarDecl {
 			continue
 		}
 
-		vd := &VarDecl{
+		vd := b.newVarDecl(VarDecl{
 			Name:        first.IdentName(),
 			RawName:     first.Text,
 			IsQuoted:    first.Kind == TokQuotedIdent,
@@ -600,7 +662,7 @@ func parseParamList(raw string, b *codeBuf, startIdx, rpIdx int) []*VarDecl {
 			NameStart:   first.Start,
 			NameEnd:     first.End,
 			StartOffset: paramStart,
-		}
+		})
 		i = b.nextCode(i + 1)
 		if i != -1 && i < rpIdx {
 			if at, ok := b.at(i); ok && at.Kind == TokAt {
@@ -631,6 +693,9 @@ func parseParamList(raw string, b *codeBuf, startIdx, rpIdx int) []*VarDecl {
 				populateVarType(vd, typeText)
 				vd.EndOffset = typeEnd
 				vd.DeclText = strings.TrimSpace(raw[paramStart:typeEnd])
+				if params == nil {
+					params = make([]*VarDecl, 0, 4)
+				}
 				params = append(params, vd)
 
 				if semiIdx != -1 {
@@ -671,14 +736,14 @@ func parseVarSection(raw string, b *codeBuf, varIdx int) (*VarSection, int) {
 		}
 
 		declLineStart := lineStartOf(raw, tok.Start)
-		vd := &VarDecl{
+		vd := b.newVarDecl(VarDecl{
 			Name:        tok.IdentName(),
 			RawName:     tok.Text,
 			IsQuoted:    tok.Kind == TokQuotedIdent,
 			NameStart:   tok.Start,
 			NameEnd:     tok.End,
 			StartOffset: declLineStart,
-		}
+		})
 
 		j := b.nextCode(i + 1)
 		if j != -1 {
@@ -716,6 +781,9 @@ func parseVarSection(raw string, b *codeBuf, varIdx int) (*VarSection, int) {
 		populateVarType(vd, typeText)
 		vd.DeclText = strings.TrimSpace(raw[tok.Start:semiTok.End])
 		vd.EndOffset = lineEndAfter(raw, semiTok.End)
+		if vs.Decls == nil {
+			vs.Decls = make([]*VarDecl, 0, 8)
+		}
 		vs.Decls = append(vs.Decls, vd)
 		vs.EndOffset = vd.EndOffset
 

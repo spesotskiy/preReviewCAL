@@ -5,6 +5,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"prereviewcal/internal/cal"
+	"prereviewcal/internal/objectfile"
 )
 
 func TestChangedLineNumbers(t *testing.T) {
@@ -321,6 +324,101 @@ func TestBuildBrandNewFileNoBaseline(t *testing.T) {
 	}
 	if !fs.HasDiff() {
 		t.Fatalf("brand-new HasDiff = false, want true")
+	}
+}
+
+func TestBuildRetainsCurrentObject(t *testing.T) {
+	base := alphaCodeunit("      Value := 1;\n")
+	curr := alphaCodeunit("      Value := 2;\n")
+	fs, err := Build([]byte(base), []byte(curr), 0)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	obj := fs.CurrentObject()
+	if obj == nil {
+		t.Fatal("CurrentObject() = nil after Build with a parsed baseline")
+	}
+	if obj.ObjectID != 50001 || obj.Raw != curr {
+		t.Fatalf("CurrentObject() id=%d raw mismatch, want the current buffer", obj.ObjectID)
+	}
+	if fs.CurrentObject() != obj {
+		t.Fatal("CurrentObject() returned a different object on repeated calls")
+	}
+
+	bom := append([]byte{0xEF, 0xBB, 0xBF}, []byte(curr)...)
+	fsBOM, err := Build([]byte(base), bom, 0)
+	if err != nil {
+		t.Fatalf("Build BOM: %v", err)
+	}
+	if got := fsBOM.CurrentObject(); got == nil || !got.HadBOM || got.Raw != curr {
+		t.Fatalf("BOM CurrentObject() = %+v, want HadBOM with BOM-free raw", got)
+	}
+}
+
+func TestCurrentObjectNilWithoutParsedCurrent(t *testing.T) {
+	curr := []byte(alphaCodeunit("      Value := 1;\n"))
+
+	var nilScope *FileScope
+	if nilScope.CurrentObject() != nil {
+		t.Fatal("nil receiver CurrentObject() != nil")
+	}
+	if FullFileScope().CurrentObject() != nil {
+		t.Fatal("FullFileScope().CurrentObject() != nil")
+	}
+
+	brandNew, err := Build(nil, curr, 0)
+	if err != nil {
+		t.Fatalf("Build brand-new: %v", err)
+	}
+	if brandNew.CurrentObject() != nil {
+		t.Fatal("brand-new file CurrentObject() != nil")
+	}
+
+	unparsableBase, err := Build([]byte("not a NAV object"), curr, 0)
+	if err != nil {
+		t.Fatalf("Build unparsable base: %v", err)
+	}
+	if !unparsableBase.NoBaseline || unparsableBase.CurrentObject() != nil {
+		t.Fatalf("unparsable base: NoBaseline=%v CurrentObject()=%v, want NoBaseline and nil",
+			unparsableBase.NoBaseline, unparsableBase.CurrentObject())
+	}
+
+	base := []byte(alphaCodeunit("      Value := 1;\n"))
+	if _, err := Build(base, []byte("garbage"), 0); err == nil {
+		t.Fatal("Build with unparsable current buffer returned no error")
+	}
+}
+
+func TestFullModeUnitScopeSharedReadOnly(t *testing.T) {
+	base := alphaCodeunit("      Value := 1;\n")
+	curr := alphaCodeunit("      Value := 2;\n")
+	changed, err := Build([]byte(base), []byte(curr), 0)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	var nilScope *FileScope
+	scopes := map[string]*FileScope{
+		"full":      FullFileScope(),
+		"nil":       nilScope,
+		"brand-new": {NoBaseline: true},
+		"missing":   changed,
+	}
+	proc := &cal.ProcDecl{Name: "Missing"}
+	tr := objectfile.TriggerBlock{Name: "OnRun", OwnerKey: "PROPERTIES:OnRun"}
+	for name, fs := range scopes {
+		first := fs.ProcScope(proc)
+		if first == nil || first.Mode != ModeFull {
+			t.Fatalf("%s: ProcScope mode = %+v, want ModeFull", name, first)
+		}
+		if fs.ProcScope(nil).Mode != ModeFull || fs.TriggerScope(tr).Mode != ModeFull {
+			t.Fatalf("%s: ProcScope(nil) or TriggerScope mode is not ModeFull", name)
+		}
+		if fs.ProcScope(proc) != first || fs.TriggerScope(tr) != fs.ProcScope(nil) {
+			t.Fatalf("%s: full-mode scopes should share one read-only singleton", name)
+		}
+	}
+	if !reflect.DeepEqual(*fullUnitScope, UnitScope{Mode: ModeFull}) {
+		t.Fatalf("shared full-mode singleton mutated: %+v", *fullUnitScope)
 	}
 }
 

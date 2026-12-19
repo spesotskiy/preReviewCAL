@@ -11,6 +11,59 @@ import (
 	"prereviewcal/internal/semantic"
 )
 
+// containsFoldASCIIWord reports whether s contains lowerWord (lower-case ASCII)
+// under Unicode simple case folding (strings.EqualFold semantics), without
+// allocating. Among ASCII letters only 's' and 'k' have non-ASCII folds:
+// 's' (any case) also matches U+017F (ſ, bytes 0xC5 0xBF) and 'k' also matches
+// U+212A (K, bytes 0xE2 0x84 0xAA); every other letter folds only across ASCII
+// case. It is a substring test (no word-boundary check): false positives —
+// e.g. "with" inside "WithValue" — are harmless for pre-filters, while false
+// negatives would be unsound. It only ever returns true when a folded match
+// is present, so callers can safely skip work on a false result.
+func containsFoldASCIIWord(s, lowerWord string) bool {
+	if len(lowerWord) == 0 {
+		return true
+	}
+	limit := len(s) - len(lowerWord)
+	for i := 0; i <= limit; i++ {
+		j, k := 0, i
+		for j < len(lowerWord) && k < len(s) {
+			wc := lowerWord[j]
+			if wc >= 'A' && wc <= 'Z' {
+				wc += 'a' - 'A'
+			}
+			sc := s[k]
+			if sc < 0x80 {
+				lc := sc
+				if lc >= 'A' && lc <= 'Z' {
+					lc += 'a' - 'A'
+				}
+				if lc != wc {
+					break
+				}
+				k++
+				j++
+				continue
+			}
+			if wc == 's' && k+1 < len(s) && sc == 0xC5 && s[k+1] == 0xBF {
+				k += 2
+				j++
+				continue
+			}
+			if wc == 'k' && k+2 < len(s) && sc == 0xE2 && s[k+1] == 0x84 && s[k+2] == 0xAA {
+				k += 3
+				j++
+				continue
+			}
+			break
+		}
+		if j == len(lowerWord) {
+			return true
+		}
+	}
+	return false
+}
+
 // runNoWithRule implements CAL005: forbid WITH ... DO and replace it by prefixing fields/methods
 // with the WITH target variable.
 func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope) ([]withBodyEdit, []Diagnostic) {
@@ -41,6 +94,9 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 			continue
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		if !containsFoldASCIIWord(body, "with") {
+			continue
+		}
 		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
 		checkBody(body, tr.StartOffset+td.BodyStart, scope, us)
 	}
@@ -56,6 +112,9 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 				continue
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			if !containsFoldASCIIWord(body, "with") {
+				continue
+			}
 			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
 			checkBody(body, obj.Code.StartOffset+proc.BodyStart, scope, us)
 		}
@@ -65,6 +124,10 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 }
 
 func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, baseFileOffset int, eol string, indentSize int) (string, []Diagnostic, []int) {
+	// CAL005 can only act on a WITH keyword; skip tokenizing bodies without one.
+	if !containsFoldASCIIWord(body, "with") {
+		return body, nil, nil
+	}
 	var diags []Diagnostic
 	var origins []int
 	cur := body

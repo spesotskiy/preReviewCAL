@@ -256,20 +256,24 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 	}
 	cfg = cfg.ForFile(opts.FilePath)
 	fscope := opts.Scope
+	// Only a scope built here is private to this call, so its parsed current
+	// object can be reused without racing a caller-owned scope.
+	var cur *objectfile.ObjectFile
 	if fscope == nil {
 		var err error
 		fscope, err = diffscope.Build(base, input, cfg.Diff.MaxOldFunctionLines)
 		if err != nil {
 			return nil, err
 		}
+		cur = fscope.CurrentObject()
 	}
 	if opts.Mode == ModeAnalyze {
 		if opts.AnalyzeCache != nil {
 			return processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion)
 		}
-		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
+		return processAnalyzeFileWith(input, cfg, ws, fscope, opts.Renumber, cur)
 	}
-	return processFile(input, cfg, ws, fscope, opts.Renumber)
+	return processFile(input, cfg, ws, fscope, opts.Renumber, cur)
 }
 
 // ProcessWithScope runs enabled rules on input constrained by fscope (nil = full-file mode).
@@ -300,7 +304,25 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
 	}
-	return processFile(input, cfg, ws, fscope, opts.Renumber)
+	return processFile(input, cfg, ws, fscope, opts.Renumber, nil)
+}
+
+// reusableCurrentObject returns cur when it is exactly objectfile.Parse(head),
+// the parse that diffscope.Build retained for the same input, and nil otherwise.
+// head is the SplitRawLayoutTail head of the input, BOM included.
+func reusableCurrentObject(cur *objectfile.ObjectFile, head []byte) *objectfile.ObjectFile {
+	if cur == nil || cur.HasRDLData {
+		return nil
+	}
+	body := head
+	hadBOM := bytes.HasPrefix(head, []byte{0xEF, 0xBB, 0xBF})
+	if hadBOM {
+		body = head[3:]
+	}
+	if cur.HadBOM != hadBOM || cur.Raw != string(body) {
+		return nil
+	}
+	return cur
 }
 
 // processFile is the shared rule pipeline: cfg is used as-is, so every
@@ -524,7 +546,9 @@ func mapRangeThroughLayers(layers []appliedLayer, start, end int) (int, int, boo
 	return s, e, true
 }
 
-func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
+// cur, when non-nil, is an existing parse of input's head and is reused in
+// place of a fresh objectfile.Parse when reusableCurrentObject accepts it.
+func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cur *objectfile.ObjectFile) (*Result, error) {
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
@@ -541,7 +565,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 
 	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
 	// Reuses the parsed ObjectFile across consecutive no-op passes.
-	var cachedObj *objectfile.ObjectFile
+	cachedObj := reusableCurrentObject(cur, head)
 	getObj := func() (*objectfile.ObjectFile, error) {
 		if cachedObj != nil {
 			return cachedObj, nil
@@ -1034,6 +1058,12 @@ func configWithoutRule(cfg *config.Config, code string) *config.Config {
 // Result.Changed is false; supported rules attach structured Fixes expressed in
 // original-input byte coordinates (including UTF-8 BOM when present).
 func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
+	return processAnalyzeFileWith(input, cfg, ws, fscope, renum, nil)
+}
+
+// processAnalyzeFileWith is processAnalyzeFile that reuses cur in place of a
+// fresh parse when reusableCurrentObject accepts it.
+func processAnalyzeFileWith(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cur *objectfile.ObjectFile) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
@@ -1045,9 +1075,13 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		bomLen = 3
 	}
 	head, _ := objectfile.SplitRawLayoutTail(input)
-	obj, err := objectfile.Parse(head)
-	if err != nil {
-		return nil, err
+	obj := reusableCurrentObject(cur, head)
+	if obj == nil {
+		parsed, err := objectfile.Parse(head)
+		if err != nil {
+			return nil, err
+		}
+		obj = parsed
 	}
 	return processAnalyzeParsed(input, obj, bomLen, cfg, ws, fscope, renum)
 }

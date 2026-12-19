@@ -51,6 +51,20 @@ var cal050Funcs = map[string]bool{
 	"CONFIRM":    true,
 }
 
+// cal050BodyMayMatch reports whether body could contain a checked call:
+// every diagnostic requires a '(' after one of STRSUBSTNO / ERROR / MESSAGE /
+// CONFIRM, so a body without '(' or without any of those names (folded)
+// cannot produce one. Zero-allocation.
+func cal050BodyMayMatch(body string) bool {
+	if strings.IndexByte(body, '(') == -1 {
+		return false
+	}
+	return containsFoldASCIIWord(body, "strsubstno") ||
+		containsFoldASCIIWord(body, "error") ||
+		containsFoldASCIIWord(body, "message") ||
+		containsFoldASCIIWord(body, "confirm")
+}
+
 // cal050LangText is one 'LAN=value' segment of a TextConst declaration.
 type cal050LangText struct {
 	lang  string
@@ -82,6 +96,9 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 			continue
 		}
 		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		if !cal050BodyMayMatch(body) {
+			continue
+		}
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
@@ -100,6 +117,9 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 				continue
 			}
 			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			if !cal050BodyMayMatch(body) {
+				continue
+			}
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
@@ -115,6 +135,9 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 // baseOffset in the file) for mismatched placeholder calls. changedLines (1-based
 // body lines, nil = all lines eligible) restricts reporting in ModePartial.
 func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDecl, retVar *cal.VarDecl, osym *objectSymbols, changedLines map[int]bool, baseOffset int, obj *objectfile.ObjectFile) []Diagnostic {
+	if !cal050BodyMayMatch(body) {
+		return nil
+	}
 	scope := buildLocalScope(params, retVar, localVars, osym)
 	tokens := cal.Lex(body)
 	var diags []Diagnostic

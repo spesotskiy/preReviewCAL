@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -91,11 +93,12 @@ type ObjectFile struct {
 	ElementIDs       []ElementID     // all numeric IDs with byte offsets (CAL040)
 	ExternalRefs     map[string]bool // lowercased identifiers referenced in non-C/AL sections
 	HasRDLData       bool
-	schema           *TableSchema             // lazily built and cached by SchemaFromObject
-	codeSection      *cal.CodeSection         // lazily parsed and cached by CodeSection
-	triggerDecls     map[int]*cal.TriggerDecl // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
-	lineIndex        *textpos.LineIndex       // lazily built line index for O(log L) LineOfOffset
-	anchorsCollected bool                     // true once collectTextConstAnchors has populated ElementIDs
+	schema           *TableSchema                      // lazily built and cached by SchemaFromObject
+	codeSection      *cal.CodeSection                  // lazily parsed and cached by CodeSection
+	triggerDecls     map[int]*cal.TriggerDecl          // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
+	lineIndex        *textpos.LineIndex                // lazily built line index for O(log L) LineOfOffset
+	anchorsCollected bool                              // true once collectTextConstAnchors has populated ElementIDs
+	cachedSymbols    atomic.Pointer[cachedSymbolEntry] // per-CodeSection value memoized by CachedSymbols
 }
 
 // CodeSection returns the parsed CODE section for this ObjectFile, caching the
@@ -125,6 +128,35 @@ func (o *ObjectFile) ParseTrigger(tr TriggerBlock) *cal.TriggerDecl {
 	td := cal.ParseTrigger(tr.Raw)
 	o.triggerDecls[tr.StartOffset] = td
 	return td
+}
+
+// cachedSymbolEntry memoizes one CachedSymbols value for a single CodeSection.
+// once runs build exactly once, so the lazy ObjectFile caches it fills
+// (SchemaFromObject, CodeSection) are written once and published to all readers.
+type cachedSymbolEntry struct {
+	cs   *cal.CodeSection
+	once sync.Once
+	val  any
+}
+
+// CachedSymbols returns the value memoized on o for cs, calling build at most
+// once per entry. The slot holds one entry: a call with a different cs replaces
+// it. Safe for concurrent use. A nil receiver just calls build.
+func (o *ObjectFile) CachedSymbols(cs *cal.CodeSection, build func() any) any {
+	if o == nil {
+		return build()
+	}
+	e := o.cachedSymbols.Load()
+	for e == nil || e.cs != cs {
+		next := &cachedSymbolEntry{cs: cs}
+		if o.cachedSymbols.CompareAndSwap(e, next) {
+			e = next
+			break
+		}
+		e = o.cachedSymbols.Load()
+	}
+	e.once.Do(func() { e.val = build() })
+	return e.val
 }
 
 // SpanEdit represents a replacement for a byte range [Start, End) in ObjectFile.Raw.

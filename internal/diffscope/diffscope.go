@@ -107,6 +107,22 @@ type FileScope struct {
 	oldProcMu sync.Mutex
 	// oldProcs caches normalized procedure texts computed by OldProcTexts.
 	oldProcs map[string][]string
+	// currentObj is the parse of the current buffer built by Build (nil when
+	// Build did not parse it). Callers must not mutate it.
+	currentObj *objectfile.ObjectFile
+}
+
+// fullUnitScope is the shared ModeFull scope returned for units without diff
+// metadata. Callers must treat it as read-only.
+var fullUnitScope = &UnitScope{Mode: ModeFull}
+
+// CurrentObject returns the ObjectFile that Build parsed from the current
+// buffer, or nil when none was parsed (full-file scope, no baseline).
+func (fs *FileScope) CurrentObject() *objectfile.ObjectFile {
+	if fs == nil {
+		return nil
+	}
+	return fs.currentObj
 }
 
 // HasDiff reports whether the file was processed in diff mode with an
@@ -171,23 +187,23 @@ func FullFileScope() *FileScope {
 // ProcScope returns the UnitScope for proc.
 func (fs *FileScope) ProcScope(proc *cal.ProcDecl) *UnitScope {
 	if fs == nil || !fs.Enabled || proc == nil {
-		return &UnitScope{Mode: ModeFull}
+		return fullUnitScope
 	}
 	if s, ok := fs.procScopes[procKey(proc)]; ok {
 		return s
 	}
-	return &UnitScope{Mode: ModeFull}
+	return fullUnitScope
 }
 
 // TriggerScope returns the UnitScope for tr.
 func (fs *FileScope) TriggerScope(tr objectfile.TriggerBlock) *UnitScope {
 	if fs == nil || !fs.Enabled {
-		return &UnitScope{Mode: ModeFull}
+		return fullUnitScope
 	}
 	if s, ok := fs.triggerScopes[triggerKey(tr)]; ok {
 		return s
 	}
-	return &UnitScope{Mode: ModeFull}
+	return fullUnitScope
 }
 
 // Build compares baseBytes and currBytes and classifies every procedure and embedded trigger
@@ -215,6 +231,7 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 		Enabled:       true,
 		procScopes:    make(map[string]*UnitScope),
 		triggerScopes: make(map[string]*UnitScope),
+		currentObj:    currObj,
 	}
 	fs.ChangedLines = ChangedLineNumbers(baseObj.Raw, currObj.Raw)
 
@@ -261,12 +278,12 @@ func Build(baseBytes, currBytes []byte, maxOldFuncLines int) (*FileScope, error)
 
 	// 2. Match CODE procedures by lowercased name (or @ID fallback).
 	if currObj.Code != nil {
-		currCS := cal.ParseCodeSection(currObj.Code.Raw)
+		currCS := currObj.CodeSection()
 		var baseCS *cal.CodeSection
 		baseByName := make(map[string]*cal.ProcDecl)
 		baseByID := make(map[string]*cal.ProcDecl)
 		if baseObj.Code != nil {
-			baseCS = cal.ParseCodeSection(baseObj.Code.Raw)
+			baseCS = baseObj.CodeSection()
 			for _, bp := range baseCS.Procedures {
 				baseByName[strings.ToLower(bp.Name)] = bp
 				if bp.ID != "" {

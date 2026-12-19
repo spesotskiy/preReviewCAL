@@ -26,11 +26,11 @@ import (
 
 // stmtParse is the result of parsing one C/AL statement at token level.
 type stmtParse struct {
-	lastCode int  // index of the statement's last code token (incl. consumed ';')
-	end      int  // token index where the next statement parsing resumes from
+	lastCode    int  // index of the statement's last code token (incl. consumed ';')
+	end         int  // token index where the next statement parsing resumes from
 	unmatchedIf bool // statement is (or ends with) an IF without its own ELSE
-	empty    bool // statement consists only of ';'
-	ok       bool
+	empty       bool // statement consists only of ';'
+	ok          bool
 }
 
 func nextCodeBefore(tokens []cal.Token, idx, limit int) int {
@@ -326,11 +326,11 @@ func blockSingleStatement(tokens []cal.Token, beginIdx, endIdx int) (stmtParse, 
 
 // beginEndCandidate is one eligible BEGIN ... END block found in a pass.
 type beginEndCandidate struct {
-	beginIdx  int
-	endIdx    int
-	afterEnd  int // ';' / ELSE after END, or -1
-	stmt      stmtParse
-	gateTo    int // last token index the ModePartial gate must cover
+	beginIdx int
+	endIdx   int
+	afterEnd int // ';' / ELSE after END, or -1
+	stmt     stmtParse
+	gateTo   int // last token index the ModePartial gate must cover
 }
 
 // trailingSemiRun returns the first token index of the consecutive ';' run
@@ -473,11 +473,106 @@ func candidateSpanTokens(c beginEndCandidate) int {
 // removeUnnecessaryBeginEnd implements task 5C. Returns the rewritten body and
 // diagnostics (lines are relative to fileBaseOffset in obj).
 func removeUnnecessaryBeginEnd(body string, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	return removeUnnecessaryBeginEndWithTokens(body, nil, changedLines, obj, fileBaseOffset)
+}
+
+// containsWordFoldASCII reports whether s contains word using ASCII
+// case-insensitive matching (used for allocation-free lexing guards).
+func containsWordFoldASCII(s, word string) bool {
+	n := len(word)
+	if n == 0 {
+		return true
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		j := 0
+		for ; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			w := word[j]
+			if w >= 'A' && w <= 'Z' {
+				w += 'a' - 'A'
+			}
+			if c != w {
+				break
+			}
+		}
+		if j == n {
+			return true
+		}
+	}
+	return false
+}
+
+// hasPotentialBeginEndCandidate reports whether tokens contain any BEGIN word
+// that could possibly be an eligible (THEN/ELSE/DO/':' preceded) block. The
+// outermost body BEGIN (the first code token) is never eligible, so a body
+// whose only BEGIN is that outermost one can return immediately without case
+// classification or candidate parsing. Fragments such as
+// "IF X THEN BEGIN Y := 1; END;" keep their single eligible BEGIN because it is
+// not the first code token.
+func hasPotentialBeginEndCandidate(tokens []cal.Token) bool {
+	firstCode := -1
+	beginCount := 0
+	firstCodeIsBegin := false
+	hasPotential := false
+	for i := range tokens {
+		if tokens[i].IsTrivia() || tokens[i].Kind == cal.TokEOF {
+			continue
+		}
+		if firstCode == -1 {
+			firstCode = i
+		}
+		if !isStructWord(tokens, i, "BEGIN") {
+			continue
+		}
+		beginCount++
+		if i == firstCode {
+			firstCodeIsBegin = true
+		}
+		if hasPotential {
+			continue
+		}
+		prev := cal.PrevCode(tokens, i-1)
+		if prev == -1 || isMemberAccess(tokens, prev) {
+			continue
+		}
+		if isStructWord(tokens, prev, "THEN") || isStructWord(tokens, prev, "ELSE") ||
+			isStructWord(tokens, prev, "DO") || tokens[prev].Kind == cal.TokColon {
+			hasPotential = true
+		}
+	}
+	if beginCount == 0 {
+		return false
+	}
+	if beginCount == 1 && firstCodeIsBegin {
+		return false
+	}
+	return hasPotential
+}
+
+// removeUnnecessaryBeginEndWithTokens is removeUnnecessaryBeginEnd accepting a
+// caller-provided token slice for the initial body (nil falls back to cal.Lex).
+// The token slice is never mutated; it is only reused on pass 0.
+func removeUnnecessaryBeginEndWithTokens(body string, initTokens []cal.Token, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
 	cur := body
 	var diags []Diagnostic
 
 	for pass := 0; pass < 10; pass++ {
-		tokens := cal.Lex(cur)
+		if !containsWordFoldASCII(cur, "BEGIN") {
+			break
+		}
+		var tokens []cal.Token
+		if pass == 0 && initTokens != nil {
+			tokens = initTokens
+		} else {
+			tokens = cal.Lex(cur)
+		}
+		if !hasPotentialBeginEndCandidate(tokens) {
+			break
+		}
 		caseColons, caseElses := classifyCaseTokens(tokens)
 
 		var cands []beginEndCandidate
@@ -645,4 +740,3 @@ func removeUnnecessaryBeginEnd(body string, changedLines map[int]bool, obj *obje
 
 	return cur, diags
 }
-
