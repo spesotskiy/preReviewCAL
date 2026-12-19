@@ -19,6 +19,7 @@
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; издатели событий исключены; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L143), [events_rules_test.go](internal/rules/events_rules_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL012](#cal012) | Приводит регистр идентификаторов к объявлению | [rules_test.go](internal/rules/rules_test.go#L24), [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) |
 | [CAL013](#cal013) | Добавляет префикс Temp временным локальным Record | [cal013_temp_test.go](internal/rules/cal013_temp_test.go) |
+| [CAL014](#cal014) | Проверяет суффикс глобальной TextConst по её использованию | [cal014_textconst_suffix_test.go](internal/rules/cal014_textconst_suffix_test.go) |
 | [CAL015](#cal015) | Опциональный автофикс (AL AA0021): стабильная сортировка локальных объявлений `VAR` по группам типов | [cal015_var_order_test.go](internal/rules/cal015_var_order_test.go) |
 | [CAL020](#cal020) | Добавляет `()` к вызовам без аргументов, убирает у `EXIT()`; типобезопасен и не трогает DotNet/Automation/OCX | [rules_test.go](internal/rules/rules_test.go#L24), [dotnet_guard_test.go](internal/rules/dotnet_guard_test.go), [type_safe_methods_test.go](internal/rules/type_safe_methods_test.go) |
 | [CAL021](#cal021) | Удаляет избыточные скобки без склейки токенов | [rules_test.go](internal/rules/rules_test.go#L24), [parens_rules_test.go](internal/rules/parens_rules_test.go) |
@@ -35,7 +36,7 @@
 | [CAL040](#cal040) | Уникальность числовых ID объектов, секций и `@anchor` после git-слияний (`--priority-ref`) | [cal040_test.go](internal/cli/cal040_test.go), [uniqueness_test.go](internal/uniqueness/uniqueness_test.go) |
 | [CAL041](#cal041) | Уникальность имён в области видимости после git-слияний (только diff-режим; опция `renameSuffix`) | [cal041_test.go](internal/rules/cal041_test.go) |
 | [CAL050](#cal050) | Только warning (AL AA0131): несовпадение числа плейсхолдеров `%1..%99` (и `#1###` в `STRSUBSTNO`) и аргументов в `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` | [cal050_placeholders_test.go](internal/rules/cal050_placeholders_test.go) |
-| [CAL051](#cal051) | Только warning (AL AA0462): формула даты в `CALCDATE(...)` должна быть в угловых скобках `<...>` | [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) |
+| [CAL051](#cal051) | Проверяет скобки в `CALCDATE`, опционально исправляет подтверждённые формулы ENU | [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) |
 | [CAL052](#cal052) | Опциональный автофикс для `COUNT` (AL AA0181, AA0233, LC0081) — `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `\|`, `&`, `<`/`>`, ведущий `@`) в `SETRANGE` вместо `SETFILTER` | [cal053_setrange_test.go](internal/rules/cal053_setrange_test.go) |
 | [CAL054](#cal054) | Только warning (AL AA0224): число опций в `OptionCaptionML` не совпадает с `OptionString` | [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) |
@@ -53,6 +54,7 @@
 | [CAL070](#cal070) | Только warning (AL LC0017): прямая запись в `FlowField` без поясняющего комментария | [cal070_flowfield_assign_test.go](internal/rules/cal070_flowfield_assign_test.go) |
 | [CAL071](#cal071) | Только warning — запуск триггера на временной записи | [record_calls_test.go](internal/rules/record_calls_test.go) |
 | [CAL073](#cal073) | Только warning (AL LC0071): сброс `VAR`-параметра `IsHandled` в `[EventSubscriber]` (`:= FALSE` или `CLEAR`) | [cal073_ishandled_reset_test.go](internal/rules/cal073_ishandled_reset_test.go) |
+| [CAL074](#cal074) | Действие Page без обработчика и RunObject | [cal074_empty_action_test.go](internal/rules/cal074_empty_action_test.go) |
 
 ---
 
@@ -497,6 +499,24 @@
 Для глобальных переменных и параметров правило выдаёт только предупреждение. Переименование также пропускается в частичном diff, в процедурах событий, при неразрешённом `WITH` и при риске конфликта с полями неявного `Rec`.
 
 Префикс `Temp` у обычного Record требует ручной проверки. Возможно, в объявлении пропустили `TEMPORARY`. Автоматически менять тип записи опасно.
+
+---
+
+<a id="cal014"></a>
+### CAL014 — суффикс глобальной TextConst (AA0074)
+
+После CAL004 и CAL006 правило собирает все ссылки на константу в процедурах и триггерах. `ERROR` и второй аргумент `FIELDERROR` требуют `Err`, `CONFIRM` — `Qst`, `MESSAGE` и `STRMENU` — `Msg`. Вложенный `STRSUBSTNO` наследует роль внешнего вызова.
+
+При `"CAL014": {"autoFix": true}` объявление и все связанные ссылки переименовываются вместе. В этом примере `Text001` станет `Text001Err` в обеих строках.
+
+```cal
+      Text001@1000 : TextConst 'ENU=Missing %1;RUS=Нет %1';
+      ERROR(STRSUBSTNO(Text001,No));
+```
+
+По умолчанию выдаётся предупреждение. Правило сохраняет идентификаторы `@ID`, кавычки и переводы. Оно пропускает смешанные роли, внешние ссылки, неоднозначные обращения, конфликты имён, имена длиннее 30 символов после правки и неполный diff. Если для проверки конфликта нужна отсутствующая схема таблицы, переименование недоступно. В редакторе это отдельная правка, исключённая из `source.fixAll`.
+
+**Тесты** [классификация](internal/rules/cal014_textconst_suffix_test.go) и [интеграция](internal/rules/wave9_integration_test.go).
 
 ---
 
@@ -1006,7 +1026,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 ---
 
-## 5. Проверки кода и схемы (CAL050–CAL073)
+## 5. Проверки кода и схемы (CAL050–CAL074)
 
 Все правила этого раздела **не изменяют код** и выдают только предупреждения с точными номерами строк итогового файла. В diff-режиме нетронутые процедуры и триггеры пропускаются, а в частично изменённых проверяются только изменённые строки (если ниже не указано иное).
 
@@ -1053,7 +1073,15 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
       CalcDateMgt.CALCDATE('1M', TODAY());                    // НЕ трогать: метод объекта
 ```
 
-**Тесты:** [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go)
+По умолчанию CAL051 только предупреждает. Угловые скобки переключают разбор на независимый от языка формат. Перед включением проверьте в целевой NAV, что обе записи дают одну дату для нужных опорных дат, в том числе на границе месяца. Перечислите проверенные литералы без кавычек C/AL и угловых скобок. Пример настройки после проверки `1M` и `-2D` в ENU
+
+```json
+{"rules":{"CAL051":{"autoFix":true,"sourceLocale":"ENU","verifiedFormulas":["1M","-2D"]}}}
+```
+
+Поддерживается одно смещение со знаком или без него, числом от 1 до 999 без ведущих нулей и единицей `D`, `W`, `M`, `Q` или `Y`. Список сопоставляется точно. При другой или неизвестной локали, внутри `WITH`, для составных выражений, `TextConst` и `STRSUBSTNO` правок нет. Язык отчётов не задаёт локаль NAV.
+
+**Тесты** [диагностика](internal/rules/cal051_calcdate_test.go) и [безопасность правок](internal/rules/cal051_fix_test.go).
 
 ---
 
@@ -1375,6 +1403,25 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 ```
 
 **Тесты:** [cal073_ishandled_reset_test.go](internal/rules/cal073_ishandled_reset_test.go)
+
+---
+
+<a id="cal074"></a>
+### CAL074 — действие страницы без эффекта (AA0194)
+
+В блоках `ACTIONS` страницы правило проверяет каждое действие после очистки CAL001. В примере предупреждение относится только к `ShowDetails`. У соседнего действия есть собственный `RunObject`.
+
+```cal
+    ActionList=ACTIONS
+    {
+      { 1;0;Action;Name=ShowDetails;OnAction=BEGIN END; }
+      { 2;0;Action;Name=ShowOrders;RunObject=Page 42; }
+    }
+```
+
+Пустой обработчик и обработчик с одними комментариями не выполняют команд. Группы, контейнеры, разделители, системные действия и неоднозначные записи пропускаются. CAL074 не удаляет действия.
+
+**Тесты** [cal074_empty_action_test.go](internal/rules/cal074_empty_action_test.go).
 
 ---
 

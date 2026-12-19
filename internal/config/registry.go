@@ -82,6 +82,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleParamSuffix, Name: "param-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleIdentifierCasing, Name: "identifier-casing", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 9, Scope: ScopeObject},
 	{ID: RuleTempPrefix, Name: "temp-prefix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
+	{ID: RuleTextConstSuffix, Name: "textconst-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 5, Scope: ScopeObject},
 	{ID: RuleLocalVarOrder, Name: "local-var-order", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleCallParens, Name: "call-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 10, Scope: ScopeUnit},
 	{ID: RuleRedundantParens, Name: "redundant-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},
@@ -98,7 +99,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleNumericIDUniqueness, Name: "numeric-id-uniqueness", Category: CategoryRefactor, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 0, Scope: ScopeWorkspace},
 	{ID: RuleDuplicateName, Name: "duplicate-name", Category: CategoryCleanup, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 1, Scope: ScopeObject},
 	{ID: RuleStringPlaceholders, Name: "string-placeholders", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
-	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleSetRangeFilter, Name: "setrange-filter", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleOptionCaptionCount, Name: "option-caption-count", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
@@ -116,6 +117,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleFlowFieldAssign, Name: "flowfield-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleIsHandledReset, Name: "ishandled-reset", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleEmptyAction, Name: "empty-action", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
 }
 
 // ruleMetaIndex maps a canonical rule code to its position in ruleMetaTable.

@@ -343,12 +343,9 @@ func TestDupCandidatesSoundOnCorpus(t *testing.T) {
 	}
 }
 
-// TestElidedDeclarationsMatchFullParse checks that the body-elided declaration
-// parse agrees with cal.ParseCodeSection / cal.ParseTrigger on every corpus
-// object: same procedures (name, ID, kind), same declarations for every unit
-// that CAL041 inspects, and the same trigger local declarations.
-func TestElidedDeclarationsMatchFullParse(t *testing.T) {
-	checked, fallback := 0, 0
+// Compare the cached declarations after the candidate check with a fresh parse.
+func TestCachedDeclarationsMatchFullParse(t *testing.T) {
+	checked := 0
 	for _, tc := range dupCorpus(t) {
 		fscope, err := diffscope.Build(tc.base, tc.curr, config.Default().Diff.MaxOldFunctionLines)
 		if err != nil {
@@ -359,31 +356,31 @@ func TestElidedDeclarationsMatchFullParse(t *testing.T) {
 		if err != nil {
 			continue
 		}
+		ctx := dupCtx{obj: obj, fscope: fscope}
+		ctx.dupCandidatesPossible()
 		if obj.Code != nil {
-			if !assertElidedCodeMatches(t, tc.name, obj.Code.Raw, fscope) {
-				fallback++
-			} else {
-				checked++
-			}
+			assertCachedCodeMatches(t, tc.name, obj, fscope)
+			checked++
 		}
 		for ti, tr := range obj.Triggers {
-			if fscope.TriggerScope(tr).Mode == diffscope.ModeSkip {
-				continue
+			if fscope.TriggerScope(tr).Mode != diffscope.ModeSkip {
+				td := obj.ParseTrigger(tr)
+				if td != obj.ParseTrigger(tr) || dumpVarSection(td.LocalVars) != dumpVarSection(cal.ParseTrigger(tr.Raw).LocalVars) {
+					t.Fatalf("%s: trigger %d cache mismatch", tc.name, ti)
+				}
 			}
-			assertElidedTriggerMatches(t, fmt.Sprintf("%s trigger %d", tc.name, ti), tr.Raw)
 		}
 	}
-	t.Logf("elided CODE sections verified: %d; fallbacks to full parse: %d", checked, fallback)
 	if checked == 0 {
-		t.Fatalf("no CODE section went through the elided parse")
+		t.Fatal("no CODE sections checked")
 	}
 }
 
-// TestElidedDeclarationsLexicalEdgeCases covers literals and comments that the
-// body scanner must read exactly like the lexer: quoted names with doubled
+// TestCachedDeclarationsLexicalEdgeCases covers literals and comments that the
+// candidate check must handle: quoted names with doubled
 // quotes, keywords in strings and comments, CASE blocks, date literals and
 // unit keywords in comments.
-func TestElidedDeclarationsLexicalEdgeCases(t *testing.T) {
+func TestCachedDeclarationsLexicalEdgeCases(t *testing.T) {
 	body := `    PROCEDURE "Odd ""Name"""@1();
     VAR
       Txt@1000 : TextConst 'ENU=END BEGIN;RUS=Конец';
@@ -427,21 +424,20 @@ func TestElidedDeclarationsLexicalEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("objectfile.Parse: %v", err)
 	}
-	if !assertElidedCodeMatches(t, "lexical edge cases", obj.Code.Raw, fscope) {
-		t.Fatalf("lexical edge cases fell back to the full parse")
+	ctx := dupCtx{obj: obj, fscope: fscope}
+	if ctx.dupCandidatesPossible() {
+		t.Fatal("body-only change should stay on the clean path")
 	}
+	assertCachedCodeMatches(t, "lexical edge cases", obj, fscope)
 }
 
-// assertElidedCodeMatches reports false when the elided parse declined the
-// input (the caller then uses the full pass).
-func assertElidedCodeMatches(t *testing.T, name, code string, fscope *diffscope.FileScope) bool {
+func assertCachedCodeMatches(t *testing.T, name string, obj *objectfile.ObjectFile, fscope *diffscope.FileScope) {
 	t.Helper()
-	el, ok := elidedCodeSection(code, fscope)
-	if !ok {
-		return false
+	el := obj.CodeSection()
+	if el != obj.CodeSection() {
+		t.Fatal("CODE section was not cached")
 	}
-	full := cal.ParseCodeSection(code)
-
+	full := cal.ParseCodeSection(obj.Code.Raw)
 	keys := func(ps []*cal.ProcDecl) []string {
 		out := make([]string, 0, len(ps))
 		for _, p := range ps {
@@ -451,9 +447,9 @@ func assertElidedCodeMatches(t *testing.T, name, code string, fscope *diffscope.
 		return out
 	}
 	if fk, ek := keys(full.Procedures), keys(el.Procedures); strings.Join(fk, "\n") != strings.Join(ek, "\n") {
-		t.Fatalf("%s: procedure inventory differs:\nfull %v\nelided %v", name, fk, ek)
+		t.Fatalf("%s: procedure inventory differs:\nfull %v\ncached %v", name, fk, ek)
 	}
-	var fullKept, elidedKept []*cal.ProcDecl
+	var fullKept, cachedKept []*cal.ProcDecl
 	for _, p := range full.Procedures {
 		if fscope.ProcScope(p).Mode != diffscope.ModeSkip {
 			fullKept = append(fullKept, p)
@@ -461,32 +457,19 @@ func assertElidedCodeMatches(t *testing.T, name, code string, fscope *diffscope.
 	}
 	for _, p := range el.Procedures {
 		if fscope.ProcScope(p).Mode != diffscope.ModeSkip {
-			elidedKept = append(elidedKept, p)
+			cachedKept = append(cachedKept, p)
 		}
 	}
-	if len(fullKept) != len(elidedKept) {
-		t.Fatalf("%s: %d inspected procedures in full parse, %d elided", name, len(fullKept), len(elidedKept))
+	if len(fullKept) != len(cachedKept) {
+		t.Fatalf("%s: %d inspected procedures in full parse, %d cached", name, len(fullKept), len(cachedKept))
 	}
 	for i := range fullKept {
-		if a, b := dumpProcDecl(fullKept[i]), dumpProcDecl(elidedKept[i]); a != b {
-			t.Fatalf("%s: procedure %q declarations differ:\nfull   %s\nelided %s", name, fullKept[i].Name, a, b)
+		if a, b := dumpProcDecl(fullKept[i]), dumpProcDecl(cachedKept[i]); a != b {
+			t.Fatalf("%s: procedure %q declarations differ:\nfull   %s\ncached %s", name, fullKept[i].Name, a, b)
 		}
 	}
 	if a, b := dumpVarSection(full.GlobalVars), dumpVarSection(el.GlobalVars); a != b {
-		t.Fatalf("%s: global declarations differ:\nfull   %s\nelided %s", name, a, b)
-	}
-	return true
-}
-
-func assertElidedTriggerMatches(t *testing.T, name, raw string) {
-	t.Helper()
-	td, ok := elidedTrigger(raw)
-	if !ok {
-		return
-	}
-	full := cal.ParseTrigger(raw)
-	if a, b := dumpVarSection(full.LocalVars), dumpVarSection(td.LocalVars); a != b {
-		t.Fatalf("%s: trigger local declarations differ:\nfull   %s\nelided %s", name, a, b)
+		t.Fatalf("%s: global declarations differ:\nfull   %s\ncached %s", name, a, b)
 	}
 }
 

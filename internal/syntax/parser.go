@@ -2086,6 +2086,12 @@ func (p *parser) parseStatement() (*Node, bool) {
 	case tok.IsWord("EXIT"):
 		node = p.parseExitStmt()
 	default:
+		// parseExpr leaves delimiters to its caller. A stray delimiter
+		// cannot start a statement: return control to block/loop recovery
+		// instead of repeatedly allocating a zero-width expression.
+		if isExprBoundaryToken(tok) && tok.Kind != TokSemi && !isAssignOp(tok.Kind) {
+			return nil, false
+		}
 		node = p.parseSimpleStmt()
 	}
 	if bodyConsumedSemi {
@@ -2119,13 +2125,6 @@ func (p *parser) parseSimpleStmt() *Node {
 			children = append(children, p.missingNode(pos, "expression"))
 		}
 		return p.finishNode(KindAssignStmt, mark, "", children...)
-	}
-	if left == nil || left.Start == left.End {
-		// No expression consumed; avoid infinite loop by consuming a token if possible.
-		if tok.Kind != TokEOF && !isExprBoundaryToken(tok) && !(tok.Kind == TokIdent && isExprStopWord(tok.Text)) {
-			// parseExpr should have consumed it; be defensive.
-			p.consume()
-		}
 	}
 	return p.finishNode(KindCallStmt, mark, "", left)
 }
@@ -2700,6 +2699,13 @@ func (p *parser) parseCallArgs(children *[]*Node) {
 		if tok.Kind == TokRParen {
 			p.consume()
 			return
+		}
+		if tok.Kind == TokComma {
+			// Keep the following argument inside the same call.
+			p.diagMissing(tok.Start, "expected expression")
+			*children = append(*children, p.missingNode(tok.Start, "expression"))
+			p.consume()
+			continue
 		}
 		if tok.Kind == TokEOF || isExprBoundaryToken(tok) || (tok.Kind == TokIdent && isExprStopWord(tok.Text)) {
 			p.addDiag(open.Start, open.End, "missing ')' to close argument list")

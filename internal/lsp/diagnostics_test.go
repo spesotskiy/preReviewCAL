@@ -664,6 +664,12 @@ func TestResolveWorkspaceRoot(t *testing.T) {
 	if got := resolveWorkspaceRoot(InitializeParams{RootPath: `C:\work\rootpath`}); got != `C:\work\rootpath` {
 		t.Fatalf("rootPath = %q", got)
 	}
+	for _, p := range []string{`\\server\share\folder`, `c:/work/a/../folder`, t.TempDir()} {
+		want, ok := FileURIToPath(PathToFileURI(p))
+		if got := resolveWorkspaceRoot(InitializeParams{RootPath: p}); !ok || got != want {
+			t.Fatalf("rootPath %q = %q, want %q", p, got, want)
+		}
+	}
 	if got := resolveWorkspaceRoot(InitializeParams{}); got != "" {
 		t.Fatalf("empty = %q", got)
 	}

@@ -15,10 +15,12 @@ import (
 
 // tcFrame is one enclosing call/bracket context while scanning a body.
 type tcFrame struct {
-	fn     string // uppercase name of the called function ("DIALOG.UPDATE" -> "UPDATE")
-	argIdx int    // current top-level argument index inside the call
-	excl   bool   // frame excludes its string literals (technical function / IN list)
-	inList bool   // bracket list introduced by IN
+	open      int    // opening token index in the current body
+	fn        string // uppercase name of the called function ("DIALOG.UPDATE" -> "UPDATE")
+	argIdx    int    // current top-level argument index inside the call
+	qualified bool   // call has a receiver ("Recv.FN(...)")
+	excl      bool   // frame excludes its string literals (technical function / IN list)
+	inList    bool   // bracket list introduced by IN
 }
 
 // runHardcodedTextConstRule implements CAL006 (task 6.4): string literals used in
@@ -30,7 +32,7 @@ type tcFrame struct {
 // Suffix by the enclosing call: ERROR/FIELDERROR -> Err, CONFIRM -> Qst,
 // MESSAGE/STRSUBSTNO/STRMENU/DIALOG.* and other expressions -> Msg.
 //
-// Skipped: literals without spaces ('', 'OPEN', 'Selection', '<>0', 'NAV-46640'),
+// Skipped: literals without spaces (”, 'OPEN', 'Selection', '<>0', 'NAV-46640'),
 // all-uppercase/punctuation codes ('SOME CODE 5') and placeholder templates with no
 // letters ('%1 %2 - %3, %4, %5'); CASE labels, comparison operands and IN-lists;
 // technical contexts (SETFILTER, SETRANGE, 3rd argument of FORMAT, CALCDATE,
@@ -179,59 +181,19 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 
 	liftBody := func(body string, changed map[int]bool) []textEdit {
 		tokens := cal.Lex(body)
-		var stack []*tcFrame
 		var edits []textEdit
 
-		for i, tok := range tokens {
-			switch tok.Kind {
-			case cal.TokLParen:
-				fn, qualFn := "", ""
-				if prev := cal.PrevCode(tokens, i-1); prev != -1 &&
-					(tokens[prev].Kind == cal.TokIdent || tokens[prev].Kind == cal.TokQuotedIdent) {
-					fn = strings.ToUpper(tokens[prev].IdentName())
-					dot := cal.PrevCode(tokens, prev-1)
-					if dot != -1 && tokens[dot].Kind == cal.TokDot {
-						rcv := cal.PrevCode(tokens, dot-1)
-						if rcv != -1 && (tokens[rcv].Kind == cal.TokIdent || tokens[rcv].Kind == cal.TokQuotedIdent) {
-							qualFn = strings.ToUpper(tokens[rcv].IdentName()) + "." + fn
-						}
-					}
-				}
-				stack = append(stack, &tcFrame{fn: fn, excl: excludedFn(fn, qualFn)})
-				continue
-			case cal.TokRParen:
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
-				}
-				continue
-			case cal.TokComma:
-				if len(stack) > 0 {
-					stack[len(stack)-1].argIdx++
-				}
-				continue
-			case cal.TokLBracket:
-				in := false
-				if prev := cal.PrevCode(tokens, i-1); prev != -1 && tokens[prev].IsWord("IN") {
-					in = true
-				}
-				stack = append(stack, &tcFrame{inList: in, excl: in})
-				continue
-			case cal.TokRBracket:
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
-				}
-				continue
-			}
-
+		tcWalkFrames(tokens, excludedFn, func(i int, stack []*tcFrame) {
+			tok := tokens[i]
 			if tok.Kind != cal.TokString {
-				continue
+				return
 			}
 			if changed != nil && !changed[tok.Line] {
-				continue
+				return
 			}
 			value := unquoteCALString(tok.Text)
 			if !literalWorthLifting(value) {
-				continue
+				return
 			}
 
 			skip := false
@@ -277,7 +239,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 				}
 			}
 			if skip {
-				continue
+				return
 			}
 
 			suffix := detectTextConstSuffix(stack)
@@ -296,7 +258,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 			}
 			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: name})
 			nReplaced++
-		}
+		})
 		return edits
 	}
 
@@ -382,23 +344,83 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	return spanEdits, diags
 }
 
-// detectTextConstSuffix picks Err/Qst/Msg by the nearest enclosing call
+// tcNoExclusions is the excludedFn of a scan that excludes no call.
+func tcNoExclusions(...string) bool { return false }
+
+// tcWalkFrames scans tokens while tracking the enclosing call and bracket frames.
+// visit runs for every token that is not a bracket, comma or closing token and
+// receives the frames enclosing it. excludedFn decides whether a call frame
+// excludes its string literals.
+func tcWalkFrames(tokens []cal.Token, excludedFn func(names ...string) bool, visit func(i int, stack []*tcFrame)) {
+	var stack []*tcFrame
+	for i, tok := range tokens {
+		switch tok.Kind {
+		case cal.TokLParen:
+			fn, qualFn := "", ""
+			qualified := false
+			if prev := cal.PrevCode(tokens, i-1); prev != -1 &&
+				(tokens[prev].Kind == cal.TokIdent || tokens[prev].Kind == cal.TokQuotedIdent) {
+				qualified = tokens[prev].Kind == cal.TokQuotedIdent || isMemberAccess(tokens, prev)
+				fn = strings.ToUpper(tokens[prev].IdentName())
+				dot := cal.PrevCode(tokens, prev-1)
+				if dot != -1 && tokens[dot].Kind == cal.TokDot {
+					rcv := cal.PrevCode(tokens, dot-1)
+					if rcv != -1 && (tokens[rcv].Kind == cal.TokIdent || tokens[rcv].Kind == cal.TokQuotedIdent) {
+						qualFn = strings.ToUpper(tokens[rcv].IdentName()) + "." + fn
+					}
+				}
+			}
+			stack = append(stack, &tcFrame{open: i, fn: fn, qualified: qualified, excl: excludedFn(fn, qualFn)})
+			continue
+		case cal.TokRParen:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			continue
+		case cal.TokComma:
+			if len(stack) > 0 {
+				stack[len(stack)-1].argIdx++
+			}
+			continue
+		case cal.TokLBracket:
+			in := false
+			if prev := cal.PrevCode(tokens, i-1); prev != -1 && tokens[prev].IsWord("IN") {
+				in = true
+			}
+			stack = append(stack, &tcFrame{inList: in, excl: in})
+			continue
+		case cal.TokRBracket:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			continue
+		}
+		visit(i, stack)
+	}
+}
+
+// textConstCallSuffix is the shared call-to-suffix policy of CAL006 and CAL014:
+// ERROR/FIELDERROR take Err, CONFIRM takes Qst, and MESSAGE, STRSUBSTNO, STRMENU,
+// UPDATE and SHOW take Msg. Other callees have no TextConst role.
+func textConstCallSuffix(fn string) (string, bool) {
+	switch fn {
+	case "ERROR", "FIELDERROR":
+		return "Err", true
+	case "CONFIRM":
+		return "Qst", true
+	case "MESSAGE", "STRSUBSTNO", "STRMENU", "UPDATE", "SHOW":
+		return "Msg", true
+	}
+	return "", false
+}
+
+// detectTextConstSuffix picks Err/Qst/Msg by the enclosing calls
 // (Err/Qst take priority over the default Msg).
 func detectTextConstSuffix(stack []*tcFrame) string {
-	priority := []struct {
-		names  []string
-		suffix string
-	}{
-		{[]string{"ERROR", "FIELDERROR"}, "Err"},
-		{[]string{"CONFIRM"}, "Qst"},
-		{[]string{"MESSAGE", "STRSUBSTNO", "STRMENU", "UPDATE", "SHOW"}, "Msg"},
-	}
-	for _, p := range priority {
+	for _, want := range []string{"Err", "Qst", "Msg"} {
 		for k := len(stack) - 1; k >= 0; k-- {
-			for _, n := range p.names {
-				if stack[k].fn == n {
-					return p.suffix
-				}
+			if suffix, ok := textConstCallSuffix(stack[k].fn); ok && suffix == want {
+				return want
 			}
 		}
 	}

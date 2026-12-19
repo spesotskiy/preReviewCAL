@@ -7,6 +7,7 @@ import (
 
 func FuzzParse(f *testing.F) {
 	seeds := []string{
+		"OBJECT Codeunit 50501 X { CODE { PROCEDURE P@1(); BEGIN CustL.DELETE( , ); END; BEGIN END. } }",
 		"",
 		"OBJECT Codeunit 50100 Demo\r\n{\r\n  CODE\r\n  {\r\n    PROCEDURE Run@1();\r\n    VAR\r\n      X@1000 : Integer;\r\n    BEGIN\r\n      IF X > 0 THEN\r\n        MESSAGE('%1', X);\r\n      IF X > 0 THEN BEGIN X := 0; END;\r\n      REPEAT X := X + 1; UNTIL X > 3;\r\n      CASE X OF 1: Y := 1; ELSE; END;\r\n      WITH Rec DO\r\n        Field := 1;\r\n      EXIT;\r\n    END;\r\n  }\r\n}\r\n",
 		"\xef\xbb\xbfOBJECT Table 50101 Demo\r\n{\n  FIELDS\n  {\n    { 1 ; ; Entry No. ; Integer }\n    { 2 ; ; Amount ; Decimal ; OnValidate=VAR\n      X : Integer;\n    BEGIN\n      X := 1;\n    END;\n    CaptionML=[ENU=Amount;RUS=Сумма] }\n  }\n  KEYS\n  {\n    { ;Entry No. ;Clustered=Yes }\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",

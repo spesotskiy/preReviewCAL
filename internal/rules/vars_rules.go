@@ -13,21 +13,22 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // runUnusedLocalVarRule implements CAL001: remove unused local variables (and empty local VAR sections).
 func runUnusedLocalVarRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
-	return runUnusedLocalVarRuleMode(obj, cfg, fscope, false)
+	return runUnusedLocalVarRuleMode(obj, semantic.NewVariableUses(obj), fscope, false)
 }
 
 // runUnusedLocalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL001
 // unused-local removal (empty triggers/procs are handled separately by Pass 9).
-func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
-	_, diags := runUnusedLocalVarRuleMode(obj, cfg, fscope, true)
+func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, uses *semantic.VariableUses, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runUnusedLocalVarRuleMode(obj, uses, fscope, true)
 	return diags
 }
 
-func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, uses *semantic.VariableUses, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
@@ -41,7 +42,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 		if td.LocalVars == nil || len(td.LocalVars.Decls) == 0 || td.BodyStart < 0 {
 			continue
 		}
-		refs := collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd])
+		refs := uses.Body(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd)
 		edits, localDiags := removeUnusedVars(tr.Raw, td.LocalVars, refs, nil, true, tr.BaseIndent, obj.LineEnding, obj, tr.StartOffset, config.RuleUnusedLocalVar)
 		if analyze {
 			attachVarRemovalFixes(localDiags, edits, tr.StartOffset, "Remove unused variable")
@@ -64,7 +65,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 			if proc.LocalVars == nil || len(proc.LocalVars.Decls) == 0 || proc.BodyStart < 0 {
 				continue
 			}
-			refs := collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd])
+			refs := uses.Body(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd)
 			edits, localDiags := removeUnusedVars(obj.Code.Raw, proc.LocalVars, refs, nil, false, 4, obj.LineEnding, obj, obj.Code.StartOffset, config.RuleUnusedLocalVar)
 			if analyze {
 				attachVarRemovalFixes(localDiags, edits, obj.Code.StartOffset, "Remove unused local variable")
@@ -103,16 +104,16 @@ func attachVarRemovalFixes(diags []Diagnostic, edits []textEdit, baseOffset int,
 
 // runUnusedGlobalVarRule implements CAL002: remove unused global variables.
 func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, cfg *config.Config) ([]objectfile.SpanEdit, []Diagnostic) {
-	return runUnusedGlobalVarRuleMode(obj, cfg, false)
+	return runUnusedGlobalVarRuleMode(obj, semantic.NewVariableUses(obj), false)
 }
 
 // runUnusedGlobalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL002.
-func runUnusedGlobalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config) []Diagnostic {
-	_, diags := runUnusedGlobalVarRuleMode(obj, cfg, true)
+func runUnusedGlobalVarRuleAnalyze(obj *objectfile.ObjectFile, uses *semantic.VariableUses) []Diagnostic {
+	_, diags := runUnusedGlobalVarRuleMode(obj, uses, true)
 	return diags
 }
 
-func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, uses *semantic.VariableUses, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj.Code == nil {
 		return nil, nil
 	}
@@ -129,38 +130,18 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	for _, tr := range obj.Triggers {
 		td := obj.ParseTrigger(tr)
 		if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
-			for k := range collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd]) {
-				used[k] = true
-			}
+			uses.AddGlobals(used, tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd, nil, nil, td.LocalVars)
 		}
 	}
 	for _, proc := range cs.Procedures {
 		if proc.IsEvent {
 			// EVENT MyDotNet@1000::OnSomething -> mark MyDotNet as used!
-			for k := range collectUnqualifiedRefs(proc.RawName) {
+			for k := range semantic.UnqualifiedRefs(proc.RawName) {
 				used[k] = true
 			}
 		}
 		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
-			// Exclude identifiers shadowed by local vars / params of this procedure?
-			// Conservative approach: if referenced anywhere unqualified and NOT shadowed by local/param, mark global used.
-			localNames := make(map[string]bool)
-			for _, p := range proc.Params {
-				localNames[strings.ToLower(p.Name)] = true
-			}
-			if proc.ReturnVar != nil {
-				localNames[strings.ToLower(proc.ReturnVar.Name)] = true
-			}
-			if proc.LocalVars != nil {
-				for _, lv := range proc.LocalVars.Decls {
-					localNames[strings.ToLower(lv.Name)] = true
-				}
-			}
-			for k := range collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd]) {
-				if !localNames[k] {
-					used[k] = true
-				}
-			}
+			uses.AddGlobals(used, obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd, proc.Params, proc.ReturnVar, proc.LocalVars)
 		}
 	}
 
@@ -617,7 +598,7 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 // while any nested BEGIN/END pair or other token is code (so
 // "BEGIN BEGIN END; END;" is NOT empty).
 func bodyCodeState(body string) (hasCode bool, hasComments bool) {
-	tokens := cal.Lex(body)
+	tokens := semantic.TokenizeCode(body)
 	beginIdx := -1
 	endIdx := -1
 	depth := 0
@@ -677,7 +658,7 @@ func bodyCodeState(body string) (hasCode bool, hasComments bool) {
 // unlike collectUnqualifiedRefs which skips dotted names.
 func collectAllIdentRefs(text string) map[string]bool {
 	refs := make(map[string]bool)
-	for _, tok := range cal.Lex(text) {
+	for _, tok := range semantic.TokenizeCode(text) {
 		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
 			continue
 		}

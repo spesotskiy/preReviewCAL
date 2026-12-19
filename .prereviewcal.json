@@ -61,6 +61,7 @@
     "CAL011": { "enabled": true, "suffix": "P", "excludePattern": "(?i)(^|/)TEST/", "placement": "summary" },
     "CAL012": { "enabled": true, "placement": "summary" },
     "CAL013": { "enabled": true, "autoFix": true, "placement": "summary" },
+    "CAL014": { "enabled": true, "autoFix": false, "placement": "summary" },
     "CAL015": { "enabled": true, "autoFix": false, "placement": "summary" },
     "CAL020": { "enabled": true, "placement": "summary" },
     "CAL021": { "enabled": true, "placement": "summary" },
@@ -77,7 +78,7 @@
     "CAL040": { "enabled": true, "placement": "inline", "severity": "error" },
     "CAL041": { "enabled": true, "renameSuffix": "", "placement": "inline", "severity": "error" },
     "CAL050": { "enabled": true, "placement": "inline" },
-    "CAL051": { "enabled": true, "placement": "inline", "severity": "error" },
+    "CAL051": { "enabled": true, "autoFix": false, "placement": "inline", "severity": "error" },
     "CAL052": { "enabled": true, "autoFix": true, "placement": "inline" },
     "CAL053": { "enabled": true, "placement": "inline" },
     "CAL054": { "enabled": true, "placement": "inline", "severity": "error" },
@@ -94,6 +95,7 @@
     "CAL069": { "enabled": true, "placement": "inline" },
     "CAL070": { "enabled": true, "placement": "inline" },
     "CAL071": { "enabled": true, "placement": "inline" },
-    "CAL073": { "enabled": true, "placement": "inline" }
+    "CAL073": { "enabled": true, "placement": "inline" },
+    "CAL074": { "enabled": true, "placement": "inline" }
   }
 }

@@ -8,6 +8,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // runNoWithRule implements CAL005: forbid WITH ... DO and replace it by prefixing fields/methods
@@ -63,79 +64,6 @@ func runNoWithRule(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfil
 	return edits, diags
 }
 
-type localScope struct {
-	vars map[string]*cal.VarDecl // local variables, parameters, return value (or test fixtures)
-	osym *objectSymbols          // parent object-level symbols (globals, procs, dataItems, ownFields)
-}
-
-// lookupVar resolves a lowercased variable name in local scope first, falling back to object globals.
-func (s *localScope) lookupVar(lower string) (*cal.VarDecl, bool) {
-	if s == nil {
-		return nil, false
-	}
-	if vd, ok := s.vars[lower]; ok {
-		return vd, true
-	}
-	if s.osym != nil {
-		if vd, ok := s.osym.globals[lower]; ok {
-			return vd, true
-		}
-	}
-	return nil, false
-}
-
-// knownName reports whether the lowercased identifier is a declared variable,
-// object procedure, DataItem or own-table field (never a builtin reference).
-func (s *localScope) knownName(lower string) bool {
-	if s == nil {
-		return false
-	}
-	if _, ok := s.vars[lower]; ok {
-		return true
-	}
-	if s.osym != nil {
-		if _, ok := s.osym.globals[lower]; ok {
-			return true
-		}
-		if _, ok := s.osym.procs[lower]; ok {
-			return true
-		}
-		if _, ok := s.osym.dataItems[lower]; ok {
-			return true
-		}
-		if _, ok := s.osym.ownFields[lower]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func buildLocalScope(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) *localScope {
-	n := len(params)
-	if retVar != nil {
-		n++
-	}
-	if localVars != nil {
-		n += len(localVars.Decls)
-	}
-	var vars map[string]*cal.VarDecl
-	if n > 0 {
-		vars = make(map[string]*cal.VarDecl, n)
-		for _, p := range params {
-			vars[strings.ToLower(p.Name)] = p
-		}
-		if retVar != nil {
-			vars[strings.ToLower(retVar.Name)] = retVar
-		}
-		if localVars != nil {
-			for _, v := range localVars.Decls {
-				vars[strings.ToLower(v.Name)] = v
-			}
-		}
-	}
-	return &localScope{vars: vars, osym: osym}
-}
-
 func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, baseFileOffset int, eol string, indentSize int) (string, []Diagnostic, []int) {
 	var diags []Diagnostic
 	var origins []int
@@ -168,7 +96,7 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 	// (field / record method / public procedure / known variable / builtin). Otherwise the
 	// block is left untouched and a warning is emitted.
 	for {
-		tokens := cal.Lex(cur)
+		tokens := semantic.TokenizeCode(cur)
 		var changedLines map[int]bool
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(cur)
@@ -330,17 +258,11 @@ func eliminateWithInBody(body string, scope *localScope, osym *objectSymbols, ob
 // resolveWithSchema resolves the WITH target to an object schema from the
 // current object or the WorkspaceIndex. Returns nil when the schema is unavailable.
 func resolveWithSchema(recExpr string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *objectfile.TableSchema {
-	recKey := strings.ToLower(strings.Trim(recExpr, `"`))
-	if recKey == "rec" || recKey == "xrec" {
-		return lookupTableSchema(obj, ws, obj.SourceTable)
+	var core *semantic.Scope
+	if scope != nil {
+		core = scope.ensureCore()
 	}
-	if vd, ok := scope.lookupVar(recKey); ok && vd.SubtypeID > 0 {
-		switch strings.ToLower(vd.BaseType) {
-		case "record", "codeunit", "page", "report", "query", "xmlport", "port":
-			return lookupObjectSchema(obj, ws, vd.BaseType, vd.SubtypeID)
-		}
-	}
-	return lookupTableSchema(obj, ws, osym.dataItems[recKey])
+	return semantic.ResolveWithSchema(recExpr, core, osym.semanticSymbols(), obj, ws)
 }
 
 // containsWithKeyword reports whether an unqualified WITH keyword occurs between
@@ -512,7 +434,7 @@ type callArgFrame struct {
 // the resolved object schema (fields or public procedures). Unresolvable names are
 // returned as "unknowns" so the caller can refuse the WITH elimination.
 func prefixWithIdentifiers(fragment string, recExpr string, scope *localScope, osym *objectSymbols, tableSchema *objectfile.TableSchema) (string, []string) {
-	tokens := cal.Lex(fragment)
+	tokens := semantic.TokenizeCode(fragment)
 	var edits []textEdit
 	var unknowns []string
 	unknownSeen := make(map[string]bool)

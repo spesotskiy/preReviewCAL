@@ -17,7 +17,7 @@ import (
 // exactly this set, so a rule added to config.go without metadata fails here.
 var registryRuleIDs = []string{
 	config.RuleUnusedLocalVar, config.RuleUnusedGlobalVar, config.RuleUnusedParam,
-	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleNoWith,
+	config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleTextConstSuffix, config.RuleNoWith,
 	config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
 	config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID, config.RuleIndentation,
 	config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing,
@@ -28,16 +28,16 @@ var registryRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 }
 
 var readOnlyRuleIDs = []string{
-	config.RuleStringPlaceholders, config.RuleCalcDateFormula,
+	config.RuleStringPlaceholders,
 	config.RuleSetRangeFilter, config.RuleOptionCaptionCount,
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 }
 
 var formatRuleIDs = []string{
@@ -191,7 +191,7 @@ func TestRegistryMatchesConfigDefaults(t *testing.T) {
 
 func TestDefaultPlacementInlineSet(t *testing.T) {
 	wantInline := map[string]bool{
-		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true,
+		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true, config.RuleEmptyAction: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true, config.RuleDuplicateName: true,
 		config.RuleStringPlaceholders: true, config.RuleCalcDateFormula: true, config.RuleRecordAccess: true,
 		config.RuleSetRangeFilter: true, config.RuleOptionCaptionCount: true, config.RuleEventSignature: true,
@@ -262,7 +262,7 @@ func TestReadOnlyRulesAreNotFixable(t *testing.T) {
 func TestPhaseOrderMatchesEngine(t *testing.T) {
 	engineOrder := []string{
 		config.RuleNumericIDUniqueness, config.RuleDuplicateName, config.RuleNoWith,
-		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst,
+		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleTextConstSuffix,
 		config.RuleUnusedGlobalVar, config.RuleUnusedParam,
 		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
 		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID,
@@ -274,7 +274,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 	}
 	prev := -1
 	for _, id := range engineOrder {

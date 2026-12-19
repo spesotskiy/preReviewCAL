@@ -562,3 +562,20 @@ func BenchmarkSyntaxParseLargeCodeunit(b *testing.B) {
 		benchSink = tree
 	}
 }
+
+func TestStatementRecoveryAtDelimiters(t *testing.T) {
+	for _, bad := range []string{"CustL.DELETE( , );", "DoIt(1,,2);", ",", ")", "]", ":", ".", "::", "REPEAT , UNTIL TRUE;", "IF TRUE THEN ) ;"} {
+		t.Run(bad, func(t *testing.T) {
+			src := "OBJECT Codeunit 50501 X { CODE { PROCEDURE P@1(); BEGIN " + bad + " END; PROCEDURE NextProc@2(); BEGIN EXIT; END; BEGIN END. } }"
+			tree := Parse([]byte(src))
+			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) == 0 || len(tree.Diagnostics) > 8 {
+				t.Fatalf("expected bounded recovery, got %+v", tree.Diagnostics)
+			}
+			procs := tree.FastProcHeaders()
+			if len(procs) != 2 || procs[1].Name != "NextProc" {
+				t.Fatalf("lost next procedure: %+v", procs)
+			}
+		})
+	}
+}

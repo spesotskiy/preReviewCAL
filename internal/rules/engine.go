@@ -11,6 +11,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 	"prereviewcal/internal/uniqueness"
 )
 
@@ -588,6 +589,15 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	// CAL014 needs the complete set of globals after CAL004 and CAL006.
+	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runTextConstSuffixRuleMode(obj, cfg, ws, fscope, lineMap, false)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 4b: CAL002 (unused-global-var) & CAL003 (unused-param).
 	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
@@ -688,6 +698,14 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
+		if err := bodyPass(func(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
+			return calcDateBody(b, cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas, false)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 10 still reports comparisons that were not safe to replace.
 	if cfg.AutoFixEnabled(config.RuleRecordAccess) {
 		if err := bodyPass(fixCountComparisons); err != nil {
@@ -771,9 +789,10 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -794,7 +813,10 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			allDiags = append(allDiags, runStringPlaceholderCheck(finalObj, cfg, fscope)...)
 		}
 		if calcDateCheck {
-			allDiags = append(allDiags, runCalcDateFormulaCheck(finalObj, cfg, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
+				_, ds := calcDateBody(b, nil, false)
+				return ds
+			})...)
 		}
 		if recordAccessCheck {
 			allDiags = append(allDiags, recordBodies.check(checkRecordAccessUnit)...)
@@ -845,6 +867,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if isHandledResetCheck {
 			allDiags = append(allDiags, runIsHandledResetCheck(finalObj, cfg, fscope)...)
+		}
+		if emptyActionCheck {
+			allDiags = append(allDiags, checkPageActions(finalObj, fscope, lineMap)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
@@ -996,9 +1021,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		_, d := runNoWithRule(obj, cfg, ws, fscope)
 		collect(d)
 	}
+	uses := semantic.NewVariableUses(obj)
 	// Pass 2: CAL001 (unused local variables).
 	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		collect(runUnusedLocalVarRuleAnalyze(obj, cfg, fscope))
+		collect(runUnusedLocalVarRuleAnalyze(obj, uses, fscope))
 	}
 	// Pass 3: CAL004 (local TextConst promotion).
 	if cfg.IsRuleEnabled(config.RuleLocalTextConst) {
@@ -1010,9 +1036,13 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		_, d := runHardcodedTextConstRule(obj, cfg, fscope)
 		collect(d)
 	}
+	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
+		_, d := runTextConstSuffixRuleMode(obj, cfg, ws, fscope, nil, true)
+		collect(d)
+	}
 	// Pass 4b: CAL002 (unused global variables) & CAL003 (unused parameters).
 	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
-		collect(runUnusedGlobalVarRuleAnalyze(obj, cfg))
+		collect(runUnusedGlobalVarRuleAnalyze(obj, uses))
 	}
 	if cfg.IsRuleEnabled(config.RuleUnusedParam) {
 		_, d := runUnusedParamRule(obj, cfg, fscope)
@@ -1141,9 +1171,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
 			recordBodies = ensureBodies()
@@ -1155,7 +1186,14 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 			collect(runStringPlaceholderCheck(obj, cfg, fscope))
 		}
 		if calcDateCheck {
-			collect(runCalcDateFormulaCheck(obj, cfg, fscope))
+			var verified []string
+			if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
+				verified = cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas
+			}
+			collect(recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
+				_, ds := calcDateBody(b, verified, true)
+				return ds
+			}))
 		}
 		if recordAccessCheck {
 			ds := recordBodies.check(checkRecordAccessUnit)
@@ -1210,6 +1248,9 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		if isHandledResetCheck {
 			collect(runIsHandledResetCheck(obj, cfg, fscope))
+		}
+		if emptyActionCheck {
+			collect(runEmptyActionCheck(obj, fscope))
 		}
 	}
 
@@ -1549,22 +1590,7 @@ func sortAndFilterSpanEdits(edits []objectfile.SpanEdit) []objectfile.SpanEdit {
 
 // collectUnqualifiedRefs returns lowercased identifier names referenced without a leading '.' or '::'.
 func collectUnqualifiedRefs(body string) map[string]bool {
-	refs := make(map[string]bool)
-	tokens := cal.Lex(body)
-	for i, tok := range tokens {
-		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
-			continue
-		}
-		prev := cal.PrevCode(tokens, i-1)
-		if prev != -1 && (tokens[prev].Kind == cal.TokDot || tokens[prev].Kind == cal.TokScope) {
-			continue
-		}
-		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
-			continue
-		}
-		refs[strings.ToLower(tok.IdentName())] = true
-	}
-	return refs
+	return semantic.UnqualifiedRefs(body)
 }
 
 // isMemberAccess reports whether token at idx is preceded by '.' or '::'.
@@ -1610,188 +1636,5 @@ func matchOpenBack(tokens []cal.Token, closeIdx int, open, close cal.TokenKind) 
 // member-access chain ending at recvIdx (traversing dots, calls and indexers back),
 // or the unchanged recvIdx / -1 when the chain cannot be resolved.
 func chainRootIdx(tokens []cal.Token, recvIdx int) int {
-	i := recvIdx
-	for i >= 0 {
-		switch tokens[i].Kind {
-		case cal.TokRParen:
-			lp := matchOpenBack(tokens, i, cal.TokLParen, cal.TokRParen)
-			if lp <= 0 {
-				return -1
-			}
-			i = cal.PrevCode(tokens, lp-1)
-			continue
-		case cal.TokRBracket:
-			lb := matchOpenBack(tokens, i, cal.TokLBracket, cal.TokRBracket)
-			if lb <= 0 {
-				return -1
-			}
-			i = cal.PrevCode(tokens, lb-1)
-			continue
-		}
-		p := cal.PrevCode(tokens, i-1)
-		if p == -1 || tokens[p].Kind != cal.TokDot {
-			break
-		}
-		i = cal.PrevCode(tokens, p-1)
-	}
-	return i
-}
-
-// chainRootVar resolves the leftmost receiver of the member-access chain that
-// ends at recvIdx (the token directly before a '.') and returns its declaration,
-// or nil. Call results A.B(x).C and indexers A[i].C are traversed back to A.
-func chainRootVar(tokens []cal.Token, recvIdx int, scope *localScope) *cal.VarDecl {
-	if scope == nil {
-		return nil
-	}
-	i := chainRootIdx(tokens, recvIdx)
-	if i < 0 || i >= len(tokens) {
-		return nil
-	}
-	t := tokens[i]
-	if t.Kind != cal.TokIdent && t.Kind != cal.TokQuotedIdent {
-		return nil
-	}
-	vd, _ := scope.lookupVar(strings.ToLower(t.IdentName()))
-	return vd
-}
-
-// directReceiverInfo resolves the immediate receiver of a member access (the token
-// directly before the '.') to a NAV base type. recvIdx is the index of that token
-// (or of the ']' closing an indexer on the root identifier). It returns ok = false
-// for chained receivers (A.B.C, A.B().C) and call results (Func().Method), where
-// the intermediate type is unknown (prereview bugs #3, task 1).
-func directReceiverInfo(tokens []cal.Token, recvIdx int, scope *localScope, osym *objectSymbols) (baseType string, subtypeID int, ok bool) {
-	if recvIdx < 0 || recvIdx >= len(tokens) {
-		return "", 0, false
-	}
-	// Skip a trailing indexer: Arr[...]  ->  root identifier.
-	if tokens[recvIdx].Kind == cal.TokRBracket {
-		lb := matchOpenBack(tokens, recvIdx, cal.TokLBracket, cal.TokRBracket)
-		if lb < 0 {
-			return "", 0, false
-		}
-		recvIdx = cal.PrevCode(tokens, lb-1)
-		if recvIdx < 0 || recvIdx >= len(tokens) {
-			return "", 0, false
-		}
-	}
-	// Chain receiver A.B.C, call result Func().Method, or Option value Type::Opt: intermediate type unknown.
-	if p := cal.PrevCode(tokens, recvIdx-1); p != -1 && (tokens[p].Kind == cal.TokDot || tokens[p].Kind == cal.TokRParen || tokens[p].Kind == cal.TokScope) {
-		return "", 0, false
-	}
-	t := tokens[recvIdx]
-	if t.Kind != cal.TokIdent && t.Kind != cal.TokQuotedIdent {
-		return "", 0, false
-	}
-	lower := strings.ToLower(t.IdentName())
-	if scope != nil {
-		if vd, isVar := scope.lookupVar(lower); isVar && vd != nil {
-			return vd.BaseType, vd.SubtypeID, true
-		}
-	}
-	if osym != nil {
-		if tableID, isDI := osym.dataItems[lower]; isDI {
-			return "Record", tableID, true
-		}
-	}
-	if t.Kind == cal.TokQuotedIdent {
-		return "", 0, false
-	}
-	switch strings.ToUpper(t.Text) {
-	case "REC", "XREC":
-		st := 0
-		if osym != nil {
-			st = osym.sourceTable
-		}
-		return "Record", st, true
-	case "CURRPAGE":
-		return "CurrPage", 0, true
-	case "CURRREPORT":
-		return "CurrReport", 0, true
-	case "CURRXMLPORT":
-		return "CurrXMLport", 0, true
-	case "CODEUNIT":
-		return "Codeunit", 0, true
-	case "PAGE":
-		return "Page", 0, true
-	case "FORM":
-		return "Form", 0, true
-	case "REPORT":
-		return "Report", 0, true
-	case "XMLPORT":
-		return "XMLport", 0, true
-	case "QUERY":
-		return "Query", 0, true
-	case "FILE":
-		return "File", 0, true
-	case "DIALOG":
-		return "Dialog", 0, true
-	}
-	return "", 0, false
-}
-
-// objectSymbols caches globals, procedures, dataitems, and table fields for an ObjectFile.
-type objectSymbols struct {
-	globals     map[string]*cal.VarDecl
-	procs       map[string]*cal.ProcDecl
-	dataItems   map[string]int // lower -> tableID
-	ownFields   map[string]string
-	hasOwnRec   bool
-	sourceTable int
-}
-
-func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *objectSymbols {
-	osym := &objectSymbols{
-		globals:     make(map[string]*cal.VarDecl),
-		procs:       make(map[string]*cal.ProcDecl),
-		dataItems:   make(map[string]int),
-		ownFields:   make(map[string]string),
-		hasOwnRec:   obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0,
-		sourceTable: obj.SourceTable,
-	}
-	if cs != nil {
-		if cs.GlobalVars != nil {
-			for _, v := range cs.GlobalVars.Decls {
-				osym.globals[strings.ToLower(v.Name)] = v
-			}
-		}
-		for _, p := range cs.Procedures {
-			if !p.IsEvent {
-				osym.procs[strings.ToLower(p.Name)] = p
-			}
-		}
-	}
-	for _, di := range obj.DataItems {
-		osym.dataItems[strings.ToLower(di.Name)] = di.TableID
-	}
-	for _, f := range obj.TableFields {
-		osym.ownFields[strings.ToLower(f.Name)] = f.Name
-	}
-	return osym
-}
-
-// lookupTableSchema resolves a TableSchema for tableID, checking the current
-// ObjectFile first when it is itself that Table (works even when ws == nil),
-// and otherwise falling back to ws.LookupTable(tableID).
-func lookupTableSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, tableID int) *objectfile.TableSchema {
-	return lookupObjectSchema(obj, ws, "Table", tableID)
-}
-
-func lookupObjectSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, objectType string, id int) *objectfile.TableSchema {
-	if id <= 0 {
-		return nil
-	}
-	switch strings.ToLower(objectType) {
-	case "record":
-		objectType = "Table"
-	case "port":
-		objectType = "XMLport"
-	}
-	// Self-references resolve from the current parse and never write to ws, so
-	// processFile leaves the shared WorkspaceIndex untouched.
-	if obj != nil && obj.ObjectID == id && strings.EqualFold(obj.ObjectType, objectType) {
-		return objectfile.SchemaFromObject(obj)
-	}
-	return ws.LookupObject(objectType, id)
+	return semantic.ChainRootIdx(tokens, recvIdx)
 }

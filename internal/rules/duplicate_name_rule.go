@@ -279,18 +279,12 @@ func (c *dupCtx) runFull() ([]objectfile.SpanEdit, []Diagnostic) {
 // ---------------------------------------------------------------------------
 
 // dupCandidatesPossible reports whether the full pass could emit any edit or
-// diagnostic. It only looks at declarations, parsed from copies of the CODE
-// section and trigger texts whose statement bodies are elided, so an untouched
-// 400-procedure object is never lexed body by body. A false result guarantees
-// that the full pass would return no edits and no diagnostics. Input the elision
-// does not model exactly counts as a candidate and takes the full pass.
+// diagnostic. Inspect the declarations cached on this exact object version.
+// Only the full pass needs to reparse after edits change declaration offsets.
 func (c *dupCtx) dupCandidatesPossible() bool {
 	globals := make(map[string]bool)
 	if c.obj.Code != nil {
-		cs, ok := elidedCodeSection(c.obj.Code.Raw, c.fscope)
-		if !ok {
-			return true
-		}
+		cs := c.obj.CodeSection()
 		if cs.GlobalVars != nil {
 			for _, vd := range cs.GlobalVars.Decls {
 				if vd.Name != "" {
@@ -329,10 +323,7 @@ func (c *dupCtx) dupCandidatesPossible() bool {
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td, ok := elidedTrigger(tr.Raw)
-		if !ok {
-			return true
-		}
+		td := c.obj.ParseTrigger(tr)
 		if td.LocalVars == nil {
 			continue
 		}
@@ -453,495 +444,6 @@ func isASCIIString(s string) bool {
 	return true
 }
 
-// elidedCodeSection parses the CODE section with every procedure and
-// documentation body replaced by "BEGIN END". Declarations and headers are
-// unchanged, so the result is exact for everything CAL041 inspects before a
-// rename. Untouched (ModeSkip) procedures with a plain header are left out of
-// the parse and returned as name-only records, which are all the procedure-name
-// check needs for them. ok is false when the elision cannot be verified against
-// the parse.
-func elidedCodeSection(raw string, fscope *diffscope.FileScope) (*cal.CodeSection, bool) {
-	var probe cal.ProcDecl
-	skip := func(name, id string) bool {
-		probe.Name, probe.ID = name, id
-		return fscope.ProcScope(&probe).Mode == diffscope.ModeSkip
-	}
-	skel, begins, stubs, ok := elideBodies(raw, skip)
-	if !ok {
-		return nil, false
-	}
-	cs := cal.ParseCodeSection(skel)
-	matched := 0
-	for _, p := range cs.Procedures {
-		if p.BodyStart < 0 {
-			continue
-		}
-		if !hasOffset(begins, p.BodyStart) {
-			return nil, false
-		}
-		matched++
-	}
-	if cs.DocStart >= 0 {
-		if !hasOffset(begins, cs.DocStart) {
-			return nil, false
-		}
-		matched++
-	}
-	if matched != len(begins) {
-		return nil, false
-	}
-	cs.Procedures = append(cs.Procedures, stubs...)
-	return cs, true
-}
-
-// elidedTrigger is the trigger counterpart of elidedCodeSection.
-func elidedTrigger(raw string) (*cal.TriggerDecl, bool) {
-	skel, begins, _, ok := elideBodies(raw, nil)
-	if !ok || len(begins) > 1 {
-		return nil, false
-	}
-	td := cal.ParseTrigger(skel)
-	if len(begins) == 1 && td.BodyStart != begins[0] {
-		return nil, false
-	}
-	return td, true
-}
-
-// hasOffset reports whether the ascending offsets slice contains off.
-func hasOffset(offsets []int, off int) bool {
-	i := sort.SearchInts(offsets, off)
-	return i < len(offsets) && offsets[i] == off
-}
-
-// elideBodies returns raw with the text of every top-level BEGIN ... END block
-// reduced to "BEGIN END". Everything else (declarations, headers, comments and
-// strings outside bodies) is copied byte-for-byte. It also returns the offsets
-// of the kept BEGIN keywords in the result. Bodies are scanned for word tokens
-// only and never tokenized. ok is false for input outside the modeled subset:
-// non-ASCII text outside strings and comments, malformed numbers or unbalanced
-// blocks. The lexical rules mirror cal.Lex.
-//
-// With skip non-nil, the segment that precedes a body (attributes, keyword,
-// header and VAR section of a procedure) is dropped when stubSegment accepts
-// it: the procedure is untouched and its name and ID are plainly readable. Its
-// name and ID are returned as bare procedure records instead, which is all the
-// CAL041 checks need for untouched procedures.
-func elideBodies(raw string, skip func(name, id string) bool) (string, []int, []*cal.ProcDecl, bool) {
-	var b strings.Builder
-	var begins []int
-	var stubs []*cal.ProcDecl
-	copied := 0   // raw[:copied] is already written
-	segStart := 0 // start of the text between the previous body and this BEGIN
-	i := 0
-	for {
-		ws, we, found, ok := nextWord(raw, i)
-		if !ok {
-			return "", nil, nil, false
-		}
-		if !found {
-			break
-		}
-		i = we
-		if !isWordFold(raw[ws:we], "BEGIN") {
-			continue
-		}
-		end, ok := bodyEnd(raw, we)
-		if !ok {
-			return "", nil, nil, false
-		}
-		if skip != nil && segStart > 0 {
-			if name, id, ok := stubSegment(raw[segStart:ws], skip); ok {
-				b.WriteString(raw[copied:segStart])
-				stubs = append(stubs, &cal.ProcDecl{Name: name, ID: id, BodyStart: -1, BodyEnd: -1})
-				copied = endOfStatement(raw, end)
-				segStart = copied
-				i = end
-				continue
-			}
-		}
-		b.WriteString(raw[copied:ws])
-		begins = append(begins, b.Len())
-		b.WriteString("BEGIN END")
-		copied = end
-		segStart = endOfStatement(raw, end)
-		i = end
-	}
-	if len(begins) == 0 && len(stubs) == 0 {
-		return raw, nil, nil, true
-	}
-	b.WriteString(raw[copied:])
-	return b.String(), begins, stubs, true
-}
-
-// endOfStatement returns the offset just past the ';' that follows a body END
-// (after trivia), or end itself when there is none.
-func endOfStatement(raw string, end int) int {
-	j := skipTrivia(raw, end)
-	if j < len(raw) && raw[j] == ';' {
-		return j + 1
-	}
-	return end
-}
-
-// stubSegment reports whether the procedure segment head (the text between the
-// previous body and this procedure's BEGIN) is an untouched procedure with a
-// plain header and returns its name and ID. A segment with further unit
-// keywords in its VAR section is never stubbed.
-func stubSegment(head string, skip func(name, id string) bool) (string, string, bool) {
-	_, name, id, headEnd, ok := plainProcHeader(head)
-	if !ok || !skip(name, id) {
-		return "", "", false
-	}
-	rest := head[headEnd:]
-	for i := 0; ; {
-		ws, we, found, ok := nextWord(rest, i)
-		if !ok {
-			return "", "", false
-		}
-		if !found {
-			break
-		}
-		i = we
-		w := rest[ws:we]
-		if isWordFold(w, "LOCAL") || isWordFold(w, "EVENT") || isWordFold(w, "PROCEDURE") {
-			return "", "", false
-		}
-	}
-	return name, id, true
-}
-
-// plainProcHeader reads the attributes, optional LOCAL, PROCEDURE keyword, name
-// and "@id" of a non-EVENT procedure segment. nameRaw is the name token as
-// written, name its unquoted form (cal.Token.IdentName) and headEnd the offset
-// just past the ID. ok is false for anything else.
-func plainProcHeader(head string) (nameRaw, name, id string, headEnd int, ok bool) {
-	n := len(head)
-	i := skipTrivia(head, 0)
-	for i < n && head[i] == '[' {
-		j, good := skipBrackets(head, i)
-		if !good {
-			return "", "", "", 0, false
-		}
-		i = skipTrivia(head, j)
-	}
-	we := asciiWordEnd(head, i)
-	if we < 0 {
-		return "", "", "", 0, false
-	}
-	if isWordFold(head[i:we], "LOCAL") {
-		i = skipTrivia(head, we)
-		we = asciiWordEnd(head, i)
-		if we < 0 {
-			return "", "", "", 0, false
-		}
-	}
-	if !isWordFold(head[i:we], "PROCEDURE") {
-		return "", "", "", 0, false
-	}
-	i = skipTrivia(head, we)
-	if i >= n {
-		return "", "", "", 0, false
-	}
-	if head[i] == '"' {
-		end, good := quotedIdentEnd(head, i)
-		if !good {
-			return "", "", "", 0, false
-		}
-		nameRaw = head[i:end]
-		name = strings.ReplaceAll(head[i+1:end-1], `""`, `"`)
-		i = end
-	} else {
-		end := asciiWordEnd(head, i)
-		if end < 0 {
-			return "", "", "", 0, false
-		}
-		nameRaw = head[i:end]
-		name = nameRaw
-		i = end
-	}
-	i = skipTrivia(head, i)
-	if i >= n || head[i] != '@' {
-		return "", "", "", 0, false
-	}
-	i = skipTrivia(head, i+1)
-	j := i
-	for j < n && head[j] >= '0' && head[j] <= '9' {
-		j++
-	}
-	if j == i || (j < n && (head[j] >= utf8.RuneSelf || isASCIIIdentPart(head[j]))) {
-		return "", "", "", 0, false
-	}
-	return nameRaw, name, head[i:j], j, true
-}
-
-// quotedIdentEnd returns the offset just past the quoted identifier starting at
-// i. ok is false when the identifier is not closed on its line.
-func quotedIdentEnd(s string, i int) (int, bool) {
-	j := i + 1
-	for j < len(s) {
-		switch s[j] {
-		case '\n':
-			return 0, false
-		case '"':
-			if j+1 < len(s) && s[j+1] == '"' {
-				j += 2
-				continue
-			}
-			return j + 1, true
-		}
-		j++
-	}
-	return 0, false
-}
-
-// skipBrackets returns the offset just past the bracket group starting at i.
-func skipBrackets(s string, i int) (int, bool) {
-	depth := 0
-	for j := i; j < len(s); {
-		c := s[j]
-		switch {
-		case c >= utf8.RuneSelf:
-			return 0, false
-		case c == '\'' || c == '"':
-			j = skipDelimited(s, j)
-		case c == '{':
-			j = skipBraceComment(s, j)
-		case c == '/' && j+1 < len(s) && s[j+1] == '/':
-			j = skipLineComment(s, j)
-		case c == '[':
-			depth++
-			j++
-		case c == ']':
-			depth--
-			j++
-			if depth == 0 {
-				return j, true
-			}
-		default:
-			j++
-		}
-	}
-	return 0, false
-}
-
-// asciiWordEnd returns the end of the unquoted identifier starting at i, or -1
-// when there is none or it runs into non-ASCII text.
-func asciiWordEnd(s string, i int) int {
-	if i >= len(s) || !isASCIIIdentStart(s[i]) {
-		return -1
-	}
-	j := i + 1
-	for j < len(s) && isASCIIIdentPart(s[j]) {
-		j++
-	}
-	if j < len(s) && s[j] >= utf8.RuneSelf {
-		return -1
-	}
-	return j
-}
-
-// skipTrivia returns the offset of the first byte at or after i that is not
-// whitespace or a comment.
-func skipTrivia(s string, i int) int {
-	for i < len(s) {
-		c := s[i]
-		switch {
-		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
-			i++
-		case c == '/' && i+1 < len(s) && s[i+1] == '/':
-			i = skipLineComment(s, i)
-		case c == '{':
-			i = skipBraceComment(s, i)
-		default:
-			return i
-		}
-	}
-	return i
-}
-
-// bodyEnd returns the offset just past the END that closes a block whose BEGIN
-// ends at from, counting BEGIN and CASE openers like cal.scanMatchingEnd.
-func bodyEnd(raw string, from int) (int, bool) {
-	depth := 1
-	i := from
-	for {
-		ws, we, found, ok := nextWord(raw, i)
-		if !ok || !found {
-			return 0, false
-		}
-		i = we
-		word := raw[ws:we]
-		switch {
-		case isWordFold(word, "BEGIN"), isWordFold(word, "CASE"):
-			depth++
-		case isWordFold(word, "END"):
-			depth--
-			if depth == 0 {
-				return we, true
-			}
-		}
-	}
-}
-
-func isWordFold(word, want string) bool {
-	return len(word) == len(want) && strings.EqualFold(word, want)
-}
-
-// nextWord returns the next unquoted identifier word at or after i, skipping
-// strings, quoted identifiers, comments and numeric literals as cal.Lex does.
-// found is false at the end of s; ok is false outside the modeled subset.
-func nextWord(s string, i int) (ws, we int, found, ok bool) {
-	n := len(s)
-	for i < n {
-		c := s[i]
-		if !scanSpecialByte[c] {
-			i++
-			continue
-		}
-		switch {
-		case c >= utf8.RuneSelf:
-			return 0, 0, false, false
-		case c == '\'' || c == '"':
-			i = skipDelimited(s, i)
-		case c == '{':
-			i = skipBraceComment(s, i)
-		case c == '/' && i+1 < n && s[i+1] == '/':
-			i = skipLineComment(s, i)
-		case isASCIIIdentStart(c):
-			j := i + 1
-			for j < n && isASCIIIdentPart(s[j]) {
-				j++
-			}
-			if j < n && s[j] >= utf8.RuneSelf {
-				return 0, 0, false, false
-			}
-			return i, j, true, true
-		case c >= '0' && c <= '9':
-			j, good := numberEnd(s, i)
-			if !good {
-				return 0, 0, false, false
-			}
-			i = j
-		default:
-			i++
-		}
-	}
-	return 0, 0, false, true
-}
-
-// scanSpecialByte marks the bytes nextWord must inspect: identifier starts,
-// digits, quotes, comment openers and non-ASCII bytes. Every other byte is
-// skipped without a branch chain.
-var scanSpecialByte = func() (t [256]bool) {
-	for c := 0; c < 256; c++ {
-		t[c] = c >= utf8.RuneSelf || isASCIIIdentStart(byte(c)) || (c >= '0' && c <= '9') ||
-			c == '\'' || c == '"' || c == '{' || c == '/'
-	}
-	return t
-}()
-
-// skipDelimited skips a '...' string or "..." quoted identifier starting at i.
-// Doubled quotes escape the delimiter and an unterminated literal ends at a
-// newline, as in cal.Lex.
-func skipDelimited(s string, i int) int {
-	q := s[i]
-	n := len(s)
-	j := i + 1
-	for j < n {
-		if s[j] == q {
-			if j+1 < n && s[j+1] == q {
-				j += 2
-				continue
-			}
-			return j + 1
-		}
-		if s[j] == '\n' {
-			return j
-		}
-		j++
-	}
-	return n
-}
-
-func skipBraceComment(s string, i int) int {
-	depth := 1
-	j := i + 1
-	for j < len(s) && depth > 0 {
-		switch s[j] {
-		case '{':
-			depth++
-		case '}':
-			depth--
-		}
-		j++
-	}
-	return j
-}
-
-func skipLineComment(s string, i int) int {
-	j := i + 2
-	for j < len(s) && s[j] != '\n' && s[j] != '\r' {
-		j++
-	}
-	return j
-}
-
-// numberEnd returns the end of the numeric literal starting at i (digits,
-// optional decimal part and D/DT/T/L suffix), mirroring cal.Lex. ok is false
-// when the literal is followed by non-ASCII text, which is not modeled.
-func numberEnd(s string, i int) (int, bool) {
-	n := len(s)
-	j := i + 1
-	for j < n && s[j] >= '0' && s[j] <= '9' {
-		j++
-	}
-	if j < n && s[j] == '.' && j+1 < n && s[j+1] != '.' && s[j+1] >= '0' && s[j+1] <= '9' {
-		j++
-		for j < n && s[j] >= '0' && s[j] <= '9' {
-			j++
-		}
-	}
-	if j+1 < n && (s[j] == 'D' || s[j] == 'd') && (s[j+1] == 'T' || s[j+1] == 't') {
-		next, good := identPartAt(s, j+2)
-		if !good {
-			return 0, false
-		}
-		if !next {
-			return j + 2, true
-		}
-	}
-	if j < n && strings.IndexByte("DdTtLl", s[j]) >= 0 {
-		next, good := identPartAt(s, j+1)
-		if !good {
-			return 0, false
-		}
-		if !next {
-			return j + 1, true
-		}
-	}
-	return j, true
-}
-
-// identPartAt reports whether s[idx] continues an identifier. ok is false when
-// the byte is non-ASCII.
-func identPartAt(s string, idx int) (part, ok bool) {
-	if idx >= len(s) {
-		return false, true
-	}
-	if s[idx] >= utf8.RuneSelf {
-		return false, false
-	}
-	return isASCIIIdentPart(s[idx]), true
-}
-
-func isASCIIIdentStart(c byte) bool {
-	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func isASCIIIdentPart(c byte) bool {
-	return isASCIIIdentStart(c) || (c >= '0' && c <= '9')
-}
-
 // varConflict reports a non-identical incoming duplicate that was not renamed.
 // w/wname select the scope-specific key; collide switches to the rename-suffix
 // collision reason.
@@ -1045,8 +547,8 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 	}
 
 	// ---- Pass A: remove pure duplicates (iterate until stable). ----
+	cs := c.obj.CodeSection()
 	for pass := 0; pass < dupMaxPasses; pass++ {
-		cs := cal.ParseCodeSection(code)
 		var edits []textEdit
 		diagStart := len(c.diags)
 
@@ -1081,10 +583,10 @@ func (c *dupCtx) processCode() []objectfile.SpanEdit {
 		nextCode := applyTextEdits(code, edits)
 		c.recordCodeLayer(code, edits, nextCode)
 		code = nextCode
+		cs = cal.ParseCodeSection(code)
 	}
 
 	// ---- Pass B: conflicts -> error diagnostics or renames. ----
-	cs := cal.ParseCodeSection(code)
 	occupied := c.occupiedNames(cs)
 	var editsB []textEdit
 	var pendings []pendingRename
@@ -1406,7 +908,7 @@ func (c *dupCtx) processTrigger(ti int) []objectfile.SpanEdit {
 	if us.Mode == diffscope.ModeSkip {
 		return nil
 	}
-	td := cal.ParseTrigger(tr.Raw)
+	td := c.obj.ParseTrigger(tr)
 	if td.LocalVars == nil || len(td.LocalVars.Decls) < 2 {
 		return nil
 	}
@@ -1414,10 +916,12 @@ func (c *dupCtx) processTrigger(ti int) []objectfile.SpanEdit {
 	var cs *cal.CodeSection
 	if c.obj.Code != nil {
 		code := c.obj.Code.Raw
-		if c.finalCode != "" {
+		if c.finalCode != "" && c.finalCode != code {
 			code = c.finalCode
+			cs = cal.ParseCodeSection(code)
+		} else {
+			cs = c.obj.CodeSection()
 		}
-		cs = cal.ParseCodeSection(code)
 	}
 	occupied := c.occupiedNames(cs)
 
@@ -1597,7 +1101,7 @@ func (c *dupCtx) triggerRegion(ti int) dupRefRegion {
 	tr := c.obj.Triggers[ti]
 	us := c.fscope.TriggerScope(tr)
 	r := dupRefRegion{triggerIdx: ti}
-	td := cal.ParseTrigger(tr.Raw)
+	td := c.obj.ParseTrigger(tr)
 	if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
 		r.skipAll = true
 		return r
@@ -1686,10 +1190,12 @@ func (c *dupCtx) shadowWarnings() {
 	code := ""
 	if c.obj.Code != nil {
 		code = c.obj.Code.Raw
-		if c.finalCode != "" {
+		if c.finalCode != "" && c.finalCode != code {
 			code = c.finalCode
+			cs = cal.ParseCodeSection(code)
+		} else {
+			cs = c.obj.CodeSection()
 		}
-		cs = cal.ParseCodeSection(code)
 	}
 	globals := make(map[string]*cal.VarDecl)
 	if cs != nil && cs.GlobalVars != nil {
@@ -1746,7 +1252,7 @@ func (c *dupCtx) shadowWarnings() {
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		td := cal.ParseTrigger(tr.Raw)
+		td := c.obj.ParseTrigger(tr)
 		if td.LocalVars == nil {
 			continue
 		}
