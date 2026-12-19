@@ -38,6 +38,24 @@ func TestFileNamingFormatAndParse(t *testing.T) {
 	}
 }
 
+func TestTemplateExtension(t *testing.T) {
+	for _, tc := range []struct{ template, want string }{
+		{"", ".txt"}, {"{prefix}{id} - {name}.txt", ".txt"},
+		{"{type}-{id}.object.NAVobj", ".navobj"}, {"{prefix}{id}.ДАТ", ".дат"},
+		{"{name}", ".txt"}, {"{id}.{name}", ".txt"}, {"{id}.bad ext", ".txt"},
+	} {
+		naming := FileNamingConfig{Template: tc.template}
+		if got := naming.Extension(); got != tc.want || !naming.IsObjectFile("copy"+tc.want) {
+			t.Fatalf("template %q: extension %q, want %q", tc.template, got, tc.want)
+		}
+		for _, name := range []string{"copy.cal", "copy", "copy" + tc.want + ".bak"} {
+			if naming.IsObjectFile(name) {
+				t.Fatalf("template %q unexpectedly accepted %q", tc.template, name)
+			}
+		}
+	}
+}
+
 func TestObjectFilenameExtensions(t *testing.T) {
 	naming := Default().FileNaming
 	for _, template := range []string{"{prefix}{id} - {name}.txt", "{prefix}{id} - {name}.cal"} {

@@ -277,6 +277,8 @@ func DefaultRulePlacement(code string) string {
 	return PlacementSummary
 }
 
+const defaultFileTemplate = "{prefix}{id} - {name}.txt"
+
 type FileNamingConfig struct {
 	Template     string            `json:"template"`
 	TypePrefixes map[string]string `json:"typePrefixes"`
@@ -509,7 +511,7 @@ func Default() *Config {
 			ExcludePatterns:   append([]string{}, DefaultTextConst().ExcludePatterns...),
 		},
 		FileNaming: FileNamingConfig{
-			Template: "{prefix}{id} - {name}.txt",
+			Template: defaultFileTemplate,
 			TypePrefixes: map[string]string{
 				"Table":     "t",
 				"Page":      "p",
@@ -1160,11 +1162,28 @@ func (f FileNamingConfig) TypeForPrefix(prefix string) (string, bool) {
 	return "", false
 }
 
+var sourceSuffix = regexp.MustCompile(`^\.[\pL\pN][\pL\pN_-]*$`)
+
+// Extension returns the final source suffix, including its leading dot.
+func (f FileNamingConfig) Extension() string {
+	ext := filepath.Ext(f.Template)
+	if !sourceSuffix.MatchString(ext) {
+		return filepath.Ext(defaultFileTemplate)
+	}
+	return strings.ToLower(ext)
+}
+
+// IsObjectFile filters candidates by extension. The object header identifies
+// the object even if its filename does not match the rest of the template.
+func (f FileNamingConfig) IsObjectFile(filename string) bool {
+	return strings.EqualFold(filepath.Ext(filename), f.Extension())
+}
+
 // FormatFilename builds the expected filename for a NAV object according to FileNamingConfig.
 func (f FileNamingConfig) FormatFilename(objectType string, id int, name string) string {
 	tmpl := f.Template
 	if tmpl == "" {
-		tmpl = "{prefix}{id} - {name}.txt"
+		tmpl = defaultFileTemplate
 	}
 	prefix, ok := f.PrefixForType(objectType)
 	if !ok && len(objectType) > 0 {
@@ -1192,7 +1211,7 @@ func (f FileNamingConfig) ParseFilename(filename string) (objectType string, id 
 	base := filepath.Base(filename)
 	tmpl := f.Template
 	if tmpl == "" {
-		tmpl = "{prefix}{id} - {name}.txt"
+		tmpl = defaultFileTemplate
 	}
 
 	if IsObjectFile(tmpl) && IsObjectFile(base) {
