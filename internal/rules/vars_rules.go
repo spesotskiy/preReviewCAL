@@ -16,7 +16,18 @@ import (
 )
 
 // runUnusedLocalVarRule implements CAL001: remove unused local variables (and empty local VAR sections).
-func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedLocalVarRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runUnusedLocalVarRuleMode(obj, cfg, fscope, false)
+}
+
+// runUnusedLocalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL001
+// unused-local removal (empty triggers/procs are handled separately by Pass 9).
+func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runUnusedLocalVarRuleMode(obj, cfg, fscope, true)
+	return diags
+}
+
+func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
@@ -32,6 +43,9 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 		}
 		refs := collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd])
 		edits, localDiags := removeUnusedVars(tr.Raw, td.LocalVars, refs, nil, true, tr.BaseIndent, obj.LineEnding, obj, tr.StartOffset, config.RuleUnusedLocalVar)
+		if analyze {
+			attachVarRemovalFixes(localDiags, edits, tr.StartOffset, "Remove unused variable")
+		}
 		diags = append(diags, localDiags...)
 		if len(edits) > 0 {
 			spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
@@ -52,6 +66,9 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 			}
 			refs := collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd])
 			edits, localDiags := removeUnusedVars(obj.Code.Raw, proc.LocalVars, refs, nil, false, 4, obj.LineEnding, obj, obj.Code.StartOffset, config.RuleUnusedLocalVar)
+			if analyze {
+				attachVarRemovalFixes(localDiags, edits, obj.Code.StartOffset, "Remove unused local variable")
+			}
 			diags = append(diags, localDiags...)
 			codeEdits = append(codeEdits, edits...)
 		}
@@ -63,8 +80,39 @@ func runUnusedLocalVarRule(obj *objectfile.ObjectFile, _ *config.Config, fscope 
 	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
+// attachVarRemovalFixes attaches var-removal edits to their diagnostics in
+// original-input coordinates. When a whole VAR section is removed, every
+// affected diagnostic shares the single section-removal Fix (applying it once
+// removes the whole section).
+func attachVarRemovalFixes(diags []Diagnostic, edits []textEdit, baseOffset int, title string) {
+	if len(diags) == 0 || len(edits) == 0 {
+		return
+	}
+	abs := make([]TextEdit, len(edits))
+	for i, ed := range edits {
+		abs[i] = TextEdit{Start: baseOffset + ed.start, End: baseOffset + ed.end, NewText: ed.newText}
+	}
+	for i := range diags {
+		if len(abs) == len(diags) {
+			diags[i] = attachDiagnosticFix(diags[i], title, abs[i])
+		} else {
+			diags[i] = attachDiagnosticFix(diags[i], title, abs...)
+		}
+	}
+}
+
 // runUnusedGlobalVarRule implements CAL002: remove unused global variables.
-func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, _ *config.Config) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, cfg *config.Config) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runUnusedGlobalVarRuleMode(obj, cfg, false)
+}
+
+// runUnusedGlobalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL002.
+func runUnusedGlobalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config) []Diagnostic {
+	_, diags := runUnusedGlobalVarRuleMode(obj, cfg, true)
+	return diags
+}
+
+func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj.Code == nil {
 		return nil, nil
 	}
@@ -151,7 +199,38 @@ func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, _ *config.Config) ([]obj
 		}
 	}
 
+	if analyze {
+		attachVarRemovalFixes(diags, edits, obj.Code.StartOffset, "Remove unused global variable")
+	}
+
 	return textEditsToSpanEdits(obj.Code.Raw, obj.Code.StartOffset, edits), diags
+}
+
+// runEmptyTriggersAndProcsRuleAnalyze turns the removable Pass 9 findings into
+// ModeAnalyze diagnostics with atomic deletion Fixes; warning-only findings get
+// Fixes = nil.
+func runEmptyTriggersAndProcsRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	edits, diags, _ := runEmptyTriggersAndProcsRule(obj, cfg, fscope)
+	for i := range diags {
+		if !diags[i].Fixed || !diags[i].HasRange() {
+			continue
+		}
+		best := -1
+		for k, ed := range edits {
+			if ed.Start <= diags[i].Start && diags[i].End <= ed.End {
+				if best == -1 || (ed.End-ed.Start) < (edits[best].End-edits[best].Start) {
+					best = k
+				}
+			}
+		}
+		if best >= 0 {
+			ed := edits[best]
+			diags[i] = attachDiagnosticFix(diags[i],
+				"Remove empty trigger or unreferenced local procedure",
+				TextEdit{Start: ed.Start, End: ed.End, NewText: ed.NewText})
+		}
+	}
+	return diags
 }
 
 // runUnusedParamRule implements CAL003: report warnings for unused procedure parameters (never auto-deletes).

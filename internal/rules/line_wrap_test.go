@@ -1721,9 +1721,9 @@ func TestLongAssignmentInListEndToEndProcess(t *testing.T) {
 		"    PROCEDURE CheckSkip@1();\r\n" +
 		"    VAR\r\n" +
 		"      JobRouteLineL@1000 : Record 36;\r\n" +
+		"      FishTmpL@1003 : Record 36;\r\n" +
 		"      SkipValidateStatusReasonCodeL@1001 : Boolean;\r\n" +
 		"      FA46614L@1002 : Boolean;\r\n" +
-		"      FishTmpL@1003 : Record 36;\r\n" +
 		"    BEGIN\r\n" +
 		"      SkipValidateStatusReasonCodeL := FA46614L AND (FishTmpL.Код2 = '') AND (JobRouteLineL.Status IN [JobRouteLineL.Status::Returned,JobRouteLineL.Status::Rejected]);// LCG DY NAV-46614 23.07.2026\r\n" +
 		"    END;\r\n" +

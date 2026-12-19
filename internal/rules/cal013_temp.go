@@ -31,11 +31,22 @@ type tempPrefixCtx struct {
 	osym     *objectSymbols
 	procName map[string]bool
 	autoFix  bool
+	analyze  bool
 }
 
 // runTempPrefixRule implements CAL013. It runs after the CAL010/CAL011 suffix
 // pass, so local names already carry their L suffix when the prefix is added.
 func runTempPrefixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runTempPrefixRuleMode(obj, cfg, fs, false)
+}
+
+// runTempPrefixRuleAnalyze is the read-only ModeAnalyze variant of CAL013.
+func runTempPrefixRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) []Diagnostic {
+	_, diags := runTempPrefixRuleMode(obj, cfg, fs, true)
+	return diags
+}
+
+func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if cfg == nil || !cfg.IsRuleEnabled(config.RuleTempPrefix) {
 		return nil, nil
 	}
@@ -48,6 +59,7 @@ func runTempPrefixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffs
 		osym:     buildObjectSymbols(obj, cs),
 		procName: make(map[string]bool),
 		autoFix:  cfg.AutoFixEnabled(config.RuleTempPrefix),
+		analyze:  analyze,
 	}
 	if cs != nil {
 		for _, p := range cs.Procedures {
@@ -126,6 +138,12 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 	var occupied map[string]bool
 	var hasWith bool
 	renames := make(map[string]string)
+	type tempFixPending struct {
+		diagIdx int
+		newName string
+		edits   []TextEdit
+	}
+	var pending []tempFixPending
 
 	for _, lv := range locals.Decls {
 		if !isPlainRecordVar(lv) || !us.IsNewLocalVar(lv.Name) {
@@ -181,8 +199,20 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 				end:     lv.NameEnd,
 				newText: cal.FormatIdent(newName, lv.IsQuoted),
 			})
-			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityInfo, lineNum, true,
-				i18n.MsgCAL013Renamed, lv.Name, newName).withSpan(spanStart, spanEnd))
+			d := newDiag(config.RuleTempPrefix, SeverityInfo, lineNum, true,
+				i18n.MsgCAL013Renamed, lv.Name, newName).withSpan(spanStart, spanEnd)
+			if c.analyze {
+				pending = append(pending, tempFixPending{
+					diagIdx: len(diags),
+					newName: newName,
+					edits: []TextEdit{{
+						Start:   base + lv.NameStart,
+						End:     base + lv.NameEnd,
+						NewText: cal.FormatIdent(newName, lv.IsQuoted),
+					}},
+				})
+			}
+			diags = append(diags, d)
 		}
 	}
 
@@ -193,6 +223,26 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 				end:     bodyStart + be.end,
 				newText: be.newText,
 			})
+			if c.analyze {
+				abs := TextEdit{
+					Start:   base + bodyStart + be.start,
+					End:     base + bodyStart + be.end,
+					NewText: be.newText,
+				}
+				for pi := range pending {
+					gotName := strings.Trim(be.newText, `"`)
+					if strings.EqualFold(gotName, pending[pi].newName) {
+						pending[pi].edits = append(pending[pi].edits, abs)
+						break
+					}
+				}
+			}
+		}
+	}
+	if c.analyze {
+		for _, pf := range pending {
+			diags[pf.diagIdx] = attachDiagnosticFix(diags[pf.diagIdx],
+				"Rename temporary record with Temp prefix", pf.edits...)
 		}
 	}
 	return edits, diags

@@ -463,3 +463,152 @@ func TestCAL050ProcessAfterCAL006UsesTextConst(t *testing.T) {
 		t.Fatalf("warning line %d must be the promoted call: %q", warn.Line, lines[warn.Line-1])
 	}
 }
+
+// cal050ProcSrc wraps one statement into a minimal codeunit. globals (optional)
+// holds global VAR lines; the only procedure takes NoL, QtyL, FirstL, SecondL, A, B.
+func cal050ProcSrc(globals, stmt string) string {
+	src := "OBJECT Codeunit 50960 CAL050 Fixed\n{\n  OBJECT-PROPERTIES\n  {\n    Date=10.12.26;\n    Time=12:00:00;\n    Modified=Yes;\n    Version List=TEST;\n  }\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n"
+	if globals != "" {
+		src += "    VAR\n" + globals
+	}
+	return src + "    PROCEDURE Fixed@1(NoL@1000 : Code[20]; QtyL@1001 : Integer; FirstL@1002 : Code[20]; SecondL@1003 : Code[20]; A@1004 : Integer; B@1005 : Integer);\n    BEGIN\n      " + stmt + "\n    END;\n\n    BEGIN\n    END.\n  }\n}\n"
+}
+
+// cal050SingleWarning expects exactly one CAL050 warning anchored on the
+// statement's function token: the exact line and the exact byte range of fn.
+func cal050SingleWarning(t *testing.T, src, stmt, fn string) Diagnostic {
+	t.Helper()
+	diags := cal050Run(t, src, nil, nil)
+	if len(diags) != 1 {
+		t.Fatalf("%s: expected exactly 1 warning, got %+v", stmt, diags)
+	}
+	d := diags[0]
+	if d.Rule != config.RuleStringPlaceholders || d.Severity != SeverityWarning || d.Fixed {
+		t.Fatalf("%s: unexpected warning shape %+v", stmt, d)
+	}
+	if want := cal050LineOf(t, src, stmt); d.Line != want {
+		t.Errorf("%s: expected line %d, got %d", stmt, want, d.Line)
+	}
+	start := strings.Index(src, stmt)
+	if d.Start != start || d.End != start+len(fn) || src[d.Start:d.End] != fn {
+		t.Errorf("%s: expected span [%d,%d) = %q, got [%d,%d)", stmt, start, start+len(fn), fn, d.Start, d.End)
+	}
+	return d
+}
+
+func TestCAL050SubstFixedWidthValid(t *testing.T) {
+	for _, stmt := range []string{
+		"STRSUBSTNO('Item %1 >#2##<', NoL, QtyL);",
+		"STRSUBSTNO('###2#### / #1###', FirstL, SecondL);",
+		"STRSUBSTNO('Item #1### %1', NoL);",
+		"STRSUBSTNO('Order # %1 ###', NoL);",
+		"ERROR('Ref #1### %1', NoL);",
+		"ERROR('Ref #2### %1', NoL);",
+		"MESSAGE('Code #2## %1', NoL);",
+	} {
+		if diags := cal050Run(t, cal050ProcSrc("", stmt), nil, nil); len(diags) != 0 {
+			t.Errorf("%s must not warn, got %+v", stmt, diags)
+		}
+	}
+}
+
+func TestCAL050SubstFixedWidthInvalid(t *testing.T) {
+	cases := []struct {
+		stmt  string
+		fn    string
+		inMsg string
+	}{
+		{"STRSUBSTNO('Item %1 >#2##<', NoL);", "STRSUBSTNO", "up to %2"},
+		{"STRSUBSTNO('###2####', FirstL);", "STRSUBSTNO", "up to %2"},
+		{"ERROR('Ref #2###', NoL);", "ERROR", "no placeholders"},
+	}
+	for _, c := range cases {
+		d := cal050SingleWarning(t, cal050ProcSrc("", c.stmt), c.stmt, c.fn)
+		if !strings.Contains(d.Message, c.inMsg) {
+			t.Errorf("%s: message %q must contain %q", c.stmt, d.Message, c.inMsg)
+		}
+	}
+}
+
+func TestCAL050SubstFixedWidthTextConstRUS(t *testing.T) {
+	globals := "      MsgTxt@1100 : TextConst 'ENU=Item %1 %2;RUS=Товар %1 #2### #3##';\n"
+	stmt := "STRSUBSTNO(MsgTxt, A, B);"
+	d := cal050SingleWarning(t, cal050ProcSrc(globals, stmt), stmt, "STRSUBSTNO")
+	if !strings.Contains(d.Message, "TextConst MsgTxt (RUS)") || strings.Contains(d.Message, "(ENU)") {
+		t.Errorf("expected RUS-only warning, got %q", d.Message)
+	}
+	if !strings.Contains(d.Message, "up to %3") {
+		t.Errorf("RUS warning must report the fixed-width #3 placeholder, got %q", d.Message)
+	}
+}
+
+func TestCAL050SubstFixedWidthDiffModes(t *testing.T) {
+	base := `OBJECT Codeunit 50961 CAL050 FixedDiff
+{
+  OBJECT-PROPERTIES
+  {
+    Date=10.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Untouched@1(A@1000 : Integer);
+    BEGIN
+      STRSUBSTNO('skip #2## %1', A);
+    END;
+
+    PROCEDURE Large@2(A@1000 : Integer);
+    VAR
+      X@1001 : Integer;
+    BEGIN
+      X := A;
+      X := X + 1;
+      X := X + 2;
+      X := X + 3;
+      X := X + 4;
+      X := X + 5;
+      STRSUBSTNO('old #2## %1', A);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	modified := strings.Replace(base,
+		"      X := X + 5;\n",
+		"      X := X + 5;\n      STRSUBSTNO('added #2## %1', A);\n", 1)
+	if modified == base {
+		t.Fatal("fixture modification failed")
+	}
+
+	if full := cal050Run(t, modified, nil, diffscope.FullFileScope()); len(full) != 3 {
+		t.Fatalf("full scope: expected 3 warnings, got %+v", full)
+	}
+
+	fscope, err := diffscope.Build([]byte(base), []byte(modified), 5)
+	if err != nil {
+		t.Fatalf("diffscope.Build: %v", err)
+	}
+	diags := cal050Run(t, modified, nil, fscope)
+
+	// ModeSkip: the untouched procedure stays silent.
+	line := cal050LineOf(t, modified, "skip #2##")
+	if got := cal050At(diags, line); len(got) != 0 {
+		t.Errorf("ModeSkip unit must not warn: %+v", got)
+	}
+	// ModePartial: only the changed line warns, the old one stays silent.
+	line = cal050LineOf(t, modified, "added #2##")
+	if got := cal050At(diags, line); len(got) != 1 {
+		t.Errorf("ModePartial changed line must warn once: %+v", got)
+	}
+	line = cal050LineOf(t, modified, "old #2##")
+	if got := cal050At(diags, line); len(got) != 0 {
+		t.Errorf("ModePartial unchanged old line must not warn: %+v", got)
+	}
+}

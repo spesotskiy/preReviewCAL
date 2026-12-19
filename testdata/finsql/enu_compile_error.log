@@ -1,0 +1,11 @@
+Microsoft Dynamics NAV 2017
+Development Environment
+
+Codeunit 50100 "Sales Helper"
+Procedure: ProcessEntries
+Line: 24
+Error: The following error occurred: Undefined variable 'ItemNo'.
+
+Codeunit 50100 "Sales Helper"
+Trigger: OnRun
+Error: Syntax error in trigger OnRun: missing semicolon.

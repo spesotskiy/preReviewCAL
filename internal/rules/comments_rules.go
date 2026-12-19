@@ -6,6 +6,7 @@ import (
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
@@ -70,6 +71,107 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 	return out2, append(diags, pairDiags...)
 }
 
+// runCommentedCodeAnalyze is the read-only ModeAnalyze variant of CAL035. It
+// runs the same block-comment, commented-out-code and empty-marker-pair
+// removal passes on the original bodies without mutating the ObjectFile and
+// attaches atomic Fix proposals in original-input coordinates.
+func runCommentedCodeAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	var all []Diagnostic
+	analyzeBody := func(body string, fileBaseOffset int, us *diffscope.UnitScope) {
+		var changed map[int]bool
+		if us != nil && us.Mode == diffscope.ModePartial {
+			changed = us.ChangedBodyLines(body)
+		}
+		stepOut, removedLines, removals, diagsA := removeCommentedCodeDetailed(body, changed, cfg, obj, fileBaseOffset)
+		aEdits := make([]textEdit, 0, len(removals))
+		for _, r := range removals {
+			aEdits = append(aEdits, textEdit{start: r.start, end: r.end, newText: ""})
+		}
+		nextChanged := remapChangedLines(changed, removedLines)
+		_, bEdits, diagsB := removeEmptyMarkerPairsDetailed(stepOut, nextChanged, cfg, obj, fileBaseOffset)
+		if len(diagsB) > 0 && len(removedLines) > 0 {
+			lines := splitLinesKeepEOL(body)
+			origOfOut := make([]int, 0, len(lines))
+			for ln := 1; ln <= len(lines); ln++ {
+				if !removedLines[ln] {
+					origOfOut = append(origOfOut, ln)
+				}
+			}
+			baseLine := obj.LineOfOffset(fileBaseOffset)
+			for i := range diagsB {
+				rel := diagsB[i].Line - baseLine + 1
+				if rel >= 1 && rel <= len(origOfOut) {
+					newLine := baseLine + origOfOut[rel-1] - 1
+					diagsB[i].Line = newLine
+					if s, e := rawLineSpanInRaw(obj.Raw, newLine); s >= 0 && e > s {
+						diagsB[i].Start, diagsB[i].End = s, e
+					}
+				}
+			}
+		}
+		finalEdits := composeTextEdits(body, aEdits, bEdits)
+		abs := make([]TextEdit, len(finalEdits))
+		for i, ed := range finalEdits {
+			abs[i] = TextEdit{
+				Start:   fileBaseOffset + ed.start,
+				End:     fileBaseOffset + ed.end,
+				NewText: ed.newText,
+			}
+		}
+		all = append(all, attachCAL035Fixes(diagsA, abs)...)
+		all = append(all, attachCAL035Fixes(diagsB, abs)...)
+	}
+
+	for _, tr := range obj.Triggers {
+		us := fscope.TriggerScope(tr)
+		if us.Mode == diffscope.ModeSkip {
+			continue
+		}
+		td := obj.ParseTrigger(tr)
+		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+			continue
+		}
+		bodySliceStart := td.BodyStart
+		if td.LocalVars != nil {
+			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
+				bodySliceStart = ls
+			}
+		}
+		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		analyzeBody(body, tr.StartOffset+bodySliceStart, us)
+	}
+	if obj.Code != nil {
+		cs := obj.CodeSection()
+		for _, proc := range cs.Procedures {
+			us := fscope.ProcScope(proc)
+			if us.Mode == diffscope.ModeSkip {
+				continue
+			}
+			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+				continue
+			}
+			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
+			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			analyzeBody(body, obj.Code.StartOffset+bodyLineStart, us)
+		}
+	}
+	return all
+}
+
+func attachCAL035Fixes(diags []Diagnostic, edits []TextEdit) []Diagnostic {
+	for i := range diags {
+		title := "Remove commented-out code"
+		switch diags[i].MessageKey {
+		case i18n.MsgCAL035RemovedBlockComments:
+			title = "Remove standalone block comment"
+		case i18n.MsgCAL035RemovedMarkerPairs:
+			title = "Remove empty code-marker pair"
+		}
+		diags[i] = attachDiagnosticFix(diags[i], title, edits...)
+	}
+	return diags
+}
+
 // stripInnerLineComment (task 5A) trims a nested "//..." tail off the text of
 // a "//" comment line, e.g. 'Do(); //STR13513 ANTONB 18.05.2020 ...' becomes
 // 'Do();', so commentedCodePattern can still see the trailing ';' / call.
@@ -111,13 +213,23 @@ func stripInnerLineComment(s string) string {
 	return s
 }
 
+type commentedCodeRemoval struct {
+	start, end int
+	block      bool
+}
+
 // removeCommentedCode performs steps 1 & 2 of CAL035 (standalone {...} blocks
 // and commented-out "//" code lines), also returning the set of 1-based line
 // numbers removed so callers can remap changedLines when needed.
 func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []Diagnostic) {
+	out, removedLines, _, diags := removeCommentedCodeDetailed(body, changedLines, cfg, obj, fileBaseOffset)
+	return out, removedLines, diags
+}
+
+func removeCommentedCodeDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []commentedCodeRemoval, []Diagnostic) {
 	markerRE, commentedRE := cfg.Comments.Patterns()
 	if markerRE == nil || commentedRE == nil {
-		return body, nil, nil
+		return body, nil, nil, nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
 
@@ -132,7 +244,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 	}
 
 	type span struct{ start, end int } // [start,end) byte ranges
-	var removals []span
+	var removals []commentedCodeRemoval
 	removedLines := map[int]bool{}
 	nBlock, nCode := 0, 0
 	firstBlockLine, firstCodeLine := 0, 0
@@ -154,7 +266,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			if !linesAllChanged(changedLines, first, last) {
 				continue
 			}
-			removals = append(removals, span{lineStart[first-1], lineStart[last]})
+			removals = append(removals, commentedCodeRemoval{start: lineStart[first-1], end: lineStart[last], block: true})
 			for ln := first; ln <= last; ln++ {
 				removedLines[ln] = true
 			}
@@ -182,7 +294,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 			}
 			codeCandidate := stripInnerLineComment(content)
 			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
-				removals = append(removals, span{lineStart[ln-1], lineStart[ln]})
+				removals = append(removals, commentedCodeRemoval{start: lineStart[ln-1], end: lineStart[ln]})
 				removedLines[ln] = true
 				if firstCodeLine == 0 || ln < firstCodeLine {
 					firstCodeLine = ln
@@ -230,7 +342,7 @@ func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Con
 		}
 	}
 
-	return out, removedLines, diags
+	return out, removedLines, removals, diags
 }
 
 // remapChangedLines shifts 1-based line numbers in changedLines downward after
@@ -271,9 +383,14 @@ type markerLine struct {
 }
 
 func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	out, _, diags := removeEmptyMarkerPairsDetailed(body, changedLines, cfg, obj, fileBaseOffset)
+	return out, diags
+}
+
+func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
 	markerRE, _ := cfg.Comments.Patterns()
 	if markerRE == nil {
-		return body, nil
+		return body, nil, nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
 
@@ -304,7 +421,7 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		}
 	}
 	if len(markers) == 0 {
-		return body, nil
+		return body, nil, nil
 	}
 
 	codeLine := map[int]bool{}
@@ -355,7 +472,7 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 		}
 	}
 	if nPairs == 0 {
-		return body, nil
+		return body, nil, nil
 	}
 	edits := make([]textEdit, 0, len(removals))
 	for _, r := range removals {
@@ -371,7 +488,7 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
 		ln, true,
 		i18n.MsgCAL035RemovedMarkerPairs, nPairs)}
-	return out, diags
+	return out, edits, diags
 }
 
 // rawLineSpanInRaw returns the byte range of the trimmed content of 1-based

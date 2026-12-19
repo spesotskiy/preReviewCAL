@@ -193,6 +193,16 @@ func recordCallLabel(recv recordCallReceiver, method string) string {
 // together with SeverityInfo Fixed=true diagnostics. With fix=false it returns
 // no edits and SeverityWarning Fixed=false diagnostics instead.
 func fixRunTrigger(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return fixRunTriggerMode(b, fix, false)
+}
+
+// fixRunTriggerAnalyze is the read-only ModeAnalyze variant of CAL022.
+func fixRunTriggerAnalyze(b *recordBodyAnalysis, fix bool) []Diagnostic {
+	_, diags := fixRunTriggerMode(b, fix, true)
+	return diags
+}
+
+func fixRunTriggerMode(b *recordBodyAnalysis, fix bool, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if b == nil || b.obj == nil {
 		return nil, nil
 	}
@@ -237,9 +247,14 @@ func fixRunTrigger(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Di
 			continue
 		}
 		edits = append(edits, objectfile.SpanEdit{Start: at, End: at, NewText: insert})
-		diags = append(diags, newDiag(config.RuleRunTrigger, SeverityInfo, line, true,
+		d := newDiag(config.RuleRunTrigger, SeverityInfo, line, true,
 			i18n.MsgCAL022RunTriggerFixed, label).
-			withSpan(b.offset+tok.Start, b.offset+tok.End))
+			withSpan(b.offset+tok.Start, b.offset+tok.End)
+		if analyze {
+			d = attachDiagnosticFix(d, "Add explicit RunTrigger=FALSE",
+				TextEdit{Start: at, End: at, NewText: insert})
+		}
+		diags = append(diags, d)
 	}
 	return sortAndFilterSpanEdits(edits), diags
 }

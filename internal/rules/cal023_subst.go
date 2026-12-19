@@ -26,6 +26,16 @@ import (
 // With fix == false the rule reports warnings only. With fix == true it returns
 // the SpanEdits and SeverityInfo diagnostics with Fixed == true.
 func fixStrSubstNo(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return fixStrSubstNoMode(b, fix, false)
+}
+
+// fixStrSubstNoAnalyze is the read-only ModeAnalyze variant of CAL023.
+func fixStrSubstNoAnalyze(b *recordBodyAnalysis, fix bool) []Diagnostic {
+	_, diags := fixStrSubstNoMode(b, fix, true)
+	return diags
+}
+
+func fixStrSubstNoMode(b *recordBodyAnalysis, fix bool, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	obj, tokens, scope := b.obj, b.tokens, b.scope
 	var edits []objectfile.SpanEdit
 	var diags []Diagnostic
@@ -71,6 +81,7 @@ func fixStrSubstNo(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Di
 		line := obj.LineOfOffset(base + tok.Start)
 		var key, fixedKey string
 		var keyArgs []any
+		var occEdits []objectfile.SpanEdit
 
 		if builtin == "confirm" {
 			defIdx := strSubstNoBoolIdx(tokens, args[1][0], args[1][1])
@@ -82,24 +93,30 @@ func fixStrSubstNo(b *recordBodyAnalysis, fix bool) ([]objectfile.SpanEdit, []Di
 			if fix {
 				rest := obj.Raw[base+fmtTok.End : base+rp.Start]
 				at := base + tokens[defIdx].End
-				edits = append(edits,
+				occEdits = append(occEdits,
 					objectfile.SpanEdit{Start: base + st.Start, End: base + lp.End},
 					objectfile.SpanEdit{Start: base + fmtTok.End, End: base + rp.End},
 					objectfile.SpanEdit{Start: at, End: at, NewText: rest})
+				edits = append(edits, occEdits...)
 			}
 		} else {
 			key, fixedKey = i18n.MsgCAL023StrSubstNoBuiltin, i18n.MsgCAL023StrSubstNoBuiltinFixed
 			keyArgs = []any{tok.Text, fmtTok.Text}
 			if fix {
-				edits = append(edits,
+				occEdits = append(occEdits,
 					objectfile.SpanEdit{Start: base + st.Start, End: base + lp.End},
 					objectfile.SpanEdit{Start: base + rp.Start, End: base + rp.End})
+				edits = append(edits, occEdits...)
 			}
 		}
 
 		if fix {
-			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityInfo, line, true, fixedKey, keyArgs...).withProblem(key, keyArgs...).
-				withSpan(base+st.Start, base+rp.End))
+			d := newDiag(config.RuleStrSubstNo, SeverityInfo, line, true, fixedKey, keyArgs...).withProblem(key, keyArgs...).
+				withSpan(base+st.Start, base+rp.End)
+			if analyze {
+				d = attachDiagnosticFix(d, "Remove redundant STRSUBSTNO", spanEditsAsTextEdits(occEdits...)...)
+			}
+			diags = append(diags, d)
 		} else {
 			diags = append(diags, newDiag(config.RuleStrSubstNo, SeverityWarning, line, false, key, keyArgs...).
 				withSpan(base+st.Start, base+rp.End))

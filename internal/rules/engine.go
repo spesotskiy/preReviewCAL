@@ -22,6 +22,39 @@ const (
 	SeverityError   Severity = "error"
 )
 
+// TextEdit is a byte-range replacement in the original input. Start and End
+// are 0-based byte offsets with half-open [Start, End) semantics, using the
+// same coordinates as Diagnostic.Start/End (including any UTF-8 BOM present
+// in the input). An insertion has Start == End.
+type TextEdit struct {
+	Start   int
+	End     int
+	NewText string
+}
+
+// Fix is one complete code-action proposal. Its edits are applied atomically:
+// either every edit in the proposal can be applied or the proposal is
+// discarded as a whole.
+type Fix struct {
+	Title string
+	Edits []TextEdit
+}
+
+// ProcessMode selects the processing pipeline behavior.
+type ProcessMode int
+
+const (
+	// ModeFix is the default CLI/fix pipeline: rules are applied in sequence,
+	// later passes see the rewritten buffer, and the resulting bytes are
+	// returned in Result.Output.
+	ModeFix ProcessMode = iota
+	// ModeAnalyze is a read-only analysis on one immutable ObjectFile: the
+	// input is parsed once, no rule pass mutates the buffer, Result.Output is
+	// the original input bytes and Result.Changed is false. Fixable findings
+	// carry structured Diagnostic.Fixes in original-input coordinates.
+	ModeAnalyze
+)
+
 // Diagnostic reports a finding or automatic fix applied by a rule.
 type Diagnostic struct {
 	Rule         string
@@ -47,6 +80,9 @@ type Diagnostic struct {
 	// ProblemMessage renders MessageKey's ProblemENU/ProblemRUS variant.
 	ProblemKey  string
 	ProblemArgs []any
+	// Fixes holds structured code-action proposals in the original input
+	// coordinates. It is populated in ModeAnalyze; ModeFix leaves it nil.
+	Fixes []Fix
 }
 
 // newDiag builds a Diagnostic whose Message is the canonical English rendering
@@ -182,6 +218,9 @@ type ProcessOptions struct {
 	// Renumber carries an optional CAL040 object-ID renumber decision from
 	// internal/uniqueness.Plan.
 	Renumber *uniqueness.Action
+	// Mode selects the pipeline behavior. The zero value is ModeFix, keeping
+	// existing CLI behavior unchanged.
+	Mode ProcessMode
 }
 
 // Process runs all enabled rules on a NAV 2017 .txt object file (full-file mode).
@@ -217,6 +256,9 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 			return nil, err
 		}
 	}
+	if opts.Mode == ModeAnalyze {
+		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
+	}
 	return processFile(input, cfg, ws, fscope, opts.Renumber)
 }
 
@@ -241,6 +283,9 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	fscope := opts.Scope
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
+	}
+	if opts.Mode == ModeAnalyze {
+		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
 	}
 	return processFile(input, cfg, ws, fscope, opts.Renumber)
 }
@@ -576,6 +621,16 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	// Pass 5c: CAL015 (local-var-order) — after CAL001/CAL004/CAL010/CAL013.
+	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
+		autoFix := cfg.AutoFixEnabled(config.RuleLocalVarOrder)
+		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
+			return runLocalVarOrderRule(obj, cfg, fscope, autoFix)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 6: CAL012 (identifier-casing).
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
@@ -713,8 +768,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
 	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
+	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
-	recordChecks := filterMaskCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
 	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
@@ -777,6 +833,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		if relationCheck {
 			allDiags = append(allDiags, runRelationLengthCheck(finalObj, cfg, ws, fscope)...)
 		}
+		if flowFieldCheck {
+			allDiags = append(allDiags, recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
+				return checkFlowFieldAssignBody(u, cfg)
+			})...)
+		}
 		if tempTriggerCheck {
 			allDiags = append(allDiags, recordBodies.check(checkTempTrigger)...)
 		}
@@ -812,6 +873,485 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		Changed:     !bytes.Equal(input, out),
 		Diagnostics: allDiags,
 	}, nil
+}
+
+// attachDiagnosticFix marks d as an analysis finding (Fixed=false, because no
+// bytes were changed) and attaches one atomic Fix proposal.
+func attachDiagnosticFix(d Diagnostic, title string, edits ...TextEdit) Diagnostic {
+	d.Fixed = false
+	if len(edits) == 0 {
+		return d
+	}
+	d.Fixes = append(d.Fixes, Fix{Title: title, Edits: edits})
+	return d
+}
+
+// spanEditsAsTextEdits converts internal SpanEdits into exported TextEdits.
+func spanEditsAsTextEdits(edits ...objectfile.SpanEdit) []TextEdit {
+	if len(edits) == 0 {
+		return nil
+	}
+	out := make([]TextEdit, 0, len(edits))
+	for _, ed := range edits {
+		out = append(out, TextEdit{Start: ed.Start, End: ed.End, NewText: ed.NewText})
+	}
+	return out
+}
+
+// configWithoutRule returns a shallow config copy whose Rules map has code
+// disabled. The receiver and its map are never mutated.
+func configWithoutRule(cfg *config.Config, code string) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	rules := make(map[string]config.RuleConfig, len(cfg.Rules))
+	for k, v := range cfg.Rules {
+		rules[k] = v
+	}
+	rc := rules[code]
+	off := false
+	rc.Enabled = &off
+	rules[code] = rc
+	cp := *cfg
+	cp.Rules = rules
+	return &cp
+}
+
+// processAnalyzeFile implements ModeAnalyze: a read-only pass over one parsed
+// ObjectFile. No rule edit is applied, the buffer is never rebuilt and no line
+// remapping layers are created. Result.Output is the original input and
+// Result.Changed is false; supported rules attach structured Fixes expressed in
+// original-input byte coordinates (including UTF-8 BOM when present).
+func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	if fscope == nil {
+		fscope = diffscope.FullFileScope()
+	}
+	bomLen := 0
+	if bytes.HasPrefix(input, []byte{0xEF, 0xBB, 0xBF}) {
+		bomLen = 3
+	}
+	head, _ := objectfile.SplitRawLayoutTail(input)
+	obj, err := objectfile.Parse(head)
+	if err != nil {
+		return nil, err
+	}
+
+	var allDiags []Diagnostic
+	appendDiags := func(ds []Diagnostic) {
+		for i := range ds {
+			d := ds[i]
+			d.Fixed = false
+			if d.OriginalLine == 0 && d.Line > 0 {
+				d.OriginalLine = d.Line
+			}
+			if meta, ok := config.LookupRuleMeta(d.Rule); !ok || !meta.Fixable {
+				d.Fixes = nil
+			}
+			if meta, ok := config.LookupRuleMeta(d.Rule); !ok || meta.Category == config.CategoryFormat {
+				d.Fixes = nil
+			}
+			if d.Start >= 0 && d.End >= d.Start {
+				d.Start += bomLen
+				d.End += bomLen
+			} else {
+				d.Start, d.End = -1, -1
+			}
+			for fi := range d.Fixes {
+				fx := &d.Fixes[fi]
+				for ei := range fx.Edits {
+					ed := &fx.Edits[ei]
+					if ed.Start >= 0 && ed.End >= ed.Start {
+						ed.Start += bomLen
+						ed.End += bomLen
+					}
+				}
+			}
+			allDiags = append(allDiags, d)
+		}
+	}
+	collect := func(ds []Diagnostic) { appendDiags(ds) }
+
+	// Pass 0: CAL040 (numeric-id-uniqueness), read-only.
+	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
+		_, d := runCAL040Rule(obj, cfg, fscope, renum)
+		collect(d)
+	}
+	// Pass 0b: CAL041 (duplicate-name uniqueness), read-only.
+	if cfg.IsRuleEnabled(config.RuleDuplicateName) {
+		_, d := runDuplicateNameRule(obj, cfg, fscope)
+		collect(d)
+	}
+	// Pass 1: CAL005 (no-with). In ModeAnalyze the buffer is not rewritten, so
+	// its diagnostics are reported against the original text and the remaining
+	// rules analyze the same immutable buffer.
+	if cfg.IsRuleEnabled(config.RuleNoWith) {
+		_, d := runNoWithRule(obj, cfg, ws, fscope)
+		collect(d)
+	}
+	// Pass 2: CAL001 (unused local variables).
+	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
+		collect(runUnusedLocalVarRuleAnalyze(obj, cfg, fscope))
+	}
+	// Pass 3: CAL004 (local TextConst promotion).
+	if cfg.IsRuleEnabled(config.RuleLocalTextConst) {
+		_, d := runLocalTextConstRule(obj, cfg, fscope)
+		collect(d)
+	}
+	// Pass 4: CAL006 (hardcoded TextConst).
+	if cfg.IsRuleEnabled(config.RuleHardcodedTextConst) {
+		_, d := runHardcodedTextConstRule(obj, cfg, fscope)
+		collect(d)
+	}
+	// Pass 4b: CAL002 (unused global variables) & CAL003 (unused parameters).
+	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
+		collect(runUnusedGlobalVarRuleAnalyze(obj, cfg))
+	}
+	if cfg.IsRuleEnabled(config.RuleUnusedParam) {
+		_, d := runUnusedParamRule(obj, cfg, fscope)
+		collect(d)
+	}
+	// Pass 5: CAL010 / CAL011 suffix rules.
+	if cfg.IsRuleEnabled(config.RuleLocalVarSuffix) || cfg.IsRuleEnabled(config.RuleParamSuffix) {
+		_, d := runSuffixRules(obj, cfg, fscope)
+		collect(d)
+	}
+	// Pass 5b: CAL013 temporary record prefix.
+	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
+		collect(runTempPrefixRuleAnalyze(obj, cfg, fscope))
+	}
+	// Pass 5c: CAL015 local VAR declaration order.
+	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
+		collect(runLocalVarOrderRuleAnalyze(obj, cfg, fscope))
+	}
+	// Pass 6: CAL012 identifier casing.
+	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
+		collect(runIdentifierCasingRuleAnalyze(obj, cfg, fscope))
+	}
+	// Pass 7: CAL020 call parens & CAL021 redundant parens.
+	if cfg.IsRuleEnabled(config.RuleCallParens) {
+		collect(runCallParensRuleAnalyze(obj, cfg, fscope))
+	}
+	if cfg.IsRuleEnabled(config.RuleRedundantParens) {
+		collect(runRedundantParensRuleAnalyze(obj, cfg, fscope))
+	}
+
+	var bodies recordBodyCache
+	bodiesReady := false
+	ensureBodies := func() recordBodyCache {
+		if !bodiesReady {
+			bodies = analyzeRecordBodies(obj, ws, fscope)
+			bodiesReady = true
+		}
+		return bodies
+	}
+	// Pass 8 / body rules: CAL022, CAL023, CAL024.
+	for _, rule := range []struct {
+		code string
+		run  func(*recordBodyAnalysis, bool) []Diagnostic
+	}{
+		{config.RuleRunTrigger, fixRunTriggerAnalyze},
+		{config.RuleStrSubstNo, fixStrSubstNoAnalyze},
+		{config.RuleObjectID, fixObjectIDsAnalyze},
+	} {
+		if !cfg.IsRuleEnabled(rule.code) {
+			continue
+		}
+		fix := cfg.AutoFixEnabled(rule.code)
+		bs := ensureBodies()
+		var ds []Diagnostic
+		for i := range bs {
+			ds = append(ds, rule.run(&bs[i], fix)...)
+		}
+		collect(ds)
+	}
+
+	// CAL052 opt-in autofix: only when AutoFixEnabled(CAL052) is true. The
+	// rewritten COUNT comparisons are reported with a Fix; the read-only
+	// checkRecordAccessUnit pass below reports only the remaining findings.
+	var cal052FixedSpans [][2]int
+	if cfg.IsRuleEnabled(config.RuleRecordAccess) && cfg.AutoFixEnabled(config.RuleRecordAccess) {
+		bs := ensureBodies()
+		var ds []Diagnostic
+		for i := range bs {
+			d, spans := fixCountComparisonsAnalyze(&bs[i])
+			ds = append(ds, d...)
+			cal052FixedSpans = append(cal052FixedSpans, spans...)
+		}
+		collect(ds)
+	}
+
+	// CAL035 (commented-code, CategoryCleanup) read-only analysis on the
+	// original bodies, with structured Fixes.
+	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
+		collect(runCommentedCodeAnalyze(obj, cfg, fscope))
+	}
+
+	// Format rules (CAL030-CAL034, CategoryFormat) run read-only and never
+	// produce Fixes in ModeAnalyze (formatting belongs to the E4.3 LSP path).
+	formatOnly := cfg.IsRuleEnabled(config.RuleKeywordCasing) ||
+		cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) ||
+		cfg.IsRuleEnabled(config.RuleSpacing) ||
+		cfg.IsRuleEnabled(config.RuleBeginPlacement) ||
+		cfg.IsRuleEnabled(config.RuleIndentation)
+	if formatOnly {
+		fmtCfg := cfg
+		if cfg.IsRuleEnabled(config.RuleCommentedCode) {
+			fmtCfg = configWithoutRule(cfg, config.RuleCommentedCode)
+		}
+		_, d := runFormatRules(obj, fmtCfg, ws, fscope)
+		collect(d)
+	}
+
+	// Pass 9: CAL001 empty trigger / proc cleanup diagnostics on the original
+	// buffer (no cascading mutation in ModeAnalyze).
+	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
+		collect(runEmptyTriggersAndProcsRuleAnalyze(obj, cfg, fscope))
+	}
+
+	// Pass 9b: CAL055 event signatures.
+	if cfg.IsRuleEnabled(config.RuleEventSignature) {
+		collect(runEventSignatureRuleAnalyze(obj, cfg, fscope, nil))
+	}
+
+	// Pass 10: final read-only checks on the immutable ObjectFile.
+	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
+	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
+	calcDateCheck := cfg.IsRuleEnabled(config.RuleCalcDateFormula)
+	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
+	setRangeCheck := cfg.IsRuleEnabled(config.RuleSetRangeFilter)
+	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
+	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
+	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
+	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
+	stringTruncationCheck := cfg.IsRuleEnabled(config.RuleStringTruncation)
+	calcFieldsCheck := cfg.IsRuleEnabled(config.RuleCalcFieldsTarget)
+	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
+	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
+	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
+	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
+	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
+	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
+	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if relationCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+		var recordBodies recordBodyCache
+		if recordChecks {
+			recordBodies = ensureBodies()
+		}
+		if overlongCheck {
+			collect(runOverlongLineCheck(obj, cfg, fscope))
+		}
+		if placeholderCheck {
+			collect(runStringPlaceholderCheck(obj, cfg, fscope))
+		}
+		if calcDateCheck {
+			collect(runCalcDateFormulaCheck(obj, cfg, fscope))
+		}
+		if recordAccessCheck {
+			ds := recordBodies.check(checkRecordAccessUnit)
+			if cfg.AutoFixEnabled(config.RuleRecordAccess) && len(cal052FixedSpans) > 0 {
+				ds = filterCoveredCAL052CountDiags(ds, cal052FixedSpans)
+			}
+			collect(ds)
+		}
+		if setRangeCheck {
+			collect(runSetRangeFilterCheck(obj, cfg, fscope))
+		}
+		if optionCaptionCheck {
+			collect(runOptionCaptionCountCheck(obj, fscope))
+		}
+		if commitCommentCheck {
+			collect(runCommitCommentCheck(obj, cfg, fscope))
+		}
+		if unusedLocalProcCheck {
+			collect(runUnusedLocalProcRule(obj, cfg, fscope))
+		}
+		if unreachableCheck {
+			collect(runUnreachableCodeCheck(obj, cfg, fscope))
+		}
+		if stringTruncationCheck {
+			collect(recordBodies.check(cal059CheckBody))
+		}
+		if calcFieldsCheck {
+			collect(recordBodies.check(cal060CheckBody))
+		}
+		if transferFieldsCheck {
+			collect(recordBodies.check(checkTransferFieldsInBody))
+		}
+		if flowFilterCheck {
+			collect(recordBodies.check(checkFlowFilterAssignBody))
+		}
+		if recordGetArgsCheck {
+			collect(recordBodies.check(checkRecordGetArgsInBody))
+		}
+		if filterMaskCheck {
+			collect(recordBodies.check(checkFilterMask))
+		}
+		if relationCheck {
+			collect(runRelationLengthCheck(obj, cfg, ws, fscope))
+		}
+		if flowFieldCheck {
+			collect(recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
+				return checkFlowFieldAssignBody(u, cfg)
+			}))
+		}
+		if tempTriggerCheck {
+			collect(recordBodies.check(checkTempTrigger))
+		}
+	}
+
+	return &Result{
+		Output:      input,
+		Changed:     false,
+		Diagnostics: allDiags,
+	}, nil
+}
+
+// filterCoveredCAL052CountDiags drops COUNT()=0 warnings that are already
+// represented by an auto-fixable diagnostic from fixCountComparisonsAnalyze.
+func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagnostic {
+	if len(ds) == 0 || len(fixedSpans) == 0 {
+		return ds
+	}
+	out := make([]Diagnostic, 0, len(ds))
+	for _, d := range ds {
+		if d.Rule == config.RuleRecordAccess && d.MessageKey == i18n.MsgCAL052CountIsEmpty && d.HasRange() {
+			covered := false
+			for _, sp := range fixedSpans {
+				if d.Start >= sp[0] && d.End <= sp[1] {
+					covered = true
+					break
+				}
+			}
+			if covered {
+				continue
+			}
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// CollectFixAllEdits selects fix-all proposals from diagnostics for the
+// source.fixAll.prereviewcal code action:
+//   - only diagnostics with at least one Fix are considered;
+//   - rules with CategoryFormat or CategoryRefactor (e.g. CAL013, CAL030-CAL034)
+//     are excluded;
+//   - every TextEdit must have a valid 0 <= Start <= End <= inputLen range;
+//   - a proposal is accepted atomically or rejected as a whole if any of its
+//     edits overlaps an already selected edit (or another edit in the same
+//     proposal).
+//
+// The returned edits are sorted by (Start, End) and strictly non-overlapping.
+func CollectFixAllEdits(inputLen int, diags []Diagnostic) []TextEdit {
+	var selected []TextEdit
+	overlaps := func(a, b TextEdit) bool {
+		aEmpty, bEmpty := a.Start == a.End, b.Start == b.End
+		if aEmpty && bEmpty {
+			return a.Start == b.Start
+		}
+		if aEmpty {
+			return b.Start < a.Start && a.Start < b.End
+		}
+		if bEmpty {
+			return a.Start < b.Start && b.Start < a.End
+		}
+		return a.Start < b.End && b.Start < a.End
+	}
+	validEdit := func(ed TextEdit) bool {
+		return ed.Start >= 0 && ed.End >= ed.Start && ed.End <= inputLen
+	}
+	for _, d := range diags {
+		if len(d.Fixes) == 0 {
+			continue
+		}
+		meta, ok := config.LookupRuleMeta(d.Rule)
+		if !ok || meta.Category == config.CategoryFormat || meta.Category == config.CategoryRefactor {
+			continue
+		}
+		for _, fix := range d.Fixes {
+			if len(fix.Edits) == 0 {
+				continue
+			}
+			valid := true
+			for i, ed := range fix.Edits {
+				if !validEdit(ed) {
+					valid = false
+					break
+				}
+				for j := 0; j < i; j++ {
+					if overlaps(fix.Edits[j], ed) {
+						valid = false
+						break
+					}
+				}
+				if !valid {
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
+			for _, ed := range fix.Edits {
+				for _, sel := range selected {
+					if overlaps(sel, ed) {
+						valid = false
+						break
+					}
+				}
+				if !valid {
+					break
+				}
+			}
+			if !valid {
+				continue
+			}
+			selected = append(selected, fix.Edits...)
+			break
+		}
+	}
+	sort.SliceStable(selected, func(i, j int) bool {
+		if selected[i].Start != selected[j].Start {
+			return selected[i].Start < selected[j].Start
+		}
+		return selected[i].End < selected[j].End
+	})
+	return selected
+}
+
+// ApplyTextEditsBytes applies TextEdits to input in original-input coordinates.
+// Edits are sorted stably by (Start, End); invalid or overlapping edits are
+// skipped. The input slice is never modified.
+func ApplyTextEditsBytes(input []byte, edits []TextEdit) []byte {
+	if len(edits) == 0 {
+		return input
+	}
+	sorted := make([]TextEdit, len(edits))
+	copy(sorted, edits)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Start != sorted[j].Start {
+			return sorted[i].Start < sorted[j].Start
+		}
+		return sorted[i].End < sorted[j].End
+	})
+	var out []byte
+	cursor := 0
+	for _, ed := range sorted {
+		if ed.Start < 0 || ed.End < ed.Start || ed.End > len(input) || ed.Start < cursor {
+			continue
+		}
+		out = append(out, input[cursor:ed.Start]...)
+		out = append(out, ed.NewText...)
+		cursor = ed.End
+	}
+	if out == nil {
+		return input
+	}
+	out = append(out, input[cursor:]...)
+	return out
 }
 
 // textEdit is a local byte-range edit inside a block string.
