@@ -60,6 +60,8 @@ type Server struct {
 	scheduler *diagnosticScheduler
 	// tier2Scheduler debounces idle Tier-2 (workspace-scope) analysis.
 	tier2Scheduler *diagnosticScheduler
+	// finsql manages NAV finsql.exe compilation and result watching (E12.2).
+	finsql *FinsqlController
 
 	// analysisMu guards the per-document analysis cache. Lock ordering:
 	// analysisMu -> scheduler.mu -> documents.mu.
@@ -102,11 +104,14 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		pending:        make(map[string]*inflight),
 		configLoader:   LoadConfigFile,
 	}
+	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
 	s.registerDocumentSync()
 	s.registerFormatting()
 	s.registerDocumentSymbols()
+	s.registerWorkspaceSymbols()
 	s.registerWorkspaceHandlers()
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
+	s.HandleRequest("workspace/executeCommand", s.finsql.HandleExecuteCommand)
 	return s
 }
 
@@ -177,6 +182,9 @@ func (s *Server) Serve(in io.Reader) int {
 		cancel()
 		s.scheduler.stop()
 		s.tier2Scheduler.stop()
+		if s.finsql != nil {
+			s.finsql.Stop()
+		}
 		s.wg.Wait()
 	}()
 
@@ -338,11 +346,19 @@ func (s *Server) initialize(msg incomingMessage) {
 				Save:      &SaveOptions{IncludeText: true},
 			},
 			CodeActionProvider: &CodeActionOptions{
-				CodeActionKinds: []string{CodeActionKindQuickFix, CodeActionKindSourceFixAllPreReviewCAL},
+				CodeActionKinds: []string{
+					CodeActionKindQuickFix,
+					CodeActionKindSourceFixAllPreReviewCAL,
+					CodeActionKindFinsqlCompile,
+				},
 			},
 			DocumentFormattingProvider:      true,
 			DocumentRangeFormattingProvider: true,
 			DocumentSymbolProvider:          true,
+			WorkspaceSymbolProvider:         true,
+			ExecuteCommandProvider: &ExecuteCommandOptions{
+				Commands: []string{CommandFinsqlCompile},
+			},
 		},
 		ServerInfo: &ServerInfo{Name: serverName, Version: version.Version},
 	})

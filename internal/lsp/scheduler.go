@@ -223,11 +223,43 @@ type analysisState struct {
 	tier1Done  bool
 }
 
-func combineLSPDiagnostics(a, b []LSPDiagnostic) []LSPDiagnostic {
-	out := make([]LSPDiagnostic, 0, len(a)+len(b))
-	out = append(out, a...)
-	out = append(out, b...)
+func combineLSPDiagnostics(groups ...[]LSPDiagnostic) []LSPDiagnostic {
+	total := 0
+	for _, g := range groups {
+		total += len(g)
+	}
+	out := make([]LSPDiagnostic, 0, total)
+	for _, g := range groups {
+		out = append(out, g...)
+	}
 	return out
+}
+
+func (s *Server) finsqlDiagnosticsFor(uri string) []LSPDiagnostic {
+	if s.finsql == nil {
+		return nil
+	}
+	return s.finsql.DiagnosticsForURI(uri)
+}
+
+// publishFinsqlDiagnostics merges finsql compilation diagnostics with any
+// cached Tier-1 / Tier-2 prereviewcal diagnostics and publishes the union.
+func (s *Server) publishFinsqlDiagnostics(uri string, finDiags []LSPDiagnostic) {
+	key := CanonicalURI(uri)
+	s.analysisMu.Lock()
+	defer s.analysisMu.Unlock()
+	var version *int
+	pubURI := uri
+	if cur, ok := s.documents.Get(uri); ok {
+		v := cur.Version
+		version = &v
+		pubURI = cur.URI
+	}
+	var tier1, tier2 []LSPDiagnostic
+	if st := s.analysis[key]; st != nil && (version == nil || st.version == *version) {
+		tier1, tier2 = st.tier1LSP, st.tier2LSP
+	}
+	s.publishDiagnosticsNow(pubURI, version, combineLSPDiagnostics(tier1, tier2, finDiags))
 }
 
 func (s *Server) runTier1(ctx context.Context, key string, snap DocumentSnapshot, gen uint64) {
@@ -290,7 +322,7 @@ func (s *Server) commitTier1(ctx context.Context, key string, snap DocumentSnaps
 	st.showFormat = analysis.showFormat
 	st.tier1Done = true
 	version := snap.Version
-	s.publishDiagnosticsNow(cur.URI, &version, combineLSPDiagnostics(st.tier1LSP, st.tier2LSP))
+	s.publishDiagnosticsNow(cur.URI, &version, combineLSPDiagnostics(st.tier1LSP, st.tier2LSP, s.finsqlDiagnosticsFor(cur.URI)))
 	s.analysisMu.Unlock()
 	if hook := s.tier1CompleteHook(); hook != nil {
 		hook(snap)
@@ -332,7 +364,7 @@ func (s *Server) SetTier2Result(uri string, version int, raw []rules.Diagnostic,
 		return
 	}
 	v := snap.Version
-	s.publishDiagnosticsNow(snap.URI, &v, combineLSPDiagnostics(st.tier1LSP, st.tier2LSP))
+	s.publishDiagnosticsNow(snap.URI, &v, combineLSPDiagnostics(st.tier1LSP, st.tier2LSP, s.finsqlDiagnosticsFor(snap.URI)))
 }
 
 // cachedAnalysisFor returns the combined Tier-1 + Tier-2 raw diagnostics and

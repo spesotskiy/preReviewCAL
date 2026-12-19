@@ -585,8 +585,8 @@ func TestUnparseableBufferDoesNotCrashServer(t *testing.T) {
 	if p.Version == nil || *p.Version != 2 {
 		t.Fatalf("broken publish version = %v, want 2", p.Version)
 	}
-	if len(p.Diagnostics) != 0 {
-		t.Fatalf("broken buffer diagnostics = %+v, want empty", p.Diagnostics)
+	if len(p.Diagnostics) == 0 || !hasCode(p.Diagnostics, "SYNTAX") {
+		t.Fatalf("broken buffer diagnostics = %+v, want instant SYNTAX error (E10.1)", p.Diagnostics)
 	}
 
 	// A subsequent valid full-replace edit resumes diagnostics.

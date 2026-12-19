@@ -153,9 +153,16 @@ type ServerCapabilities struct {
 	// DocumentFormattingProvider, DocumentRangeFormattingProvider and
 	// DocumentSymbolProvider are reserved for E4.3/E4.5 and stay false
 	// (omitted) until those capabilities are wired.
-	DocumentFormattingProvider      bool `json:"documentFormattingProvider,omitempty"`
-	DocumentRangeFormattingProvider bool `json:"documentRangeFormattingProvider,omitempty"`
-	DocumentSymbolProvider          bool `json:"documentSymbolProvider,omitempty"`
+	DocumentFormattingProvider      bool                   `json:"documentFormattingProvider,omitempty"`
+	DocumentRangeFormattingProvider bool                   `json:"documentRangeFormattingProvider,omitempty"`
+	DocumentSymbolProvider          bool                   `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider         bool                   `json:"workspaceSymbolProvider,omitempty"`
+	ExecuteCommandProvider          *ExecuteCommandOptions `json:"executeCommandProvider,omitempty"`
+}
+
+// ExecuteCommandOptions is the server capability for workspace/executeCommand.
+type ExecuteCommandOptions struct {
+	Commands []string `json:"commands"`
 }
 
 // Code action kinds used by the server.
@@ -197,6 +204,7 @@ type CodeAction struct {
 	Diagnostics []LSPDiagnostic `json:"diagnostics,omitempty"`
 	IsPreferred bool            `json:"isPreferred,omitempty"`
 	Edit        *WorkspaceEdit  `json:"edit,omitempty"`
+	Command     *LSPCommand     `json:"command,omitempty"`
 }
 
 // CodeActionOptions is the server capability for codeActionProvider.

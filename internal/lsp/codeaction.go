@@ -68,7 +68,8 @@ func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Dia
 	actions := make([]CodeAction, 0)
 	wantQuickFix := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
 	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
-	if !wantQuickFix && !wantFixAll {
+	wantCompile := onlyAllowsKind(p.Context.Only, CodeActionKindFinsqlCompile)
+	if !wantQuickFix && !wantFixAll && !wantCompile {
 		return actions
 	}
 	if cfg == nil {
@@ -142,6 +143,17 @@ func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Dia
 				Edit: &WorkspaceEdit{
 					Changes: map[string][]TextEdit{snap.URI: lspEdits},
 				},
+			})
+		}
+	}
+
+	if wantCompile {
+		if title, kind, cmd, ok := FinsqlCompileAction(snap, p.Range, enc); ok {
+			cmdCopy := cmd
+			actions = append(actions, CodeAction{
+				Title:   title,
+				Kind:    kind,
+				Command: &cmdCopy,
 			})
 		}
 	}
