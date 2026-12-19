@@ -222,6 +222,12 @@ type ProcessOptions struct {
 	// Mode selects the pipeline behavior. The zero value is ModeFix, keeping
 	// existing CLI behavior unchanged.
 	Mode ProcessMode
+	// AnalyzeCache enables incremental per-unit analysis in ModeAnalyze. A nil
+	// cache keeps the cold full-file analysis path.
+	AnalyzeCache *AnalyzeCache
+	// SchemaVersion identifies the workspace/schema state the analysis depends
+	// on. A change invalidates cached per-unit results.
+	SchemaVersion uint64
 }
 
 // Process runs all enabled rules on a NAV 2017 .txt object file (full-file mode).
@@ -258,6 +264,9 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 		}
 	}
 	if opts.Mode == ModeAnalyze {
+		if opts.AnalyzeCache != nil {
+			return processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion)
+		}
 		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
 	}
 	return processFile(input, cfg, ws, fscope, opts.Renumber)
@@ -286,6 +295,9 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		fscope = diffscope.FullFileScope()
 	}
 	if opts.Mode == ModeAnalyze {
+		if opts.AnalyzeCache != nil {
+			return processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion)
+		}
 		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
 	}
 	return processFile(input, cfg, ws, fscope, opts.Renumber)
@@ -968,7 +980,13 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	if err != nil {
 		return nil, err
 	}
+	return processAnalyzeParsed(input, obj, bomLen, cfg, ws, fscope, renum)
+}
 
+// processAnalyzeParsed runs the ModeAnalyze pipeline on an already parsed
+// ObjectFile. The incremental analyze cache reuses this entry point with a
+// masked ObjectFile so unchanged units are not analyzed.
+func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
 	var allDiags []Diagnostic
 	appendDiags := func(ds []Diagnostic) {
 		for i := range ds {

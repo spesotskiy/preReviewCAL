@@ -36,6 +36,7 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 	s.analysisMu.Unlock()
 	// Open runs synchronously: initial diagnostics are immediate and ordered
 	// before any subsequent notification is processed.
+	s.dropIncrementalCache(key)
 	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
 		s.runTier1(ctx, key, snap, gen)
 	})
@@ -124,6 +125,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	// publish stale diagnostics after the close notification.
 	s.publishDiagnosticsNow(uri, nil, []LSPDiagnostic{})
 	s.analysisMu.Unlock()
+	s.dropIncrementalCache(key)
 	s.onWorkspaceOverlayClosed(key)
 	return nil
 }
@@ -226,16 +228,24 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 			effective.Rules[meta.ID] = rc
 		}
 	}
-	// Instant syntax diagnostics from the lossless CST (E10.1): published even
-	// when objectfile.Parse cannot parse an incomplete buffer during typing.
-	syntaxDiags := syntaxDiagnosticsForSnapshot(snap, enc)
+	entry := incCacheFor(s, CanonicalURI(snap.URI))
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
 
 	res, err := rules.ProcessWithOptions(
 		[]byte(snap.Text),
 		effective,
 		nil,
-		rules.ProcessOptions{Mode: rules.ModeAnalyze, FilePath: matchPath},
+		rules.ProcessOptions{
+			Mode:         rules.ModeAnalyze,
+			FilePath:     matchPath,
+			AnalyzeCache: entry.rules,
+		},
 	)
+	fastInfo := entry.rules.LastFastPathInfo()
+	// Instant syntax diagnostics from the lossless CST (E10.1): published even
+	// when objectfile.Parse cannot parse an incomplete buffer during typing.
+	syntaxDiags := incSyntaxDiagnostics(entry, snap, enc, fastInfo)
 	if err != nil {
 		s.log.Debug("lsp analysis skipped for unparseable document", "uri", snap.URI, "err", err)
 		return documentAnalysis{
