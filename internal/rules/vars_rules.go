@@ -13,6 +13,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // runUnusedLocalVarRule implements CAL001: remove unused local variables (and empty local VAR sections).
@@ -30,6 +31,7 @@ func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config
 func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
+	model := semantic.Bind(obj, nil)
 
 	// Embedded triggers.
 	for _, tr := range obj.Triggers {
@@ -41,7 +43,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 		if td.LocalVars == nil || len(td.LocalVars.Decls) == 0 || td.BodyStart < 0 {
 			continue
 		}
-		refs := collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd])
+		refs := model.UnqualifiedRefsRange(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd)
 		edits, localDiags := removeUnusedVars(tr.Raw, td.LocalVars, refs, nil, true, tr.BaseIndent, obj.LineEnding, obj, tr.StartOffset, config.RuleUnusedLocalVar)
 		if analyze {
 			attachVarRemovalFixes(localDiags, edits, tr.StartOffset, "Remove unused variable")
@@ -64,7 +66,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 			if proc.LocalVars == nil || len(proc.LocalVars.Decls) == 0 || proc.BodyStart < 0 {
 				continue
 			}
-			refs := collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd])
+			refs := model.UnqualifiedRefsRange(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd)
 			edits, localDiags := removeUnusedVars(obj.Code.Raw, proc.LocalVars, refs, nil, false, 4, obj.LineEnding, obj, obj.Code.StartOffset, config.RuleUnusedLocalVar)
 			if analyze {
 				attachVarRemovalFixes(localDiags, edits, obj.Code.StartOffset, "Remove unused local variable")
@@ -122,6 +124,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	}
 
 	// Gather references from ALL embedded triggers, ALL procedures, and non-C/AL ExternalRefs.
+	model := semantic.Bind(obj, nil)
 	used := make(map[string]bool)
 	for k := range obj.ExternalRefs {
 		used[k] = true
@@ -129,7 +132,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	for _, tr := range obj.Triggers {
 		td := obj.ParseTrigger(tr)
 		if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
-			for k := range collectUnqualifiedRefs(tr.Raw[td.BodyStart:td.BodyEnd]) {
+			for k := range model.UnqualifiedRefsRange(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd) {
 				used[k] = true
 			}
 		}
@@ -137,7 +140,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	for _, proc := range cs.Procedures {
 		if proc.IsEvent {
 			// EVENT MyDotNet@1000::OnSomething -> mark MyDotNet as used!
-			for k := range collectUnqualifiedRefs(proc.RawName) {
+			for k := range semantic.UnqualifiedRefs(proc.RawName) {
 				used[k] = true
 			}
 		}
@@ -156,7 +159,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 					localNames[strings.ToLower(lv.Name)] = true
 				}
 			}
-			for k := range collectUnqualifiedRefs(obj.Code.Raw[proc.BodyStart:proc.BodyEnd]) {
+			for k := range model.UnqualifiedRefsRange(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd) {
 				if !localNames[k] {
 					used[k] = true
 				}
@@ -617,7 +620,7 @@ func runEmptyTriggersAndProcsRule(obj *objectfile.ObjectFile, _ *config.Config, 
 // while any nested BEGIN/END pair or other token is code (so
 // "BEGIN BEGIN END; END;" is NOT empty).
 func bodyCodeState(body string) (hasCode bool, hasComments bool) {
-	tokens := cal.Lex(body)
+	tokens := semantic.TokenizeCode(body)
 	beginIdx := -1
 	endIdx := -1
 	depth := 0
@@ -677,7 +680,7 @@ func bodyCodeState(body string) (hasCode bool, hasComments bool) {
 // unlike collectUnqualifiedRefs which skips dotted names.
 func collectAllIdentRefs(text string) map[string]bool {
 	refs := make(map[string]bool)
-	for _, tok := range cal.Lex(text) {
+	for _, tok := range semantic.TokenizeCode(text) {
 		if tok.Kind != cal.TokIdent && tok.Kind != cal.TokQuotedIdent {
 			continue
 		}
