@@ -1,16 +1,17 @@
 package rules
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
 )
 
-// runCalcDateFormulaCheck implements CAL051 (AL AA0462, check-only): every
+// CAL051 (AL AA0462): every
 // unqualified builtin CALCDATE(dateExpr [, refDate]) call in embedded triggers
 // and CODE procedures must use a date formula whose tokens are enclosed in
 // <...> angle brackets:
@@ -22,76 +23,15 @@ import (
 //	CALCDATE(FormulaTC, RefDate)             // TextConst values are checked per language
 //	CALCDATE(FormulaDF, RefDate)             // OK: DateFormula / Text / expressions are never checked
 //
-// The pass runs read-only in engine Pass 10 on the final object, never emits
-// span edits and reports exact 1-based output line numbers. diff scoping
-// follows runOverlongLineCheck: ModeSkip units are skipped entirely, ModePartial
-// units only report on lines present in us.ChangedBodyLines(body).
-func runCalcDateFormulaCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
-	if !cfg.IsRuleEnabled(config.RuleCalcDateFormula) {
-		return nil
-	}
-	var cs *cal.CodeSection
-	if obj.Code != nil {
-		cs = obj.CodeSection()
-	}
-	osym := buildObjectSymbols(obj, cs)
-	var diags []Diagnostic
+// Limit opt-in edits to a single ENU offset. An operator must also
+// explicitly confirm this exact formula for the target NAV installation.
+var simpleDateOffset = regexp.MustCompile(`^[+-]?[1-9][0-9]{0,2}[DWMQY]$`)
 
-	// Embedded triggers: body slice computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
-		us := fscope.TriggerScope(tr)
-		if us.Mode == diffscope.ModeSkip {
-			continue
-		}
-		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
-			continue
-		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
-		var changedLines map[int]bool
-		if us.Mode == diffscope.ModePartial {
-			changedLines = us.ChangedBodyLines(body)
-		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkCalcDateFormulaBody(body, scope, obj, tr.StartOffset+bodySliceStart, changedLines)...)
-	}
-
-	// CODE procedures.
-	if cs != nil {
-		for _, proc := range cs.Procedures {
-			us := fscope.ProcScope(proc)
-			if us.Mode == diffscope.ModeSkip {
-				continue
-			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
-				continue
-			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
-			var changedLines map[int]bool
-			if us.Mode == diffscope.ModePartial {
-				changedLines = us.ChangedBodyLines(body)
-			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkCalcDateFormulaBody(body, scope, obj, obj.Code.StartOffset+bodyLineStart, changedLines)...)
-		}
-	}
-
-	return diags
-}
-
-// checkCalcDateFormulaBody scans one code-unit body slice for unqualified
-// CALCDATE calls with an invalid date-formula argument 0. fileBaseOffset maps
-// body-relative byte offsets to file offsets; changedLines (non-nil in
-// diff ModePartial) restricts reporting to diff-changed body lines.
-func checkCalcDateFormulaBody(body string, scope *localScope, obj *objectfile.ObjectFile, fileBaseOffset int, changedLines map[int]bool) []Diagnostic {
-	tokens := cal.Lex(body)
+// The fix pass emits only successful edits. Pass 10 reports the remaining
+// warnings on final lines. Analyze does both on the original buffer.
+func calcDateBody(b *recordBodyAnalysis, verified []string, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	tokens, scope := b.tokens, b.scope
+	var edits []objectfile.SpanEdit
 	var diags []Diagnostic
 	for i := range tokens {
 		tok := &tokens[i]
@@ -117,14 +57,33 @@ func checkCalcDateFormulaBody(body string, scope *localScope, obj *objectfile.Ob
 		if key == "" {
 			continue
 		}
-		if changedLines != nil && !changedLines[tok.Line] {
+		if !recordLineChanged(b, tok.Line) {
 			continue
 		}
-		diags = append(diags, newDiag(config.RuleCalcDateFormula, SeverityWarning,
-			obj.LineOfOffset(fileBaseOffset+tok.Start), false, key, args...).
-			withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
+		start, end := b.offset+tok.Start, b.offset+tok.End
+		line := b.obj.LineOfOffset(start)
+		if len(verified) != 0 && key == i18n.MsgCAL051FormulaLiteral && !withContextAt(b.withContexts, i).active {
+			lit := tokens[cal.NextCode(tokens, argStart)]
+			value := unquoteCALString(lit.Text)
+			ranges := topLevelArgRanges(tokens, lpIdx, rpIdx)
+			validArgs := len(ranges) == 1 || len(ranges) == 2 && cal.PrevCode(tokens, rpIdx-1) >= ranges[1][0]
+			if validArgs && recordLineChanged(b, lit.Line) && simpleDateOffset.MatchString(value) && slices.Contains(verified, value) {
+				edit := objectfile.SpanEdit{Start: b.offset + lit.Start, End: b.offset + lit.End, NewText: "'<" + value + ">'"}
+				edits = append(edits, edit)
+				d := newDiag(config.RuleCalcDateFormula, SeverityInfo, line, true, i18n.MsgCAL051FormulaFixed, lit.Text).
+					withProblem(key, args...).withSpan(start, end)
+				if analyze {
+					d = attachDiagnosticFix(d, "Replace "+lit.Text+" with "+edit.NewText, spanEditsAsTextEdits(edit)...)
+				}
+				diags = append(diags, d)
+				continue
+			}
+		}
+		if analyze || len(verified) == 0 {
+			diags = append(diags, newDiag(config.RuleCalcDateFormula, SeverityWarning, line, false, key, args...).withSpan(start, end))
+		}
 	}
-	return diags
+	return edits, diags
 }
 
 // matchCloseParen returns the index of the TokRParen matching the '(' at lpIdx,

@@ -98,7 +98,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleNumericIDUniqueness, Name: "numeric-id-uniqueness", Category: CategoryRefactor, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 0, Scope: ScopeWorkspace},
 	{ID: RuleDuplicateName, Name: "duplicate-name", Category: CategoryCleanup, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: true, Phase: 1, Scope: ScopeObject},
 	{ID: RuleStringPlaceholders, Name: "string-placeholders", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
-	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleCalcDateFormula, Name: "calcdate-formula", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleRecordAccess, Name: "record-access", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: true, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleSetRangeFilter, Name: "setrange-filter", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleOptionCaptionCount, Name: "option-caption-count", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},

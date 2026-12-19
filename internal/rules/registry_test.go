@@ -32,7 +32,7 @@ var registryRuleIDs = []string{
 }
 
 var readOnlyRuleIDs = []string{
-	config.RuleStringPlaceholders, config.RuleCalcDateFormula,
+	config.RuleStringPlaceholders,
 	config.RuleSetRangeFilter, config.RuleOptionCaptionCount,
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,

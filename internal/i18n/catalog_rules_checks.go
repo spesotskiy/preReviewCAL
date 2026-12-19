@@ -15,6 +15,7 @@ const (
 	MsgCAL050TooManyArgs    = "rule.cal050.too-many-args"
 
 	// CAL051 (AL AA0462): CALCDATE date formulas must use <...> tokens.
+	MsgCAL051FormulaFixed      = "rule.cal051.formula-fixed"
 	MsgCAL051FormulaLiteral    = "rule.cal051.formula-literal"
 	MsgCAL051FormulaStrSubstNo = "rule.cal051.formula-strsubstno"
 	MsgCAL051FormulaTextConst  = "rule.cal051.formula-textconst"
@@ -79,6 +80,10 @@ func init() {
 		MsgCAL050TooManyArgs: {
 			ENU: "%s: %d value argument(s) supplied but the format text uses up to %%%d",
 			RUS: "%s: передано %d аргумент(ов) значения, но формат использует плейсхолдеры вплоть до %%%d",
+		},
+		MsgCAL051FormulaFixed: {
+			ENU: "Enclosed CALCDATE formula %s in angle brackets",
+			RUS: "Формула даты CALCDATE %s заключена в угловые скобки",
 		},
 		MsgCAL051FormulaLiteral: {
 			ENU: "CALCDATE date formula %s must be enclosed in angle brackets: CALCDATE('<%s>', ...) (AA0462)",

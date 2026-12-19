@@ -688,6 +688,14 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 	}
 
+	if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
+		if err := bodyPass(func(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
+			return calcDateBody(b, cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas, false)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	// Pass 10 still reports comparisons that were not safe to replace.
 	if cfg.AutoFixEnabled(config.RuleRecordAccess) {
 		if err := bodyPass(fixCountComparisons); err != nil {
@@ -772,8 +780,8 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -794,7 +802,10 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			allDiags = append(allDiags, runStringPlaceholderCheck(finalObj, cfg, fscope)...)
 		}
 		if calcDateCheck {
-			allDiags = append(allDiags, runCalcDateFormulaCheck(finalObj, cfg, fscope)...)
+			allDiags = append(allDiags, recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
+				_, ds := calcDateBody(b, nil, false)
+				return ds
+			})...)
 		}
 		if recordAccessCheck {
 			allDiags = append(allDiags, recordBodies.check(checkRecordAccessUnit)...)
@@ -1142,8 +1153,8 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	recordChecks := filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || calcDateCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
+	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
 			recordBodies = ensureBodies()
@@ -1155,7 +1166,14 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 			collect(runStringPlaceholderCheck(obj, cfg, fscope))
 		}
 		if calcDateCheck {
-			collect(runCalcDateFormulaCheck(obj, cfg, fscope))
+			var verified []string
+			if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
+				verified = cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas
+			}
+			collect(recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
+				_, ds := calcDateBody(b, verified, true)
+				return ds
+			}))
 		}
 		if recordAccessCheck {
 			ds := recordBodies.check(checkRecordAccessUnit)

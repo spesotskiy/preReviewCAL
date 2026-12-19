@@ -28,26 +28,26 @@ func compileRegexpCached(pattern string) (*regexp.Regexp, error) {
 }
 
 const (
-	RuleUnusedLocalVar        = "CAL001"
-	RuleUnusedGlobalVar       = "CAL002"
-	RuleUnusedParam           = "CAL003"
-	RuleLocalTextConst        = "CAL004"
-	RuleHardcodedTextConst    = "CAL006"
-	RuleNoWith                = "CAL005"
-	RuleLocalVarSuffix        = "CAL010"
-	RuleParamSuffix           = "CAL011"
-	RuleIdentifierCasing      = "CAL012"
-	RuleTempPrefix            = "CAL013"
+	RuleUnusedLocalVar     = "CAL001"
+	RuleUnusedGlobalVar    = "CAL002"
+	RuleUnusedParam        = "CAL003"
+	RuleLocalTextConst     = "CAL004"
+	RuleHardcodedTextConst = "CAL006"
+	RuleNoWith             = "CAL005"
+	RuleLocalVarSuffix     = "CAL010"
+	RuleParamSuffix        = "CAL011"
+	RuleIdentifierCasing   = "CAL012"
+	RuleTempPrefix         = "CAL013"
 	// RuleLocalVarOrder (CAL015, AL AA0021) checks that local VAR declarations
 	// in procedures and triggers are ordered by NAV type group (Record, Report,
 	// Codeunit, XMLport, Page, Query, Form/Dataport, complex/system types,
 	// scalars/others). Diagnostic-only by default; autoFix is opt-in.
-	RuleLocalVarOrder         = "CAL015"
-	RuleCallParens            = "CAL020"
-	RuleRedundantParens       = "CAL021"
-	RuleRunTrigger            = "CAL022"
-	RuleStrSubstNo            = "CAL023"
-	RuleObjectID              = "CAL024"
+	RuleLocalVarOrder   = "CAL015"
+	RuleCallParens      = "CAL020"
+	RuleRedundantParens = "CAL021"
+	RuleRunTrigger      = "CAL022"
+	RuleStrSubstNo      = "CAL023"
+	RuleObjectID        = "CAL024"
 	// RuleFieldCaption (CAL025, AL AA0448) suggests replacing FIELDNAME with
 	// FIELDCAPTION and TABLENAME with TABLECAPTION in immediate substitution
 	// arguments of ERROR / MESSAGE / CONFIRM. Diagnostic-only by default;
@@ -138,8 +138,8 @@ const (
 	// idiom (GLSetup.GET()) is exempt. Check-only: never modifies file bytes.
 	RuleRecordGetArgs = "CAL063"
 
-	RuleFilterMask      = "CAL068"
-	RuleRelationLength  = "CAL069"
+	RuleFilterMask     = "CAL068"
+	RuleRelationLength = "CAL069"
 	// RuleFlowFieldAssign (CAL070, AL LC0017) warns (check-only) on direct
 	// assignments (:=, +=, -=, *=, /=) to a FlowField without an explanatory
 	// comment.
@@ -148,7 +148,7 @@ const (
 	// RuleIsHandledReset (CAL073, AL LC0071) warns (check-only) when an
 	// [EventSubscriber] procedure resets its VAR handled flag parameter back
 	// to FALSE via direct assignment or CLEAR().
-	RuleIsHandledReset  = "CAL073"
+	RuleIsHandledReset = "CAL073"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -281,7 +281,11 @@ type FileNamingConfig struct {
 }
 
 type RuleConfig struct {
-	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–025 and CAL052.
+	// CAL051 only. VerifiedFormulas lists exact literals checked in the
+	// target NAV installation, without quotes or angle brackets.
+	SourceLocale     string   `json:"sourceLocale,omitempty"`
+	VerifiedFormulas []string `json:"verifiedFormulas,omitempty"`
+	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–025 and CAL051–052.
 	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
@@ -561,14 +565,16 @@ func Load(path string) (*Config, error) {
 // pointer so that omitting it in JSON keeps the default value while an explicit
 // "" clears (disables) the exclusion.
 type rawRuleConfig struct {
-	AutoFix        *bool   `json:"autoFix,omitempty"`
-	Enabled        *bool   `json:"enabled,omitempty"`
-	Suffix         string  `json:"suffix,omitempty"`
-	IndentSize     int     `json:"indentSize,omitempty"`
-	RenameSuffix   string  `json:"renameSuffix,omitempty"`
-	Placement      string  `json:"placement,omitempty"`
-	Severity       string  `json:"severity,omitempty"`
-	ExcludePattern *string `json:"excludePattern,omitempty"`
+	SourceLocale     string   `json:"sourceLocale,omitempty"`
+	VerifiedFormulas []string `json:"verifiedFormulas,omitempty"`
+	AutoFix          *bool    `json:"autoFix,omitempty"`
+	Enabled          *bool    `json:"enabled,omitempty"`
+	Suffix           string   `json:"suffix,omitempty"`
+	IndentSize       int      `json:"indentSize,omitempty"`
+	RenameSuffix     string   `json:"renameSuffix,omitempty"`
+	Placement        string   `json:"placement,omitempty"`
+	Severity         string   `json:"severity,omitempty"`
+	ExcludePattern   *string  `json:"excludePattern,omitempty"`
 }
 
 // Parse unmarshals JSON config bytes on top of Default().
@@ -756,6 +762,10 @@ func Parse(data []byte) (*Config, error) {
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
 		existing := cfg.Rules[upper]
+		if upper == RuleCalcDateFormula {
+			existing.SourceLocale = strings.ToUpper(strings.TrimSpace(rc.SourceLocale))
+			existing.VerifiedFormulas = rc.VerifiedFormulas
+		}
 		if rc.AutoFix != nil {
 			existing.AutoFix = boolPtr(*rc.AutoFix)
 		}
@@ -864,13 +874,19 @@ func (c *Config) IsRuleEnabled(code string) bool {
 }
 
 // AutoFixEnabled selects edits vs diagnostics for the configurable fixes.
-// CAL015, CAL025 and CAL052 remain read-only by default unless explicitly opted in.
+// CAL015, CAL025, CAL051 and CAL052 remain read-only by default unless explicitly opted in.
 func (c *Config) AutoFixEnabled(code string) bool {
 	if !c.IsRuleEnabled(code) {
 		return false
 	}
 	code = strings.ToUpper(code)
 	switch code {
+	case RuleCalcDateFormula:
+		if c == nil {
+			return false
+		}
+		rc := c.Rules[code]
+		return rc.AutoFix != nil && *rc.AutoFix && strings.EqualFold(rc.SourceLocale, "ENU") && len(rc.VerifiedFormulas) > 0
 	case RuleTempPrefix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleFieldCaption, RuleRecordAccess:
 	default:
 		return false
