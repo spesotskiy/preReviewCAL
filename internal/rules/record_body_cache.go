@@ -13,12 +13,29 @@ type recordBodyAnalysis struct {
 	obj          *objectfile.ObjectFile
 	ws           *objectfile.WorkspaceIndex
 	offset       int
+	endOffset    int
 	changedLines map[int]bool
 	scope        *localScope
 	tokens       []cal.Token
 	withContexts []*withRecordContext
 
 	semanticWiths []*semantic.WithRecordContext
+}
+
+// bodyEnd returns the absolute end offset of the body slice in obj.Raw. Analyses
+// built without endOffset fall back to the end of the last token, then to the
+// end of the file.
+func (u *recordBodyAnalysis) bodyEnd() int {
+	raw := len(u.obj.Raw)
+	if u.endOffset > u.offset && u.endOffset <= raw {
+		return u.endOffset
+	}
+	if n := len(u.tokens); n > 0 {
+		if end := u.offset + u.tokens[n-1].End; end >= u.offset && end <= raw {
+			return end
+		}
+	}
+	return raw
 }
 
 // One entry per trigger or procedure in Pass 10 traversal order. Identical
@@ -35,7 +52,7 @@ func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInd
 		tokens := semantic.TokenizeCode(body)
 		coreWiths := semantic.LexicalWithContexts(tokens, obj, ws, scope.ensureCore(), osym.semanticSymbols())
 		bodies = append(bodies, recordBodyAnalysis{
-			obj: obj, ws: ws, offset: bodyStartAbs, changedLines: us.ChangedBodyLines(body),
+			obj: obj, ws: ws, offset: bodyStartAbs, endOffset: bodyEndAbs, changedLines: us.ChangedBodyLines(body),
 			scope: scope, tokens: tokens,
 			withContexts:  adaptWithContexts(coreWiths),
 			semanticWiths: coreWiths,

@@ -277,6 +277,14 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 // BuildObjectSymbols builds object-level symbols for obj/cs. The returned value
 // is independent of later workspace reads and safe for concurrent reads.
 func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *ObjectSymbols {
+	return buildObjectSymbols(obj, cs, nil, false)
+}
+
+// buildObjectSymbols builds the symbol table. When bound is true the result
+// matches what Bind produces after enrichment: procedure signatures for every
+// procedure (events and duplicates included, last one wins) and global/procedure
+// types resolved through ws, each computed once.
+func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection, ws *objectfile.WorkspaceIndex, bound bool) *ObjectSymbols {
 	o := &ObjectSymbols{
 		Globals:        make(map[string]*Symbol),
 		Procs:          make(map[string]*Symbol),
@@ -311,7 +319,7 @@ func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *Object
 					Name:        v.Name,
 					Lower:       strings.ToLower(v.Name),
 					Kind:        SymGlobalVar,
-					Type:        TypeFromVarDecl(v, obj, nil),
+					Type:        TypeFromVarDecl(v, obj, ws),
 					Decl:        v,
 					NameStart:   codeBase + v.NameStart,
 					NameEnd:     codeBase + v.NameEnd,
@@ -338,10 +346,25 @@ func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *Object
 				DeclStart: codeBase + p.StartOffset,
 				DeclEnd:   codeBase + p.EndOffset,
 			}
-			sig := signatureForProc(obj, p, nil, o.PublicProcs)
-			sym.Type = sig.ReturnType
-			o.ProcSignatures[sym.Lower] = sig
 			o.Procs[sym.Lower] = sym
+			if !bound {
+				sig := signatureForProc(obj, p, ws, o.PublicProcs)
+				sym.Type = sig.ReturnType
+				o.ProcSignatures[sym.Lower] = sig
+			}
+		}
+		if bound {
+			for _, p := range cs.Procedures {
+				if p == nil {
+					continue
+				}
+				lower := strings.ToLower(p.Name)
+				sig := signatureForProc(obj, p, ws, o.PublicProcs)
+				o.ProcSignatures[lower] = sig
+				if sym := o.Procs[lower]; sym != nil {
+					sym.Type = sig.ReturnType
+				}
+			}
 		}
 	}
 	for i := range obj.DataItems {

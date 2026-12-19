@@ -5,13 +5,12 @@ import (
 
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/syntax"
 	"prereviewcal/internal/workspace"
 )
 
-// docSemantic holds the immutable parsed syntax tree, ObjectFile, and semantic
-// Model for one open document version + workspace snapshot generation.
-// All byte offsets in Raw, Tree, Obj and Model are 0-based UTF-8 byte offsets
+// docSemantic holds the immutable parsed ObjectFile and semantic Model for one
+// open document version + workspace snapshot generation.
+// All byte offsets in Raw, Obj and Model are 0-based UTF-8 byte offsets
 // into Raw (with any leading UTF-8 BOM stripped); BOM records the stripped
 // prefix length (0 or 3) so OffsetAt / RangeForSpan convert cleanly to and from
 // LSP positions on Text.
@@ -23,7 +22,6 @@ type docSemantic struct {
 	BOM      int
 	Text     string
 	Raw      string
-	Tree     *syntax.Tree
 	Obj      *objectfile.ObjectFile
 	Model    *semantic.Model
 	WS       *workspace.Snapshot
@@ -157,7 +155,6 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 		raw = raw[3:]
 	}
 	head, _ := objectfile.SplitRawLayoutTail([]byte(raw))
-	tree := syntax.Parse(head)
 	obj, _ := objectfile.Parse(head)
 	var wsIdx *objectfile.WorkspaceIndex
 	if wsSnap != nil {
@@ -165,7 +162,7 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	}
 	var model *semantic.Model
 	if obj != nil {
-		model = semantic.BindTree(tree, obj, wsIdx)
+		model = semantic.Bind(obj, wsIdx)
 		// Pre-warm lazy element IDs while doc is still unshared so concurrent
 		// LSP requests can read doc.Obj safely without data races.
 		_ = obj.AllElementIDs()
@@ -179,7 +176,6 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 		BOM:      bom,
 		Text:     snap.Text,
 		Raw:      raw,
-		Tree:     tree,
 		Obj:      obj,
 		Model:    model,
 		WS:       wsSnap,

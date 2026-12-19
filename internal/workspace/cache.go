@@ -1,14 +1,19 @@
 package workspace
 
 import (
+	"bufio"
 	"encoding/gob"
 	"hash/fnv"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"prereviewcal/internal/config"
 )
 
 // indexCacheVersion is the on-disk gob cache schema version. Caches with any
@@ -149,6 +154,12 @@ func (st *Store) LoadDirsCached(cacheDir string, dirs ...string) (*Snapshot, err
 	return snap, nil
 }
 
+// discoverCachedFiles walks each directory once, taking size/mtime from the
+// directory entry (d.Info() reuses the metadata WalkDir already fetched, so
+// no per-file os.Stat is needed). Within a directory files are ordered by
+// slash-normalized relative path — exactly the order collectObjectFiles
+// produced — and directories are processed in argument order, so the first
+// occurrence of a path wins.
 func discoverCachedFiles(dirs []string) []cachedDiscovery {
 	var out []cachedDiscovery
 	seen := make(map[string]bool)
@@ -156,24 +167,43 @@ func discoverCachedFiles(dirs []string) []cachedDiscovery {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		for _, path := range collectObjectFiles(dir) {
-			pk := pathKey(path)
-			if pk == "" || seen[pk] {
-				continue
+		var local []cachedDiscovery
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
 			}
-			seen[pk] = true
-			info, err := os.Stat(path)
-			if err != nil || info.IsDir() {
-				continue
+			if !config.IsObjectFile(d.Name()) {
+				return nil
 			}
-			out = append(out, cachedDiscovery{
+			var info fs.FileInfo
+			if d.Type()&fs.ModeSymlink != 0 {
+				info, err = os.Stat(path)
+			} else {
+				info, err = d.Info()
+			}
+			if err != nil || info == nil || info.IsDir() {
+				return nil
+			}
+			local = append(local, cachedDiscovery{
 				path:      path,
-				pathKey:   pk,
 				dirIndex:  di,
 				relPath:   relToDir(dir, path),
 				size:      info.Size(),
 				modTimeNs: info.ModTime().UnixNano(),
 			})
+			return nil
+		})
+		sort.Slice(local, func(i, j int) bool {
+			return local[i].relPath < local[j].relPath
+		})
+		for _, f := range local {
+			pk := pathKey(f.path)
+			if pk == "" || seen[pk] {
+				continue
+			}
+			seen[pk] = true
+			f.pathKey = pk
+			out = append(out, f)
 		}
 	}
 	return out
@@ -282,7 +312,7 @@ func loadIndexCache(cacheDir string) map[string]*cachedFileEntry {
 	}
 	defer f.Close()
 	var decoded indexCacheFile
-	if err := gob.NewDecoder(f).Decode(&decoded); err != nil {
+	if err := gob.NewDecoder(bufio.NewReaderSize(f, 256*1024)).Decode(&decoded); err != nil {
 		return out
 	}
 	if decoded.Version != indexCacheVersion {
@@ -314,7 +344,13 @@ func writeIndexCache(cacheDir string, cache *indexCacheFile) error {
 		return err
 	}
 	tmpName := tmp.Name()
-	if err := gob.NewEncoder(tmp).Encode(cache); err != nil {
+	bw := bufio.NewWriterSize(tmp, 256*1024)
+	if err := gob.NewEncoder(bw).Encode(cache); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := bw.Flush(); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 		return err

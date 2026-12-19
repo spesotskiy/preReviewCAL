@@ -20,6 +20,9 @@ import (
 //   commas (no leading commas), ']' on the last element, and THEN/DO on its own
 //   line directly under IF/WHILE.
 func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool, deferSingleLineAssignment bool) (string, bool) {
+	if strings.IndexByte(body, '[') == -1 {
+		return body, false
+	}
 	if indentSize <= 0 {
 		indentSize = 2
 	}
@@ -294,6 +297,43 @@ func codeBlockRuneLen(line string, codeOrigin int) int {
 	return n - shift
 }
 
+// bodyHasLineLongerThan is a zero-allocation conservative pre-check for
+// wrapLongLines/checkOverlongLines. It reports false only when no line in body
+// can possibly exceed maxLen runes measured by codeBlockRuneLen: rune count is
+// always <= byte length, and codeBlockRuneLen subtracts the line's leading-space
+// shift clamped by codeOrigin. If false, the full slow path with splitLinesKeepEOL
+// and blockCommentLineSet is unnecessary.
+func bodyHasLineLongerThan(body string, maxLen int, codeOrigin int) bool {
+	s := body
+	for len(s) > 0 {
+		line := s
+		hasNL := false
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			line = s[:i]
+			s = s[i+1:]
+			hasNL = true
+		} else {
+			s = ""
+		}
+		if hasNL && len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		lead := 0
+		for lead < len(line) && line[lead] == ' ' {
+			lead++
+		}
+		shift := codeOrigin
+		if lead < shift {
+			shift = lead
+		}
+		upper := len(line) - shift
+		if upper > maxLen {
+			return true
+		}
+	}
+	return false
+}
+
 // wrapLongLines implements tasks 4.1-4.3 (and bugs-3 task 2): wraps code lines whose
 // length, measured from the primary BEGIN + 2 (baseIndent + indentSize), exceeds maxLen
 // runes (function calls ending with '(' and arguments at +indentSize, assignments ':='
@@ -307,6 +347,9 @@ func wrapLongLines(body string, eol string, maxLen int, baseIndent int, indentSi
 		indentSize = 2
 	}
 	codeOrigin := codeOriginOffset(baseIndent, indentSize)
+	if !bodyHasLineLongerThan(body, maxLen, codeOrigin) {
+		return body, false
+	}
 
 	lines := splitLinesKeepEOL(body)
 	protected := blockCommentLineSet(body)
@@ -350,6 +393,9 @@ func checkOverlongLines(body string, maxLen int, baseIndent int, indentSize int,
 		return nil
 	}
 	codeOrigin := codeOriginOffset(baseIndent, indentSize)
+	if !bodyHasLineLongerThan(body, maxLen, codeOrigin) {
+		return nil
+	}
 	lines := splitLinesKeepEOL(body)
 	protected := blockCommentLineSet(body)
 	var diags []Diagnostic

@@ -601,9 +601,16 @@ func applyBlankLinesAndSemicolons(body string, changedLines map[int]bool) (strin
 	// per task 5B, remove blank lines immediately after a line whose last code
 	// token is BEGIN and immediately before a line whose first code token is END.
 	lines := splitLinesKeepEOL(cur)
-	protected := blockCommentLineSet(cur)
-
-	toks := cal.Lex(cur)
+	var toks []cal.Token
+	if len(edits) > 0 {
+		toks = cal.Lex(cur)
+	} else {
+		toks = tokens
+	}
+	var protected map[int]bool
+	if strings.IndexByte(cur, '{') != -1 {
+		protected = blockCommentLineSetFromTokens(toks)
+	}
 	firstCodeLine := make(map[int]int)
 	lastCodeLine := make(map[int]int)
 	for i := range toks {
@@ -1979,13 +1986,19 @@ func hasTopLevelAssign(toks []cal.Token) bool {
 }
 
 func splitLinesKeepEOL(s string) []string {
-	var lines []string
+	if s == "" {
+		return nil
+	}
+	lines := make([]string, 0, strings.Count(s, "\n")+1)
 	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			lines = append(lines, s[start:i+1])
-			start = i + 1
+	for {
+		i := strings.IndexByte(s[start:], '\n')
+		if i < 0 {
+			break
 		}
+		end := start + i + 1
+		lines = append(lines, s[start:end])
+		start = end
 	}
 	if start < len(s) {
 		lines = append(lines, s[start:])

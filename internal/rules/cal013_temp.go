@@ -135,7 +135,7 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 	}
 
 	var body string
-	var occupied map[string]bool
+	var occupied *occupiedNameSet
 	var hasWith bool
 	renames := make(map[string]string)
 	type tempFixPending struct {
@@ -185,14 +185,14 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		case len([]rune(newName)) > navMaxIdentLen:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013TooLong, lv.Name, newName).withSpan(spanStart, spanEnd))
-		case occupied[lowerNew] || c.procName[lowerNew] || newIsOwnField || conflictsGlobalBuiltin(newName) || conflictsGlobalBuiltin(lv.Name):
+		case occupied.has(lowerNew) || c.procName[lowerNew] || newIsOwnField || conflictsGlobalBuiltin(newName) || conflictsGlobalBuiltin(lv.Name):
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case !c.autoFix:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013Suggest, lv.Name, newName).withSpan(spanStart, spanEnd))
 		default:
-			occupied[lowerNew] = true
+			occupied.add(lowerNew)
 			renames[strings.ToLower(lv.Name)] = newName
 			edits = append(edits, textEdit{
 				start:   lv.NameStart,

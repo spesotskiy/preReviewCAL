@@ -60,7 +60,6 @@ func csideTplMakeDoc(t *testing.T, text string, enc PositionEncoding) *docSemant
 		BOM:      bom,
 		Text:     text,
 		Raw:      raw,
-		Tree:     syntax.Parse(head),
 		Obj:      obj,
 		Conv:     NewConverter(text, enc),
 	}

@@ -427,7 +427,11 @@ func parseEntryData(path, uri string, fromOverlay bool, data []byte) (*Entry, bo
 }
 
 func collectObjectFiles(dir string) []string {
-	var paths []string
+	type pathWithRel struct {
+		path string
+		rel  string
+	}
+	var found []pathWithRel
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil {
 			return nil
@@ -436,15 +440,21 @@ func collectObjectFiles(dir string) []string {
 			return nil
 		}
 		if config.IsObjectFile(d.Name()) {
-			paths = append(paths, path)
+			rel, _ := filepath.Rel(dir, path)
+			found = append(found, pathWithRel{path: path, rel: filepath.ToSlash(rel)})
 		}
 		return nil
 	})
-	sort.Slice(paths, func(i, j int) bool {
-		ri, _ := filepath.Rel(dir, paths[i])
-		rj, _ := filepath.Rel(dir, paths[j])
-		return filepath.ToSlash(ri) < filepath.ToSlash(rj)
+	sort.Slice(found, func(i, j int) bool {
+		return found[i].rel < found[j].rel
 	})
+	if len(found) == 0 {
+		return nil
+	}
+	paths := make([]string, len(found))
+	for i := range found {
+		paths[i] = found[i].path
+	}
 	return paths
 }
 

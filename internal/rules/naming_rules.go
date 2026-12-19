@@ -151,12 +151,12 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 						i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 					continue
 				}
-				if occupied[strings.ToLower(newName)] {
+				if occupied.has(strings.ToLower(newName)) {
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
 						i18n.MsgCAL010Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 					continue
 				}
-				occupied[strings.ToLower(newName)] = true
+				occupied.add(strings.ToLower(newName))
 				renames[strings.ToLower(lv.Name)] = newName
 				edits = append(edits, textEdit{
 					start:   lv.NameStart,
@@ -237,12 +237,12 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 								i18n.MsgCAL011TooLong, param.Name, paramSuffix, newName).withSpan(spanStart, spanEnd))
 							continue
 						}
-						if occupied[strings.ToLower(newName)] {
+						if occupied.has(strings.ToLower(newName)) {
 							diags = append(diags, newDiag(config.RuleParamSuffix, SeverityWarning, lineNum, false,
 								i18n.MsgCAL011Collision, param.Name, newName).withSpan(spanStart, spanEnd))
 							continue
 						}
-						occupied[strings.ToLower(newName)] = true
+						occupied.add(strings.ToLower(newName))
 						renames[strings.ToLower(param.Name)] = newName
 						codeEdits = append(codeEdits, textEdit{
 							start:   param.NameStart,
@@ -281,12 +281,12 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 							i18n.MsgCAL010TooLong, lv.Name, localSuffix, newName).withSpan(spanStart, spanEnd))
 						continue
 					}
-					if occupied[strings.ToLower(newName)] {
+					if occupied.has(strings.ToLower(newName)) {
 						diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
 							i18n.MsgCAL010Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
 						continue
 					}
-					occupied[strings.ToLower(newName)] = true
+					occupied.add(strings.ToLower(newName))
 					renames[strings.ToLower(lv.Name)] = newName
 					codeEdits = append(codeEdits, textEdit{
 						start:   lv.NameStart,
@@ -322,12 +322,12 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
 						i18n.MsgCAL010RetTooLong, oldName, strings.ToUpper(oldName), newName).
 						withSpan(obj.Code.StartOffset+proc.ReturnVar.NameStart, obj.Code.StartOffset+proc.ReturnVar.NameEnd))
-				case occupied[lowerNew] || newIsOwnField || newIsDataItem:
+				case occupied.has(lowerNew) || newIsOwnField || newIsDataItem:
 					diags = append(diags, newDiag(config.RuleLocalVarSuffix, SeverityWarning, lineNum, false,
 						i18n.MsgCAL010RetCollision, oldName, strings.ToUpper(oldName), newName).
 						withSpan(obj.Code.StartOffset+proc.ReturnVar.NameStart, obj.Code.StartOffset+proc.ReturnVar.NameEnd))
 				default:
-					occupied[strings.ToLower(newName)] = true
+					occupied.add(strings.ToLower(newName))
 					renames[strings.ToLower(oldName)] = newName
 					codeEdits = append(codeEdits, textEdit{
 						start:   proc.ReturnVar.NameStart,
@@ -440,29 +440,68 @@ func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, _ *config.Config, f
 	return sortAndFilterSpanEdits(spanEdits), diags
 }
 
-func buildOccupiedNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) map[string]bool {
-	occ := make(map[string]bool)
-	for k := range osym.globals {
-		occ[k] = true
+// occupiedNameSet is a lightweight view of names unavailable for renaming: a
+// per-unit local set (params, return var, locals and newly claimed names) plus
+// read-only lookups into the shared object symbol tables. It avoids copying all
+// globals/procedures/data items for every procedure.
+type occupiedNameSet struct {
+	osym  *objectSymbols
+	local map[string]bool
+}
+
+func (s *occupiedNameSet) has(lower string) bool {
+	if s == nil {
+		return false
 	}
-	for k := range osym.procs {
-		occ[k] = true
+	if s.local[lower] {
+		return true
 	}
-	for k := range osym.dataItems {
-		occ[k] = true
+	if s.osym == nil {
+		return false
+	}
+	if _, ok := s.osym.globals[lower]; ok {
+		return true
+	}
+	if _, ok := s.osym.procs[lower]; ok {
+		return true
+	}
+	if _, ok := s.osym.dataItems[lower]; ok {
+		return true
+	}
+	return false
+}
+
+func (s *occupiedNameSet) add(lower string) {
+	if s.local == nil {
+		s.local = make(map[string]bool)
+	}
+	s.local[lower] = true
+}
+
+func buildOccupiedNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) *occupiedNameSet {
+	n := len(params)
+	if retVar != nil {
+		n++
+	}
+	if localVars != nil {
+		n += len(localVars.Decls)
+	}
+	s := &occupiedNameSet{osym: osym}
+	if n > 0 {
+		s.local = make(map[string]bool, n)
 	}
 	for _, p := range params {
-		occ[strings.ToLower(p.Name)] = true
+		s.local[strings.ToLower(p.Name)] = true
 	}
 	if retVar != nil {
-		occ[strings.ToLower(retVar.Name)] = true
+		s.local[strings.ToLower(retVar.Name)] = true
 	}
 	if localVars != nil {
 		for _, v := range localVars.Decls {
-			occ[strings.ToLower(v.Name)] = true
+			s.local[strings.ToLower(v.Name)] = true
 		}
 	}
-	return occ
+	return s
 }
 
 func (s *localScope) canonicalName(lower string) (string, bool) {

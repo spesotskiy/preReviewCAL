@@ -95,29 +95,12 @@ func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 // obj.Raw (for exact 1-based output line numbers); changedLines is non-nil only
 // in diff ModePartial (emit only on changed lines).
 func checkCommitCommentsInBody(body string, fileBaseOffset int, obj *objectfile.ObjectFile, scope *localScope, changedLines map[int]bool, markerRE *regexp.Regexp) []Diagnostic {
+	if !bodyMayContainCommit(body) {
+		return nil
+	}
 	tokens := cal.Lex(body)
 	lines := splitLinesKeepEOL(body)
-
-	codeLine := make(map[int]bool)
-	lineComments := make(map[int][]int) // 1-based line -> TokLineComment indices on it
-	blockCover := make(map[int]int)     // 1-based line -> first TokBlockComment token covering it
-	for idx, tok := range tokens {
-		switch tok.Kind {
-		case cal.TokLineComment:
-			lineComments[tok.Line] = append(lineComments[tok.Line], idx)
-		case cal.TokBlockComment:
-			last := tok.Line + strings.Count(tok.Text, "\n")
-			for ln := tok.Line; ln <= last; ln++ {
-				if _, dup := blockCover[ln]; !dup {
-					blockCover[ln] = idx
-				}
-			}
-		default:
-			if !tok.IsTrivia() {
-				codeLine[tok.Line] = true
-			}
-		}
-	}
+	lineComments, blockCover, codeLine := buildCommentMaps(tokens)
 
 	var diags []Diagnostic
 	for i := range tokens {
@@ -167,6 +150,57 @@ func checkCommitCommentsInBody(body string, fileBaseOffset int, obj *objectfile.
 			withSpan(fileBaseOffset+tok.Start, fileBaseOffset+tok.End))
 	}
 	return diags
+}
+
+// bodyMayContainCommit reports whether body contains "commit" in any ASCII
+// letter case. An identifier that equals COMMIT case-insensitively must contain
+// these bytes, so a false result proves that no COMMIT token exists.
+func bodyMayContainCommit(body string) bool {
+	const word = "commit"
+	for i := 0; i+len(word) <= len(body); i++ {
+		j := 0
+		for j < len(word) && asciiLower(body[i+j]) == word[j] {
+			j++
+		}
+		if j == len(word) {
+			return true
+		}
+	}
+	return false
+}
+
+func asciiLower(c byte) byte {
+	if 'A' <= c && c <= 'Z' {
+		return c + ('a' - 'A')
+	}
+	return c
+}
+
+// buildCommentMaps indexes a body's tokens for commitJustified: line comments
+// per line, the first block comment covering each line, and the lines that
+// carry code.
+func buildCommentMaps(tokens []cal.Token) (lineComments map[int][]int, blockCover map[int]int, codeLine map[int]bool) {
+	codeLine = make(map[int]bool)
+	lineComments = make(map[int][]int) // 1-based line -> TokLineComment indices on it
+	blockCover = make(map[int]int)     // 1-based line -> first TokBlockComment token covering it
+	for idx, tok := range tokens {
+		switch tok.Kind {
+		case cal.TokLineComment:
+			lineComments[tok.Line] = append(lineComments[tok.Line], idx)
+		case cal.TokBlockComment:
+			last := tok.Line + strings.Count(tok.Text, "\n")
+			for ln := tok.Line; ln <= last; ln++ {
+				if _, dup := blockCover[ln]; !dup {
+					blockCover[ln] = idx
+				}
+			}
+		default:
+			if !tok.IsTrivia() {
+				codeLine[tok.Line] = true
+			}
+		}
+	}
+	return lineComments, blockCover, codeLine
 }
 
 // commitJustified reports whether the COMMIT on commitLine has an explanatory
