@@ -67,6 +67,9 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			}
 		}
 		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		if !containsFoldASCIIWord(body, "setrange") {
+			continue
+		}
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
@@ -87,6 +90,9 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			}
 			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
 			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			if !containsFoldASCIIWord(body, "setrange") {
+				continue
+			}
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
@@ -104,6 +110,10 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 // changedLines (nil = everything eligible) restricts reporting to lines
 // changed in diff ModePartial units, keyed by 1-based body-relative lines.
 func checkSetRangeFiltersInBody(body string, obj *objectfile.ObjectFile, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols) []Diagnostic {
+	// CAL053 can only trigger on a SETRANGE call; skip lexing bodies without one.
+	if !containsFoldASCIIWord(body, "setrange") {
+		return nil
+	}
 	tokens := cal.Lex(body)
 	var diags []Diagnostic
 

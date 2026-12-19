@@ -362,6 +362,11 @@ func (a *cal058Analyzer) cal058Report(idx int, termWord string) {
 // cal058AnalyzeBody parses the outer BEGIN...END of one body and reports dead
 // code in every reachable statement sequence (all diagnostics have Fixed: false).
 func cal058AnalyzeBody(body string, shadowError bool, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) []Diagnostic {
+	// The only terminating statements recognized are EXIT and ERROR(...)
+	// (see cal058Terminator); a body with neither keyword has no dead code.
+	if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
+		return nil
+	}
 	tokens := cal.Lex(body)
 	an := &cal058Analyzer{
 		tokens:       tokens,
@@ -442,6 +447,9 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 			}
 		}
 		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
+			continue
+		}
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
@@ -461,6 +469,9 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 			}
 			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
 			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
+				continue
+			}
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
