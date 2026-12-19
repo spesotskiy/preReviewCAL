@@ -13,7 +13,7 @@ import (
 
 // indexCacheVersion is the on-disk gob cache schema version. Caches with any
 // other version are silently ignored and rebuilt.
-const indexCacheVersion = 1
+const indexCacheVersion = 2
 
 const indexCacheFileName = "index.gob"
 

@@ -71,7 +71,7 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 	if sym := m.Symbols.LookupDataItem(lower); sym != nil {
 		return resolution{symbol: sym}
 	}
-	if sym := m.Symbols.LookupOwnField(lower); sym != nil {
+	if sym := m.Symbols.LookupOwnField(lower); !unknownWith && sym != nil {
 		return resolution{symbol: sym}
 	}
 
@@ -117,6 +117,13 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 	}
 	if unknownWith {
 		return resolution{unknownWith: true}
+	}
+
+	// Pages and codeunits with a source table can reference Rec fields implicitly.
+	if m.Symbols.SourceTable > 0 && m.Symbols.ObjectType != "Table" {
+		if schema := LookupTableSchema(m.Obj, m.WS, m.Symbols.SourceTable); schema.HasField(name) {
+			return resolution{symbol: m.fieldSymbol(schema, name)}
+		}
 	}
 
 	// 5. Global builtins/methods are flagged but have no declaration.
@@ -165,31 +172,19 @@ func (m *Model) fieldSymbol(schema *objectfile.TableSchema, name string) *Symbol
 	typ := Type{
 		BaseType: base, Field: fieldPtr, FieldName: canonical, Schema: schema, Length: length,
 	}
-	if strings.EqualFold(typ.BaseType, "Option") && m.Obj != nil && m.Symbols != nil {
-		// OptionString metadata from E8.1 is available for the analyzed table
-		// itself. External schemas do not carry option strings in TableSchema.
-		if schema.TableID == m.Obj.ObjectID && strings.EqualFold(schema.ObjectType, "Table") {
-			if vals, ok := m.Symbols.FieldOptions[lower]; ok && len(vals) > 0 {
-				typ.OptionValues = vals
-			}
-		}
-	}
-	nameStart, nameEnd, declStart, declEnd := -1, -1, -1, -1
-	if m.Symbols != nil && m.Symbols.ObjectSchema == schema {
-		if own := m.Symbols.LookupOwnField(lower); own != nil {
-			nameStart, nameEnd = own.NameStart, own.NameEnd
-			declStart, declEnd = own.DeclStart, own.DeclEnd
-		}
+	if strings.EqualFold(typ.BaseType, "Option") {
+		typ.OptionValues = schema.FieldOptions[lower]
 	}
 	return &Symbol{
-		Name:      canonical,
-		Lower:     strings.ToLower(canonical),
-		Kind:      SymField,
+		Name:       canonical,
+		Lower:      strings.ToLower(canonical),
+		Kind:       SymField,
+		IsExternal: true, Owner: schema,
 		Type:      typ,
-		NameStart: nameStart,
-		NameEnd:   nameEnd,
-		DeclStart: declStart,
-		DeclEnd:   declEnd,
+		NameStart: -1,
+		NameEnd:   -1,
+		DeclStart: -1,
+		DeclEnd:   -1,
 	}
 }
 
@@ -211,19 +206,12 @@ func (m *Model) procSymbolForSchema(schema *objectfile.TableSchema, name string)
 		Name:       canonical,
 		Lower:      strings.ToLower(canonical),
 		Kind:       SymProcedure,
-		Type:       Type{},
+		Type:       ParseTypeText(schema.ProcSignatures[lower].ReturnType, m.Obj, m.WS),
 		IsExternal: true,
 		Owner:      schema,
 		NameStart:  -1,
 		NameEnd:    -1,
 	}
-}
-
-func (m *Model) signatureFor(lower string) *ProcSignature {
-	if m.Symbols == nil {
-		return nil
-	}
-	return m.Symbols.ProcSignatures[lower]
 }
 
 // DirectReceiverInfo resolves the immediate receiver of a member access (the

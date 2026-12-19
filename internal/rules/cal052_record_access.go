@@ -87,29 +87,6 @@ type cal052Recv struct {
 	dataUsed    bool       // field access / write / copy / assignment
 }
 
-func cal052DeclNames(vs *cal.VarSection) map[string]bool {
-	m := make(map[string]bool)
-	if vs == nil {
-		return m
-	}
-	for _, vd := range vs.Decls {
-		if vd.Name != "" {
-			m[strings.ToLower(vd.Name)] = true
-		}
-	}
-	return m
-}
-
-func cal052VarParamNames(params []*cal.VarDecl) map[string]bool {
-	m := make(map[string]bool)
-	for _, p := range params {
-		if p != nil && p.IsVarParam && p.Name != "" {
-			m[strings.ToLower(p.Name)] = true
-		}
-	}
-	return m
-}
-
 // cal052RecordReceiver resolves the token directly before a '.' to a Record
 // receiver key using the semantic receiver resolution. Only direct receivers
 // are considered (semantic.DirectReceiverInfo refuses chains/call results),
@@ -212,66 +189,35 @@ func cal052IsAssign(k cal.TokenKind) bool {
 	return false
 }
 
-// recordBodySemantic returns the semantic scope/symbols for a record body,
-// falling back to the compatibility adapters when a test constructs a bare
-// recordBodyAnalysis.
 func recordBodySemantic(b *recordBodyAnalysis) (*semantic.Scope, *semantic.ObjectSymbols) {
-	if b == nil {
+	if b == nil || b.scope == nil {
 		return nil, nil
 	}
-	if b.coreScope != nil && b.coreSymbols != nil {
-		return b.coreScope, b.coreSymbols
-	}
-	var scope *semantic.Scope
-	if b.scope != nil {
-		scope = b.scope.ensureCore()
-	}
-	var syms *semantic.ObjectSymbols
-	if b.coreSymbols != nil {
-		syms = b.coreSymbols
-	} else if b.scope != nil {
-		syms = b.scope.osym.semanticSymbols()
-	}
-	return scope, syms
+	return b.scope.ensureCore(), b.scope.osym.semanticSymbols()
 }
 
-func cal052LocalNames(b *recordBodyAnalysis) map[string]bool {
-	m := map[string]bool{}
-	if b != nil && b.unit != nil && len(b.unit.Decls) > 0 {
-		for _, sym := range b.unit.Decls {
-			if sym != nil && sym.Kind == semantic.SymLocalVar && sym.Name != "" {
-				m[strings.ToLower(sym.Name)] = true
+func cal052Names(scope *semantic.Scope) (locals, varParams map[string]bool) {
+	locals, varParams = map[string]bool{}, map[string]bool{}
+	if scope != nil {
+		for _, sym := range scope.VarList {
+			switch sym.Kind {
+			case semantic.SymLocalVar:
+				locals[sym.Lower] = true
+			case semantic.SymParam:
+				if sym.IsVarParam {
+					varParams[sym.Lower] = true
+				}
 			}
 		}
-		return m
 	}
-	if b == nil {
-		return m
-	}
-	return cal052DeclNames(b.locals)
-}
-
-func cal052VarParams(b *recordBodyAnalysis) map[string]bool {
-	m := map[string]bool{}
-	if b != nil && b.unit != nil && len(b.unit.Decls) > 0 {
-		for _, sym := range b.unit.Decls {
-			if sym != nil && sym.Kind == semantic.SymParam && sym.IsVarParam && sym.Name != "" {
-				m[strings.ToLower(sym.Name)] = true
-			}
-		}
-		return m
-	}
-	if b == nil {
-		return m
-	}
-	return cal052VarParamNames(b.params)
+	return locals, varParams
 }
 
 // checkRecordAccessUnit analyzes one trigger/procedure body for CAL052 using
 // the semantic scope, symbols and WITH contexts.
 func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
 	scope, osym := recordBodySemantic(b)
-	localNames, varParams := cal052LocalNames(b), cal052VarParams(b)
+	localNames, varParams := cal052Names(scope)
 	tokens, withContexts := b.tokens, b.semanticWiths
 	if scope == nil || osym == nil {
 		return nil

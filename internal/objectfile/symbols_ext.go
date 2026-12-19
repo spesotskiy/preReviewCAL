@@ -108,7 +108,7 @@ func ExtractObjectSymbols(obj *ObjectFile) *ObjectSymbols {
 		SourceTable: obj.SourceTable,
 		Schema:      SchemaFromObject(obj),
 	}
-	syms.FieldOptions = extractFieldOptions(obj)
+	syms.FieldOptions = syms.Schema.FieldOptions
 	syms.Keys = extractTableKeys(obj)
 
 	cs := obj.CodeSection()
@@ -121,30 +121,19 @@ func ExtractObjectSymbols(obj *ObjectFile) *ObjectSymbols {
 			if proc == nil {
 				continue
 			}
-			params := convertParams(proc.Params)
-			line := obj.LineOfOffset(codeBase + proc.NameStart)
-
+			var params []ParamSignature
+			var line int
 			if !proc.IsLocal && !proc.IsEvent && proc.Name != "" {
-				start := codeBase + proc.StartOffset
-				end := codeBase + proc.EndOffset
-				if start < 0 {
-					start = 0
+				sig := syms.Schema.ProcSignatures[strings.ToLower(proc.Name)]
+				// Preserve declaration order and distinct declarations in malformed exports.
+				if sig.Start != codeBase+proc.StartOffset {
+					sig = obj.procSignature(proc)
 				}
-				if end > len(obj.Raw) {
-					end = len(obj.Raw)
-				}
-				if end < start {
-					end = start
-				}
-				syms.PublicProcs = append(syms.PublicProcs, ProcSignature{
-					Name:       proc.Name,
-					IsLocal:    proc.IsLocal,
-					Params:     params,
-					ReturnType: procReturnType(obj, proc),
-					Line:       line,
-					Start:      start,
-					End:        end,
-				})
+				syms.PublicProcs = append(syms.PublicProcs, sig)
+				params, line = sig.Params, sig.Line
+			} else {
+				params = convertParams(proc.Params)
+				line = obj.LineOfOffset(codeBase + proc.NameStart)
 			}
 
 			if kind, ok := publisherKind(proc); ok {
@@ -201,7 +190,18 @@ func convertParamsCopy(params []ParamSignature) []ParamSignature {
 	return out
 }
 
-func procReturnType(obj *ObjectFile, proc *cal.ProcDecl) string {
+func (obj *ObjectFile) procSignature(proc *cal.ProcDecl) ProcSignature {
+	base := obj.Code.StartOffset
+	start := max(0, base+proc.StartOffset)
+	return ProcSignature{
+		Name: proc.Name, IsLocal: proc.IsLocal, Params: convertParams(proc.Params),
+		ReturnType: obj.ProcedureReturnType(proc), Line: obj.LineOfOffset(base + proc.NameStart),
+		Start: start, End: max(start, min(len(obj.Raw), base+proc.EndOffset)),
+	}
+}
+
+// ProcedureReturnType reads a named or unnamed result from a CODE declaration.
+func (obj *ObjectFile) ProcedureReturnType(proc *cal.ProcDecl) string {
 	if proc == nil {
 		return ""
 	}

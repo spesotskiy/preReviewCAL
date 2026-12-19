@@ -1021,9 +1021,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		_, d := runNoWithRule(obj, cfg, ws, fscope)
 		collect(d)
 	}
+	uses := semantic.NewVariableUses(obj)
 	// Pass 2: CAL001 (unused local variables).
 	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		collect(runUnusedLocalVarRuleAnalyze(obj, cfg, fscope))
+		collect(runUnusedLocalVarRuleAnalyze(obj, uses, fscope))
 	}
 	// Pass 3: CAL004 (local TextConst promotion).
 	if cfg.IsRuleEnabled(config.RuleLocalTextConst) {
@@ -1041,7 +1042,7 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	}
 	// Pass 4b: CAL002 (unused global variables) & CAL003 (unused parameters).
 	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
-		collect(runUnusedGlobalVarRuleAnalyze(obj, cfg))
+		collect(runUnusedGlobalVarRuleAnalyze(obj, uses))
 	}
 	if cfg.IsRuleEnabled(config.RuleUnusedParam) {
 		_, d := runUnusedParamRule(obj, cfg, fscope)

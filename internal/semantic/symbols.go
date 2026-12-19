@@ -274,41 +274,6 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 	return t
 }
 
-func (o *ObjectSymbols) fieldType(obj *objectfile.ObjectFile, schema *objectfile.TableSchema, name string, f *objectfile.TableField) Type {
-	if f == nil && schema != nil {
-		f = schema.Field(name)
-	}
-	t := Type{}
-	if f != nil {
-		t.BaseType = canonicalBaseType(f.BaseType)
-		t.Field = f
-		t.FieldName = f.Name
-		t.Length = f.Length
-	} else {
-		t.FieldName = name
-	}
-	if schema != nil {
-		t.Schema = schema
-	}
-	if strings.EqualFold(t.BaseType, "Option") && obj != nil && o != nil {
-		if vals := o.optionValues(obj, schema, f, name); len(vals) > 0 {
-			t.OptionValues = vals
-		}
-	}
-	return t
-}
-
-func (o *ObjectSymbols) optionValues(obj *objectfile.ObjectFile, schema *objectfile.TableSchema, f *objectfile.TableField, name string) []string {
-	if o != nil && len(o.FieldOptions) > 0 {
-		if vals, ok := o.FieldOptions[strings.ToLower(name)]; ok && len(vals) > 0 {
-			out := make([]string, len(vals))
-			copy(out, vals)
-			return out
-		}
-	}
-	return nil
-}
-
 // BuildObjectSymbols builds object-level symbols for obj/cs. The returned value
 // is independent of later workspace reads and safe for concurrent reads.
 func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *ObjectSymbols {
@@ -330,16 +295,8 @@ func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *Object
 	o.SourceTable = obj.SourceTable
 	o.HasOwnRec = obj.ObjectType == "Table" || obj.ObjectType == "Page" || obj.SourceTable > 0
 	o.ObjectSchema = objectfile.SchemaFromObject(obj)
-	if syms := objectfile.ExtractObjectSymbols(obj); syms != nil {
-		for k, v := range syms.FieldOptions {
-			cp := make([]string, len(v))
-			copy(cp, v)
-			o.FieldOptions[k] = cp
-		}
-		for _, p := range syms.PublicProcs {
-			o.PublicProcs[strings.ToLower(p.Name)] = p
-		}
-	}
+	o.FieldOptions = o.ObjectSchema.FieldOptions
+	o.PublicProcs = o.ObjectSchema.ProcSignatures
 	codeBase := 0
 	if obj.Code != nil {
 		codeBase = obj.Code.StartOffset
@@ -423,7 +380,6 @@ func BuildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *Object
 					typ.OptionValues = vals
 				}
 			}
-			_ = lower
 			sym := &Symbol{
 				Name:      canonical,
 				Lower:     strings.ToLower(canonical),
@@ -471,8 +427,8 @@ func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfil
 			sig.ReturnType = ParseTypeText(ps.ReturnType, obj, ws)
 		}
 	}
-	if sig.ReturnType.BaseType == "" && sig.ReturnText == "" {
-		if rt := unnamedReturnType(obj, p); rt != "" {
+	if p.IsLocal && sig.ReturnType.BaseType == "" && sig.ReturnText == "" {
+		if rt := obj.ProcedureReturnType(p); rt != "" {
 			sig.ReturnText = rt
 			sig.ReturnType = ParseTypeText(rt, obj, ws)
 		}
@@ -486,52 +442,6 @@ func signatureForProc(obj *objectfile.ObjectFile, p *cal.ProcDecl, ws *objectfil
 		})
 	}
 	return sig
-}
-
-func unnamedReturnType(obj *objectfile.ObjectFile, p *cal.ProcDecl) string {
-	if p == nil || p.ReturnVar != nil || obj == nil || obj.Code == nil {
-		return ""
-	}
-	if p.HeaderEnd <= p.HeaderStart {
-		return ""
-	}
-	raw := obj.Code.Raw
-	start, end := p.HeaderStart, p.HeaderEnd
-	if start < 0 {
-		start = 0
-	}
-	if end > len(raw) {
-		end = len(raw)
-	}
-	if start >= end {
-		return ""
-	}
-	header := raw[start:end]
-	toks := TokenizeCode(header)
-	depth := 0
-	colonEnd := -1
-	for _, t := range toks {
-		switch t.Kind {
-		case cal.TokLParen, cal.TokLBracket:
-			depth++
-		case cal.TokRParen, cal.TokRBracket:
-			if depth > 0 {
-				depth--
-			}
-		case cal.TokColon:
-			if depth == 0 && colonEnd < 0 {
-				colonEnd = t.End
-			}
-		case cal.TokSemi:
-			if depth == 0 && colonEnd >= 0 {
-				return strings.TrimSpace(header[colonEnd:t.Start])
-			}
-		}
-	}
-	if colonEnd >= 0 && colonEnd <= len(header) {
-		return strings.TrimSpace(header[colonEnd:])
-	}
-	return ""
 }
 
 // NewLocalScope builds a procedure/trigger local scope using the historical

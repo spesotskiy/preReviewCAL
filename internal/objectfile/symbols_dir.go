@@ -11,14 +11,16 @@ import (
 // TableSchema holds field and public procedure metadata for a NAV object
 // (used for strict WITH resolution in CAL005 and schema-aware checks CAL059-CAL063).
 type TableSchema struct {
-	TableID    int // object ID of the table/codeunit/page/... the schema belongs to
-	ObjectType string
-	TableName  string
-	Fields     map[string]string      // lowercased field name -> canonical field name
-	FieldDefs  map[string]*TableField // lowercased field name -> full field metadata
-	FieldsByID map[int]*TableField    // field ID -> full field metadata
-	PrimaryKey []string               // primary key field names in declared order
-	Procs      map[string]string      // lowercased public procedure name -> canonical name
+	TableID        int // object ID of the table/codeunit/page/... the schema belongs to
+	ObjectType     string
+	TableName      string
+	Fields         map[string]string        // lowercased field name -> canonical field name
+	FieldDefs      map[string]*TableField   // lowercased field name -> full field metadata
+	FieldsByID     map[int]*TableField      // field ID -> full field metadata
+	PrimaryKey     []string                 // primary key field names in declared order
+	FieldOptions   map[string][]string      // lowercased field name -> OptionString values
+	ProcSignatures map[string]ProcSignature // public procedures only, keyed by lowercased name
+	Procs          map[string]string        // lowercased public procedure name -> canonical name
 }
 
 // HasField reports whether the table declares a field with the given name (case-insensitive).
@@ -175,24 +177,29 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 		pk = append([]string(nil), obj.PrimaryKey...)
 	}
 	procs := make(map[string]string)
+	signatures := make(map[string]ProcSignature)
 	if obj.Code != nil {
 		cs := obj.CodeSection()
 		for _, p := range cs.Procedures {
 			if p.IsLocal || p.IsEvent || p.Name == "" {
 				continue
 			}
-			procs[strings.ToLower(p.Name)] = p.Name
+			key := strings.ToLower(p.Name)
+			procs[key] = p.Name
+			signatures[key] = obj.procSignature(p)
 		}
 	}
 	ts := &TableSchema{
-		TableID:    obj.ObjectID,
-		ObjectType: obj.ObjectType,
-		TableName:  obj.ObjectName,
-		Fields:     fields,
-		FieldDefs:  fieldDefs,
-		FieldsByID: fieldsByID,
-		PrimaryKey: pk,
-		Procs:      procs,
+		TableID:        obj.ObjectID,
+		ObjectType:     obj.ObjectType,
+		TableName:      obj.ObjectName,
+		Fields:         fields,
+		FieldDefs:      fieldDefs,
+		FieldsByID:     fieldsByID,
+		PrimaryKey:     pk,
+		Procs:          procs,
+		ProcSignatures: signatures,
+		FieldOptions:   extractFieldOptions(obj),
 	}
 	obj.schema = ts
 	return ts

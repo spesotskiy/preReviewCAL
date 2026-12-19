@@ -18,20 +18,19 @@ import (
 
 // runUnusedLocalVarRule implements CAL001: remove unused local variables (and empty local VAR sections).
 func runUnusedLocalVarRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
-	return runUnusedLocalVarRuleMode(obj, cfg, fscope, false)
+	return runUnusedLocalVarRuleMode(obj, semantic.NewVariableUses(obj), fscope, false)
 }
 
 // runUnusedLocalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL001
 // unused-local removal (empty triggers/procs are handled separately by Pass 9).
-func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
-	_, diags := runUnusedLocalVarRuleMode(obj, cfg, fscope, true)
+func runUnusedLocalVarRuleAnalyze(obj *objectfile.ObjectFile, uses *semantic.VariableUses, fscope *diffscope.FileScope) []Diagnostic {
+	_, diags := runUnusedLocalVarRuleMode(obj, uses, fscope, true)
 	return diags
 }
 
-func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, uses *semantic.VariableUses, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
-	model := semantic.Bind(obj, nil)
 
 	// Embedded triggers.
 	for _, tr := range obj.Triggers {
@@ -43,7 +42,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 		if td.LocalVars == nil || len(td.LocalVars.Decls) == 0 || td.BodyStart < 0 {
 			continue
 		}
-		refs := model.UnqualifiedRefsRange(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd)
+		refs := uses.Body(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd)
 		edits, localDiags := removeUnusedVars(tr.Raw, td.LocalVars, refs, nil, true, tr.BaseIndent, obj.LineEnding, obj, tr.StartOffset, config.RuleUnusedLocalVar)
 		if analyze {
 			attachVarRemovalFixes(localDiags, edits, tr.StartOffset, "Remove unused variable")
@@ -66,7 +65,7 @@ func runUnusedLocalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsc
 			if proc.LocalVars == nil || len(proc.LocalVars.Decls) == 0 || proc.BodyStart < 0 {
 				continue
 			}
-			refs := model.UnqualifiedRefsRange(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd)
+			refs := uses.Body(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd)
 			edits, localDiags := removeUnusedVars(obj.Code.Raw, proc.LocalVars, refs, nil, false, 4, obj.LineEnding, obj, obj.Code.StartOffset, config.RuleUnusedLocalVar)
 			if analyze {
 				attachVarRemovalFixes(localDiags, edits, obj.Code.StartOffset, "Remove unused local variable")
@@ -105,16 +104,16 @@ func attachVarRemovalFixes(diags []Diagnostic, edits []textEdit, baseOffset int,
 
 // runUnusedGlobalVarRule implements CAL002: remove unused global variables.
 func runUnusedGlobalVarRule(obj *objectfile.ObjectFile, cfg *config.Config) ([]objectfile.SpanEdit, []Diagnostic) {
-	return runUnusedGlobalVarRuleMode(obj, cfg, false)
+	return runUnusedGlobalVarRuleMode(obj, semantic.NewVariableUses(obj), false)
 }
 
 // runUnusedGlobalVarRuleAnalyze is the read-only ModeAnalyze variant of CAL002.
-func runUnusedGlobalVarRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config) []Diagnostic {
-	_, diags := runUnusedGlobalVarRuleMode(obj, cfg, true)
+func runUnusedGlobalVarRuleAnalyze(obj *objectfile.ObjectFile, uses *semantic.VariableUses) []Diagnostic {
+	_, diags := runUnusedGlobalVarRuleMode(obj, uses, true)
 	return diags
 }
 
-func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, uses *semantic.VariableUses, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj.Code == nil {
 		return nil, nil
 	}
@@ -124,7 +123,6 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	}
 
 	// Gather references from ALL embedded triggers, ALL procedures, and non-C/AL ExternalRefs.
-	model := semantic.Bind(obj, nil)
 	used := make(map[string]bool)
 	for k := range obj.ExternalRefs {
 		used[k] = true
@@ -132,9 +130,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 	for _, tr := range obj.Triggers {
 		td := obj.ParseTrigger(tr)
 		if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
-			for k := range model.UnqualifiedRefsRange(tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd) {
-				used[k] = true
-			}
+			uses.AddGlobals(used, tr.StartOffset+td.BodyStart, tr.StartOffset+td.BodyEnd, nil, nil, td.LocalVars)
 		}
 	}
 	for _, proc := range cs.Procedures {
@@ -145,25 +141,7 @@ func runUnusedGlobalVarRuleMode(obj *objectfile.ObjectFile, _ *config.Config, an
 			}
 		}
 		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
-			// Exclude identifiers shadowed by local vars / params of this procedure?
-			// Conservative approach: if referenced anywhere unqualified and NOT shadowed by local/param, mark global used.
-			localNames := make(map[string]bool)
-			for _, p := range proc.Params {
-				localNames[strings.ToLower(p.Name)] = true
-			}
-			if proc.ReturnVar != nil {
-				localNames[strings.ToLower(proc.ReturnVar.Name)] = true
-			}
-			if proc.LocalVars != nil {
-				for _, lv := range proc.LocalVars.Decls {
-					localNames[strings.ToLower(lv.Name)] = true
-				}
-			}
-			for k := range model.UnqualifiedRefsRange(obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd) {
-				if !localNames[k] {
-					used[k] = true
-				}
-			}
+			uses.AddGlobals(used, obj.Code.StartOffset+proc.BodyStart, obj.Code.StartOffset+proc.BodyEnd, proc.Params, proc.ReturnVar, proc.LocalVars)
 		}
 	}
 

@@ -25,9 +25,7 @@ type Model struct {
 }
 
 // Bind builds the semantic model from the object's CODE/trigger declarations
-// and lossless code token slices. The binder's own token scanner never hangs on
-// malformed C/AL (unlike full CST parsing on broken call arguments); a caller
-// that already has a CST can pass it to BindTree to reuse its token stream.
+// and body tokens. Call BindTree to reuse a parsed CST when available.
 func Bind(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *Model {
 	return bindObject(nil, obj, ws)
 }
@@ -424,7 +422,7 @@ func (m *Model) collectWithScopes(unit *Unit) {
 				}
 			}
 		}
-		typ, _ := m.runExprParser(parent, unit, spec.targetToks, false, nil)
+		typ := m.typeOfTokens(parent, spec.targetToks)
 		name := ""
 		if len(spec.targetToks) > 0 {
 			name = strings.TrimSpace(m.Obj.Raw[spec.targetStart:spec.targetEnd])
@@ -460,9 +458,11 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
 			continue
 		}
-		scope := m.ScopeAt(tok.Start)
-		if scope == nil {
-			scope = unit.Scope
+		scope := unit.Scope
+		for _, inner := range unit.WithScopes {
+			if inner.Start <= tok.Start && tok.Start < inner.End && inner.Depth > scope.Depth {
+				scope = inner
+			}
 		}
 		prev := prevSignificantIndex(toks, i)
 		if prev >= 0 && toks[prev].Kind == cal.TokDot {
@@ -489,13 +489,7 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 		next := nextSignificantIndex(toks, i)
 		if next >= 0 && toks[next].Kind == cal.TokLParen {
 			role = RefCall
-			if res.symbol != nil && res.symbol.Kind == SymProcedure && !res.symbol.IsExternal {
-				if sig := m.signatureFor(res.symbol.Lower); sig != nil {
-					typ = sig.ReturnType
-				} else {
-					typ = res.symbol.Type
-				}
-			} else if res.builtin {
+			if res.builtin {
 				if rt := builtinReturnType(tok.IdentName()); rt.Known() {
 					typ = rt
 				}
@@ -722,15 +716,8 @@ func (m *Model) TypeOfExpression(scope *Scope, startAbs, endAbs int) Type {
 	if endAbs < startAbs {
 		return Type{}
 	}
-	rawTokens := TokenizeCode(m.Obj.Raw[startAbs:endAbs])
-	var toks []cal.Token
-	for _, t := range rawTokens {
-		if !t.IsTrivia() && t.Kind != cal.TokEOF {
-			toks = append(toks, t)
-		}
-	}
-	typ, _ := m.runExprParser(scope, nil, toks, false, nil)
-	return typ
+	toks := m.UnitSignificantRange(startAbs, endAbs)
+	return m.typeOfTokens(scope, toks)
 }
 
 // ReferencesFor returns all resolved references bound to sym.
@@ -740,7 +727,8 @@ func (m *Model) ReferencesFor(sym *Symbol) []*Reference {
 	}
 	var out []*Reference
 	for _, r := range m.References {
-		if r.Symbol == sym {
+		if r.Symbol == sym || (sym.IsExternal && r.Symbol != nil && r.Symbol.IsExternal &&
+			r.Symbol.Owner == sym.Owner && r.Symbol.Kind == sym.Kind && r.Symbol.Lower == sym.Lower) {
 			out = append(out, r)
 		}
 	}
@@ -752,25 +740,10 @@ func (m *Model) UnitSignificantRange(startAbs, endAbs int) []cal.Token {
 	if m == nil || m.Obj == nil {
 		return nil
 	}
-	var base []cal.Token
-	if m.Tree != nil {
-		base = tokensAbsolute(m.Tree, startAbs, endAbs)
-	} else {
-		if startAbs < 0 {
-			startAbs = 0
-		}
-		if endAbs > len(m.Obj.Raw) {
-			endAbs = len(m.Obj.Raw)
-		}
-		if endAbs < startAbs {
-			return nil
-		}
-		base = TokenizeCode(m.Obj.Raw[startAbs:endAbs])
-		for i := range base {
-			base[i].Start += startAbs
-			base[i].End += startAbs
-		}
+	if u := m.UnitAt(startAbs); u != nil && startAbs >= u.BodyStart && endAbs <= u.BodyEnd {
+		return significantInRange(u.Significant, startAbs, endAbs)
 	}
+	base := m.unitTokens(max(0, startAbs), min(endAbs, len(m.Obj.Raw)))
 	out := make([]cal.Token, 0, len(base))
 	for _, t := range base {
 		if !t.IsTrivia() && t.Kind != cal.TokEOF {
@@ -795,22 +768,11 @@ func (m *Model) UnqualifiedRefsRange(startAbs, endAbs int) map[string]bool {
 	if m == nil || m.Obj == nil {
 		return refs
 	}
-	var tokens []cal.Token
-	if m.Tree != nil {
-		tokens = tokensFromSyntax(m.Tree, m.Obj.Raw, startAbs, endAbs)
+	if u := m.UnitForBodyStart(startAbs); u != nil && u.BodyEnd == endAbs {
+		addUnqualified(u.Tokens, refs)
 	} else {
-		if startAbs < 0 {
-			startAbs = 0
-		}
-		if endAbs > len(m.Obj.Raw) {
-			endAbs = len(m.Obj.Raw)
-		}
-		if endAbs <= startAbs {
-			return refs
-		}
-		tokens = TokenizeCode(m.Obj.Raw[startAbs:endAbs])
+		addUnqualified(m.TokensRelative(startAbs, endAbs), refs)
 	}
-	addUnqualified(tokens, refs)
 	return refs
 }
 

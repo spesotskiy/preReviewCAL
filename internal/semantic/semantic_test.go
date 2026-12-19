@@ -928,3 +928,92 @@ func TestUnqualifiedRefsAndTokenizeCode(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalReturnTypesAndOptions(t *testing.T) {
+	ws := testWorkspace(t, semanticTableSrc, semanticExtCUSrc)
+	src := strings.Replace(semanticConsumerSrc, "FirstRecG.Quantity := 1;", `FirstRecG.Quantity := 1;
+      FirstRecG.MakeRec().Status := FirstRecG.Status::Released;
+      FirstRecG.Status := FirstRecG.Status::Missing;
+      ExtCU.Hidden();`, 1)
+	obj := parseTestObject(t, src)
+	for _, m := range []*Model{Bind(obj, ws), BindTree(syntax.Parse([]byte(obj.Raw)), obj, ws)} {
+		for _, name := range []string{"DoWork", "MakeRec", "Status"} {
+			r := nthRef(t, m, name, 0)
+			if r.Symbol == nil || !r.Symbol.IsExternal || len(m.ReferencesFor(r.Symbol)) != len(namedRefs(m, name)) {
+				t.Fatalf("inconsistent external references for %s: %+v", name, r)
+			}
+		}
+		for i := 0; i < 2; i++ {
+			if got := nthRef(t, m, "DoWork", i).Type.BaseType; got != "Boolean" {
+				t.Fatalf("DoWork #%d returned %q", i, got)
+			}
+		}
+		for expr, want := range map[string]string{"ExtCU.DoWork(1)": "Boolean", "FirstRecG.MakeRec()": "Record", "FirstRecG.MakeRec().Status": "Option", "ExtCU.Hidden()": ""} {
+			start := nthIndex(t, obj.Raw, expr, 0)
+			got := m.TypeOfExpression(nil, start, start+len(expr))
+			if got.BaseType != want || (want == "Record" && got.SubtypeID != 50100) {
+				t.Fatalf("%s = %+v", expr, got)
+			}
+		}
+		if r := nthRef(t, m, "Released", 0); r.Symbol == nil || r.Symbol.Kind != SymOptionValue || strings.Join(r.Type.OptionValues, ",") != "Open,Released,Closed" {
+			t.Fatalf("external option = %+v", r)
+		}
+		for _, name := range []string{"Missing", "Hidden"} {
+			if r := nthRef(t, m, name, 0); r.Symbol != nil {
+				t.Fatalf("unexpected %s symbol: %+v", name, r.Symbol)
+			}
+		}
+	}
+}
+
+func TestVariableUsesShadowing(t *testing.T) {
+	obj := parseTestObject(t, semanticConsumerSrc)
+	uses := NewVariableUses(obj)
+	for _, p := range obj.CodeSection().Procedures {
+		if p.Name != "Shadowing" {
+			continue
+		}
+		start, end := obj.Code.StartOffset+p.BodyStart, obj.Code.StartOffset+p.BodyEnd
+		if !uses.Body(start, end)["firstrecg"] {
+			t.Fatal("missing local use")
+		}
+		used := map[string]bool{}
+		uses.AddGlobals(used, start, end, p.Params, p.ReturnVar, p.LocalVars)
+		if used["firstrecg"] {
+			t.Fatal("shadowed global marked used")
+		}
+		return
+	}
+	t.Fatal("missing Shadowing test procedure")
+}
+
+func TestSourceTableFields(t *testing.T) {
+	ws := testWorkspace(t, semanticTableSrc)
+	obj := parseTestObject(t, `OBJECT Page 50150 Item Card
+{
+  PROPERTIES
+  {
+    SourceTable=Table50100;
+  }
+  CODE
+  {
+    PROCEDURE RunIt@1();
+    BEGIN
+      Quantity := Rec.Quantity + xRec.Quantity;
+      Status := Status::Open;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`)
+	m := Bind(obj, ws)
+	first := nthRef(t, m, "Quantity", 0)
+	if first.Type.BaseType != "Decimal" || len(m.ReferencesFor(first.Symbol)) != 3 {
+		t.Fatalf("implicit field and Rec/xRec disagree: %+v", first)
+	}
+	if opt := nthRef(t, m, "Open", 0); opt.Symbol == nil || opt.Symbol.Kind != SymOptionValue {
+		t.Fatalf("implicit source table option: %+v", opt)
+	}
+}

@@ -9,35 +9,21 @@ import (
 type exprValue struct {
 	typ         Type
 	sym         *Symbol
-	with        *WithInfo
 	builtin     bool
 	builtinName string
 	ref         *Reference
 }
 
 type exprParser struct {
-	m      *Model
-	scope  *Scope
-	unit   *Unit
-	toks   []cal.Token
-	pos    int
-	record bool
+	m     *Model
+	scope *Scope
+	toks  []cal.Token
+	pos   int
 }
 
-func (m *Model) runExprParser(scope *Scope, unit *Unit, toks []cal.Token, record bool, seen map[int]bool) (Type, *Symbol) {
-	if len(toks) == 0 {
-		return Type{}, nil
-	}
-	p := &exprParser{m: m, scope: scope, unit: unit, toks: toks, record: record}
-	v := p.parseExpr(0)
-	if p.pos >= len(toks) {
-		// A trailing token after a complete expression is usually a malformed
-		// expression or a boundary keyword; keep the inferred type.
-	}
-	if p.record && v.ref != nil {
-		return v.typ, v.ref.Symbol
-	}
-	return v.typ, v.sym
+func (m *Model) typeOfTokens(scope *Scope, toks []cal.Token) Type {
+	p := &exprParser{m: m, scope: scope, toks: toks}
+	return p.parseExpr(0).typ
 }
 
 func (p *exprParser) parseExpr(minPrec int) exprValue {
@@ -51,10 +37,8 @@ func (p *exprParser) parseExpr(minPrec int) exprValue {
 		right := p.parseExpr(prec + 1)
 		left.typ = combineBinaryType(op, left.typ, right.typ, p.m)
 		left.sym = nil
-		left.with = nil
 		left.builtin = false
 		left.builtinName = ""
-		left.ref = nil
 	}
 	return left
 }
@@ -94,8 +78,6 @@ func (p *exprParser) parseUnary() exprValue {
 			v := p.parseUnary()
 			v.typ = Type{BaseType: "Boolean"}
 			v.sym = nil
-			v.ref = nil
-			v.with = nil
 			return v
 		case "TRUE", "FALSE":
 			p.pos++
@@ -126,7 +108,7 @@ func (p *exprParser) parsePostfix() exprValue {
 			}
 			memberTok := p.toks[p.pos]
 			p.pos++
-			v = p.m.resolveMemberValue(p.scope, p.unit, v, memberTok, p.record)
+			v = p.m.resolveMemberValue(p.scope, nil, v, memberTok, false)
 		case cal.TokLParen:
 			p.pos++
 			p.parseCallArgs()
@@ -142,8 +124,6 @@ func (p *exprParser) parsePostfix() exprValue {
 			// Indexing preserves the element/record type (ARRAY declarations
 			// already resolve to their element type).
 			v.sym = nil
-			v.ref = nil
-			v.with = nil
 		case cal.TokScope:
 			p.pos++
 			if p.pos >= len(p.toks) || (p.toks[p.pos].Kind != cal.TokIdent && p.toks[p.pos].Kind != cal.TokQuotedIdent) {
@@ -151,7 +131,7 @@ func (p *exprParser) parsePostfix() exprValue {
 			}
 			optTok := p.toks[p.pos]
 			p.pos++
-			v = p.m.resolveOptionValue(p.scope, p.unit, v, optTok, p.record)
+			v = p.m.resolveOptionValue(p.scope, nil, v, optTok, false)
 		default:
 			return v
 		}
@@ -174,19 +154,9 @@ func (p *exprParser) parsePrimary() exprValue {
 			}
 		}
 		res := p.m.resolveIdentifier(p.scope, tok)
-		v := exprValue{typ: res.symbolType(), sym: res.symbol, with: res.with, builtin: res.builtin}
+		v := exprValue{typ: res.symbolType(), sym: res.symbol, builtin: res.builtin}
 		if v.builtin {
 			v.builtinName = tok.IdentName()
-		}
-		if p.record && p.unit != nil {
-			ref := &Reference{
-				Model: p.m, Unit: p.unit, Scope: p.scope,
-				Name: tok.IdentName(), Lower: strings.ToLower(tok.IdentName()),
-				Start: tok.Start, End: tok.End, Role: RefUnqualified,
-				Symbol: res.symbol, Type: v.typ, With: res.with, Builtin: res.builtin,
-			}
-			p.unit.References = append(p.unit.References, ref)
-			v.ref = ref
 		}
 		return v
 	case cal.TokString:
@@ -208,18 +178,12 @@ func (p *exprParser) parsePrimary() exprValue {
 		return inner
 	case cal.TokLBracket:
 		p.pos++
-		var elem exprValue
-		first := true
 		for p.pos < len(p.toks) && p.toks[p.pos].Kind != cal.TokRBracket {
 			if p.toks[p.pos].Kind == cal.TokComma {
 				p.pos++
 				continue
 			}
-			e := p.parseExpr(0)
-			if first {
-				elem = e
-				first = false
-			}
+			p.parseExpr(0)
 			if p.pos < len(p.toks) && p.toks[p.pos].Kind == cal.TokComma {
 				p.pos++
 				continue
@@ -234,7 +198,6 @@ func (p *exprParser) parsePrimary() exprValue {
 		if p.pos < len(p.toks) && p.toks[p.pos].Kind == cal.TokRBracket {
 			p.pos++
 		}
-		_ = elem
 		return exprValue{typ: Type{BaseType: "Array"}}
 	default:
 		// Malformed/unknown token: consume one to guarantee progress.
@@ -273,15 +236,7 @@ func (p *exprParser) parseCallArgs() {
 
 func (p *exprParser) applyCall(v exprValue) exprValue {
 	if v.sym != nil && v.sym.Kind == SymProcedure {
-		if !v.sym.IsExternal {
-			if sig := p.m.signatureFor(v.sym.Lower); sig != nil {
-				v.typ = sig.ReturnType
-			} else {
-				v.typ = v.sym.Type
-			}
-		} else {
-			v.typ = Type{}
-		}
+		v.typ = v.sym.Type
 	} else if v.builtin {
 		if rt := builtinReturnType(v.builtinName); rt.Known() {
 			v.typ = rt
@@ -289,10 +244,6 @@ func (p *exprParser) applyCall(v exprValue) exprValue {
 	} else if v.typ.IsRecord() || v.typ.Schema != nil {
 		// Calling a non-procedure value is not typed.
 		v.typ = Type{}
-	}
-	if v.ref != nil {
-		v.ref.Role = RefCall
-		v.ref.Type = v.typ
 	}
 	return v
 }
@@ -311,11 +262,6 @@ func (m *Model) resolveMemberValue(scope *Scope, unit *Unit, base exprValue, tok
 			} else if recv.Schema.HasProc(name) {
 				refSym = m.procSymbolForSchema(recv.Schema, name)
 				out = exprValue{sym: refSym, typ: refSym.Type}
-				if !refSym.IsExternal {
-					if sig := m.signatureFor(refSym.Lower); sig != nil {
-						out.typ = sig.ReturnType
-					}
-				}
 			} else if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) {
 				out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
 			}
@@ -334,7 +280,7 @@ func (m *Model) resolveMemberValue(scope *Scope, unit *Unit, base exprValue, tok
 			Receiver: &recvCopy, Builtin: out.builtin,
 		}
 		if out.sym != nil && out.sym.Kind == SymField {
-			ref.With = m.WithAt(tok.Start)
+			ref.With = scope.With
 		}
 		unit.References = append(unit.References, ref)
 		out.ref = ref
@@ -346,7 +292,7 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 	name := tok.IdentName()
 	optType := base.typ
 	var optSym *Symbol
-	if optType.BaseType != "" && (strings.EqualFold(optType.BaseType, "Option") || optType.Field != nil && strings.EqualFold(optType.BaseType, "Option")) {
+	if strings.EqualFold(optType.BaseType, "Option") {
 		canonical := name
 		found := false
 		if len(optType.OptionValues) > 0 {
@@ -380,62 +326,6 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 		out.ref = ref
 	}
 	return out
-}
-
-func (m *Model) recordMemberReference(unit *Unit, scope *Scope, toks []cal.Token, idx int) {
-	if unit == nil || idx < 0 || idx >= len(toks) {
-		return
-	}
-	tok := toks[idx]
-	// Reconstruct the receiver type using a forward parse of the expression
-	// prefix preceding the dot is not required here: direct/unary/member chain
-	// support is enough for leftover FOR/CASE identifiers.
-	prev := prevSignificantIndex(toks, idx)
-	if prev >= 0 && toks[prev].Kind == cal.TokScope {
-		// Option qualifier: resolve base identifier type if direct.
-		baseIdx := prevSignificantIndex(toks, prev)
-		base := exprValue{}
-		if baseIdx >= 0 && (toks[baseIdx].Kind == cal.TokIdent || toks[baseIdx].Kind == cal.TokQuotedIdent) {
-			res := m.resolveIdentifier(scope, toks[baseIdx])
-			base = exprValue{typ: res.symbolType(), sym: res.symbol}
-		}
-		out := m.resolveOptionValue(scope, unit, base, tok, true)
-		_ = out
-		return
-	}
-	if prev >= 0 && toks[prev].Kind == cal.TokDot {
-		base := m.typeBeforeToken(unit, scope, toks, idx)
-		out := m.resolveMemberValue(scope, unit, exprValue{typ: base}, tok, true)
-		_ = out
-		return
-	}
-	res := m.resolveIdentifier(scope, tok)
-	ref := &Reference{
-		Model: m, Unit: unit, Scope: scope,
-		Name: tok.IdentName(), Lower: strings.ToLower(tok.IdentName()),
-		Start: tok.Start, End: tok.End, Role: RefMember,
-		Symbol: res.symbol, Type: res.symbolType(), With: res.with, Builtin: res.builtin,
-	}
-	unit.References = append(unit.References, ref)
-}
-
-// typeBeforeToken resolves the type of the receiver expression immediately
-// preceding a '.' or '::' at token index idx within toks.
-func (m *Model) typeBeforeToken(unit *Unit, scope *Scope, toks []cal.Token, idx int) Type {
-	if idx <= 0 {
-		return Type{}
-	}
-	end := prevSignificantIndex(toks, idx)
-	if end < 0 {
-		return Type{}
-	}
-	if toks[end].Kind == cal.TokDot || toks[end].Kind == cal.TokScope {
-		end = prevSignificantIndex(toks, end)
-	}
-	if end < 0 {
-		return Type{}
-	}
-	return m.typeOfExprEndingAt(scope, toks, end)
 }
 
 func (m *Model) typeOfExprEndingAt(scope *Scope, toks []cal.Token, end int) Type {
@@ -487,13 +377,7 @@ func (m *Model) typeOfExprEndingAt(scope *Scope, toks []cal.Token, end int) Type
 			}
 			res := m.resolveIdentifier(scope, callee)
 			if res.symbol != nil && res.symbol.Kind == SymProcedure {
-				if !res.symbol.IsExternal {
-					if sig := m.signatureFor(res.symbol.Lower); sig != nil {
-						return sig.ReturnType
-					}
-					return res.symbol.Type
-				}
-				return Type{}
+				return res.symbol.Type
 			}
 			if res.builtin {
 				if rt := builtinReturnType(callee.IdentName()); rt.Known() {
@@ -564,11 +448,6 @@ func (m *Model) typeOfExprEndingAt(scope *Scope, toks []cal.Token, end int) Type
 	default:
 		return Type{}
 	}
-}
-
-func (m *Model) typeOfTokens(scope *Scope, toks []cal.Token) Type {
-	typ, _ := m.runExprParser(scope, nil, toks, false, nil)
-	return typ
 }
 
 func numberLiteralType(text string) Type {
