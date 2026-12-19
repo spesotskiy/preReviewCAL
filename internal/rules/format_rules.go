@@ -232,6 +232,7 @@ func formatVarSection(raw string, baseIndent int, firstLineNoIndent bool, cfg *c
 
 func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, fileBaseOffset int, scope *localScope, osym *objectSymbols) (string, []Diagnostic) {
 	cur := body
+	var curTokens []cal.Token
 	var diags []Diagnostic
 	eol := obj.LineEnding
 	isPartial := us != nil && us.Mode == diffscope.ModePartial
@@ -253,6 +254,13 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		}
 		bodyLineMap = remapBodyLines(cur, next, bodyLineMap)
 		cur = next
+		curTokens = nil
+	}
+	getTokens := func() []cal.Token {
+		if curTokens == nil {
+			curTokens = cal.Lex(cur)
+		}
+		return curTokens
 	}
 
 	getChanged := func(text string) map[int]bool {
@@ -265,7 +273,13 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// 0a. CAL035 (task 6.3, steps 1-2): remove standalone {...} block comments and
 	// commented-out "//" code lines BEFORE empty-CASE cleanup.
 	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
-		next, _, d := removeCommentedCode(cur, getChanged(cur), cfg, obj, fileBaseOffset)
+		var next string
+		var d []Diagnostic
+		if strings.IndexByte(cur, '{') != -1 || strings.Contains(cur, "//") {
+			next, _, d = removeCommentedCodeWithTokens(cur, getTokens(), getChanged(cur), cfg, obj, fileBaseOffset)
+		} else {
+			next, _, d = removeCommentedCode(cur, getChanged(cur), cfg, obj, fileBaseOffset)
+		}
 		diags = append(diags, mapBodyDiags(d)...)
 		advanceBody(next)
 	}
@@ -298,14 +312,16 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// statement in CASE arms / CASE ELSE / THEN / ELSE / DO bodies, BEFORE the
 	// keyword-casing, blank-line, placement and indentation passes run.
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-		next, d := removeUnnecessaryBeginEnd(cur, getChanged(cur), obj, fileBaseOffset)
+		// Reuse cached tokens when present; nil lets removeUnnecessaryBeginEndWithTokens
+		// skip lexing entirely when the body has no BEGIN word.
+		next, d := removeUnnecessaryBeginEndWithTokens(cur, curTokens, getChanged(cur), obj, fileBaseOffset)
 		diags = append(diags, mapBodyDiags(d)...)
 		advanceBody(next)
 	}
 
 	// 1. CAL033: Keyword casing (UPPERCASE).
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		next, changed := applyKeywordCasingForObject(cur, getChanged(cur), scope, osym, obj, ws)
+		next, changed := applyKeywordCasingForObjectWithTokens(cur, getTokens(), getChanged(cur), scope, osym, obj, ws)
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -317,7 +333,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 
 	// 2. CAL034: Duplicate semicolons & excessive blank lines.
 	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
-		next, changed := applyBlankLinesAndSemicolons(cur, getChanged(cur))
+		next, changed := applyBlankLinesAndSemicolonsWithTokens(cur, getTokens(), getChanged(cur))
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -330,7 +346,7 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// 3. CAL031: BEGIN placement (same line for single-line IF/WHILE/FOR/ELSE, next line directly under IF for multi-line conditions).
 	maxLen := cfg.MaxLineLengthValue()
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-		next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
+		next, changed := applyBeginPlacementWithTokens(cur, getTokens(), eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -342,7 +358,12 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 
 	// 4. CAL032: Spacing around operators, commas, parens, brackets, trailing spaces.
 	if cfg.IsRuleEnabled(config.RuleSpacing) {
-		next, changed := applySpacing(cur, getChanged(cur))
+		// Tokens are only consulted for block-comment protection when '{' is present.
+		var spacingTokens []cal.Token
+		if strings.IndexByte(cur, '{') != -1 {
+			spacingTokens = getTokens()
+		}
+		next, changed := applySpacingWithTokens(cur, spacingTokens, getChanged(cur))
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -359,7 +380,11 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 		if isPartial {
 			changedMap = getChanged(cur)
 		}
-		next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE)
+		var indentTokens []cal.Token
+		if strings.IndexByte(cur, '{') != -1 {
+			indentTokens = getTokens()
+		}
+		next, changed := indentCodeBodyWithTokens(cur, indentTokens, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE)
 		if changed {
 			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
 			advanceBody(next)
@@ -417,13 +442,17 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	}
 	if wrappedOrFormatted {
 		if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-			if next, changed := applyBeginPlacement(cur, eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize()); changed {
-				cur = next
+			if next, changed := applyBeginPlacementWithTokens(cur, getTokens(), eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize()); changed {
+				advanceBody(next)
 			}
 		}
 		if cfg.IsRuleEnabled(config.RuleSpacing) {
-			if next, changed := applySpacing(cur, getChanged(cur)); changed {
-				cur = next
+			var spacingTokens []cal.Token
+			if strings.IndexByte(cur, '{') != -1 {
+				spacingTokens = getTokens()
+			}
+			if next, changed := applySpacingWithTokens(cur, spacingTokens, getChanged(cur)); changed {
+				advanceBody(next)
 			}
 		}
 		if cfg.IsRuleEnabled(config.RuleIndentation) {
@@ -431,8 +460,12 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 			if isPartial {
 				changedMap = getChanged(cur)
 			}
-			if next, changed := indentCodeBody(cur, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE); changed {
-				cur = next
+			var indentTokens []cal.Token
+			if strings.IndexByte(cur, '{') != -1 {
+				indentTokens = getTokens()
+			}
+			if next, changed := indentCodeBodyWithTokens(cur, indentTokens, baseIndent, cfg.IndentSize(), firstLineNoIndent, changedMap, markerRE); changed {
+				advanceBody(next)
 			}
 		}
 	}
@@ -459,7 +492,13 @@ func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScop
 }
 
 func applyKeywordCasingForObject(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) (string, bool) {
-	tokens := cal.Lex(body)
+	return applyKeywordCasingForObjectWithTokens(body, nil, changedLines, scope, osym, obj, ws)
+}
+
+func applyKeywordCasingForObjectWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) (string, bool) {
+	if tokens == nil {
+		tokens = cal.Lex(body)
+	}
 	var edits []textEdit
 	for i, tok := range tokens {
 		if tok.Kind != cal.TokIdent {
@@ -563,10 +602,16 @@ func uppercaseDeclKeywords(src string) string {
 // --- CAL034: Duplicate Semicolons & Blank Lines ---
 
 func applyBlankLinesAndSemicolons(body string, changedLines map[int]bool) (string, bool) {
+	return applyBlankLinesAndSemicolonsWithTokens(body, nil, changedLines)
+}
+
+func applyBlankLinesAndSemicolonsWithTokens(body string, tokens []cal.Token, changedLines map[int]bool) (string, bool) {
 	cur := body
 
 	// 1. Collapse duplicate semicolons (e.g. ";;" or "; ;") outside strings/comments.
-	tokens := cal.Lex(cur)
+	if tokens == nil {
+		tokens = cal.Lex(cur)
+	}
 	var edits []textEdit
 	for i := 0; i < len(tokens); i++ {
 		if tokens[i].Kind != cal.TokSemi {
@@ -804,7 +849,13 @@ func linesBothChanged(changedLines map[int]bool, lineA, lineB int) bool {
 }
 
 func applyBeginPlacement(body string, eol string, changedLines map[int]bool, maxLen, baseIndent, indentSize int) (string, bool) {
-	tokens := cal.Lex(body)
+	return applyBeginPlacementWithTokens(body, nil, eol, changedLines, maxLen, baseIndent, indentSize)
+}
+
+func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, changedLines map[int]bool, maxLen, baseIndent, indentSize int) (string, bool) {
+	if tokens == nil {
+		tokens = cal.Lex(body)
+	}
 	caseColons, caseElses := classifyCaseTokens(tokens)
 	var edits []textEdit
 	pDepth, bDepth := 0, 0
@@ -1131,8 +1182,19 @@ func leadingSpacesOfOffset(s string, offset int) string {
 // --- CAL032: Spacing ---
 
 func applySpacing(body string, changedLines map[int]bool) (string, bool) {
+	return applySpacingWithTokens(body, nil, changedLines)
+}
+
+func applySpacingWithTokens(body string, tokens []cal.Token, changedLines map[int]bool) (string, bool) {
 	lines := splitLinesKeepEOL(body)
-	protected := blockCommentLineSet(body)
+	var protected map[int]bool
+	if strings.IndexByte(body, '{') != -1 {
+		if tokens != nil {
+			protected = blockCommentLineSetFromTokens(tokens)
+		} else {
+			protected = blockCommentLineSet(body)
+		}
+	}
 	var out []string
 	changed := false
 
@@ -1376,6 +1438,10 @@ func enclosingCaseUnderSingleStmts(stack []indentFrame) int {
 // or partial Variant A mode (changedLines != nil, untouched lines stay verbatim
 // while still driving the block & code-marker stacks).
 func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoIndent bool, changedLines map[int]bool, markerRE *regexp.Regexp) (string, bool) {
+	return indentCodeBodyWithTokens(body, nil, baseIndent, indentSize, firstLineNoIndent, changedLines, markerRE)
+}
+
+func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, indentSize int, firstLineNoIndent bool, changedLines map[int]bool, markerRE *regexp.Regexp) (string, bool) {
 	if indentSize <= 0 {
 		indentSize = 2
 	}
@@ -1384,7 +1450,14 @@ func indentCodeBody(body string, baseIndent int, indentSize int, firstLineNoInde
 	}
 
 	lines := splitLinesKeepEOL(body)
-	protected := blockCommentLineSet(body)
+	var protected map[int]bool
+	if strings.IndexByte(body, '{') != -1 {
+		if tokens != nil {
+			protected = blockCommentLineSetFromTokens(tokens)
+		} else {
+			protected = blockCommentLineSet(body)
+		}
+	}
 	var out []string
 	var stack []indentFrame
 	var markerStack []markerIndentEntry

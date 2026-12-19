@@ -222,11 +222,23 @@ type commentedCodeRemoval struct {
 // and commented-out "//" code lines), also returning the set of 1-based line
 // numbers removed so callers can remap changedLines when needed.
 func removeCommentedCode(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []Diagnostic) {
-	out, removedLines, _, diags := removeCommentedCodeDetailed(body, changedLines, cfg, obj, fileBaseOffset)
+	out, removedLines, _, diags := removeCommentedCodeDetailedWithTokens(body, nil, changedLines, cfg, obj, fileBaseOffset)
+	return out, removedLines, diags
+}
+
+func removeCommentedCodeWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []Diagnostic) {
+	out, removedLines, _, diags := removeCommentedCodeDetailedWithTokens(body, tokens, changedLines, cfg, obj, fileBaseOffset)
 	return out, removedLines, diags
 }
 
 func removeCommentedCodeDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []commentedCodeRemoval, []Diagnostic) {
+	return removeCommentedCodeDetailedWithTokens(body, nil, changedLines, cfg, obj, fileBaseOffset)
+}
+
+func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []commentedCodeRemoval, []Diagnostic) {
+	if strings.IndexByte(body, '{') == -1 && !strings.Contains(body, "//") {
+		return body, nil, nil, nil
+	}
 	markerRE, commentedRE := cfg.Comments.Patterns()
 	if markerRE == nil || commentedRE == nil {
 		return body, nil, nil, nil
@@ -251,7 +263,10 @@ func removeCommentedCodeDetailed(body string, changedLines map[int]bool, cfg *co
 	firstBlockStart, firstBlockEnd := 0, 0
 	firstCodeStart, firstCodeEnd := 0, 0
 
-	for _, tok := range cal.Lex(body) {
+	if tokens == nil {
+		tokens = cal.Lex(body)
+	}
+	for _, tok := range tokens {
 		switch tok.Kind {
 		case cal.TokBlockComment:
 			first := tok.Line
@@ -388,6 +403,9 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 }
 
 func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
+	if !strings.Contains(body, "//") || (!strings.Contains(body, "<<") && !strings.Contains(body, ">>")) {
+		return body, nil, nil
+	}
 	markerRE, _ := cfg.Comments.Patterns()
 	if markerRE == nil {
 		return body, nil, nil
