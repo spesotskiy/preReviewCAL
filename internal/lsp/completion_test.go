@@ -165,7 +165,7 @@ func compCompleteDoc(t *testing.T, s *Server, uri, marked string, enc PositionEn
 func compCompleteMarked(t *testing.T, st *workspace.Store, enc PositionEncoding, marked string) CompletionList {
 	t.Helper()
 	s := compNewDirectServer(t, enc, st)
-	return compCompleteDoc(t, s, "file:///C:/work/completion_test.cal", marked, enc)
+	return compCompleteDoc(t, s, "file:///C:/work/completion_test.txt", marked, enc)
 }
 
 func compFindItem(items []CompletionItem, label string) (CompletionItem, bool) {
@@ -867,7 +867,7 @@ func TestCompUnopenedURIReturnsEmpty(t *testing.T) {
 	s := compNewDirectServer(t, PositionEncodingUTF16, st)
 	params, err := json.Marshal(CompletionParams{
 		TextDocumentPositionParams: TextDocumentPositionParams{
-			TextDocument: TextDocumentIdentifier{URI: "file:///C:/work/not-open.cal"},
+			TextDocument: TextDocumentIdentifier{URI: "file:///C:/work/not-open.txt"},
 			Position:     Position{Line: 3, Character: 7},
 		},
 	})
@@ -907,7 +907,7 @@ func TestCompEncodingAndBOM(t *testing.T) {
 	for _, enc := range []PositionEncoding{PositionEncodingUTF16, PositionEncodingUTF8} {
 		t.Run(string(enc), func(t *testing.T) {
 			s := compNewDirectServer(t, enc, st)
-			list := compCompleteDoc(t, s, "file:///C:/work/bom_"+string(enc)+".cal", marked, enc)
+			list := compCompleteDoc(t, s, "file:///C:/work/bom_"+string(enc)+".txt", marked, enc)
 			compRequireItem(t, list.Items, "No.", CompletionItemKindField, "Code[20]", `"No."`)
 			compRequireItem(t, list.Items, "FINDFIRST", CompletionItemKindMethod, "Record", "FINDFIRST")
 		})
@@ -925,7 +925,7 @@ func TestCompCompletionServeEndToEnd(t *testing.T) {
 
 	// Unopened URI over the wire returns an empty list, not an error.
 	c.request(2, "textDocument/completion", map[string]any{
-		"textDocument": map[string]any{"uri": "file:///C:/work/not-open-e2e.cal"},
+		"textDocument": map[string]any{"uri": "file:///C:/work/not-open-e2e.txt"},
 		"position":     map[string]any{"line": 0, "character": 0},
 	})
 	m := c.recv()
@@ -940,7 +940,7 @@ func TestCompCompletionServeEndToEnd(t *testing.T) {
 		t.Fatalf("unopened items = %#v, want empty", empty.Items)
 	}
 
-	uri := "file:///C:/work/completion_e2e.cal"
+	uri := "file:///C:/work/completion_e2e.txt"
 	marked := `OBJECT Codeunit 50002 Member Demo
 {
   CODE

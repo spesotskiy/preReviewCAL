@@ -165,9 +165,14 @@ func (s *Snapshot) WorkspaceIndex() *objectfile.WorkspaceIndex {
 				continue
 			}
 			entry := e
+			objectName := ""
+			if entry.Symbols != nil {
+				objectName = entry.Symbols.ObjectName
+			}
 			sources = append(sources, objectfile.SchemaSource{
 				ObjectType: entry.Key.Type,
 				ID:         entry.Key.ID,
+				Name:       objectName,
 				Path:       entry.Path,
 				Read: func() ([]byte, error) {
 					return entry.Raw, nil

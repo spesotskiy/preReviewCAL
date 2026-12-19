@@ -249,7 +249,7 @@ func TestCyrillicRangePositionsEndToEnd(t *testing.T) {
 				})
 			})
 			initializeServer(t, c, tt.encodings, "", nil)
-			uri := "file:///C:/work/cyr.cal"
+			uri := "file:///C:/work/cyr.txt"
 			c.notify("textDocument/didOpen", map[string]any{
 				"textDocument": map[string]any{
 					"uri": uri, "languageId": "cal", "version": 1, "text": doc,

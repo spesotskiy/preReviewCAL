@@ -196,6 +196,29 @@ func TestFinsqlCLI(t *testing.T) {
 		}
 	})
 
+	t.Run("validate_all_extensions_before_import", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfg := writeCLIConfig(t, tmp, "")
+		writeFile(t, cfg, strings.Replace(readFile(t, cfg), "{name}.txt", "{name}.navobj", 1))
+		first := filepath.Join(tmp, "c1 - One.NAVOBJ")
+		writeFile(t, first, cliSampleObject)
+		capture := filepath.Join(tmp, "capture.jsonl")
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capture)
+		for _, sub := range []string{"import", "compile"} {
+			for _, bad := range []string{"two.cal", "two.txt", "two.navobj.bak"} {
+				var out, stderr bytes.Buffer
+				code := runFinsqlCommand([]string{sub, first, bad}, &out, &stderr)
+				if code != 2 || !strings.Contains(stderr.String(), bad+": expected .navobj") {
+					t.Fatalf("%s: exit %d, stderr=%s", sub, code, &stderr)
+				}
+			}
+		}
+		if len(readCLICaptures(t, capture)) != 0 {
+			t.Fatal("finsql ran for a rejected batch")
+		}
+	})
+
 	t.Run("compile_autodiscover_config_and_language_override", func(t *testing.T) {
 		tmp := t.TempDir()
 		writeCLIConfig(t, tmp, "")
@@ -356,7 +379,7 @@ func TestFinsqlCLI(t *testing.T) {
 		customCfg := filepath.Join(tmp, "custom.json")
 		customContent := `{
   "fileNaming": {
-    "template": "obj_{prefix}_{id}_{name}.txt"
+    "template": "obj_{prefix}_{id}_{name}.navobj"
   },
   "finsql": {
     "servername": ".",
@@ -392,7 +415,7 @@ func TestFinsqlCLI(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("export exit code = %d, stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 		}
-		expectedName := "obj_c_50100_Sales Helper.txt"
+		expectedName := "obj_c_50100_Sales Helper.navobj"
 		exportedPath := filepath.Join(outDir, expectedName)
 		data, err := os.ReadFile(exportedPath)
 		if err != nil {

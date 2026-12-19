@@ -40,7 +40,7 @@ type indexCacheFile struct {
 // when (size, mtime) or the content hash matches.
 //
 // A NonObject entry is a marker for a successfully read file that does not
-// parse as a C/AL object (e.g. a notes.txt stored next to real objects). It
+// parse as a C/AL object (e.g. a notes file stored next to real objects). It
 // carries only the file stamp and content hash — never the file bytes — so
 // repeat loads neither re-parse the file nor rewrite index.gob just because
 // such a file exists. Adding the field is gob-compatible with existing v2
@@ -80,15 +80,22 @@ func (st *Store) LoadDirsCached(cacheDir string, dirs ...string) (*Snapshot, err
 	defer st.mu.Unlock()
 
 	st.dirs = append([]string(nil), dirs...)
-	files := discoverCachedFiles(dirs)
+	files := discoverCachedFiles(st.naming, dirs)
 	cacheByKey := loadIndexCache(cacheDir)
+	staleCache := false
+	for pk, ce := range cacheByKey {
+		if ce == nil || !st.naming.IsObjectFile(ce.Path) {
+			delete(cacheByKey, pk)
+			staleCache = true
+		}
+	}
 
 	results := make([]*diskRecord, len(files))
 	cacheOut := make([]*cachedFileEntry, len(files))
 	reparsedFlags := make([]bool, len(files))
 	// Persisting is needed whenever anything was (re)parsed, deleted, or its
 	// stamp changed; a pure fast-stat warm hit leaves the cache file untouched.
-	dirty := len(cacheByKey) != len(files)
+	dirty := staleCache || len(cacheByKey) != len(files)
 
 	workers := runtime.GOMAXPROCS(0)
 	if workers < 1 {
@@ -160,7 +167,7 @@ func (st *Store) LoadDirsCached(cacheDir string, dirs ...string) (*Snapshot, err
 // slash-normalized relative path — exactly the order collectObjectFiles
 // produced — and directories are processed in argument order, so the first
 // occurrence of a path wins.
-func discoverCachedFiles(dirs []string) []cachedDiscovery {
+func discoverCachedFiles(naming config.FileNamingConfig, dirs []string) []cachedDiscovery {
 	var out []cachedDiscovery
 	seen := make(map[string]bool)
 	for di, dir := range dirs {
@@ -172,7 +179,7 @@ func discoverCachedFiles(dirs []string) []cachedDiscovery {
 			if err != nil || d == nil || d.IsDir() {
 				return nil
 			}
-			if !config.IsObjectFile(d.Name()) {
+			if !naming.IsObjectFile(d.Name()) {
 				return nil
 			}
 			var info fs.FileInfo

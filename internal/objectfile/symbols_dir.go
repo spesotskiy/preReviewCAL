@@ -87,6 +87,7 @@ type WorkspaceIndex struct {
 	mu          sync.RWMutex
 	byKey       map[schemaKey]*TableSchema
 	byPath      map[schemaKey]string
+	headerNames map[schemaKey]string
 	sources     map[schemaKey]SchemaSource
 	sourceLoads map[schemaKey]*sourceLoad
 	loaded      map[schemaKey]bool
@@ -97,14 +98,15 @@ type WorkspaceIndex struct {
 	tableNames     map[string]int
 }
 
-// NewWorkspaceIndex scans dir recursively for object .txt files matching the
-// configured FileNamingConfig.
+// NewWorkspaceIndex scans dir recursively for object files with the source
+// extension of the configured FileNamingConfig.
 func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceIndex {
 	idx := &WorkspaceIndex{
 		naming:      naming,
 		ambiguous:   make(map[schemaKey]bool),
 		byKey:       make(map[schemaKey]*TableSchema),
 		byPath:      make(map[schemaKey]string),
+		headerNames: make(map[schemaKey]string),
 		sources:     make(map[schemaKey]SchemaSource),
 		sourceLoads: make(map[schemaKey]*sourceLoad),
 		loaded:      make(map[schemaKey]bool),
@@ -112,6 +114,9 @@ func NewWorkspaceIndex(dir string, naming config.FileNamingConfig) *WorkspaceInd
 	for _, source := range SymbolsDirSources(dir, naming) {
 		key := schemaKey{indexType(source.ObjectType), source.ID}
 		idx.byPath[key] = source.Path
+		if source.Name != "" {
+			idx.headerNames[key] = source.Name
+		}
 		if source.duplicate {
 			idx.ambiguous[key] = true
 		}

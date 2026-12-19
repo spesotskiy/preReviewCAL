@@ -1,10 +1,9 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
-import {
-  LanguageClient,
-  type LanguageClientOptions,
-  type ServerOptions,
-  TransportKind,
-} from "vscode-languageclient/node";
+import type { LanguageClient, LanguageClientOptions } from "vscode-languageclient/node";
+import { createDocumentHandler } from "./documents";
+import { configName, loadNaming } from "./projectNaming";
+import { prepareServerOptions } from "./serverOptions";
 
 const configSection = "prereviewcal";
 const defaultServerCommand = "prereviewcal";
@@ -13,26 +12,72 @@ let client: LanguageClient | undefined;
 let clientQueue: Promise<void> = Promise.resolve();
 let deactivating = false;
 let fileWatchers: vscode.FileSystemWatcher[] = [];
+let sourceWatchers: vscode.FileSystemWatcher[] = [];
+let watchedExtensions: string[] = [];
 
 export function activate(context: vscode.ExtensionContext): void {
+  let started = false;
+  const ensureStarted = () => {
+    if (!started) {
+      started = true;
+      registerServer(context);
+      return restartClient();
+    }
+    return clientQueue;
+  };
+  const onOpen = createDocumentHandler(vscode, ensureStarted);
+  context.subscriptions.push(
+    vscode.commands.registerCommand("prereviewcal.restartServer", () =>
+      started ? restartClient() : ensureStarted()),
+    vscode.workspace.onDidOpenTextDocument(onOpen),
+  );
+  vscode.workspace.textDocuments.forEach(onOpen);
+}
+
+function registerServer(context: vscode.ExtensionContext): void {
+  const configs = vscode.workspace.createFileSystemWatcher("**/" + configName);
   fileWatchers = [
-    vscode.workspace.createFileSystemWatcher("**/.prereviewcal.json"),
-    vscode.workspace.createFileSystemWatcher("**/*.txt"),
-    vscode.workspace.createFileSystemWatcher("**/*.cal"),
+    configs,
     vscode.workspace.createFileSystemWatcher("**/.prereviewcal/compile/*.json"),
   ];
 
+  // Ordinary config edits are already forwarded by the language client.
+  // Reconnect only when the source glob itself has to change.
+  const refreshSources = async () => {
+    const extensions = await sourceExtensions();
+    if (extensions.join("/") !== watchedExtensions.join("/")) {
+      await restartClient();
+    }
+  };
   context.subscriptions.push(
     ...fileWatchers,
-    vscode.commands.registerCommand("prereviewcal.restartServer", () => restartClient()),
+    configs.onDidCreate(refreshSources),
+    configs.onDidChange(refreshSources),
+    configs.onDidDelete(refreshSources),
+    vscode.workspace.onDidChangeWorkspaceFolders(refreshSources),
+    new vscode.Disposable(() => sourceWatchers.forEach(watcher => watcher.dispose())),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(configSection)) {
         void restartClient();
       }
     }),
   );
+}
 
-  void restartClient();
+async function sourceExtensions(): Promise<string[]> {
+  const roots = new Map<string, string | undefined>();
+  for (const { uri } of vscode.workspace.workspaceFolders ?? []) {
+    if (uri.scheme === "file") {
+      roots.set(uri.fsPath, uri.fsPath);
+    }
+  }
+  for (const doc of vscode.workspace.textDocuments) {
+    if (doc.uri.scheme === "file" && doc.languageId === "cal") {
+      roots.set(path.dirname(doc.uri.fsPath), vscode.workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath);
+    }
+  }
+  const settings = await Promise.all([...roots].map(([dir, folder]) => loadNaming(folder, dir)));
+  return [...new Set(settings.map(naming => naming.extension))].sort();
 }
 
 export async function deactivate(): Promise<void> {
@@ -40,7 +85,9 @@ export async function deactivate(): Promise<void> {
   await clientQueue;
   const current = client;
   client = undefined;
-  await current?.stop();
+  if (current?.isRunning()) {
+    await current.stop();
+  }
 }
 
 function restartClient(): Promise<void> {
@@ -63,10 +110,9 @@ async function startClient(): Promise<void> {
     }
   }
 
-  const next = createClient();
-  client = next;
   try {
-    await next.start();
+    client = await createClient();
+    await client.start();
   } catch (error) {
     void vscode.window.showErrorMessage(
       `PreReviewCAL: failed to start the language server: ${errorMessage(error)}`,
@@ -74,26 +120,34 @@ async function startClient(): Promise<void> {
   }
 }
 
-function createClient(): LanguageClient {
+async function createClient(): Promise<LanguageClient> {
+  const { LanguageClient } = await import("vscode-languageclient/node");
   const config = vscode.workspace.getConfiguration(configSection);
   const serverCommand = (config.get<string>("serverPath") ?? "").trim() || defaultServerCommand;
-  const logPath = (config.get<string>("logPath") ?? "").trim();
+  const logPath = config.get<string>("logPath") ?? "";
   // The extension's default must not mask changes to .prereviewcal.json.
   // An explicit false is still an override.
   const format = config.inspect<boolean>("showFormatDiagnostics");
   const showFormatDiagnostics =
     format?.workspaceFolderValue ?? format?.workspaceValue ?? format?.globalValue;
 
-  const args = ["lsp"];
-  if (logPath !== "") {
-    args.push("--log", logPath);
+  const prepared = prepareServerOptions({
+    serverCommand,
+    logPath,
+    cwd: serverWorkingDirectory(),
+    // Workspace settings are not trusted to create arbitrary directories.
+    allowCreateDirectories: isLogPathFromUserSettings(config),
+  });
+  if (prepared.warning !== undefined) {
+    void vscode.window.showWarningMessage(prepared.warning);
   }
 
-  const serverOptions: ServerOptions = {
-    command: serverCommand,
-    args,
-    transport: TransportKind.stdio,
-  };
+  watchedExtensions = await sourceExtensions();
+  sourceWatchers.forEach(watcher => watcher.dispose());
+  sourceWatchers = watchedExtensions.map(extension => {
+    const suffix = extension.replace(/[a-z]/g, c => "[" + c + c.toUpperCase() + "]");
+    return vscode.workspace.createFileSystemWatcher("**/*" + suffix);
+  });
 
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
@@ -102,11 +156,28 @@ function createClient(): LanguageClient {
     ],
     initializationOptions: showFormatDiagnostics === undefined ? {} : { showFormatDiagnostics },
     synchronize: {
-      fileEvents: fileWatchers,
+      fileEvents: [...fileWatchers, ...sourceWatchers],
     },
   };
 
-  return new LanguageClient("prereviewcal", "PreReviewCAL", serverOptions, clientOptions);
+  return new LanguageClient("prereviewcal", "PreReviewCAL", prepared.serverOptions, clientOptions);
+}
+
+function isLogPathFromUserSettings(config: vscode.WorkspaceConfiguration): boolean {
+  const inspected = config.inspect<string>("logPath");
+  return (
+    inspected !== undefined &&
+    inspected.workspaceValue === undefined &&
+    inspected.workspaceFolderValue === undefined
+  );
+}
+
+function serverWorkingDirectory(): string {
+  const firstFolder = vscode.workspace.workspaceFolders?.[0];
+  if (firstFolder?.uri.scheme === "file") {
+    return firstFolder.uri.fsPath;
+  }
+  return process.cwd();
 }
 
 function errorMessage(error: unknown): string {

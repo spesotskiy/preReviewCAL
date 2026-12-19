@@ -74,6 +74,15 @@ func (st *Store) Snapshot() *Snapshot {
 	return st.snap.Load()
 }
 
+// IsObjectFile reports whether path has the source extension of the store's
+// effective file-naming template (case-insensitive).
+func (st *Store) IsObjectFile(path string) bool {
+	if st == nil {
+		return false
+	}
+	return st.naming.IsObjectFile(path)
+}
+
 // LoadDirs walks object files recursively across dirs in the given order and
 // builds the initial snapshot. Files are visited deterministically (sorted by
 // slash-normalized relative path within each directory); when the same object
@@ -89,7 +98,7 @@ func (st *Store) LoadDirs(dirs ...string) (*Snapshot, error) {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		for _, path := range collectObjectFiles(dir) {
+		for _, path := range collectObjectFiles(dir, st.naming) {
 			pk := pathKey(path)
 			if pk == "" {
 				continue
@@ -193,6 +202,9 @@ func (st *Store) NotifyFileChanged(path string) (*Snapshot, []ObjectKey) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if !st.naming.IsObjectFile(path) {
+		return st.snap.Load(), nil
+	}
 	pk := pathKey(path)
 	old := st.diskFiles[pk]
 	data, err := os.ReadFile(path)
@@ -241,6 +253,9 @@ func (st *Store) NotifyFileDeleted(path string) (*Snapshot, []ObjectKey) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
+	if !st.naming.IsObjectFile(path) {
+		return st.snap.Load(), nil
+	}
 	pk := pathKey(path)
 	old := st.diskFiles[pk]
 	if old == nil {
@@ -426,7 +441,7 @@ func parseEntryData(path, uri string, fromOverlay bool, data []byte) (*Entry, bo
 	}, true
 }
 
-func collectObjectFiles(dir string) []string {
+func collectObjectFiles(dir string, naming config.FileNamingConfig) []string {
 	type pathWithRel struct {
 		path string
 		rel  string
@@ -439,7 +454,7 @@ func collectObjectFiles(dir string) []string {
 		if d.IsDir() {
 			return nil
 		}
-		if config.IsObjectFile(d.Name()) {
+		if naming.IsObjectFile(d.Name()) {
 			rel, _ := filepath.Rel(dir, path)
 			found = append(found, pathWithRel{path: path, rel: filepath.ToSlash(rel)})
 		}

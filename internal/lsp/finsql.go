@@ -310,7 +310,10 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	if baseDir == "" {
 		return finsql.Result{}, errors.New("cannot determine the directory for finsql results")
 	}
-	source, cleanup, err := finsqlSourceFile(snap, objType, objID)
+	if snap.Path != "" && !cfg.FileNaming.IsObjectFile(snap.Path) {
+		return finsql.Result{}, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
+	}
+	source, cleanup, err := finsqlSourceFile(snap, objType, objID, cfg.FileNaming.Extension())
 	if err != nil {
 		return finsql.Result{}, err
 	}
@@ -344,7 +347,7 @@ func finsqlBaseDir(configDir, workspaceRoot, docPath string) string {
 // finsqlSourceFile returns a path holding the text of snap for finsql. The
 // document file is used when its content equals the buffer; otherwise the
 // buffer is written to a temporary file that cleanup removes.
-func finsqlSourceFile(snap DocumentSnapshot, objType string, objID int) (string, func(), error) {
+func finsqlSourceFile(snap DocumentSnapshot, objType string, objID int, extension string) (string, func(), error) {
 	noop := func() {}
 	if snap.Path != "" {
 		if data, err := os.ReadFile(snap.Path); err == nil && string(data) == snap.Text {
@@ -355,7 +358,7 @@ func finsqlSourceFile(snap DocumentSnapshot, objType string, objID int) (string,
 	if err != nil {
 		return "", noop, fmt.Errorf("create temporary source directory: %w", err)
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%s%d.txt", objType, objID))
+	path := filepath.Join(dir, fmt.Sprintf("%s%d%s", objType, objID, extension))
 	if err := os.WriteFile(path, []byte(snap.Text), 0o600); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", noop, fmt.Errorf("write temporary source file: %w", err)

@@ -83,26 +83,38 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 	}
 }
 
-func TestCAL040MixedExtensionsReserveEditedIDsAndKeepOtherTypes(t *testing.T) {
+func TestCAL040NavobjTemplateReservesEditedIDsAndKeepOtherTypes(t *testing.T) {
 	repo := initTestRepo(t)
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+  "rules": { "CAL005": { "enabled": false } },
+  "fileNaming": { "template": "{prefix}{id} - {name}.navobj" },
+  "uniqueness": { "objectIDRanges": { "Table": "50000-59999" }, "onConflict": "error" }
+}
+`)
 	copyFixture(t, filepath.Join("cal040_object_id_dup", "input"), repo)
-	alpha := filepath.Join(repo, "t50050 - Incoming Alpha.txt")
-	beta := filepath.Join(repo, "t50050 - Incoming Beta.txt")
-	gamma := filepath.Join(repo, "t50051 - Existing Gamma.txt")
-	writeFile(t, gamma, strings.Replace(readFile(t, alpha), "50050 Incoming Alpha", "50051 Existing Gamma", 1))
-	if err := os.Rename(alpha, strings.TrimSuffix(alpha, ".txt")+".cal"); err != nil {
+	alphaTxt := filepath.Join(repo, "t50050 - Incoming Alpha.txt")
+	betaTxt := filepath.Join(repo, "t50050 - Incoming Beta.txt")
+	alpha := filepath.Join(repo, "t50050 - Incoming Alpha.navobj")
+	if err := os.Rename(alphaTxt, alpha); err != nil {
 		t.Fatal(err)
 	}
-	runGitCmd(t, repo, "add", "*.cal", filepath.Base(gamma))
+	gamma := filepath.Join(repo, "t50051 - Existing Gamma.navobj")
+	writeFile(t, gamma, strings.Replace(readFile(t, alpha), "50050 Incoming Alpha", "50051 Existing Gamma", 1))
+	runGitCmd(t, repo, "add", filepath.Base(alpha), filepath.Base(gamma))
 	runGitCmd(t, repo, "commit", "-m", "two existing tables")
+
+	source := strings.Replace(readFile(t, betaTxt), "    END.", "      PAGE.RUN(50050);\n      MESSAGE('PAGE.RUN(50050)');\n    END.", 1)
+	ignoredCal := filepath.Join(repo, "t50050 - Incoming Beta.cal")
+	backup := filepath.Join(repo, "t50050 - Incoming Beta.navobj.bak")
+	writeFile(t, ignoredCal, source)
+	writeFile(t, backup, source)
 	edited := strings.Replace(readFile(t, gamma), "Version List=TEST;", "Version List=MERGE;", 1)
 	writeFile(t, gamma, edited)
-	source := strings.Replace(readFile(t, beta), "    END.", "      PAGE.RUN(50050);\n      MESSAGE('PAGE.RUN(50050)');\n    END.", 1)
-	if err := os.Remove(beta); err != nil {
+	if err := os.Remove(betaTxt); err != nil {
 		t.Fatal(err)
 	}
-	oldPath := filepath.Join(repo, "t50050 - Incoming Beta.cal")
-	newPath := filepath.Join(repo, "t50052 - Incoming Beta.cal")
+	oldPath := filepath.Join(repo, "t50050 - Incoming Beta.navobj")
+	newPath := filepath.Join(repo, "t50052 - Incoming Beta.navobj")
 	writeFile(t, oldPath, source)
 	want := strings.Replace(source, "Table 50050", "Table 50052", 1)
 	for i := 0; i < 2; i++ {
@@ -116,9 +128,44 @@ func TestCAL040MixedExtensionsReserveEditedIDsAndKeepOtherTypes(t *testing.T) {
 		if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
 			t.Fatalf("old path still present: %v", err)
 		}
+		if readFile(t, ignoredCal) != source || readFile(t, backup) != source {
+			t.Fatalf("ignored .cal or backup file changed on run %d", i)
+		}
 		if i == 1 && out.Len() != 0 {
 			t.Fatalf("second run should have no changes: %s", &out)
 		}
+	}
+}
+
+func TestCAL040DefaultExtensionIgnoresNonTxtObjects(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, filepath.Join("cal040_baseline_immutable", "baseline"), repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "priority baseline")
+	source := readFile(t, filepath.Join(repoRootForTest(t), "testdata", "cases", "cal040_baseline_immutable", "input", "t50050 - Incoming Beta.txt"))
+	ignored := map[string]string{
+		"t50050 - Incoming Beta.cal":     source,
+		"t50050 - Incoming Beta.navobj":  source,
+		"t50050 - Incoming Beta.txt.bak": source,
+		"t50051 - Incoming Beta.txt.bak": source,
+	}
+	for name, content := range ignored {
+		writeFile(t, filepath.Join(repo, name), content)
+	}
+	var out, stderr bytes.Buffer
+	if code := Run([]string{"fix", "--git-base", "HEAD", "--priority-ref", "HEAD", "--only", "CAL040", "--repo", repo}, &out, &stderr); code != 0 {
+		t.Fatalf("negative fix exit %d, stdout=%s stderr=%s", code, &out, &stderr)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("wrong extensions produced changes: %s", &out)
+	}
+	for name, want := range ignored {
+		if got := readFile(t, filepath.Join(repo, name)); got != want {
+			t.Fatalf("ignored file %s was modified", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(repo, "t50051 - Incoming Beta.txt")); !os.IsNotExist(err) {
+		t.Fatalf("wrong extension input created a .txt rename destination: %v", err)
 	}
 }
 

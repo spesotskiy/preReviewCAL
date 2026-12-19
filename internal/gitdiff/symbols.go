@@ -83,21 +83,38 @@ func symbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming co
 		} else if fields[1] != "blob" {
 			continue
 		}
-		if !config.IsObjectFile(path) {
+		if !naming.IsObjectFile(path) {
 			continue
 		}
-		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))
-		if !ok || id <= 0 {
-			continue
-		}
-		read := func() ([]byte, error) {
+		readBlob := func() ([]byte, error) {
 			if reader != nil {
 				return reader.Read(oid)
 			}
 			return runGit(root, "cat-file", "blob", oid)
 		}
+		objType, id, name, ok := naming.ParseFilename(filepath.Base(path))
+		var preloaded []byte
+		if !ok || id <= 0 {
+			// The object header identifies the object even when the filename
+			// does not match the configured template.
+			data, readErr := readBlob()
+			if readErr != nil {
+				return nil, true, fmt.Errorf("read schema %s: %w", path, readErr)
+			}
+			objType, id, name, ok = objectfile.ParseHeader(data)
+			if !ok || objType == "" || id <= 0 {
+				continue
+			}
+			preloaded = data
+		}
+		read := func() ([]byte, error) {
+			if preloaded != nil {
+				return preloaded, nil
+			}
+			return readBlob()
+		}
 		sources = append(sources, objectfile.SchemaSource{
-			ObjectType: objType, ID: id, Path: path,
+			ObjectType: objType, ID: id, Name: name, Path: path,
 			Read: read,
 		})
 	}

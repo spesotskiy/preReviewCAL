@@ -29,7 +29,7 @@ func TestCodeActionCapabilityAndUnopenedDocument(t *testing.T) {
 		}
 	}
 	fullRange := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 10, Character: 0}}
-	actions := requestCodeAction(t, c, 2, "file:///C:/work/not-open.cal", fullRange, nil)
+	actions := requestCodeAction(t, c, 2, "file:///C:/work/not-open.txt", fullRange, nil)
 	if len(actions) != 0 {
 		t.Fatalf("actions for unopened document = %+v, want empty", actions)
 	}
@@ -278,7 +278,7 @@ func TestQuickFixEditsExactForCAL020CAL012CAL001(t *testing.T) {
 					s.SetDebounce(0)
 				})
 				initializeServer(t, c, encCase.encodings, "", nil)
-				uri := "file:///C:/work/quickfix.cal"
+				uri := "file:///C:/work/quickfix.txt"
 				p := openCodeActionDoc(t, c, uri, tc.doc)
 				if !hasCode(p.Diagnostics, tc.code) {
 					t.Fatalf("initial diagnostics missing %s: %+v", tc.code, p.Diagnostics)
@@ -377,7 +377,7 @@ func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
 		s.SetDebounce(0)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/fixall.cal"
+	uri := "file:///C:/work/fixall.txt"
 	p := openCodeActionDoc(t, c, uri, fixAllDoc)
 	for _, code := range []string{
 		config.RuleCallParens,
@@ -472,7 +472,7 @@ func TestSourceFixAllExcludesDisabledRules(t *testing.T) {
 		s.SetDebounce(0)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/fixall-disabled.cal"
+	uri := "file:///C:/work/fixall-disabled.txt"
 	p := openCodeActionDoc(t, c, uri, doc)
 	if !hasCode(p.Diagnostics, config.RuleIdentifierCasing) {
 		t.Fatalf("test setup: missing CAL012 in %+v", p.Diagnostics)
@@ -508,7 +508,7 @@ func TestSourceFixAllDropsOverlappingProposalsAtomically(t *testing.T) {
 		s.SetDebounce(0)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/fixall-overlap.cal"
+	uri := "file:///C:/work/fixall-overlap.txt"
 	openCodeActionDoc(t, c, uri, incrementalDoc)
 
 	raw := []rules.Diagnostic{
@@ -573,7 +573,7 @@ func TestCodeActionNeverReturnsStaleVersionEdits(t *testing.T) {
 		s.SetDebounce(5 * time.Second)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/stale-version.cal"
+	uri := "file:///C:/work/stale-version.txt"
 	p := openCodeActionDoc(t, c, uri, cal020QuickFixDoc)
 	if !hasCode(p.Diagnostics, config.RuleCallParens) {
 		t.Fatalf("initial diagnostics missing CAL020: %+v", p.Diagnostics)
@@ -630,7 +630,7 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 		s.SetDebounce(0)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/only.cal"
+	uri := "file:///C:/work/only.txt"
 	openCodeActionDoc(t, c, uri, cal020QuickFixDoc)
 
 	all := requestCodeAction(t, c, 2, uri, fullRange, nil)

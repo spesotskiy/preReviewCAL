@@ -2,7 +2,7 @@
   "name": "prereviewcal",
   "displayName": "PreReviewCAL (C/AL for NAV 2017)",
   "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql).",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "publisher": "spesotskiy",
   "private": true,
   "repository": {
@@ -24,7 +24,8 @@
     "finsql"
   ],
   "activationEvents": [
-    "onLanguage:cal"
+    "onLanguage:cal",
+    "onLanguage:plaintext"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -35,10 +36,6 @@
           "C/AL",
           "cal"
         ],
-        "extensions": [
-          ".cal"
-        ],
-        "firstLine": "^OBJECT\\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\\s+\\d+",
         "configuration": "./language-configuration.json"
       }
     ],
@@ -79,6 +76,7 @@
   },
   "scripts": {
     "compile": "tsc -p ./",
+    "test": "npm run compile && node --test",
     "watch": "tsc -watch -p ./",
     "vscode:prepublish": "npm run compile",
     "package": "vsce package"
@@ -90,6 +88,8 @@
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^3.0.0",
-    "typescript": "^5.5.0"
+    "typescript": "^5.5.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
   }
 }

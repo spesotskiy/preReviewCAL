@@ -7,6 +7,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"prereviewcal/internal/config"
 )
 
 func entryKeys(snap *Snapshot) []ObjectKey {
@@ -39,7 +41,7 @@ func TestDiscoverCachedFilesDeterministicOrderAndDedup(t *testing.T) {
 		filepath.Join(sub, "mid.txt"),
 		filepath.Join(dir1, "zeta.txt"),
 	}
-	if got := collectObjectFiles(dir1); !reflect.DeepEqual(got, wantCollected) {
+	if got := collectObjectFiles(dir1, config.Default().FileNaming); !reflect.DeepEqual(got, wantCollected) {
 		t.Fatalf("collectObjectFiles(dir1) = %v, want %v", got, wantCollected)
 	}
 
@@ -47,7 +49,7 @@ func TestDiscoverCachedFilesDeterministicOrderAndDedup(t *testing.T) {
 	// both must lose to the first occurrence. The empty string at dirs[1]
 	// is skipped but still consumes a dir index, so dir2 has index 3.
 	dirs := []string{dir1, "", sub, dir2, dir1}
-	got := discoverCachedFiles(dirs)
+	got := discoverCachedFiles(config.Default().FileNaming, dirs)
 
 	type wantEntry struct {
 		path     string

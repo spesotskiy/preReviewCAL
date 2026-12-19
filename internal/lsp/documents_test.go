@@ -51,7 +51,7 @@ func TestDocumentStoreOpenGetCanonicalURI(t *testing.T) {
 
 func TestDocumentStoreIncrementalASCII(t *testing.T) {
 	s := NewDocumentStore()
-	uri := "file:///C:/work/a.cal"
+	uri := "file:///C:/work/a.txt"
 	s.Open(uri, "cal", 1, "hello world")
 	snap, err := s.Change(uri, 2, []TextDocumentContentChangeEvent{
 		changeRange(0, 0, 0, 5, "HI"),
@@ -72,7 +72,7 @@ func TestDocumentStoreIncrementalASCII(t *testing.T) {
 }
 
 func TestDocumentStoreIncrementalCyrillicEncodings(t *testing.T) {
-	const uri = "file:///C:/work/cyr.cal"
+	const uri = "file:///C:/work/cyr.txt"
 	const initial = "Привет мир"
 
 	t.Run("utf-16", func(t *testing.T) {
@@ -122,7 +122,7 @@ func TestDocumentStoreIncrementalCyrillicEncodings(t *testing.T) {
 }
 
 func TestDocumentStoreEmojiSurrogatePairs(t *testing.T) {
-	const uri = "file:///C:/work/emoji.cal"
+	const uri = "file:///C:/work/emoji.txt"
 	const initial = "a😀b"
 
 	t.Run("utf-16 after surrogate pair", func(t *testing.T) {
@@ -186,7 +186,7 @@ func TestDocumentStoreEmojiSurrogatePairs(t *testing.T) {
 }
 
 func TestDocumentStoreMultiLineEdits(t *testing.T) {
-	const uri = "file:///C:/work/multi.cal"
+	const uri = "file:///C:/work/multi.txt"
 
 	t.Run("replace across lines", func(t *testing.T) {
 		s := NewDocumentStore()
@@ -232,7 +232,7 @@ func TestDocumentStoreMultiLineEdits(t *testing.T) {
 }
 
 func TestDocumentStoreBatchedSequentialChanges(t *testing.T) {
-	const uri = "file:///C:/work/batch.cal"
+	const uri = "file:///C:/work/batch.txt"
 	s := NewDocumentStore()
 	s.Open(uri, "cal", 1, "abc\ndef")
 	snap, err := s.Change(uri, 2, []TextDocumentContentChangeEvent{
@@ -261,7 +261,7 @@ func TestDocumentStoreBatchedSequentialChanges(t *testing.T) {
 }
 
 func TestDocumentStoreFullReplaceAndClamping(t *testing.T) {
-	const uri = "file:///C:/work/clamp.cal"
+	const uri = "file:///C:/work/clamp.txt"
 	s := NewDocumentStore()
 	s.Open(uri, "cal", 1, "abc\ndef")
 
@@ -315,7 +315,7 @@ func TestDocumentStoreFullReplaceAndClamping(t *testing.T) {
 }
 
 func TestDocumentStoreSaveCloseAndErrors(t *testing.T) {
-	const uri = "file:///C:/work/save.cal"
+	const uri = "file:///C:/work/save.txt"
 	s := NewDocumentStore()
 
 	if _, err := s.Change(uri, 2, nil, PositionEncodingUTF16); err == nil {
@@ -367,7 +367,7 @@ func TestDocumentStoreConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			uri := "file:///C:/work/doc" + string(rune('A'+i)) + ".cal"
+			uri := "file:///C:/work/doc" + string(rune('A'+i)) + ".txt"
 			s.Open(uri, "cal", 1, "abc")
 			if _, err := s.Change(uri, 2, []TextDocumentContentChangeEvent{
 				changeRange(0, 0, 0, 3, "xyz"),

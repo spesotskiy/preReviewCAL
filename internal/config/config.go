@@ -277,6 +277,8 @@ func DefaultRulePlacement(code string) string {
 	return PlacementSummary
 }
 
+const defaultFileTemplate = "{prefix}{id} - {name}.txt"
+
 type FileNamingConfig struct {
 	Template     string            `json:"template"`
 	TypePrefixes map[string]string `json:"typePrefixes"`
@@ -509,7 +511,7 @@ func Default() *Config {
 			ExcludePatterns:   append([]string{}, DefaultTextConst().ExcludePatterns...),
 		},
 		FileNaming: FileNamingConfig{
-			Template: "{prefix}{id} - {name}.txt",
+			Template: defaultFileTemplate,
 			TypePrefixes: map[string]string{
 				"Table":     "t",
 				"Page":      "p",
@@ -676,7 +678,7 @@ func Parse(data []byte) (*Config, error) {
 			cfg.FileNaming.Template = raw.FileNaming.Template
 		}
 		for k, v := range raw.FileNaming.TypePrefixes {
-			cfg.FileNaming.TypePrefixes[k] = v
+			cfg.FileNaming.TypePrefixes[canonicalObjectType(k)] = v
 		}
 	}
 	if raw.Diff != nil && raw.Diff.MaxOldFunctionLines != nil {
@@ -1160,12 +1162,39 @@ func (f FileNamingConfig) TypeForPrefix(prefix string) (string, bool) {
 	return "", false
 }
 
+var sourceSuffix = regexp.MustCompile(`^\.[\pL\pN][\pL\pN_-]*$`)
+
+// Extension returns the final source suffix, including its leading dot.
+func (f FileNamingConfig) Extension() string {
+	ext := filepath.Ext(f.Template)
+	if !sourceSuffix.MatchString(ext) {
+		return filepath.Ext(defaultFileTemplate)
+	}
+	return strings.ToLower(ext)
+}
+
+// IsObjectFile filters candidates by extension. The object header identifies
+// the object even if its filename does not match the rest of the template.
+func (f FileNamingConfig) IsObjectFile(filename string) bool {
+	return !strings.EqualFold(filepath.Base(filename), ".prereviewcal.json") &&
+		strings.EqualFold(filepath.Ext(filename), f.Extension())
+}
+
+// EffectiveTemplate keeps discovery, export and editor associations in sync.
+func (f FileNamingConfig) EffectiveTemplate() string {
+	tmpl := f.Template
+	if !sourceSuffix.MatchString(filepath.Ext(tmpl)) {
+		return defaultFileTemplate
+	}
+	if !strings.Contains(tmpl, "{id}") || (!strings.Contains(tmpl, "{prefix}") && !strings.Contains(tmpl, "{type}")) {
+		return strings.TrimSuffix(defaultFileTemplate, filepath.Ext(defaultFileTemplate)) + f.Extension()
+	}
+	return tmpl
+}
+
 // FormatFilename builds the expected filename for a NAV object according to FileNamingConfig.
 func (f FileNamingConfig) FormatFilename(objectType string, id int, name string) string {
-	tmpl := f.Template
-	if tmpl == "" {
-		tmpl = "{prefix}{id} - {name}.txt"
-	}
+	tmpl := f.EffectiveTemplate()
 	prefix, ok := f.PrefixForType(objectType)
 	if !ok && len(objectType) > 0 {
 		prefix = strings.ToLower(objectType[:1])
@@ -1179,26 +1208,13 @@ func (f FileNamingConfig) FormatFilename(objectType string, id int, name string)
 	return r.Replace(tmpl)
 }
 
-// IsObjectFile reports whether a path has a supported C/AL source extension.
-// Discovery accepts both editor files and NAV text exports.
-func IsObjectFile(path string) bool {
-	ext := filepath.Ext(path)
-	return strings.EqualFold(ext, ".txt") || strings.EqualFold(ext, ".cal")
-}
-
-// ParseFilename accepts either C/AL extension for a source template. The
-// configured extension still controls new exports through FormatFilename.
+// ParseFilename matches the complete template, including its literal suffix.
 func (f FileNamingConfig) ParseFilename(filename string) (objectType string, id int, name string, ok bool) {
 	base := filepath.Base(filename)
-	tmpl := f.Template
-	if tmpl == "" {
-		tmpl = "{prefix}{id} - {name}.txt"
+	if !f.IsObjectFile(base) {
+		return "", 0, "", false
 	}
-
-	if IsObjectFile(tmpl) && IsObjectFile(base) {
-		base = strings.TrimSuffix(base, filepath.Ext(base)) + filepath.Ext(tmpl)
-	}
-	re, err := f.buildTemplateRegex(tmpl)
+	re, err := f.buildTemplateRegex(f.EffectiveTemplate())
 	if err != nil {
 		return "", 0, "", false
 	}
@@ -1256,7 +1272,7 @@ func (f FileNamingConfig) buildTemplateRegex(tmpl string) (*regexp.Regexp, error
 	// Tokenize template by placeholders.
 	placeholders := map[string]string{
 		"{prefix}": `(?P<prefix>` + prefixPattern + `)`,
-		"{type}":   `(?P<type>[A-Za-z]+)`,
+		"{type}":   `(?P<type>Table|Page|Report|Codeunit|XMLport|Query|MenuSuite|Form|Dataport)`,
 		"{id}":     `(?P<id>[0-9]+)`,
 		"{name}":   `(?P<name>.+?)`,
 	}

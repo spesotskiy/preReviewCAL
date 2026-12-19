@@ -27,8 +27,9 @@ const (
 type Options struct {
 	RepoDir string // directory inside git repo (defaults to CWD)
 	Mode    Mode
-	BaseRef string // e.g. "HEAD", "origin/main", or commit SHA
-	HeadRef string // used in ModeCommitRange (e.g. "HEAD" or CI_COMMIT_SHA)
+	BaseRef string                  // e.g. "HEAD", "origin/main", or commit SHA
+	HeadRef string                  // used in ModeCommitRange (e.g. "HEAD" or CI_COMMIT_SHA)
+	Naming  config.FileNamingConfig // effective file naming; filters object files by its extension
 }
 
 // TargetFile holds a file to be processed in Git diff mode along with its base and current bytes.
@@ -166,7 +167,7 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 			return nil, root, Snapshot{}, err
 		}
 	} else {
-		relPaths, err = listChangedTxtFiles(root, opts, baseCommit, headRef)
+		relPaths, err = listChangedObjectFiles(root, opts, baseCommit, headRef)
 		if err != nil {
 			return nil, root, Snapshot{}, err
 		}
@@ -183,7 +184,7 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 		}
 	}
 	for _, rel := range relPaths {
-		if !config.IsObjectFile(rel) {
+		if !opts.Naming.IsObjectFile(rel) {
 			continue
 		}
 		diskPath := filepath.Join(root, filepath.FromSlash(rel))
@@ -317,7 +318,7 @@ func ValidateStagedWorktree(repoRoot string, targets []TargetFile) error {
 	return nil
 }
 
-func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) ([]string, error) {
+func listChangedObjectFiles(root string, opts Options, baseCommit, headRef string) ([]string, error) {
 	var args []string
 	switch opts.Mode {
 	case ModeStaged:
@@ -342,7 +343,7 @@ func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) 
 	seen := make(map[string]bool)
 	var files []string
 	addLines := func(raw []byte) {
-		for _, p := range txtPaths(raw) {
+		for _, p := range objectPaths(raw, opts.Naming) {
 			if !seen[p] {
 				seen[p] = true
 				files = append(files, p)
@@ -370,7 +371,7 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 	var out []string
 	addRel := func(rel string) {
 		rel = filepath.ToSlash(rel)
-		if !config.IsObjectFile(rel) {
+		if !opts.Naming.IsObjectFile(rel) {
 			return
 		}
 		if !seen[rel] {
@@ -398,7 +399,7 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 		info, statErr := os.Stat(abs)
 		if statErr == nil && info.IsDir() {
 			if !listed {
-				changed, err = listChangedTxtFiles(root, opts, baseCommit, headRef)
+				changed, err = listChangedObjectFiles(root, opts, baseCommit, headRef)
 				if err != nil {
 					return nil, err
 				}
@@ -426,28 +427,30 @@ func gitShowBlob(repoRoot, spec string) ([]byte, error) {
 	return runGit(repoRoot, "show", spec)
 }
 
-// LsTreeTxt lists repo-relative paths of all .txt and .cal files in a Git tree.
-func LsTreeTxt(repoDir, ref string) ([]string, error) {
+// LsTreeObjects lists repo-relative paths of object files matching the configured
+// source extension in a Git tree.
+func LsTreeObjects(repoDir, ref string, naming config.FileNamingConfig) ([]string, error) {
 	out, err := runGit(repoDir, "ls-tree", "-r", "--name-only", "-z", ref)
 	if err != nil {
 		return nil, err
 	}
-	return txtPaths(out), nil
+	return objectPaths(out, naming), nil
 }
 
-// LsFilesTxt lists tracked .txt and .cal files in the repository index/worktree.
-func LsFilesTxt(repoDir string) ([]string, error) {
+// LsTrackedObjects lists tracked object files matching the configured source
+// extension in the repository index/worktree.
+func LsTrackedObjects(repoDir string, naming config.FileNamingConfig) ([]string, error) {
 	out, err := runGit(repoDir, "ls-files", "-z", "--cached")
 	if err != nil {
 		return nil, err
 	}
-	return txtPaths(out), nil
+	return objectPaths(out, naming), nil
 }
 
-func txtPaths(raw []byte) []string {
+func objectPaths(raw []byte, naming config.FileNamingConfig) []string {
 	var files []string
 	for _, p := range strings.Split(string(raw), "\x00") {
-		if !config.IsObjectFile(p) {
+		if !naming.IsObjectFile(p) {
 			continue
 		}
 		files = append(files, p)

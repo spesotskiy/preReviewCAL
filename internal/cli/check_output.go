@@ -58,7 +58,7 @@ func (o *checkOutput) protect(input string) error {
 
 // A pinned Git symbols directory may be absent on disk. When the report
 // already exists, also check for aliases of local schema files.
-func (o *checkOutput) protectSymbols(dir string) error {
+func (o *checkOutput) protectSymbols(dir string, naming config.FileNamingConfig) error {
 	if dir == "" || o.info == nil {
 		return nil
 	}
@@ -69,7 +69,7 @@ func (o *checkOutput) protectSymbols(dir string) error {
 			}
 			return err
 		}
-		if !d.IsDir() && config.IsObjectFile(path) {
+		if !d.IsDir() && naming.IsObjectFile(path) {
 			return o.protect(path)
 		}
 		return nil

@@ -10,11 +10,14 @@ import (
 
 func TestLoadDirsCachedNonObject(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
-	path := filepath.Join(dir, "notes.txt")
+	naming := navobjFileNaming()
+	path := filepath.Join(dir, "notes.navobj")
+	ignoredTxt := filepath.Join(dir, "ignored.txt")
 	index := filepath.Join(cache, indexCacheFileName)
-	writeFile(t, filepath.Join(dir, "c80 - Sales-Post.txt"), salesPostSource(""))
+	writeFile(t, filepath.Join(dir, "c80 - Sales-Post.navobj"), salesPostSource(""))
 	const notes = "free-form notes 1"
 	writeFile(t, path, notes)
+	writeFile(t, ignoredTxt, notes)
 
 	// Each change should be persisted once. Stamp the cache in the past to
 	// detect any unexpected rewrites, even on coarse timestamp filesystems.
@@ -23,7 +26,11 @@ func TestLoadDirsCachedNonObject(t *testing.T) {
 		t.Helper()
 		for i, want := range []int64{parses, 0} {
 			cachedLoadParseCount.Store(0)
-			snap := loadCached(t, cache, dir)
+			st := NewStore(naming)
+			snap, err := st.LoadDirsCached(cache, dir)
+			if err != nil {
+				t.Fatalf("LoadDirsCached: %v", err)
+			}
 			if got := cachedLoadParseCount.Load(); got != want {
 				t.Fatalf("parsed %d files, want %d", got, want)
 			}
@@ -45,6 +52,9 @@ func TestLoadDirsCachedNonObject(t *testing.T) {
 		}
 		if got := loadIndexCache(cache); len(got) != files {
 			t.Fatalf("cached %d files, want %d", len(got), files)
+		}
+		if marker := loadIndexCache(cache)[pathKey(ignoredTxt)]; marker != nil {
+			t.Fatalf("ignored .txt file was cached: %+v", marker)
 		}
 		if info, err := os.Stat(index); err != nil || !info.ModTime().Equal(past) {
 			t.Fatalf("warm load rewrote index.gob: %v, %v", info, err)
