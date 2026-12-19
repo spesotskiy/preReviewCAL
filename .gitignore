@@ -1,2 +1,5 @@
 # Runtime cache and finsql compilation results
 .prereviewcal/
+
+# Release build artifacts
+dist/
