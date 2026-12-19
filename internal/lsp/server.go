@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"sync"
 
 	"prereviewcal/internal/version"
@@ -92,10 +93,10 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	s := &Server{
-		out:           NewMessageWriter(stdout),
-		log:           logger,
-		requests:      make(map[string]RequestHandler),
-		notifications: make(map[string]NotificationHandler),
+		out:            NewMessageWriter(stdout),
+		log:            logger,
+		requests:       make(map[string]RequestHandler),
+		notifications:  make(map[string]NotificationHandler),
 		documents:      NewDocumentStore(),
 		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
 		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
@@ -379,7 +380,15 @@ func resolveWorkspaceRoot(params InitializeParams) string {
 		}
 	}
 	if params.RootPath != "" {
-		if abs, err := filepath.Abs(params.RootPath); err == nil {
+		// A Windows client may talk to a POSIX server. As for rootUri,
+		// preserve absolute drive and UNC paths instead of prepending cwd.
+		p := params.RootPath
+		if (len(p) >= 3 && isASCIIAlpha(p[0]) && p[1] == ':' && (p[2] == '/' || p[2] == '\\')) || strings.HasPrefix(p, `\\`) {
+			if root, ok := FileURIToPath(PathToFileURI(p)); ok {
+				return root
+			}
+		}
+		if abs, err := filepath.Abs(p); err == nil {
 			return abs
 		}
 		return params.RootPath

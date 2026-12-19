@@ -62,6 +62,8 @@ function collectTxtFiles(dir) {
     if (entry.isDirectory()) {
       found.push(...collectTxtFiles(full));
     } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.txt')) {
+      // NAV command result logs share the .txt extension with C/AL exports.
+      if (dir === path.join(testdataDir, 'finsql') && /^navcommandresult_.*\.txt$/i.test(entry.name)) continue;
       found.push(full);
     }
   }
