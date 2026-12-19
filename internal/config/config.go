@@ -149,6 +149,7 @@ const (
 	// [EventSubscriber] procedure resets its VAR handled flag parameter back
 	// to FALSE via direct assignment or CLEAR().
 	RuleIsHandledReset = "CAL073"
+	RuleEmptyAction    = "CAL074"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.

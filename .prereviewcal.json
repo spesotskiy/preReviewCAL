@@ -94,6 +94,7 @@
     "CAL069": { "enabled": true, "placement": "inline" },
     "CAL070": { "enabled": true, "placement": "inline" },
     "CAL071": { "enabled": true, "placement": "inline" },
-    "CAL073": { "enabled": true, "placement": "inline" }
+    "CAL073": { "enabled": true, "placement": "inline" },
+    "CAL074": { "enabled": true, "placement": "inline" }
   }
 }

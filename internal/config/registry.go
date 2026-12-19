@@ -116,6 +116,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleFlowFieldAssign, Name: "flowfield-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleIsHandledReset, Name: "ishandled-reset", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleEmptyAction, Name: "empty-action", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
 }
 
 // ruleMetaIndex maps a canonical rule code to its position in ruleMetaTable.

@@ -28,7 +28,7 @@ var registryRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 }
 
 var readOnlyRuleIDs = []string{
@@ -37,7 +37,7 @@ var readOnlyRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 }
 
 var formatRuleIDs = []string{
@@ -191,7 +191,7 @@ func TestRegistryMatchesConfigDefaults(t *testing.T) {
 
 func TestDefaultPlacementInlineSet(t *testing.T) {
 	wantInline := map[string]bool{
-		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true,
+		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true, config.RuleEmptyAction: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true, config.RuleDuplicateName: true,
 		config.RuleStringPlaceholders: true, config.RuleCalcDateFormula: true, config.RuleRecordAccess: true,
 		config.RuleSetRangeFilter: true, config.RuleOptionCaptionCount: true, config.RuleEventSignature: true,
@@ -274,7 +274,7 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset,
+		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
 	}
 	prev := -1
 	for _, id := range engineOrder {

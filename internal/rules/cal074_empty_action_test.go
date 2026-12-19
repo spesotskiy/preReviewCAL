@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
@@ -429,4 +430,37 @@ func TestCAL074DiffPartialTrigger(t *testing.T) {
 	// The entry header line is unchanged, but body lines of the entry
 	// changed: the now comment-only handler must still be flagged.
 	expectOneCAL074(t, curr, cal074Diags(runEmptyActionCheck(obj, fscope)), bigCurr, "BigAct")
+}
+
+func TestCAL074UnknownMetadataAndCodeIgnored(t *testing.T) {
+	for _, entry := range []string{
+		"{ 1;0;FutureControl;Name=Unknown; }",
+		"{ bad;0;Action;Name=Broken; }",
+		"{ 1;0;Action;Name=Good;OnAction=BEGIN END;RunObject=Page 50000; }",
+	} {
+		expectNoCAL074(t, cal074Run(t, cal074Page(entry+"\n"), nil))
+	}
+	src := strings.Replace(cal074Page(""), "    BEGIN", "    // ACTIONS\n    { { 1;0;Action;Name=Fake; } }\n    BEGIN", 1)
+	expectNoCAL074(t, cal074Run(t, src, nil))
+}
+
+func TestEngineCAL074AfterTriggerRemoval(t *testing.T) {
+	before := "      { 1;0;Action;Name=First;\n        OnAction=BEGIN\n                   MESSAGE('ok');\n                 END;\n      }\n"
+	base := cal074Page(before)
+	curr := cal074Page(strings.Replace(before, "MESSAGE('ok');", "", 1) + "      { 2;0;Action;Name=Second; }\n")
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled("CAL001", true)
+	cfg.SetRuleEnabled("CAL074", true)
+	r, err := ProcessDiff([]byte(base), []byte(curr), cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := cal074Diags(r.Diagnostics)
+	if strings.Contains(string(r.Output), "OnAction=") || len(ds) != 2 || ds[0].Fixed || ds[1].Fixed || ds[1].SourceLine() != lineOfSrc(t, curr, "Name=Second") || ds[1].Line != lineOfSrc(t, string(r.Output), "Name=Second") {
+		t.Fatalf("unexpected post-cleanup result: %+v\n%s", r.Diagnostics, r.Output)
+	}
+	a, err := ProcessWithOptions([]byte(curr), cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+	if err != nil || a.Changed || len(cal074Diags(a.Diagnostics)) != 2 {
+		t.Fatalf("analysis: %+v, %v", a, err)
+	}
 }

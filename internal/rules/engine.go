@@ -779,9 +779,10 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
 	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -856,6 +857,9 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if isHandledResetCheck {
 			allDiags = append(allDiags, runIsHandledResetCheck(finalObj, cfg, fscope)...)
+		}
+		if emptyActionCheck {
+			allDiags = append(allDiags, checkPageActions(finalObj, fscope, lineMap)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
@@ -1152,9 +1156,10 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
 	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
+	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
 	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
 			recordBodies = ensureBodies()
@@ -1228,6 +1233,9 @@ func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		if isHandledResetCheck {
 			collect(runIsHandledResetCheck(obj, cfg, fscope))
+		}
+		if emptyActionCheck {
+			collect(runEmptyActionCheck(obj, fscope))
 		}
 	}
 
