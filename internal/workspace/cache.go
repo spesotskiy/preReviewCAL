@@ -156,7 +156,7 @@ func discoverCachedFiles(dirs []string) []cachedDiscovery {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		for _, path := range collectTxtFiles(dir) {
+		for _, path := range collectObjectFiles(dir) {
 			pk := pathKey(path)
 			if pk == "" || seen[pk] {
 				continue

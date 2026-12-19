@@ -89,7 +89,7 @@ func (st *Store) LoadDirs(dirs ...string) (*Snapshot, error) {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		for _, path := range collectTxtFiles(dir) {
+		for _, path := range collectObjectFiles(dir) {
 			pk := pathKey(path)
 			if pk == "" {
 				continue
@@ -426,7 +426,7 @@ func parseEntryData(path, uri string, fromOverlay bool, data []byte) (*Entry, bo
 	}, true
 }
 
-func collectTxtFiles(dir string) []string {
+func collectObjectFiles(dir string) []string {
 	var paths []string
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d == nil {
