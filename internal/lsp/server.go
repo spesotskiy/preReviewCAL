@@ -117,6 +117,12 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.registerDocumentSymbols()
 	s.registerWorkspaceSymbols()
 	s.registerWorkspaceHandlers()
+	s.registerNavigation()
+	s.registerHover()
+	s.registerRename()
+	s.registerCompletion()
+	s.registerInlayHints()
+	s.registerSemanticTokens()
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	s.HandleRequest("workspace/executeCommand", s.finsql.HandleExecuteCommand)
 	return s
@@ -363,6 +369,19 @@ func (s *Server) initialize(msg incomingMessage) {
 			DocumentRangeFormattingProvider: true,
 			DocumentSymbolProvider:          true,
 			WorkspaceSymbolProvider:         true,
+			DefinitionProvider:              true,
+			ReferencesProvider:              true,
+			HoverProvider:                   true,
+			RenameProvider:                  &RenameOptions{PrepareProvider: true},
+			CompletionProvider: &CompletionOptions{
+				TriggerCharacters: []string{".", ":"},
+			},
+			InlayHintProvider: true,
+			SemanticTokensProvider: &SemanticTokensOptions{
+				Legend: DefaultSemanticTokensLegend(),
+				Full:   true,
+				Range:  true,
+			},
 			ExecuteCommandProvider: &ExecuteCommandOptions{
 				Commands: []string{CommandFinsqlCompile},
 			},
