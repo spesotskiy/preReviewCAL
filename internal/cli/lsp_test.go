@@ -148,3 +148,89 @@ func decodeLSPFrames(t *testing.T, data []byte) []map[string]any {
 		frames = append(frames, m)
 	}
 }
+
+func TestRunLSPCommandServesDocumentSyncDiagnostics(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("repo root: %v", err)
+	}
+	fixturePath := filepath.Join(root, "testdata", "cases", "all_rules_codeunit", "input", "c50100 - All Rules Combined.txt")
+	data, err := os.ReadFile(fixturePath)
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	uri := lsp.PathToFileURI(fixturePath)
+
+	var in bytes.Buffer
+	w := lsp.NewMessageWriter(&in)
+	messages := []map[string]any{
+		{
+			"jsonrpc": "2.0", "id": 1, "method": "initialize",
+			"params": map[string]any{
+				"clientInfo":   map[string]any{"name": "test-client"},
+				"capabilities": map[string]any{"general": map[string]any{"positionEncodings": []string{"utf-16"}}},
+				"rootUri":      lsp.PathToFileURI(root),
+			},
+		},
+		{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}},
+		{
+			"jsonrpc": "2.0", "method": "textDocument/didOpen",
+			"params": map[string]any{
+				"textDocument": map[string]any{
+					"uri":        uri,
+					"languageId": "cal",
+					"version":    1,
+					"text":       string(data),
+				},
+			},
+		},
+		{"jsonrpc": "2.0", "id": 2, "method": "shutdown"},
+		{"jsonrpc": "2.0", "method": "exit"},
+	}
+	for _, m := range messages {
+		if err := w.WriteMessage(m); err != nil {
+			t.Fatalf("write session message: %v", err)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runLSPCommand(nil, &in, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr %s)", code, stderr.String())
+	}
+	frames := decodeLSPFrames(t, stdout.Bytes())
+	var initResult, publish, shutdownResult bool
+	for _, frame := range frames {
+		if method, ok := frame["method"].(string); ok {
+			if method == "textDocument/publishDiagnostics" {
+				publish = true
+				params, _ := frame["params"].(map[string]any)
+				if params["uri"] != uri {
+					t.Fatalf("publish uri = %v, want %s", params["uri"], uri)
+				}
+				diags, ok := params["diagnostics"].([]any)
+				if !ok || len(diags) == 0 {
+					t.Fatalf("publish diagnostics = %#v, want non-empty array", params["diagnostics"])
+				}
+			}
+			continue
+		}
+		if frame["id"] == float64(1) {
+			initResult = true
+			result, _ := frame["result"].(map[string]any)
+			caps, _ := result["capabilities"].(map[string]any)
+			syncCaps, _ := caps["textDocumentSync"].(map[string]any)
+			if syncCaps == nil || syncCaps["openClose"] != true || syncCaps["change"] != float64(2) {
+				t.Fatalf("textDocumentSync = %#v, want incremental openClose", caps["textDocumentSync"])
+			}
+		}
+		if frame["id"] == float64(2) {
+			if _, ok := frame["result"]; !ok {
+				t.Fatalf("shutdown response missing result: %v", frame)
+			}
+			shutdownResult = true
+		}
+	}
+	if !initResult || !publish || !shutdownResult {
+		t.Fatalf("frames = %v (init=%v publish=%v shutdown=%v)", frames, initResult, publish, shutdownResult)
+	}
+}

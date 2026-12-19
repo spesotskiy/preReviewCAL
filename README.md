@@ -14,10 +14,10 @@
 
 ## Каталог правил
 
-Подробное описание всех правил (`CAL001`–`CAL071`) с примерами «до/после», исключениями и ссылками на тесты см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md).
+Подробное описание всех правил (`CAL001`–`CAL073`) с примерами «до/после», исключениями и ссылками на тесты см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md).
 Каждое правило можно включать, выключать и настраивать в `.prereviewcal.json`.
 
-Для `CAL013`, `CAL022`, `CAL023`, `CAL024` и `CAL052` можно оставить диагностику без автоматической правки, задав `"autoFix": false` внутри настройки правила. Для первых четырёх автофикс включён по умолчанию. Для `CAL052` он включён в конфигурации этого репозитория, а при отсутствии настройки сохраняется прежний режим предупреждений. Например, `"CAL052": { "enabled": true, "autoFix": true }` разрешает замену сравнений `COUNT()` с нулём на `ISEMPTY()`. Команда `check` файлы не изменяет.
+Для `CAL013`, `CAL015`, `CAL022`–`CAL025` и `CAL052` можно управлять автоматической правкой через `"autoFix"` внутри настройки правила. Для `CAL013` и `CAL022`–`CAL024` автофикс включён по умолчанию; для `CAL015`, `CAL025` и `CAL052` по умолчанию работает режим диагностики (`"autoFix": false`, для `CAL052` в конфиге этого репозитория автофикс включён). Например, `"CAL052": { "enabled": true, "autoFix": true }` разрешает замену сравнений `COUNT()` с нулём на `ISEMPTY()`. Команда `check` файлы не изменяет.
 
 Передайте `--symbols-dir` с экспортами объектов для разрешения имён в `CAL024` и связанных полей в `CAL069`. Если данных недостаточно, анализатор пропускает неоднозначные замены.
 
@@ -50,6 +50,16 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ```powershell
 .\prereviewcal.exe fix --config .prereviewcal.json "./objects/"
 ```
+
+### LSP-сервер и интеграция с `finsql.exe` (NAV 2017)
+```powershell
+.\prereviewcal.exe lsp --log prereviewcal-lsp.log
+.\prereviewcal.exe finsql import "path\to\c50000 - My Object.txt"
+.\prereviewcal.exe finsql compile "path\to\c50000 - My Object.txt"
+.\prereviewcal.exe finsql export --filter "Type=Codeunit;ID=50000" --out-dir ./objects/
+```
+
+Языковой сервер (`lsp`) работает по JSON-RPC 2.0 / LSP 3.17 поверх stdio (`didOpen`, инкрементальный `didChange`, `didSave`, `didClose`, `publishDiagnostics` в UTF-8 и UTF-16). План развития редакторских возможностей см. в [TASKS_EDITOR.md](TASKS_EDITOR.md), очередь правил — в [rules-roadmap.md](rules-roadmap.md).
 
 ## Язык вывода
 

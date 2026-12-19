@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -51,29 +52,40 @@ type Server struct {
 	requests      map[string]RequestHandler
 	notifications map[string]NotificationHandler
 
+	// documents holds the open editor buffers.
+	documents *DocumentStore
+
 	// state is touched only by the Serve read loop.
 	state lifecycle
 	wg    sync.WaitGroup
 
-	mu       sync.Mutex
-	encoding PositionEncoding
-	pending  map[string]*inflight
+	mu             sync.Mutex
+	encoding       PositionEncoding
+	pending        map[string]*inflight
+	configLoader   ConfigLoader
+	workspaceRoot  string
+	initShowFormat *bool
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
-// logs to logger. A nil logger discards logs.
+// logs to logger. A nil logger discards logs. The default document sync
+// handlers (didOpen, didChange, didSave, didClose) are registered.
 func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Server{
+	s := &Server{
 		out:           NewMessageWriter(stdout),
 		log:           logger,
 		requests:      make(map[string]RequestHandler),
 		notifications: make(map[string]NotificationHandler),
+		documents:     NewDocumentStore(),
 		encoding:      PositionEncodingUTF16,
 		pending:       make(map[string]*inflight),
+		configLoader:  LoadConfigFile,
 	}
+	s.registerDocumentSync()
+	return s
 }
 
 // HandleRequest registers the handler for a request method.
@@ -84,6 +96,41 @@ func (s *Server) HandleRequest(method string, h RequestHandler) {
 // HandleNotification registers the handler for a notification method.
 func (s *Server) HandleNotification(method string, h NotificationHandler) {
 	s.notifications[method] = h
+}
+
+// Documents returns the server's in-memory document store. It is intended
+// for diagnostics, formatting and code-action handlers built on top of the
+// document sync layer.
+func (s *Server) Documents() *DocumentStore {
+	return s.documents
+}
+
+// DocumentSnapshot returns the current snapshot of the open document at uri.
+func (s *Server) DocumentSnapshot(uri string) (DocumentSnapshot, bool) {
+	return s.documents.Get(uri)
+}
+
+// SetConfigLoader installs the configuration loader used for documents. A
+// nil loader restores the default file-based loader.
+func (s *Server) SetConfigLoader(loader ConfigLoader) {
+	s.mu.Lock()
+	s.configLoader = loader
+	s.mu.Unlock()
+}
+
+// WorkspaceRoot returns the workspace root resolved in initialize (or set
+// with SetWorkspaceRoot).
+func (s *Server) WorkspaceRoot() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspaceRoot
+}
+
+// SetWorkspaceRoot overrides the workspace root used for config discovery.
+func (s *Server) SetWorkspaceRoot(root string) {
+	s.mu.Lock()
+	s.workspaceRoot = root
+	s.mu.Unlock()
 }
 
 // PositionEncoding returns the encoding agreed in initialize.
@@ -238,17 +285,80 @@ func (s *Server) initialize(msg incomingMessage) {
 		}
 	}
 	encoding := negotiatePositionEncoding(params.Capabilities)
+	root := resolveWorkspaceRoot(params)
+	showFormat := parseInitShowFormat(params.InitializationOptions)
 
 	s.mu.Lock()
 	s.encoding = encoding
+	if root != "" {
+		s.workspaceRoot = root
+	}
+	if showFormat != nil {
+		s.initShowFormat = showFormat
+	}
 	s.mu.Unlock()
 	s.state = stateActive
-	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding))
+	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding), "workspaceRoot", root)
 
 	s.writeResult(msg.ID, InitializeResult{
-		Capabilities: ServerCapabilities{PositionEncoding: encoding},
-		ServerInfo:   &ServerInfo{Name: serverName, Version: version.Version},
+		Capabilities: ServerCapabilities{
+			PositionEncoding: encoding,
+			TextDocumentSync: &TextDocumentSyncOptions{
+				OpenClose: true,
+				Change:    TextDocumentSyncKindIncremental,
+				Save:      &SaveOptions{IncludeText: true},
+			},
+		},
+		ServerInfo: &ServerInfo{Name: serverName, Version: version.Version},
 	})
+}
+
+func resolveWorkspaceRoot(params InitializeParams) string {
+	if params.RootURI != "" {
+		if p, ok := FileURIToPath(params.RootURI); ok {
+			return p
+		}
+	}
+	for _, wf := range params.WorkspaceFolders {
+		if wf.URI == "" {
+			continue
+		}
+		if p, ok := FileURIToPath(wf.URI); ok {
+			return p
+		}
+	}
+	if params.RootPath != "" {
+		if abs, err := filepath.Abs(params.RootPath); err == nil {
+			return abs
+		}
+		return params.RootPath
+	}
+	return ""
+}
+
+func parseInitShowFormat(raw json.RawMessage) *bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var opts struct {
+		ShowFormatDiagnostics *bool `json:"showFormatDiagnostics"`
+		LSP                   *struct {
+			ShowFormatDiagnostics *bool `json:"showFormatDiagnostics"`
+		} `json:"lsp"`
+	}
+	if err := json.Unmarshal(trimmed, &opts); err != nil {
+		return nil
+	}
+	v := opts.ShowFormatDiagnostics
+	if v == nil && opts.LSP != nil {
+		v = opts.LSP.ShowFormatDiagnostics
+	}
+	if v == nil {
+		return nil
+	}
+	b := *v
+	return &b
 }
 
 // negotiatePositionEncoding picks UTF-8 when the client offers it and

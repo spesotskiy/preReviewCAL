@@ -19,10 +19,17 @@ type Converter struct {
 
 // NewConverter indexes text for conversion in the given encoding.
 func NewConverter(text string, encoding PositionEncoding) *Converter {
+	return newConverterWithIndex(textpos.NewLineIndex(text), encoding)
+}
+
+func newConverterWithIndex(idx *textpos.LineIndex, encoding PositionEncoding) *Converter {
 	if encoding != PositionEncodingUTF8 {
 		encoding = PositionEncodingUTF16
 	}
-	return &Converter{idx: textpos.NewLineIndex(text), encoding: encoding}
+	if idx == nil {
+		idx = textpos.NewLineIndex("")
+	}
+	return &Converter{idx: idx, encoding: encoding}
 }
 
 // Encoding returns the encoding used for Character.

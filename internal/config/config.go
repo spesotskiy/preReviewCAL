@@ -48,6 +48,11 @@ const (
 	RuleRunTrigger            = "CAL022"
 	RuleStrSubstNo            = "CAL023"
 	RuleObjectID              = "CAL024"
+	// RuleFieldCaption (CAL025, AL AA0448) suggests replacing FIELDNAME with
+	// FIELDCAPTION and TABLENAME with TABLECAPTION in immediate substitution
+	// arguments of ERROR / MESSAGE / CONFIRM. Diagnostic-only by default;
+	// autoFix is opt-in.
+	RuleFieldCaption          = "CAL025"
 	RuleIndentation           = "CAL030"
 	RuleBeginPlacement        = "CAL031"
 	RuleSpacing               = "CAL032"
@@ -140,6 +145,10 @@ const (
 	// comment.
 	RuleFlowFieldAssign = "CAL070"
 	RuleTempTrigger     = "CAL071"
+	// RuleIsHandledReset (CAL073, AL LC0071) warns (check-only) when an
+	// [EventSubscriber] procedure resets its VAR handled flag parameter back
+	// to FALSE via direct assignment or CLEAR().
+	RuleIsHandledReset  = "CAL073"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.
@@ -272,7 +281,7 @@ type FileNamingConfig struct {
 }
 
 type RuleConfig struct {
-	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–024 and CAL052.
+	// AutoFix overrides the edit policy for CAL013, CAL015, CAL022–025 and CAL052.
 	AutoFix    *bool  `json:"autoFix,omitempty"`
 	Enabled    *bool  `json:"enabled,omitempty"`
 	Suffix     string `json:"suffix,omitempty"`
@@ -451,6 +460,7 @@ type Config struct {
 	Uniqueness    UniquenessConfig      `json:"uniqueness"`
 	Review        ReviewConfig          `json:"review"`
 	Finsql        FinsqlConfig          `json:"finsql"`
+	LSP           LSPConfig             `json:"lsp"`
 	Rules         map[string]RuleConfig `json:"rules"`
 }
 
@@ -522,6 +532,7 @@ func Default() *Config {
 			FailOn:               FailOnError,
 		},
 		Finsql: DefaultFinsql(),
+		LSP:    DefaultLSP(),
 		Rules:  rules,
 	}
 }
@@ -586,6 +597,7 @@ func Parse(data []byte) (*Config, error) {
 			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
 		Finsql json.RawMessage          `json:"finsql"`
+		LSP    json.RawMessage          `json:"lsp"`
 		Rules  map[string]rawRuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -734,6 +746,13 @@ func Parse(data []byte) (*Config, error) {
 		}
 		cfg.Finsql = fin
 	}
+	if trimmed := strings.TrimSpace(string(raw.LSP)); trimmed != "" && trimmed != "null" {
+		lspCfg, err := MergeLSP(cfg.LSP, raw.LSP)
+		if err != nil {
+			return nil, err
+		}
+		cfg.LSP = lspCfg
+	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))
 		existing := cfg.Rules[upper]
@@ -845,14 +864,14 @@ func (c *Config) IsRuleEnabled(code string) bool {
 }
 
 // AutoFixEnabled selects edits vs diagnostics for the configurable fixes.
-// CAL015 and CAL052 remain read-only by default unless explicitly opted in.
+// CAL015, CAL025 and CAL052 remain read-only by default unless explicitly opted in.
 func (c *Config) AutoFixEnabled(code string) bool {
 	if !c.IsRuleEnabled(code) {
 		return false
 	}
 	code = strings.ToUpper(code)
 	switch code {
-	case RuleTempPrefix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleRecordAccess:
+	case RuleTempPrefix, RuleLocalVarOrder, RuleRunTrigger, RuleStrSubstNo, RuleObjectID, RuleFieldCaption, RuleRecordAccess:
 	default:
 		return false
 	}
@@ -861,7 +880,7 @@ func (c *Config) AutoFixEnabled(code string) bool {
 			return *v
 		}
 	}
-	return code != RuleRecordAccess && code != RuleLocalVarOrder
+	return code != RuleRecordAccess && code != RuleLocalVarOrder && code != RuleFieldCaption
 }
 
 // SetRuleEnabled toggles a rule in-memory.
