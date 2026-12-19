@@ -103,11 +103,17 @@ type InitializeParams struct {
 // ClientCapabilities lists the client capabilities the server reads.
 type ClientCapabilities struct {
 	General *GeneralClientCapabilities `json:"general,omitempty"`
+	Window  *WindowClientCapabilities  `json:"window,omitempty"`
 }
 
 // GeneralClientCapabilities holds the general client capabilities.
 type GeneralClientCapabilities struct {
 	PositionEncodings []string `json:"positionEncodings,omitempty"`
+}
+
+// WindowClientCapabilities holds the window client capabilities.
+type WindowClientCapabilities struct {
+	WorkDoneProgress bool `json:"workDoneProgress,omitempty"`
 }
 
 // InitializeResult is the result of the initialize request.
@@ -141,8 +147,90 @@ type TextDocumentSyncOptions struct {
 
 // ServerCapabilities lists the capabilities the server advertises.
 type ServerCapabilities struct {
-	PositionEncoding PositionEncoding         `json:"positionEncoding,omitempty"`
-	TextDocumentSync *TextDocumentSyncOptions `json:"textDocumentSync,omitempty"`
+	PositionEncoding   PositionEncoding         `json:"positionEncoding,omitempty"`
+	TextDocumentSync   *TextDocumentSyncOptions `json:"textDocumentSync,omitempty"`
+	CodeActionProvider *CodeActionOptions       `json:"codeActionProvider,omitempty"`
+	// DocumentFormattingProvider, DocumentRangeFormattingProvider and
+	// DocumentSymbolProvider are reserved for E4.3/E4.5 and stay false
+	// (omitted) until those capabilities are wired.
+	DocumentFormattingProvider      bool `json:"documentFormattingProvider,omitempty"`
+	DocumentRangeFormattingProvider bool `json:"documentRangeFormattingProvider,omitempty"`
+	DocumentSymbolProvider          bool `json:"documentSymbolProvider,omitempty"`
+}
+
+// Code action kinds used by the server.
+const (
+	CodeActionKindQuickFix                 = "quickfix"
+	CodeActionKindSourceFixAll             = "source.fixAll"
+	CodeActionKindSourceFixAllPreReviewCAL = "source.fixAll.prereviewcal"
+)
+
+// TextEdit is an LSP edit replacing Range with NewText.
+type TextEdit struct {
+	Range   Range  `json:"range"`
+	NewText string `json:"newText"`
+}
+
+// WorkspaceEdit is an edit across one or more documents keyed by URI.
+type WorkspaceEdit struct {
+	Changes map[string][]TextEdit `json:"changes,omitempty"`
+}
+
+// CodeActionContext describes the context of a codeAction request.
+type CodeActionContext struct {
+	Diagnostics []LSPDiagnostic `json:"diagnostics,omitempty"`
+	Only        []string        `json:"only,omitempty"`
+	TriggerKind *int            `json:"triggerKind,omitempty"`
+}
+
+// CodeActionParams is the params of textDocument/codeAction.
+type CodeActionParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Range        Range                  `json:"range"`
+	Context      CodeActionContext      `json:"context"`
+}
+
+// CodeAction is one action returned by textDocument/codeAction.
+type CodeAction struct {
+	Title       string          `json:"title"`
+	Kind        string          `json:"kind,omitempty"`
+	Diagnostics []LSPDiagnostic `json:"diagnostics,omitempty"`
+	IsPreferred bool            `json:"isPreferred,omitempty"`
+	Edit        *WorkspaceEdit  `json:"edit,omitempty"`
+}
+
+// CodeActionOptions is the server capability for codeActionProvider.
+type CodeActionOptions struct {
+	CodeActionKinds []string `json:"codeActionKinds,omitempty"`
+}
+
+// ProgressParams is the params of $/progress.
+type ProgressParams struct {
+	Token any `json:"token"`
+	Value any `json:"value"`
+}
+
+// WorkDoneProgressBegin starts a work-done progress notification.
+type WorkDoneProgressBegin struct {
+	Kind        string `json:"kind"`
+	Title       string `json:"title"`
+	Cancellable bool   `json:"cancellable,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Percentage  *int   `json:"percentage,omitempty"`
+}
+
+// WorkDoneProgressReport updates a work-done progress notification.
+type WorkDoneProgressReport struct {
+	Kind        string `json:"kind"`
+	Cancellable bool   `json:"cancellable,omitempty"`
+	Message     string `json:"message,omitempty"`
+	Percentage  *int   `json:"percentage,omitempty"`
+}
+
+// WorkDoneProgressEnd finishes a work-done progress notification.
+type WorkDoneProgressEnd struct {
+	Kind    string `json:"kind"`
+	Message string `json:"message,omitempty"`
 }
 
 // TextDocumentIdentifier identifies a document by URI.

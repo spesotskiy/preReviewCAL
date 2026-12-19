@@ -27,8 +27,17 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 	if p.TextDocument.URI == "" {
 		return fmt.Errorf("didOpen: missing textDocument.uri")
 	}
+	key := CanonicalURI(p.TextDocument.URI)
+	s.analysisMu.Lock()
+	s.scheduler.cancelURI(key)
 	snap := s.documents.Open(p.TextDocument.URI, p.TextDocument.LanguageID, p.TextDocument.Version, p.TextDocument.Text)
-	s.publishDiagnostics(snap)
+	delete(s.analysis, key)
+	s.analysisMu.Unlock()
+	// Open runs synchronously: initial diagnostics are immediate and ordered
+	// before any subsequent notification is processed.
+	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
+		s.runTier1(ctx, key, snap, gen)
+	})
 	return nil
 }
 
@@ -40,11 +49,22 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	if p.TextDocument.URI == "" {
 		return fmt.Errorf("didChange: missing textDocument.uri")
 	}
-	snap, err := s.documents.Change(p.TextDocument.URI, p.TextDocument.Version, p.ContentChanges, s.PositionEncoding())
+	enc := s.PositionEncoding()
+	key := CanonicalURI(p.TextDocument.URI)
+	s.analysisMu.Lock()
+	snap, err := s.documents.Change(p.TextDocument.URI, p.TextDocument.Version, p.ContentChanges, enc)
 	if err != nil {
+		s.analysisMu.Unlock()
 		return err
 	}
-	s.publishDiagnostics(snap)
+	// Cancel any pending debounce timer and any in-flight Tier-1 run for this
+	// URI; the cached analysis belongs to the previous version.
+	s.scheduler.cancelURI(key)
+	delete(s.analysis, key)
+	s.analysisMu.Unlock()
+	s.scheduler.schedule(key, func(ctx context.Context, gen uint64) {
+		s.runTier1(ctx, key, snap, gen)
+	})
 	return nil
 }
 
@@ -56,12 +76,21 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if p.TextDocument.URI == "" {
 		return fmt.Errorf("didSave: missing textDocument.uri")
 	}
+	key := CanonicalURI(p.TextDocument.URI)
+	s.analysisMu.Lock()
+	s.scheduler.cancelURI(key)
 	snap, ok := s.documents.Save(p.TextDocument.URI, p.Text)
 	if !ok {
+		s.analysisMu.Unlock()
 		s.log.Debug("lsp didSave for unknown document ignored", "uri", p.TextDocument.URI)
 		return nil
 	}
-	s.publishDiagnostics(snap)
+	delete(s.analysis, key)
+	s.analysisMu.Unlock()
+	// Save runs synchronously so diagnostics reflect the saved buffer at once.
+	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
+		s.runTier1(ctx, key, snap, gen)
+	})
 	return nil
 }
 
@@ -74,16 +103,18 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 		return fmt.Errorf("didClose: missing textDocument.uri")
 	}
 	uri := p.TextDocument.URI
+	key := CanonicalURI(uri)
+	s.analysisMu.Lock()
+	s.scheduler.cancelURI(key)
 	if snap, ok := s.documents.Get(uri); ok {
 		uri = snap.URI
 	}
 	s.documents.Close(p.TextDocument.URI)
-	if err := s.Notify("textDocument/publishDiagnostics", PublishDiagnosticsParams{
-		URI:         uri,
-		Diagnostics: []LSPDiagnostic{},
-	}); err != nil {
-		s.log.Error("lsp publish diagnostics failed", "uri", uri, "err", err)
-	}
+	delete(s.analysis, key)
+	// Publishing under analysisMu guarantees a cancelled in-flight run cannot
+	// publish stale diagnostics after the close notification.
+	s.publishDiagnosticsNow(uri, nil, []LSPDiagnostic{})
+	s.analysisMu.Unlock()
 	return nil
 }
 
@@ -109,6 +140,18 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 		loaded.LSP.ShowFormatDiagnostics = *override
 	}
 	return loaded, nil
+}
+
+func (s *Server) resolveLoadedConfig(snap DocumentSnapshot) LoadedConfig {
+	loaded, err := s.ResolveConfig(snap.Path)
+	if err != nil {
+		s.log.Debug("lsp config load failed, using defaults", "uri", snap.URI, "err", err)
+		return LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}
+	}
+	if loaded.Config == nil {
+		loaded.Config = config.Default()
+	}
+	return loaded
 }
 
 // EffectiveConfig returns a per-file analysis view of cfg: rules whose
@@ -140,32 +183,26 @@ func EffectiveConfig(cfg *config.Config, matchPath string) *config.Config {
 	return &out
 }
 
-func (s *Server) publishDiagnostics(snap DocumentSnapshot) {
-	loaded, err := s.ResolveConfig(snap.Path)
-	if err != nil {
-		s.log.Debug("lsp config load failed, using defaults", "uri", snap.URI, "err", err)
-		loaded = LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}
-	}
-	enc := s.PositionEncoding()
-	diags := s.computeDiagnostics(snap, loaded, enc)
-	version := snap.Version
-	if err := s.Notify("textDocument/publishDiagnostics", PublishDiagnosticsParams{
-		URI:         snap.URI,
-		Version:     &version,
-		Diagnostics: diags,
-	}); err != nil {
-		s.log.Error("lsp publish diagnostics failed", "uri", snap.URI, "err", err)
-	}
+// documentAnalysis is the Tier-1 result for one immutable snapshot.
+type documentAnalysis struct {
+	raw        []rules.Diagnostic
+	lsp        []LSPDiagnostic
+	cfg        *config.Config
+	showFormat bool
 }
 
-func (s *Server) computeDiagnostics(snap DocumentSnapshot, loaded LoadedConfig, enc PositionEncoding) []LSPDiagnostic {
+// analyzeSnapshot runs Tier-1 (ScopeUnit + ScopeObject rules) in ModeAnalyze
+// on snap. The effective config disables workspace-scoped rules (Tier-2, E8.1)
+// and, unless showFormatDiagnostics is enabled, formatting rules.
+func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc PositionEncoding) documentAnalysis {
 	cfg := loaded.Config
 	if cfg == nil {
 		cfg = config.Default()
 	}
+	showFormat := loaded.LSP.ShowFormatDiagnostics
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
 	effective := EffectiveConfig(cfg, matchPath)
-	if !loaded.LSP.ShowFormatDiagnostics {
+	if !showFormat {
 		for _, meta := range config.AllRuleMeta() {
 			if meta.Category != config.CategoryFormat {
 				continue
@@ -187,50 +224,103 @@ func (s *Server) computeDiagnostics(snap DocumentSnapshot, loaded LoadedConfig, 
 	)
 	if err != nil {
 		s.log.Debug("lsp analysis skipped for unparseable document", "uri", snap.URI, "err", err)
-		return []LSPDiagnostic{}
+		return documentAnalysis{
+			raw:        []rules.Diagnostic{},
+			lsp:        []LSPDiagnostic{},
+			cfg:        effective,
+			showFormat: showFormat,
+		}
 	}
-	return ConvertDiagnostics(snap.Text, res.Diagnostics, effective, enc, loaded.LSP.ShowFormatDiagnostics)
+	raw := res.Diagnostics
+	if raw == nil {
+		raw = []rules.Diagnostic{}
+	}
+	lsp := ConvertDiagnostics(snap.Text, raw, effective, enc, showFormat)
+	return documentAnalysis{raw: raw, lsp: lsp, cfg: effective, showFormat: showFormat}
+}
+
+// publishDiagnosticsNow sends textDocument/publishDiagnostics. diags is always
+// encoded as a JSON array, never null. A nil version omits the version member.
+// The caller is responsible for any ordering guarantees (for example holding
+// analysisMu).
+func (s *Server) publishDiagnosticsNow(uri string, version *int, diags []LSPDiagnostic) {
+	if diags == nil {
+		diags = []LSPDiagnostic{}
+	}
+	if err := s.Notify("textDocument/publishDiagnostics", PublishDiagnosticsParams{
+		URI:         uri,
+		Version:     version,
+		Diagnostics: diags,
+	}); err != nil {
+		s.log.Error("lsp publish diagnostics failed", "uri", uri, "err", err)
+	}
+}
+
+// computeDiagnostics is kept for callers that only need LSP diagnostics for a
+// snapshot. Tier-1 analysis uses analyzeSnapshot directly so raw diagnostics
+// with Fixes stay available for code actions.
+func (s *Server) computeDiagnostics(snap DocumentSnapshot, loaded LoadedConfig, enc PositionEncoding) []LSPDiagnostic {
+	return s.analyzeSnapshot(snap, loaded, enc).lsp
 }
 
 // ConvertDiagnostics maps rules diagnostics to LSP diagnostics for text in
 // the negotiated encoding. Formatting diagnostics are omitted unless
 // showFormatDiagnostics is true; cleanup rules such as CAL035 stay visible.
+// Workspace-scoped diagnostics are filtered defensively: Tier-1 never emits
+// them; Tier-2 merging uses the internal workspace-aware converter.
 func ConvertDiagnostics(text string, diags []rules.Diagnostic, cfg *config.Config, enc PositionEncoding, showFormatDiagnostics bool) []LSPDiagnostic {
+	return convertDiagnosticsWithOptions(text, diags, cfg, enc, showFormatDiagnostics, false)
+}
+
+// convertDiagnosticsWithOptions converts raw diagnostics; includeWorkspace
+// controls whether ScopeWorkspace rules are kept (true for Tier-2 results).
+func convertDiagnosticsWithOptions(text string, diags []rules.Diagnostic, cfg *config.Config, enc PositionEncoding, showFormatDiagnostics bool, includeWorkspace bool) []LSPDiagnostic {
 	if cfg == nil {
 		cfg = config.Default()
 	}
 	conv := NewConverter(text, enc)
 	idx := conv.idx
 	out := make([]LSPDiagnostic, 0, len(diags))
-	lang := cfg.LanguageValue()
 	for _, d := range diags {
-		meta, known := config.LookupRuleMeta(d.Rule)
-		if known {
-			if meta.Scope == config.ScopeWorkspace {
-				continue
-			}
-			if meta.Category == config.CategoryFormat && !showFormatDiagnostics {
-				continue
-			}
+		lspDiag, ok := convertDiagnostic(d, cfg, conv, idx, len(text), showFormatDiagnostics, includeWorkspace)
+		if !ok {
+			continue
 		}
-		msg := d.ProblemMessage(lang)
-		if msg == "" {
-			msg = d.LocalizedMessage(lang)
-		}
-		var tags []int
-		if known && meta.Unnecessary {
-			tags = []int{DiagnosticTagUnnecessary}
-		}
-		out = append(out, LSPDiagnostic{
-			Range:    diagnosticRange(d, conv, idx, len(text)),
-			Severity: mapDiagnosticSeverity(cfg.RuleSeverity(d.Rule, string(d.Severity))),
-			Code:     d.Rule,
-			Source:   "prereviewcal",
-			Message:  msg,
-			Tags:     tags,
-		})
+		out = append(out, lspDiag)
 	}
 	return out
+}
+
+func convertDiagnostic(d rules.Diagnostic, cfg *config.Config, conv *Converter, idx *textpos.LineIndex, textLen int, showFormatDiagnostics bool, includeWorkspace bool) (LSPDiagnostic, bool) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	lang := cfg.LanguageValue()
+	meta, known := config.LookupRuleMeta(d.Rule)
+	if known {
+		if !includeWorkspace && meta.Scope == config.ScopeWorkspace {
+			return LSPDiagnostic{}, false
+		}
+		if meta.Category == config.CategoryFormat && !showFormatDiagnostics {
+			return LSPDiagnostic{}, false
+		}
+	}
+	msg := d.ProblemMessage(lang)
+	if msg == "" {
+		msg = d.LocalizedMessage(lang)
+	}
+	var tags []int
+	if known && meta.Unnecessary {
+		tags = []int{DiagnosticTagUnnecessary}
+	}
+	return LSPDiagnostic{
+		Range:    diagnosticRange(d, conv, idx, textLen),
+		Severity: mapDiagnosticSeverity(cfg.RuleSeverity(d.Rule, string(d.Severity))),
+		Code:     d.Rule,
+		Source:   "prereviewcal",
+		Message:  msg,
+		Tags:     tags,
+	}, true
 }
 
 func diagnosticRange(d rules.Diagnostic, conv *Converter, idx *textpos.LineIndex, textLen int) Range {
