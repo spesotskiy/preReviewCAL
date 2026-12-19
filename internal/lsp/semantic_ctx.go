@@ -171,6 +171,9 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	var model *semantic.Model
 	if obj != nil {
 		model = semantic.BindTree(tree, obj, wsIdx)
+		// Pre-warm lazy element IDs while doc is still unshared so concurrent
+		// LSP requests can read doc.Obj safely without data races.
+		_ = obj.AllElementIDs()
 	}
 
 	doc := &docSemantic{

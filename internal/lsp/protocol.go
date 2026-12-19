@@ -175,6 +175,7 @@ type ExecuteCommandOptions struct {
 // Code action kinds used by the server.
 const (
 	CodeActionKindQuickFix                 = "quickfix"
+	CodeActionKindRefactorExtract          = "refactor.extract"
 	CodeActionKindSourceFixAll             = "source.fixAll"
 	CodeActionKindSourceFixAllPreReviewCAL = "source.fixAll.prereviewcal"
 )

@@ -19,7 +19,7 @@ func TestCodeActionCapabilityAndUnopenedDocument(t *testing.T) {
 	if provider == nil {
 		t.Fatal("codeActionProvider capability missing")
 	}
-	wantKinds := []string{CodeActionKindQuickFix, CodeActionKindSourceFixAllPreReviewCAL, CodeActionKindFinsqlCompile}
+	wantKinds := []string{CodeActionKindQuickFix, CodeActionKindRefactorExtract, CodeActionKindSourceFixAllPreReviewCAL, CodeActionKindFinsqlCompile}
 	if len(provider.CodeActionKinds) != len(wantKinds) {
 		t.Fatalf("codeActionKinds = %v, want %v", provider.CodeActionKinds, wantKinds)
 	}

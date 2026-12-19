@@ -36,6 +36,24 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 			continue
 		}
 		actions := buildCodeActions(snap, p, raw, cfg, showFormat, enc)
+		wantQuick := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
+		wantExtract := onlyAllowsKind(p.Context.Only, CodeActionKindRefactorExtract)
+		if wantQuick || wantExtract {
+			if doc, docOK := s.semanticForURI(snap.URI); docOK && doc != nil && doc.Version == snap.Version {
+				if wantQuick {
+					for _, a := range csideAssignIDActions(doc, p.Range, cfg) {
+						if onlyAllowsKind(p.Context.Only, a.Kind) {
+							actions = append(actions, a)
+						}
+					}
+				}
+				for _, a := range csideDeclareAndExtractActions(doc, p.Range, cfg) {
+					if onlyAllowsKind(p.Context.Only, a.Kind) {
+						actions = append(actions, a)
+					}
+				}
+			}
+		}
 		cur, ok := s.documents.Get(snap.URI)
 		if !ok {
 			return []CodeAction{}, nil
