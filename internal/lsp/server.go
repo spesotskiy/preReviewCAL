@@ -69,6 +69,11 @@ type Server struct {
 	analysisMu sync.Mutex
 	analysis   map[string]*analysisState
 
+	// semMu guards the per-document parsed/semantic cache shared by E11.1
+	// navigation, hover, completion, rename, inlayHint and semanticTokens.
+	semMu    sync.Mutex
+	semCache map[string]*docSemantic
+
 	// state is touched only by the Serve read loop.
 	state lifecycle
 	wg    sync.WaitGroup
@@ -101,6 +106,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
 		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
 		analysis:       make(map[string]*analysisState),
+		semCache:       make(map[string]*docSemantic),
 		encoding:       PositionEncodingUTF16,
 		pending:        make(map[string]*inflight),
 		configLoader:   LoadConfigFile,

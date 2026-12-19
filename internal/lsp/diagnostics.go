@@ -119,6 +119,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	}
 	s.documents.Close(p.TextDocument.URI)
 	delete(s.analysis, key)
+	s.dropSemanticCache(key)
 	// Publishing under analysisMu guarantees a cancelled in-flight run cannot
 	// publish stale diagnostics after the close notification.
 	s.publishDiagnosticsNow(uri, nil, []LSPDiagnostic{})
