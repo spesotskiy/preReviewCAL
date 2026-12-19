@@ -9,6 +9,7 @@ import (
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // CAL052 (AA0181 + AA0233 + LC0081): only exact COUNT comparisons
@@ -110,14 +111,14 @@ func cal052VarParamNames(params []*cal.VarDecl) map[string]bool {
 }
 
 // cal052RecordReceiver resolves the token directly before a '.' to a Record
-// receiver key. Only direct receivers are considered (directReceiverInfo
-// refuses chains/call results), and bare Rec/xRec only when the object owns an
-// implicit record.
-func cal052RecordReceiver(tokens []cal.Token, i int, scope *localScope, osym *objectSymbols) (string, bool) {
+// receiver key using the semantic receiver resolution. Only direct receivers
+// are considered (semantic.DirectReceiverInfo refuses chains/call results),
+// and bare Rec/xRec only when the object owns an implicit record.
+func cal052RecordReceiver(tokens []cal.Token, i int, scope *semantic.Scope, osym *semantic.ObjectSymbols) (string, bool) {
 	if i < 0 || i >= len(tokens) {
 		return "", false
 	}
-	bt, _, ok := directReceiverInfo(tokens, i, scope, osym)
+	bt, _, ok := semantic.DirectReceiverInfo(tokens, i, scope, osym)
 	if !ok || !strings.EqualFold(bt, "Record") {
 		return "", false
 	}
@@ -127,9 +128,9 @@ func cal052RecordReceiver(tokens []cal.Token, i int, scope *localScope, osym *ob
 		case "REC", "XREC":
 			// A same-named declared variable/DataItem resolves via scope; the
 			// implicit Rec/xRec only exists when the object owns a record.
-			_, isVar := scope.lookupVar(lower)
-			_, isDataItem := osym.dataItems[lower]
-			if !isVar && !isDataItem && !osym.hasOwnRec {
+			isVar := scope != nil && scope.LookupVar(lower) != nil
+			isDataItem := osym.LookupDataItem(lower) != nil
+			if !isVar && !isDataItem && !osym.HasOwnRecord() {
 				return "", false
 			}
 		}
@@ -211,11 +212,70 @@ func cal052IsAssign(k cal.TokenKind) bool {
 	return false
 }
 
-// checkRecordAccessUnit analyzes one trigger/procedure body for CAL052.
+// recordBodySemantic returns the semantic scope/symbols for a record body,
+// falling back to the compatibility adapters when a test constructs a bare
+// recordBodyAnalysis.
+func recordBodySemantic(b *recordBodyAnalysis) (*semantic.Scope, *semantic.ObjectSymbols) {
+	if b == nil {
+		return nil, nil
+	}
+	if b.coreScope != nil && b.coreSymbols != nil {
+		return b.coreScope, b.coreSymbols
+	}
+	var scope *semantic.Scope
+	if b.scope != nil {
+		scope = b.scope.ensureCore()
+	}
+	var syms *semantic.ObjectSymbols
+	if b.coreSymbols != nil {
+		syms = b.coreSymbols
+	} else if b.scope != nil {
+		syms = b.scope.osym.semanticSymbols()
+	}
+	return scope, syms
+}
+
+func cal052LocalNames(b *recordBodyAnalysis) map[string]bool {
+	m := map[string]bool{}
+	if b != nil && b.unit != nil && len(b.unit.Decls) > 0 {
+		for _, sym := range b.unit.Decls {
+			if sym != nil && sym.Kind == semantic.SymLocalVar && sym.Name != "" {
+				m[strings.ToLower(sym.Name)] = true
+			}
+		}
+		return m
+	}
+	if b == nil {
+		return m
+	}
+	return cal052DeclNames(b.locals)
+}
+
+func cal052VarParams(b *recordBodyAnalysis) map[string]bool {
+	m := map[string]bool{}
+	if b != nil && b.unit != nil && len(b.unit.Decls) > 0 {
+		for _, sym := range b.unit.Decls {
+			if sym != nil && sym.Kind == semantic.SymParam && sym.IsVarParam && sym.Name != "" {
+				m[strings.ToLower(sym.Name)] = true
+			}
+		}
+		return m
+	}
+	if b == nil {
+		return m
+	}
+	return cal052VarParamNames(b.params)
+}
+
+// checkRecordAccessUnit analyzes one trigger/procedure body for CAL052 using
+// the semantic scope, symbols and WITH contexts.
 func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
-	scope, osym := b.scope, b.scope.osym
-	localNames, varParams := cal052DeclNames(b.locals), cal052VarParamNames(b.params)
-	tokens, withContexts := b.tokens, b.withContexts
+	scope, osym := recordBodySemantic(b)
+	localNames, varParams := cal052LocalNames(b), cal052VarParams(b)
+	tokens, withContexts := b.tokens, b.semanticWiths
+	if scope == nil || osym == nil {
+		return nil
+	}
 
 	recvs := make(map[string]*cal052Recv)
 	getRecv := func(key, display string) *cal052Recv {
@@ -370,20 +430,21 @@ func checkRecordAccessUnit(b *recordBodyAnalysis) []Diagnostic {
 				}
 				// Bare fields read the WITH target, except field-name arguments
 				// such as the first argument of SETRANGE.
-				ctx := withContextAt(withContexts, i)
-				if ctx.schema.HasField(lower) && !(atArgBoundary() && stack[len(stack)-1].fieldArg) {
-					if _, shadowed := scope.lookupVar(lower); !shadowed {
-						getRecv(strings.ToLower(ctx.name), ctx.name).dataUsed = true
+				ctx := semantic.WithContextAt(withContexts, i)
+				if ctx.Schema.HasField(lower) && !(atArgBoundary() && stack[len(stack)-1].fieldArg) {
+					if scope.LookupVar(lower) == nil {
+						getRecv(strings.ToLower(ctx.Name), ctx.Name).dataUsed = true
 					}
 				}
 				if tok.Kind == cal.TokIdent && cal052UnqualifiedMethods[strings.ToUpper(tok.Text)] {
-					vd, isVar := scope.lookupVar(lower)
+					sym := scope.LookupVar(lower)
+					isVar := sym != nil
 					next := cal.NextCode(tokens, i+1)
-					if (!isVar || strings.EqualFold(vd.BaseType, "Record")) &&
+					if (!isVar || strings.EqualFold(sym.Type.BaseType, "Record")) &&
 						(next == -1 || (tokens[next].Kind != cal.TokDot && tokens[next].Kind != cal.TokColon)) {
-						if ctx.schema != nil {
-							handleMethod(getRecv(strings.ToLower(ctx.name), ctx.name), i, i)
-						} else if !ctx.active && osym.hasOwnRec {
+						if ctx.Schema != nil {
+							handleMethod(getRecv(strings.ToLower(ctx.Name), ctx.Name), i, i)
+						} else if !ctx.Active && osym.HasOwnRecord() {
 							handleMethod(getRecv("rec", "Rec"), i, i)
 						}
 					}
@@ -441,8 +502,8 @@ type countComparison struct {
 }
 
 func visitCountComparisons(b *recordBodyAnalysis, visit func(countComparison)) {
-	scope, osym := b.scope, b.scope.osym
-	tokens, withContexts := b.tokens, b.withContexts
+	scope, osym := recordBodySemantic(b)
+	tokens, withContexts := b.tokens, b.semanticWiths
 	for i := range tokens {
 		tok := &tokens[i]
 		if tok.Kind != cal.TokIdent {
@@ -465,15 +526,15 @@ func visitCountComparisons(b *recordBodyAnalysis, visit func(countComparison)) {
 			}
 			display, startIdx = cal052Display(tokens, rIdx), rIdx
 		} else {
-			ctx := withContextAt(withContexts, i)
-			if ctx.schema != nil {
-				display = ctx.name
-			} else if !ctx.active && osym.hasOwnRec {
+			ctx := semantic.WithContextAt(withContexts, i)
+			if ctx.Schema != nil {
+				display = ctx.Name
+			} else if !ctx.Active && osym.HasOwnRecord() {
 				display = "Rec"
 			} else {
 				continue
 			}
-			if vd, isVar := scope.lookupVar("count"); isVar && !strings.EqualFold(vd.BaseType, "Record") {
+			if sym := scope.LookupVar("count"); sym != nil && !strings.EqualFold(sym.Type.BaseType, "Record") {
 				continue
 			}
 		}
@@ -546,6 +607,7 @@ func fixCountComparisonsMode(b *recordBodyAnalysis, analyze bool) ([]objectfile.
 	var diags []Diagnostic
 	var spans [][2]int
 	t := b.tokens
+	scope, syms := recordBodySemantic(b)
 	visitCountComparisons(b, func(m countComparison) {
 		first, last := t[m.first], t[m.last]
 		if m.receiver == m.method || first.Line != last.Line || !m.standalone(t) ||
@@ -554,11 +616,11 @@ func fixCountComparisonsMode(b *recordBodyAnalysis, analyze bool) ([]objectfile.
 		}
 		// Bare COUNT can also be a field. Leave ambiguous bare names
 		// and references in unexpanded WITH blocks for manual review.
-		if withContextAt(b.withContexts, m.method).active {
+		if semantic.WithContextAt(b.semanticWiths, m.method).Active {
 			return
 		}
 		if n := cal.NextCode(t, m.method+1); n < 0 || t[n].Kind != cal.TokLParen {
-			_, id, _ := directReceiverInfo(t, m.receiver, b.scope, b.scope.osym)
+			_, id, _ := semantic.DirectReceiverInfo(t, m.receiver, scope, syms)
 			schema := lookupTableSchema(b.obj, b.ws, id)
 			if schema == nil || schema.HasField("COUNT") || schema.HasProc("COUNT") {
 				return

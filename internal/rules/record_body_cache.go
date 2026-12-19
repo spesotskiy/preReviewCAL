@@ -4,6 +4,7 @@ import (
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // Call fixes and record checks share one read-only analysis, even for bodies with
@@ -18,6 +19,13 @@ type recordBodyAnalysis struct {
 	params       []*cal.VarDecl
 	tokens       []cal.Token
 	withContexts []*withRecordContext
+
+	// Semantic model / scope used by converted record rules.
+	model         *semantic.Model
+	unit          *semantic.Unit
+	coreScope     *semantic.Scope
+	coreSymbols   *semantic.ObjectSymbols
+	semanticWiths []*semantic.WithRecordContext
 }
 
 // One entry per trigger or procedure in Pass 10 traversal order. Identical
@@ -26,15 +34,23 @@ type recordBodyCache []recordBodyAnalysis
 
 func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope) recordBodyCache {
 	cs := obj.CodeSection()
-	osym := buildObjectSymbols(obj, cs)
+	model := semantic.Bind(obj, ws)
+	osym := objectSymbolsFromCore(model.Symbols)
 	var bodies recordBodyCache
-	add := func(body string, offset int, us *diffscope.UnitScope, params []*cal.VarDecl, ret *cal.VarDecl, locals *cal.VarSection) {
+	add := func(bodyStartAbs, bodyEndAbs int, us *diffscope.UnitScope, params []*cal.VarDecl, ret *cal.VarDecl, locals *cal.VarSection, unit *semantic.Unit) {
 		scope := buildLocalScope(params, ret, locals, osym)
-		tokens := cal.Lex(body)
+		tokens := model.TokensRelative(bodyStartAbs, bodyEndAbs)
+		coreScope := scope.ensureCore()
+		if unit != nil && unit.Scope != nil {
+			coreScope = unit.Scope
+		}
+		coreWiths := semantic.LexicalWithContexts(tokens, obj, ws, coreScope, model.Symbols)
 		bodies = append(bodies, recordBodyAnalysis{
-			obj: obj, ws: ws, offset: offset, changedLines: us.ChangedBodyLines(body),
+			obj: obj, ws: ws, offset: bodyStartAbs, changedLines: us.ChangedBodyLines(obj.Raw[bodyStartAbs:bodyEndAbs]),
 			scope: scope, locals: locals, params: params, tokens: tokens,
-			withContexts: lexicalWithContexts(tokens, obj, ws, scope, osym),
+			withContexts: adaptWithContexts(coreWiths),
+			model:        model, unit: unit, coreScope: coreScope, coreSymbols: model.Symbols,
+			semanticWiths: coreWiths,
 		})
 	}
 
@@ -53,7 +69,8 @@ func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInd
 				start = ls
 			}
 		}
-		add(tr.Raw[start:td.BodyEnd], tr.StartOffset+start, us, nil, nil, td.LocalVars)
+		unit := findModelUnit(model, semantic.UnitTrigger, tr.StartOffset+td.BodyStart)
+		add(tr.StartOffset+start, tr.StartOffset+td.BodyEnd, us, nil, nil, td.LocalVars, unit)
 	}
 	if cs != nil {
 		for _, proc := range cs.Procedures {
@@ -62,10 +79,28 @@ func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInd
 				continue
 			}
 			start := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			add(obj.Code.Raw[start:proc.BodyEnd], obj.Code.StartOffset+start, us, proc.Params, proc.ReturnVar, proc.LocalVars)
+			unit := findModelUnit(model, semantic.UnitProcedure, obj.Code.StartOffset+proc.BodyStart)
+			add(obj.Code.StartOffset+start, obj.Code.StartOffset+proc.BodyEnd, us, proc.Params, proc.ReturnVar, proc.LocalVars, unit)
 		}
 	}
 	return bodies
+}
+
+func findModelUnit(model *semantic.Model, kind semantic.UnitKind, bodyStart int) *semantic.Unit {
+	if model == nil {
+		return nil
+	}
+	for _, u := range model.Units {
+		if u.Kind == kind && u.BodyStart == bodyStart {
+			return u
+		}
+	}
+	for _, u := range model.Units {
+		if u.Kind == kind && u.BodyStart >= 0 && u.BodyEnd > bodyStart && u.BodyStart <= bodyStart {
+			return u
+		}
+	}
+	return nil
 }
 
 func (bodies recordBodyCache) check(fn func(*recordBodyAnalysis) []Diagnostic) []Diagnostic {
