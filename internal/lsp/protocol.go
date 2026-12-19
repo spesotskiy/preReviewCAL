@@ -84,10 +84,20 @@ type ServerInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// WorkspaceFolder identifies one workspace root sent by the client.
+type WorkspaceFolder struct {
+	URI  string `json:"uri"`
+	Name string `json:"name,omitempty"`
+}
+
 // InitializeParams is the params of the initialize request.
 type InitializeParams struct {
-	ClientInfo   ClientInfo         `json:"clientInfo"`
-	Capabilities ClientCapabilities `json:"capabilities"`
+	ClientInfo            ClientInfo         `json:"clientInfo"`
+	Capabilities          ClientCapabilities `json:"capabilities"`
+	RootURI               string             `json:"rootUri,omitempty"`
+	RootPath              string             `json:"rootPath,omitempty"`
+	WorkspaceFolders      []WorkspaceFolder  `json:"workspaceFolders,omitempty"`
+	InitializationOptions json.RawMessage    `json:"initializationOptions,omitempty"`
 }
 
 // ClientCapabilities lists the client capabilities the server reads.
@@ -106,9 +116,120 @@ type InitializeResult struct {
 	ServerInfo   *ServerInfo        `json:"serverInfo,omitempty"`
 }
 
+// TextDocumentSyncKind is the document synchronization mode.
+type TextDocumentSyncKind int
+
+const (
+	TextDocumentSyncKindNone        TextDocumentSyncKind = 0
+	TextDocumentSyncKindFull        TextDocumentSyncKind = 1
+	TextDocumentSyncKindIncremental TextDocumentSyncKind = 2
+)
+
+// SaveOptions configures didSave notifications.
+type SaveOptions struct {
+	IncludeText bool `json:"includeText,omitempty"`
+}
+
+// TextDocumentSyncOptions is the LSP 3.17 textDocumentSync server capability.
+type TextDocumentSyncOptions struct {
+	OpenClose         bool                 `json:"openClose,omitempty"`
+	Change            TextDocumentSyncKind `json:"change,omitempty"`
+	WillSave          bool                 `json:"willSave,omitempty"`
+	WillSaveWaitUntil bool                 `json:"willSaveWaitUntil,omitempty"`
+	Save              *SaveOptions         `json:"save,omitempty"`
+}
+
 // ServerCapabilities lists the capabilities the server advertises.
 type ServerCapabilities struct {
-	PositionEncoding PositionEncoding `json:"positionEncoding,omitempty"`
+	PositionEncoding PositionEncoding         `json:"positionEncoding,omitempty"`
+	TextDocumentSync *TextDocumentSyncOptions `json:"textDocumentSync,omitempty"`
+}
+
+// TextDocumentIdentifier identifies a document by URI.
+type TextDocumentIdentifier struct {
+	URI string `json:"uri"`
+}
+
+// VersionedTextDocumentIdentifier identifies a document at a version.
+type VersionedTextDocumentIdentifier struct {
+	URI     string `json:"uri"`
+	Version int    `json:"version"`
+}
+
+// TextDocumentItem is the full content of an opened document.
+type TextDocumentItem struct {
+	URI        string `json:"uri"`
+	LanguageID string `json:"languageId"`
+	Version    int    `json:"version"`
+	Text       string `json:"text"`
+}
+
+// TextDocumentContentChangeEvent is one didChange edit. A nil Range means
+// the whole document is replaced.
+type TextDocumentContentChangeEvent struct {
+	Range       *Range `json:"range,omitempty"`
+	RangeLength *int   `json:"rangeLength,omitempty"`
+	Text        string `json:"text"`
+}
+
+// DidOpenTextDocumentParams is the params of textDocument/didOpen.
+type DidOpenTextDocumentParams struct {
+	TextDocument TextDocumentItem `json:"textDocument"`
+}
+
+// DidChangeTextDocumentParams is the params of textDocument/didChange.
+type DidChangeTextDocumentParams struct {
+	TextDocument   VersionedTextDocumentIdentifier  `json:"textDocument"`
+	ContentChanges []TextDocumentContentChangeEvent `json:"contentChanges"`
+}
+
+// DidSaveTextDocumentParams is the params of textDocument/didSave.
+type DidSaveTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Text         *string                `json:"text,omitempty"`
+}
+
+// DidCloseTextDocumentParams is the params of textDocument/didClose.
+type DidCloseTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}
+
+// Diagnostic severity values defined by LSP.
+const (
+	DiagnosticSeverityError       = 1
+	DiagnosticSeverityWarning     = 2
+	DiagnosticSeverityInformation = 3
+	DiagnosticSeverityHint        = 4
+
+	// Aliases without the Diagnostic prefix, matching common LSP libraries.
+	SeverityError       = DiagnosticSeverityError
+	SeverityWarning     = DiagnosticSeverityWarning
+	SeverityInformation = DiagnosticSeverityInformation
+	SeverityHint        = DiagnosticSeverityHint
+)
+
+// Diagnostic tags defined by LSP.
+const (
+	DiagnosticTagUnnecessary = 1
+	DiagnosticTagDeprecated  = 2
+)
+
+// LSPDiagnostic is one entry of textDocument/publishDiagnostics.
+type LSPDiagnostic struct {
+	Range    Range  `json:"range"`
+	Severity int    `json:"severity"`
+	Code     string `json:"code,omitempty"`
+	Source   string `json:"source,omitempty"`
+	Message  string `json:"message"`
+	Tags     []int  `json:"tags,omitempty"`
+}
+
+// PublishDiagnosticsParams is the params of
+// textDocument/publishDiagnostics.
+type PublishDiagnosticsParams struct {
+	URI         string          `json:"uri"`
+	Version     *int            `json:"version,omitempty"`
+	Diagnostics []LSPDiagnostic `json:"diagnostics"`
 }
 
 // CancelParams is the params of the $/cancelRequest notification.
