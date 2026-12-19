@@ -23,7 +23,8 @@ const repoRoot = path.resolve(zedDir, '..', '..');
 const grammarDir = path.join(repoRoot, 'editors', 'tree-sitter-cal');
 const langDir = path.join(zedDir, 'languages', 'cal');
 const casesDir = path.join(repoRoot, 'testdata', 'cases');
-const goObjectfileParser = path.join(repoRoot, 'internal', 'objectfile', 'parser.go');
+const template = JSON.parse(readFileSync(path.join(repoRoot, '.prereviewcal.json'), 'utf8')).fileNaming.template;
+const suffix = path.extname(template).toLowerCase();
 
 const REPO_URL = 'https://github.com/spesotskiy/preReviewCAL';
 const NAV_OBJECT_TYPES = ['Table', 'Form', 'Report', 'Dataport', 'Codeunit', 'XMLport', 'MenuSuite', 'Page', 'Query'];
@@ -89,12 +90,6 @@ function tomlStringArray(block, key) {
   return [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1]);
 }
 
-function sameSet(a, b) {
-  const x = [...new Set(a)].sort();
-  const y = [...new Set(b)].sort();
-  return x.length === y.length && x.every((v, i) => v === y[i]);
-}
-
 // ---------------------------------------------------------------------------
 // S-expression helpers for .scm files
 // ---------------------------------------------------------------------------
@@ -152,7 +147,7 @@ function parseQueryOutput(stdout) {
   for (const line of stdout.split(/\r?\n/)) {
     if (!line.trim()) continue;
     if (!line.startsWith(' ')) {
-      fixture = line.trim().split(/[\\/]/).pop().replace(/\.cal$/, '');
+      fixture = line.trim().split(/[\\/]/).pop().slice(0, -suffix.length);
       if (!byFixture.has(fixture)) byFixture.set(fixture, []);
       pattern = -1;
       continue;
@@ -175,12 +170,12 @@ function parseQueryOutput(stdout) {
   return byFixture;
 }
 
-function walkTxt(dir) {
+function walkObjects(dir) {
   const out = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkTxt(full));
-    else if (entry.isFile() && entry.name.toLowerCase().endsWith('.txt')) out.push(full);
+    if (entry.isDirectory()) out.push(...walkObjects(full));
+    else if (entry.isFile() && entry.name.toLowerCase().endsWith(suffix)) out.push(full);
   }
   return out;
 }
@@ -195,7 +190,7 @@ function validateManifestAndConfig() {
   check('extension', 'schema_version = 1', /^schema_version\s*=\s*1\s*$/m.test(top));
   check('extension', 'id = "cal"', tomlString(top, 'id') === 'cal');
   check('extension', 'name = "C/AL (NAV 2017)"', tomlString(top, 'name') === 'C/AL (NAV 2017)');
-  check('extension', 'version = "0.2.0"', tomlString(top, 'version') === '0.2.0');
+  check('extension', 'version = "0.2.2"', tomlString(top, 'version') === '0.2.2');
   check('extension', 'repository = preReviewCAL URL', tomlString(top, 'repository') === REPO_URL);
 
   const grammar = section(ext, '[grammars.cal]');
@@ -228,13 +223,8 @@ function validateManifestAndConfig() {
   check('config', 'grammar = "cal"', tomlString(cfg, 'grammar') === 'cal');
 
   const suffixes = tomlStringArray(cfg, 'path_suffixes');
-  check('config', 'path_suffixes contains "cal"', suffixes.includes('cal'), suffixes.join(', '));
-  check(
-    'config',
-    'path_suffixes does NOT contain "txt"',
-    !suffixes.some((s) => /^(\*\.)?txt$/i.test(s)),
-    suffixes.join(', '),
-  );
+  check('config', 'no global suffix registrations', suffixes.length === 0);
+  check('config', 'headers cannot bypass fileNaming.template', !/^first_line_pattern\s*=/m.test(cfg));
   check('config', 'line_comments = ["// "]', tomlStringArray(cfg, 'line_comments').includes('// '));
   check(
     'config',
@@ -249,45 +239,39 @@ function validateManifestAndConfig() {
       /not_in\s*=\s*\["string",\s*"comment"\]/.test(cfg),
   );
 
-  const flpMatch = cfg.match(/^first_line_pattern\s*=\s*'([^']*)'\s*$/m);
-  const flp = flpMatch ? flpMatch[1] : '';
-  let re = null;
-  try {
-    re = new RegExp(flp);
-  } catch {
-    re = null;
-  }
-  check('config', 'first_line_pattern compiles', re !== null, flp);
-  if (re) {
-    const missed = NAV_OBJECT_TYPES.filter((t) => !re.test(`OBJECT ${t} 18 Customer`));
-    check('config', 'first_line_pattern matches all 9 NAV object types', missed.length === 0, missed.join(', ') || 'all 9');
-    const negatives = ['', 'OBJECT Foo 1 Bar', 'Hello world', 'OBJECT Table abc Name'];
-    const falsePositives = negatives.filter((s) => re.test(s));
-    check(
-      'config',
-      'first_line_pattern does not match ordinary text (4 negatives)',
-      falsePositives.length === 0,
-      falsePositives.map((s) => JSON.stringify(s)).join(', ') || 'none',
-    );
-    const txtFiles = walkTxt(casesDir);
-    const notMatched = txtFiles.filter((f) => !re.test(readFileSync(f, 'utf8').split(/\r?\n/)[0]));
-    check(
-      'config',
-      `first_line_pattern matches first line of every testdata object (${txtFiles.length} files)`,
-      txtFiles.length > 0 && notMatched.length === 0,
-      notMatched.map((f) => path.basename(f)).join(', ') || 'all',
-    );
-  }
+}
 
-  const goSource = readFileSync(goObjectfileParser, 'utf8');
-  const goMatch = goSource.match(/regexp\.MustCompile\(`\^OBJECT\\s\+\(([^)]*)\)/);
-  const zedTypes = flpMatch ? (flp.match(/\(([^)]*)\)/) || [])[1] : '';
-  check(
-    'config',
-    'object types equal objectHeaderRe in internal/objectfile/parser.go',
-    Boolean(goMatch) && sameSet(goMatch[1].split('|'), zedTypes.split('|')),
-    goMatch ? goMatch[1] : 'objectHeaderRe not found',
-  );
+function validateAssociations(tmp) {
+  const custom = '{prefix}_{id}_{name}.navobj';
+  writeFileSync(path.join(tmp, '.prereviewcal.json'), JSON.stringify({
+    fileNaming: { template: custom, typePrefixes: { Table: 'TAB' } },
+  }));
+  const headers = NAV_OBJECT_TYPES.map((type, i) => {
+    const name = `copy${i}.navobj`;
+    writeFileSync(path.join(tmp, name), `OBJECT ${type} 18 Customer\n`);
+    return name;
+  });
+  const samples = walkObjects(casesDir).map((source, i) => {
+    const name = `example${i}.navobj`;
+    copyFileSync(source, path.join(tmp, name));
+    return name;
+  });
+  for (const [name, text] of [
+    ['notes.navobj', 'Hello world'], ['bad.navobj', 'OBJECT Table abc Name'],
+    ['blank.navobj', ''], ['wrong.navobj', 'OBJECT Foo 1 Bar'],
+    ['other.txt', 'OBJECT Table 18 Customer'], ['other.cal', 'OBJECT Table 18 Customer'],
+  ]) writeFileSync(path.join(tmp, name), text);
+  const run = spawnSync('go', ['run', './cmd/prereviewcal', 'zed', tmp], { cwd: repoRoot, encoding: 'utf8' });
+  if (run.status !== 0) throw new Error(run.stderr || String(run.error));
+  const patterns = JSON.parse(run.stdout).file_types['C/AL'];
+  const matches = name => patterns.some(glob => path.posix.matchesGlob('project/' + name, glob));
+  check('associations', 'all nine header types', headers.every(matches));
+  check('associations', 'nonstandard names in testdata', samples.length > 0 && samples.every(matches), String(samples.length));
+  check('associations', 'custom prefix, extension, nested paths and case', matches('objects/TaB_42_Name.NAVOBJ'));
+  for (const name of ['notes.navobj','blank.navobj','bad.navobj','wrong.navobj','other.txt','other.cal',
+    't_42_Name.navobj','TAB_4x_Name.navobj','TAB_42_Name.txt','TAB_42_Name.navobj.bak']) {
+    check('associations', 'ignore ' + name, !matches(name));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -298,12 +282,12 @@ function buildFixtures(tmp) {
   const real = (key, rel) => {
     const src = path.join(casesDir, rel);
     if (!existsSync(src)) throw new Error(`fixture not found: ${src}`);
-    const dst = path.join(tmp, `${key}.cal`);
+    const dst = path.join(tmp, `${key}${suffix}`);
     copyFileSync(src, dst);
     return dst;
   };
   const synthetic = (key, text) => {
-    const dst = path.join(tmp, `${key}.cal`);
+    const dst = path.join(tmp, `${key}${suffix}`);
     writeFileSync(dst, text);
     return dst;
   };
@@ -369,7 +353,7 @@ function validateQueries(tmp, treeSitter) {
     summaries = [];
   }
   for (const key of keys) {
-    const summary = summaries.find((s) => path.basename(s.file).replace(/\.cal$/, '') === key);
+    const summary = summaries.find((s) => path.basename(s.file).slice(0, -suffix.length) === key);
     check('fixtures', `grammar parses ${key} without ERROR/MISSING`, Boolean(summary && summary.successful));
   }
 
@@ -478,6 +462,7 @@ function main() {
   const treeSitter = findTreeSitter();
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'zed-cal-validate-'));
   try {
+    validateAssociations(tmp);
     validateQueries(tmp, treeSitter);
   } finally {
     rmSync(tmp, { recursive: true, force: true });

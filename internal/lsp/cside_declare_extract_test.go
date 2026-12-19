@@ -46,7 +46,7 @@ func csideDeclTestOpen(t *testing.T, text string, enc PositionEncoding, st *work
 	srv.mu.Lock()
 	srv.encoding = enc
 	srv.mu.Unlock()
-	uri := "file:///C:/work/cside_decl_test.cal"
+	uri := "file:///C:/work/cside_decl_test.txt"
 	srv.Documents().Open(uri, "cal", 1, text)
 	doc, ok := srv.semanticForURI(uri)
 	if !ok || doc == nil || doc.Obj == nil || doc.Model == nil {

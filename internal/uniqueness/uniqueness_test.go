@@ -1,6 +1,8 @@
 package uniqueness
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -349,6 +351,82 @@ func TestBuildPlanDoesNotMutateInputs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(incoming, wantIncoming) {
 		t.Fatalf("incoming mutated: %+v", incoming)
+	}
+}
+
+func TestBuildPlanUsesConfiguredExtensionForRenameAndFiltering(t *testing.T) {
+	cfg := config.Default()
+	cfg.FileNaming.Template = "{prefix}{id} - {name}.navobj"
+	incoming := []Incoming{
+		{RelPath: "t50050 - Alpha.navobj", ObjectType: "Table", ID: 50050, ObjectName: "Alpha", IsNew: true},
+		{RelPath: "t50050 - Beta.navobj", ObjectType: "Table", ID: 50050, ObjectName: "Beta", IsNew: true},
+		{RelPath: "t50050 - Ignored.cal", ObjectType: "Table", ID: 50050, ObjectName: "Ignored CAL", IsNew: true},
+		{RelPath: "t50050 - Ignored.txt", ObjectType: "Table", ID: 50050, ObjectName: "Ignored TXT", IsNew: true},
+		{RelPath: "t50050 - Backup.navobj.bak", ObjectType: "Table", ID: 50050, ObjectName: "Backup", IsNew: true},
+	}
+	plan := BuildPlan(cfg, nil, incoming)
+	assertNoConflicts(t, plan)
+	if plan.ActionFor("t50050 - Alpha.navobj") != nil {
+		t.Fatal("Alpha (path-first) must keep the ID")
+	}
+	for _, ignored := range []string{"t50050 - Ignored.cal", "t50050 - Ignored.txt", "t50050 - Backup.navobj.bak"} {
+		if plan.ActionFor(ignored) != nil {
+			t.Fatalf("wrong extension %q must not be selected for rename", ignored)
+		}
+	}
+	assertAction(t, plan, "t50050 - Beta.navobj", "Table", 50050, 50051, "t50051 - Beta.navobj")
+	assertActionCount(t, plan, 1)
+
+	caseCfg := config.Default()
+	caseCfg.FileNaming.Template = "{prefix}{id} - {name}.navobj"
+	casePlan := BuildPlan(caseCfg, nil, []Incoming{
+		{RelPath: "t50050 - Alpha.navobj", ObjectType: "Table", ID: 50050, ObjectName: "Alpha", IsNew: true},
+		{RelPath: "t50050 - Beta.NAVOBJ", ObjectType: "Table", ID: 50050, ObjectName: "Beta", IsNew: true},
+	})
+	assertAction(t, casePlan, "t50050 - Beta.NAVOBJ", "Table", 50050, 50051, "t50051 - Beta.NAVOBJ")
+}
+
+func TestBaselineFromPathsUsesConfiguredExtensionAndHeader(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"t50050 - Standard.navobj": "OBJECT Table 50050 Standard\n{\n}\n",
+		"custom name.navobj":       "OBJECT Table 50051 Nonstandard\n{\n}\n",
+		"ignored.cal":              "OBJECT Table 50052 Ignored CAL\n{\n}\n",
+		"ignored.txt":              "OBJECT Table 50053 Ignored TXT\n{\n}\n",
+		"backup.navobj.bak":        "OBJECT Table 50054 Backup\n{\n}\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := make([]string, 0, len(files))
+	for name := range files {
+		paths = append(paths, name)
+	}
+	naming := config.Default().FileNaming
+	naming.Template = "{prefix}{id} - {name}.navobj"
+	baseline := baselineFromPaths(dir, "", paths, naming, nil)
+	got := make(map[string]BaselineObject, len(baseline))
+	for _, b := range baseline {
+		got[b.Path] = b
+	}
+	if len(got) != 2 {
+		t.Fatalf("baseline = %+v, want only the two .navobj files", baseline)
+	}
+	standard := got["t50050 - Standard.navobj"]
+	if standard.ObjectType != "Table" || standard.ID != 50050 {
+		t.Fatalf("standard baseline = %+v", standard)
+	}
+	nonstandard := got["custom name.navobj"]
+	if nonstandard.ObjectType != "Table" || nonstandard.ID != 50051 {
+		t.Fatalf("non-standard baseline must come from its header, got %+v", nonstandard)
+	}
+
+	defaultNaming := config.Default().FileNaming
+	defaultBaseline := baselineFromPaths(dir, "", []string{"ignored.cal", "ignored.txt", "custom name.navobj"}, defaultNaming, nil)
+	if len(defaultBaseline) != 1 || defaultBaseline[0].Path != "ignored.txt" {
+		t.Fatalf("default baseline = %+v, want only the .txt file", defaultBaseline)
 	}
 }
 

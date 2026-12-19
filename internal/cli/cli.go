@@ -40,6 +40,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runGitLabReview(args[1:], stdout, stderr)
 	case "lsp":
 		return runLSPCommand(args[1:], os.Stdin, stdout, stderr)
+	case "zed":
+		return runZedCommand(args[1:], stdout, stderr)
 	case "finsql":
 		return runFinsqlCommand(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -60,6 +62,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal check [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
+	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
 	fmt.Fprintln(w, "  prereviewcal version (or --version)")
 	fmt.Fprintln(w, "")
@@ -68,7 +71,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --diff                      Print unified diff (with 'fix', dry-run without writing files)")
 	fmt.Fprintln(w, "  --format <fmt>              Output format for 'check': text (default), json, codequality")
 	fmt.Fprintln(w, "  --output <path>             Write 'check' output to file instead of stdout")
-	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object .txt or .cal files (schemas for WITH/CAL005);")
+	fmt.Fprintln(w, "  --symbols-dir <dir>         Directory with NAV object files matching fileNaming.template (schemas for WITH/CAL005);")
 	fmt.Fprintln(w, "                              REQUIRED when rule CAL005 is enabled (or set \"symbolsDir\" in config)")
 	fmt.Fprintln(w, "  --verbose                   Print all applied fixes in addition to warnings")
 	fmt.Fprintln(w, "  --language <lang>           Output language for terminal reports and GitLab comments: rus (default), enu")
@@ -97,7 +100,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	showDiff := fs.Bool("diff", false, "print unified diff")
 	formatFlag := fs.String("format", "text", "output format for 'check': text, json, codequality")
 	outputPath := fs.String("output", "", "write 'check' output to file instead of stdout")
-	symbolsDir := fs.String("symbols-dir", "", "directory containing NAV table .txt or .cal files")
+	symbolsDir := fs.String("symbols-dir", "", "directory containing NAV object files matching the configured extension")
 	verbose := fs.Bool("verbose", false, "print all fixed diagnostics")
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 	onlyRules := fs.String("only", "", "comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
@@ -196,7 +199,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		symDir = cfg.SymbolsDir
 	}
 	if cfg.IsRuleEnabled(config.RuleNoWith) && symDir == "" {
-		fmt.Fprintln(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object .txt or .cal files (or set \"symbolsDir\" in .prereviewcal.json, or disable CAL005).")
+		fmt.Fprintf(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object %s files (or set \"symbolsDir\" in .prereviewcal.json, or disable CAL005).\n", cfg.FileNaming.Extension())
 		return 2
 	}
 	if info, statErr := os.Stat(symDir); symDir != "" && !isGitMode && (statErr != nil || !info.IsDir()) {
@@ -220,7 +223,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 2
 		}
-		if err := out.protectSymbols(symDir); err != nil {
+		if err := out.protectSymbols(symDir, cfg.FileNaming); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
@@ -290,6 +293,10 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 				fmt.Fprintln(stderr, err)
 				return 2
 			}
+		}
+		if err := protectExplicitFileTargets(p.output, p.targets); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
 		}
 	}
 	if structured {
@@ -461,7 +468,7 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, snap
 func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer, out *checkOutput) int {
 	structured := outFormat != "" && outFormat != "text"
 	lang := cfg.LanguageValue()
-	files, err := collectObjectFiles(targets)
+	files, err := collectObjectFiles(targets, cfg.FileNaming)
 	if err != nil {
 		fmt.Fprintf(stderr, "error scanning targets: %v\n", err)
 		return 2
@@ -473,6 +480,10 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 				return 2
 			}
 		}
+		if err := protectExplicitFileTargets(out, targets); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	if len(files) == 0 {
 		if structured {
@@ -483,7 +494,7 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 			}
 			return 0
 		}
-		fmt.Fprintln(stderr, i18n.Format(lang, i18n.UICLINoTxtFiles))
+		fmt.Fprintln(stderr, i18n.Format(lang, i18n.UICLINoObjectFiles, cfg.FileNaming.Extension()))
 		return 0
 	}
 
@@ -687,16 +698,28 @@ func loadConfig(explicit string, firstTarget string) (*config.Config, string, er
 // loadConfigFile is loadConfig that also returns the loaded config file path
 // ("" when built-in defaults are used).
 func loadConfigFile(explicit string, firstTarget string) (*config.Config, string, string, error) {
-	if explicit != "" {
-		cfg, err := config.Load(explicit)
-		if err != nil {
-			return nil, "", "", err
-		}
-		dir := configDirFor(explicit)
-		resolveSymbolsDir(cfg, dir)
-		return cfg, dir, explicit, nil
+	path := explicit
+	if path == "" {
+		path = projectConfigPath(firstTarget)
 	}
-	// Auto-discover .prereviewcal.json from target directory upward, then CWD.
+	if path == "" {
+		if _, err := os.Stat(".prereviewcal.json"); err != nil {
+			return config.Default(), "", "", nil
+		}
+		path = ".prereviewcal.json"
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, "", "", err
+	}
+	dir := configDirFor(path)
+	resolveSymbolsDir(cfg, dir)
+	return cfg, dir, path, nil
+}
+
+// projectConfigPath looks only in the target and its ancestors. Generating
+// settings for a different project must never inherit the caller's config.
+func projectConfigPath(firstTarget string) string {
 	searchDir := firstTarget
 	if info, err := os.Stat(searchDir); err == nil && !info.IsDir() {
 		searchDir = filepath.Dir(searchDir)
@@ -706,12 +729,7 @@ func loadConfigFile(explicit string, firstTarget string) (*config.Config, string
 		for {
 			candidate := filepath.Join(dir, ".prereviewcal.json")
 			if _, err := os.Stat(candidate); err == nil {
-				cfg, err := config.Load(candidate)
-				if err != nil {
-					return nil, "", "", err
-				}
-				resolveSymbolsDir(cfg, dir)
-				return cfg, dir, candidate, nil
+				return candidate
 			}
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -720,16 +738,7 @@ func loadConfigFile(explicit string, firstTarget string) (*config.Config, string
 			dir = parent
 		}
 	}
-	if _, err := os.Stat(".prereviewcal.json"); err == nil {
-		cfg, err := config.Load(".prereviewcal.json")
-		if err != nil {
-			return nil, "", "", err
-		}
-		dir := configDirFor(".prereviewcal.json")
-		resolveSymbolsDir(cfg, dir)
-		return cfg, dir, ".prereviewcal.json", nil
-	}
-	return config.Default(), "", "", nil
+	return ""
 }
 
 // configDirFor returns the absolute directory containing a config file path.
@@ -785,7 +794,7 @@ func resolveSymbolsDir(cfg *config.Config, baseDir string) {
 	}
 }
 
-func collectObjectFiles(targets []string) ([]string, error) {
+func collectObjectFiles(targets []string, naming config.FileNamingConfig) ([]string, error) {
 	var files []string
 	seen := make(map[string]bool)
 
@@ -795,7 +804,7 @@ func collectObjectFiles(targets []string) ([]string, error) {
 			return nil, err
 		}
 		if !info.IsDir() {
-			if !seen[t] {
+			if naming.IsObjectFile(t) && !seen[t] {
 				seen[t] = true
 				files = append(files, t)
 			}
@@ -805,7 +814,7 @@ func collectObjectFiles(targets []string) ([]string, error) {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			if config.IsObjectFile(d.Name()) {
+			if naming.IsObjectFile(d.Name()) {
 				if !seen[path] {
 					seen[path] = true
 					files = append(files, path)
@@ -818,4 +827,17 @@ func collectObjectFiles(targets []string) ([]string, error) {
 		}
 	}
 	return files, nil
+}
+
+// protectExplicitFileTargets keeps an explicit file target safe from --output
+// even when its extension is not selected for analysis.
+func protectExplicitFileTargets(out *checkOutput, targets []string) error {
+	for _, target := range targets {
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			if err := out.protect(target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

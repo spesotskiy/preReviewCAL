@@ -215,11 +215,13 @@ func (idx *WorkspaceIndex) tableNameIndex() map[string]int {
 		if key.objectType != "Table" || knownIDs[key.id] || path == "" {
 			continue
 		}
-		objType, id, name, ok := idx.naming.ParseFilename(path)
-		if !ok || !strings.EqualFold(objType, "Table") || id != key.id || name == "" {
+		if objType, id, name, ok := idx.naming.ParseFilename(path); ok && strings.EqualFold(objType, "Table") && id == key.id && name != "" {
+			add(name, id)
 			continue
 		}
-		add(name, id)
+		if name := idx.headerNames[key]; name != "" {
+			add(name, key.id)
+		}
 	}
 	return names
 }

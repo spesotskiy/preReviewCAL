@@ -43,7 +43,7 @@ func TestWave9QuickFixAndRecovery(t *testing.T) {
 		})
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/wave9.cal"
+	uri := "file:///C:/work/wave9.txt"
 	p := openCodeActionDoc(t, c, uri, doc)
 	if len(p.Diagnostics) != 2 || !hasCode(p.Diagnostics, "CAL014") || !hasCode(p.Diagnostics, "CAL051") {
 		t.Fatalf("unexpected diagnostics: %+v", p.Diagnostics)

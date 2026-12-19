@@ -1,6 +1,6 @@
 id = "cal"
 name = "C/AL (NAV 2017)"
-version = "0.2.0"
+version = "0.2.2"
 schema_version = 1
 authors = ["spesotskiy"]
 description = "C/AL (NAV 2017) support for Zed: tree-sitter highlighting, outline, folds, indents, embedded XML for RDLDATA/WORDLAYOUT, and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql)."

@@ -55,7 +55,7 @@ func csideTplMakeDoc(t *testing.T, text string, enc PositionEncoding) *docSemant
 	head, _ := objectfile.SplitRawLayoutTail([]byte(raw))
 	obj, _ := objectfile.Parse(head)
 	return &docSemantic{
-		URI:      "file:///C:/work/cside_tpl_test.cal",
+		URI:      "file:///C:/work/cside_tpl_test.txt",
 		Encoding: enc,
 		BOM:      bom,
 		Text:     text,

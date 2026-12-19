@@ -84,7 +84,7 @@ func (p *Plan) ActionFor(relPath string) *Action {
 }
 
 // BaselineFromGitRef builds the baseline ID set from the tree of a git ref:
-// all object files matching the fileNaming template, keyed by parsed filename ID.
+// object files with the configured extension, identified by filename or header.
 func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]BaselineObject, error) {
 	return BaselineFromGitRefExcluding(repoDir, ref, naming, nil)
 }
@@ -92,7 +92,7 @@ func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]
 // BaselineFromGitRefExcluding builds a baseline from a pinned tree while
 // excluding paths whose claims are supplied by the incoming side.
 func BaselineFromGitRefExcluding(repoDir, ref string, naming config.FileNamingConfig, excludeRel map[string]bool) ([]BaselineObject, error) {
-	paths, err := gitdiff.LsTreeTxt(repoDir, ref)
+	paths, err := gitdiff.LsTreeObjects(repoDir, ref, naming)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-tree %s: %w", ref, err)
 	}
@@ -102,7 +102,7 @@ func BaselineFromGitRefExcluding(repoDir, ref string, naming config.FileNamingCo
 // BaselineFromWorktree builds the baseline from current repo files (git ls-files),
 // excluding the diff-changed paths (their claims come from the incoming side).
 func BaselineFromWorktree(repoDir string, naming config.FileNamingConfig, excludeRel map[string]bool) ([]BaselineObject, error) {
-	paths, err := gitdiff.LsFilesTxt(repoDir)
+	paths, err := gitdiff.LsTrackedObjects(repoDir, naming)
 	if err != nil {
 		return nil, err
 	}
@@ -111,15 +111,34 @@ func BaselineFromWorktree(repoDir string, naming config.FileNamingConfig, exclud
 
 func baselineFromPaths(repoDir, ref string, paths []string, naming config.FileNamingConfig, exclude map[string]bool) []BaselineObject {
 	var out []BaselineObject
+	reader := gitdiff.NewBlobReader(repoDir)
+	defer reader.Close()
 	for _, p := range paths {
-		if exclude != nil && exclude[strings.ToLower(filepath.ToSlash(p))] {
+		slashPath := filepath.ToSlash(p)
+		if exclude != nil && exclude[strings.ToLower(slashPath)] {
+			continue
+		}
+		if !naming.IsObjectFile(slashPath) {
 			continue
 		}
 		objType, id, _, ok := naming.ParseFilename(p)
 		if !ok || objType == "" {
-			continue
+			// Non-standard filenames are still object files: their header
+			// carries the object type and ID.
+			if ref == "" {
+				objType, id, _, ok, _ = objectfile.ReadHeader(filepath.Join(repoDir, filepath.FromSlash(slashPath)))
+			} else {
+				data, err := reader.Read(ref + ":" + slashPath)
+				if err != nil {
+					continue
+				}
+				objType, id, _, ok = objectfile.ParseHeader(data)
+			}
+			if !ok || objType == "" || id <= 0 {
+				continue
+			}
 		}
-		out = append(out, BaselineObject{ObjectType: objType, ID: id, Path: filepath.ToSlash(p)})
+		out = append(out, BaselineObject{ObjectType: objType, ID: id, Path: slashPath})
 	}
 	return out
 }
@@ -172,8 +191,12 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 		addClaim(b.ObjectType, b.ID, b.Path)
 	}
 
-	inc := make([]Incoming, len(incoming))
-	copy(inc, incoming)
+	inc := make([]Incoming, 0, len(incoming))
+	for _, f := range incoming {
+		if cfg.FileNaming.IsObjectFile(f.RelPath) {
+			inc = append(inc, f)
+		}
+	}
 	sort.SliceStable(inc, func(i, j int) bool {
 		if inc[i].IsNew != inc[j].IsNew {
 			return !inc[i].IsNew
@@ -227,11 +250,9 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 		}
 		addClaim(f.ObjectType, newID, f.RelPath)
 		filename := cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName)
-		// Renumbering a source must not convert an editor file to a NAV
-		// export (or vice versa). Keep custom, non-source templates intact.
-		if config.IsObjectFile(filename) && config.IsObjectFile(f.RelPath) {
-			filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + filepath.Ext(f.RelPath)
-		}
+		// Keep the spelling of the matching suffix on case-sensitive filesystems.
+		filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + filepath.Ext(f.RelPath)
+
 		plan.Actions[f.RelPath] = &Action{
 			RelPath:     f.RelPath,
 			ObjectType:  canonical(f.ObjectType),

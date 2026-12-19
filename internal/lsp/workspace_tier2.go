@@ -125,7 +125,7 @@ func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, sa
 	wsSnap, changed := st.SetOverlay(key, snap.Path, snap.Text)
 	// A file watcher may never fire. Refresh the disk fallback for didClose
 	// while the open buffer still has priority.
-	if saved && config.IsObjectFile(snap.Path) {
+	if saved && st.IsObjectFile(snap.Path) {
 		var diskChanged []workspace.ObjectKey
 		wsSnap, diskChanged = st.NotifyFileChanged(snap.Path)
 		changed = append(changed, diskChanged...)
@@ -176,14 +176,11 @@ func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.Ra
 			}
 			continue
 		}
-		if strings.EqualFold(filepath.Ext(path), ".json") {
-			if s.finsql != nil && ev.Type != FileChangeTypeDeleted &&
-				finsqlResultNameRe.MatchString(filepath.Base(path)) {
-				s.finsql.HandleWatchedFile(path)
-			}
-			continue
+		// A project may use {type}{id}.json for its source files too.
+		if s.finsql != nil && ev.Type != FileChangeTypeDeleted && finsqlResultNameRe.MatchString(filepath.Base(path)) {
+			s.finsql.HandleWatchedFile(path)
 		}
-		if st == nil || !config.IsObjectFile(path) {
+		if st == nil || !st.IsObjectFile(path) {
 			continue
 		}
 		var snap *workspace.Snapshot

@@ -33,10 +33,10 @@ func initTestGitRepo(t *testing.T) string {
 func TestBlobReaderBatchAndLifecycle(t *testing.T) {
 	repo := initTestGitRepo(t)
 	files := map[string][]byte{
-		"empty.txt":                  {},
-		"crlf.txt":                   []byte("line1\r\nline2\r\n"),
-		"binary.bin":                 {0x00, 0x01, 0x0a, 0xff, 0x0d, 0x0a},
-		"dir with space/объект.txt":  []byte("OBJECT Table 50100 Test\r\n"),
+		"empty.txt":                 {},
+		"crlf.txt":                  []byte("line1\r\nline2\r\n"),
+		"binary.bin":                {0x00, 0x01, 0x0a, 0xff, 0x0d, 0x0a},
+		"dir with space/объект.txt": []byte("OBJECT Table 50100 Test\r\n"),
 	}
 	for rel, content := range files {
 		full := filepath.Join(repo, filepath.FromSlash(rel))

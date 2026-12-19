@@ -235,13 +235,17 @@ func TestStoreDiskChangedDeletedAndSnapshotImmutability(t *testing.T) {
 	}
 }
 
-func TestWorkspaceDiscoversCALOnColdAndWarmLoad(t *testing.T) {
+func TestWorkspaceDiscoversTemplateExtensionOnColdAndWarmLoad(t *testing.T) {
 	dir, cache := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(dir, "t36 - Customer.CAL"), tableSource(36, "Customer", "No", 20))
-	writeFile(t, filepath.Join(dir, "t37 - Vendor.txt"), tableSource(37, "Vendor", "No", 10))
-	writeFile(t, filepath.Join(dir, "t38 - Backup.cal.bak"), tableSource(38, "Backup", "No", 5))
+	naming := navobjFileNaming()
+	writeFile(t, filepath.Join(dir, "t36 - Customer.NAVOBJ"), tableSource(36, "Customer", "No", 20))
+	writeFile(t, filepath.Join(dir, "custom vendor.navobj"), tableSource(37, "Vendor", "No", 10))
+	writeFile(t, filepath.Join(dir, "t38 - Backup.navobj.bak"), tableSource(38, "Backup", "No", 5))
+	writeFile(t, filepath.Join(dir, "t39 - Legacy.txt"), tableSource(39, "Legacy Txt", "No", 5))
+	writeFile(t, filepath.Join(dir, "t40 - Legacy.cal"), tableSource(40, "Legacy Cal", "No", 5))
 	for _, mode := range []string{"uncached", "cold", "warm"} {
-		st := NewStore(config.Default().FileNaming)
+		st := NewStore(naming)
+		cachedLoadParseCount.Store(0)
 		var snap *Snapshot
 		var err error
 		if mode == "uncached" {
@@ -252,11 +256,29 @@ func TestWorkspaceDiscoversCALOnColdAndWarmLoad(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(snap.Entries()) != 2 || snap.Entry("Table", 37) == nil || snap.Entry("Table", 38) != nil {
+		switch mode {
+		case "cold":
+			if got := cachedLoadParseCount.Load(); got != 2 {
+				t.Fatalf("cold parse count = %d, want 2", got)
+			}
+		case "warm":
+			if got := cachedLoadParseCount.Load(); got != 0 {
+				t.Fatalf("warm parse count = %d, want 0", got)
+			}
+		}
+		if len(snap.Entries()) != 2 || snap.Entry("Table", 36) == nil || snap.Entry("Table", 37) == nil {
 			t.Fatalf("%s: unexpected entries %v", mode, snap.Entries())
+		}
+		for _, id := range []int{38, 39, 40} {
+			if snap.Entry("Table", id) != nil || snap.WorkspaceIndex().LookupTable(id) != nil {
+				t.Fatalf("%s: negative extension object Table %d was discovered", mode, id)
+			}
 		}
 		if got := snap.SearchSymbols("t36", 10); len(got) != 1 || got[0].Name != "Table 36 Customer" {
 			t.Fatalf("%s: search t36 = %+v", mode, got)
+		}
+		if got := snap.SearchSymbols("t37", 10); len(got) != 1 || got[0].Name != "Table 37 Vendor" {
+			t.Fatalf("%s: search t37 = %+v", mode, got)
 		}
 	}
 }

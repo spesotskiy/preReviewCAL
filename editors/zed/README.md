@@ -8,7 +8,7 @@
 
 ### Язык (E6.1)
 
-- **Автоопределение языка**: файлы с расширением `.cal` и файлы, у которых первая строка `OBJECT <Type> <id> ...` (Table, Form, Report, Dataport, Codeunit, XMLport, MenuSuite, Page, Query).
+- **Определение языка по проекту**. Для настройки выполните `prereviewcal zed --write` в корне проекта NAV. [Как обновить ассоциации](#ассоциации-файлов-проекта).
 - **Подсветка синтаксиса**: комментарии, строки, ключевые слова, типы, вызовы, встроенные функции и методы, свойства, переменные и параметры.
 - **Outline**: объект, секции (`PROPERTIES`, `FIELDS`, `CONTROLS` и т.д.), триггеры, процедуры.
 - **Сворачивание** (folds): объект, секции, процедуры, триггеры, блоки `BEGIN/END`, `CASE`, `REPEAT`.
@@ -17,7 +17,7 @@
 - **Text objects**: процедуры и триггеры (функции), объект (класс), комментарии.
 - **Вложенный XML**: содержимое `RDLDATA` и `WORDLAYOUT` подсвечивается как XML (injections).
 
-### Языковой сервер (`v0.2.0`)
+### Языковой сервер (`v0.2.2`)
 
 - Zed запускает `prereviewcal lsp` для языка C/AL (`[language_servers.prereviewcal]` в `extension.toml`). Сервер работает через stdio (UTF-8 / UTF-16).
 - **Диагностики (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`), правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах), кросс-файловые проверки на несохранённых буферах, а также публикация ошибок компиляции `finsql` из `.prereviewcal/compile/*.json` (`source = "finsql"`). Включение диагностик форматирования (`CAL030`–`CAL034`): `initialization_options.showFormatDiagnostics` (по умолчанию выключено).
@@ -32,7 +32,7 @@ editors/zed/
   extension.toml                 манифест; грамматика cal (rev зафиксирован); сервер prereviewcal
   Cargo.toml                     пакет Rust-расширения (zed_extension_api 0.3)
   src/lib.rs                     запуск prereviewcal lsp: поиск и загрузка бинарника
-  languages/cal/config.toml      имя, суффиксы, first_line_pattern, комментарии, скобки
+  languages/cal/config.toml      имя языка, комментарии, скобки
   languages/cal/*.scm            highlights, outline, brackets, indents, folds, textobjects, injections
   scripts/install-dev.ps1        dev-копия для локальной установки (Windows PowerShell 5.1 / PowerShell 7+)
   scripts/validate-queries.mjs   проверка конфигов и всех запросов против грамматики
@@ -182,21 +182,22 @@ cargo build --release --target wasm32-wasip1
 
 `cargo check` проверяет код на хост-платформе, `cargo build --target wasm32-wasip1` собирает WASM-модуль в `target\wasm32-wasip1\release\zed_cal.wasm`. Каталог `target/` игнорируется git (`editors/zed/.gitignore`).
 
-## Автоопределение `.txt`
+## Ассоциации файлов проекта
 
-Экспорты NAV имеют расширение `.txt`, которое в Zed по умолчанию относится к Plain Text. Расширение **не** регистрирует `txt` в `path_suffixes` (чтобы не перехватывать обычные текстовые файлы). Вместо этого `first_line_pattern` проверяет первую строку файла: `OBJECT <Type> <id> ...`. Пустые файлы, `Hello world` и строки вроде `OBJECT Table abc Name` не распознаются.
+Zed выбирает язык до запуска сервера. Из корня проекта NAV с `.prereviewcal.json` выполните команды с сервером версии 0.2.2.
 
-Если Zed оставляет `.txt` как Plain Text, назначьте тип явно. Для папки с экспортами NAV создайте `.zed/settings.json` в проекте:
-
-```json
-{
-  "file_types": {
-    "C/AL": ["*.txt"]
-  }
-}
+```powershell
+prereviewcal zed          # посмотреть правила
+prereviewcal zed --write  # сохранить в .zed/settings.json
 ```
 
-`*.txt` затронет все текстовые файлы в проекте, поэтому используйте такой параметр только в проектах с объектами NAV. Для одного файла: нижняя панель → `Select Language` → `C/AL`.
+Команда заменяет только значение `file_types["C/AL"]`. Другие параметры сохраняются, форматирование JSON может измениться. Для настроек с комментариями или завершающими запятыми используйте вывод первой команды и перенесите правила вручную. Если файл не удалось разобрать, запись отменяется.
+
+- При стандартном шаблоне `{prefix}{id} - {name}.txt` пустой `c50000 - New Codeunit.txt` получит язык C/AL. Обычный `notes.txt` останется текстом.
+- При шаблоне `{prefix}_{id}_{name}.navobj` и префиксе Table `TAB` подойдёт `TAB_18_Customer.NAVOBJ`. Учитываются имена с числовым ID от 1 до 10 цифр.
+- Для остальных имён с тем же расширением команда проверяет первую строку. Например, для существующего `copy.navobj` с заголовком `OBJECT Table 18 Customer` добавляется отдельная привязка.
+
+Повторите команду с `--write` после изменения `fileNaming.template` или `typePrefixes`, а также при добавлении, удалении или переименовании объектов с нестандартными именами. Переоткройте файлы в Zed. Для одного файла язык можно выбрать вручную в нижней панели через `Select Language`.
 
 ## Диагностика
 
@@ -214,8 +215,8 @@ node editors/zed/scripts/validate-queries.mjs
 
 Скрипт проверяет:
 
-- `extension.toml`: схема, версия `0.2.0`, `rev` (40-символьный SHA, существует в git, совпадает с рабочим деревом), `path` с `src/parser.c`.
-- `config.toml`: суффиксы без `txt`, `first_line_pattern` (9 типов объектов, негативные строки, все `.txt` из `testdata/`, совпадение с `objectHeaderRe` из `internal/objectfile/parser.go`).
+- `extension.toml`, версию `0.2.2`, привязку грамматики к коммиту и наличие парсера.
+- Отсутствие глобальных привязок в `config.toml` и работу `prereviewcal zed` для девяти типов объектов, нестандартного расширения, реальных заголовков и посторонних файлов. Для запуска нужны Go и Node.js с `path.matchesGlob`.
 - Все 7 `.scm` компилируются через `tree-sitter query` и дают ожидаемые захваты на реальных объектах из `testdata/` и на синтетическом отчёте с `RDLDATA` (и без него).
 
 Проверка Rust-части (`cargo check`, сборка под `wasm32-wasip1`) в скрипт не входит: она требует Rust-тулчейна, см. «Сборка Rust-части вручную».

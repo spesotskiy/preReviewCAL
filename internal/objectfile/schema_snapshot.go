@@ -1,7 +1,9 @@
 package objectfile
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,6 +24,7 @@ type sourceLoad struct {
 type SchemaSource struct {
 	ObjectType string
 	ID         int
+	Name       string // optional object name parsed from the header
 	Path       string // optional descriptive path, also used by ListObjects
 	Read       func() ([]byte, error)
 	duplicate  bool // multiple disk paths with this key
@@ -77,6 +80,9 @@ func PrepareWorkspaceIndex(naming config.FileNamingConfig, overlayInputs [][]byt
 		idx.sources[key] = source
 		idx.sourceLoads[key] = &sourceLoad{}
 		idx.byPath[key] = source.Path
+		if source.Name != "" {
+			idx.headerNames[key] = source.Name
+		}
 	}
 	return idx, nil
 }
@@ -91,18 +97,21 @@ func schemaFromSource(data []byte, want schemaKey) *TableSchema {
 }
 
 // SymbolsDirSources returns deterministic lazy sources for object files in a
-// symbols directory. Files sharing a parsed filename key are ordered by
-// slash-normalized relative path; the lexicographically first file is kept.
+// symbols directory. Candidate files are filtered by the effective template
+// extension; objects are keyed by the configured filename template or, for
+// nonstandard names, by their OBJECT header. Files sharing an object key are
+// ordered by slash-normalized relative path; the lexicographically first file
+// is kept.
 func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSource {
 	if dir == "" {
 		return nil
 	}
 	var paths []string
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
-		if config.IsObjectFile(d.Name()) {
+		if naming.IsObjectFile(d.Name()) {
 			paths = append(paths, path)
 		}
 		return nil
@@ -115,7 +124,14 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 	var sources []SchemaSource
 	seen := make(map[schemaKey]int)
 	for _, path := range paths {
-		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))
+		objType, id, name, ok := naming.ParseFilename(filepath.Base(path))
+		if !ok || objType == "" || id <= 0 {
+			var err error
+			objType, id, name, ok, err = ReadHeader(path)
+			if err != nil {
+				continue
+			}
+		}
 		if !ok || objType == "" || id <= 0 {
 			continue
 		}
@@ -129,9 +145,28 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 		sources = append(sources, SchemaSource{
 			ObjectType: objType,
 			ID:         id,
+			Name:       name,
 			Path:       sourcePath,
 			Read:       func() ([]byte, error) { return os.ReadFile(sourcePath) },
 		})
 	}
 	return sources
+}
+
+// ReadHeader reads only the first line, even for reports with large layouts.
+func ReadHeader(path string) (objectType string, id int, name string, ok bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", 0, "", false, err
+	}
+	defer f.Close()
+	line, partial, err := bufio.NewReader(f).ReadLine()
+	if err != nil && err != io.EOF {
+		return "", 0, "", false, err
+	}
+	if partial {
+		return "", 0, "", false, nil
+	}
+	objectType, id, name, ok = ParseHeader(line)
+	return objectType, id, name, ok, nil
 }

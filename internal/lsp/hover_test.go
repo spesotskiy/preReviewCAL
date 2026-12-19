@@ -332,7 +332,7 @@ func TestHoverVariablesParamsReturns(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -392,7 +392,7 @@ func TestHoverTextConst(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -416,7 +416,7 @@ func TestHoverTableFields(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -471,13 +471,13 @@ func TestHoverFlowFilterField(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
 	// Shipment Date Filter is declared in Table 36 but unused in Main; open
 	// Table 36 itself and hover the field declaration.
-	uri36 := "file:///C:/work/t36.cal"
+	uri36 := "file:///C:/work/t36.txt"
 	srv.documents.Open(uri36, "cal", 1, hoverTable36Src)
 	at := hoverNthIndex(t, hoverTable36Src, "Shipment Date Filter", 0)
 	hoverAssert(t, hoverRequest(t, srv, uri36, hoverPosAt(hoverTable36Src, enc, at+3)), hoverTable36Src, enc, at, at+len("Shipment Date Filter"),
@@ -489,7 +489,7 @@ func TestHoverOptionValues(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -513,7 +513,7 @@ func TestHoverProcedures(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -546,7 +546,7 @@ func TestHoverObjectReferencesAndImplicitRecords(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -599,7 +599,7 @@ func TestHoverDataItemAndSourceTable(t *testing.T) {
 	const enc = PositionEncodingUTF16
 
 	// DataItem usage and declaration in a Report.
-	ruri := "file:///C:/work/hover-report.cal"
+	ruri := "file:///C:/work/hover-report.txt"
 	srv.documents.Open(ruri, "cal", 1, hoverReportSrc)
 	at := hoverNthIndex(t, hoverReportSrc, "CustomerLbl.\"No.\"", 0)
 	hoverAssert(t, hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at+3)), hoverReportSrc, enc, at, at+len("CustomerLbl"),
@@ -615,7 +615,7 @@ func TestHoverDataItemAndSourceTable(t *testing.T) {
 		"object reference", "Table 18 \"Customer\"")
 
 	// SourceTable=36 property on a Page.
-	puri := "file:///C:/work/hover-page.cal"
+	puri := "file:///C:/work/hover-page.txt"
 	srv.documents.Open(puri, "cal", 1, hoverPageSrc)
 	at = hoverNthIndex(t, hoverPageSrc, "SourceTable=36;", 0) + len("SourceTable=")
 	hoverAssert(t, hoverRequest(t, srv, puri, hoverPosAt(hoverPageSrc, enc, at)), hoverPageSrc, enc, at, at+2,
@@ -661,7 +661,7 @@ func TestHoverEncodingsCyrillicAndBOM(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := hoverNewServer(t, "", tc.enc)
-			uri := "file:///C:/work/hover-encoding.cal"
+			uri := "file:///C:/work/hover-encoding.txt"
 			srv.documents.Open(uri, "cal", 1, tc.text)
 			// Byte offset in the (possibly BOM-prefixed) text.
 			off := at
@@ -695,7 +695,7 @@ func TestHoverNegativeCases(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
 	text := hoverMainDocSrc
-	uri := "file:///C:/work/hover-main.cal"
+	uri := "file:///C:/work/hover-main.txt"
 	srv.documents.Open(uri, "cal", 1, text)
 	const enc = PositionEncodingUTF16
 
@@ -727,11 +727,11 @@ func TestHoverNegativeCases(t *testing.T) {
 		"global var", "Code[20]")
 
 	// Unopened document URI: nil, no error.
-	hv := hoverRequest(t, srv, "file:///C:/work/never-opened.cal", Position{Line: 0, Character: 0})
+	hv := hoverRequest(t, srv, "file:///C:/work/never-opened.txt", Position{Line: 0, Character: 0})
 	hoverAssertNil(t, hv, "unopened document")
 
 	// Unparseable document: nil, no error.
-	badURI := "file:///C:/work/broken.cal"
+	badURI := "file:///C:/work/broken.txt"
 	srv.documents.Open(badURI, "cal", 1, "this is not an object {{{")
 	hv = hoverRequest(t, srv, badURI, Position{Line: 0, Character: 3})
 	hoverAssertNil(t, hv, "unparseable document")
@@ -753,7 +753,7 @@ func TestHoverEndToEndServe(t *testing.T) {
 		s.SetDebounce(0)
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
-	uri := "file:///C:/work/hover-e2e.cal"
+	uri := "file:///C:/work/hover-e2e.txt"
 	c.notify("textDocument/didOpen", DidOpenTextDocumentParams{
 		TextDocument: TextDocumentItem{URI: uri, LanguageID: "cal", Version: 1, Text: hoverMainDocSrc},
 	})

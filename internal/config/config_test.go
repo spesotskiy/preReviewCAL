@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -58,22 +59,34 @@ func TestTemplateExtension(t *testing.T) {
 
 func TestObjectFilenameExtensions(t *testing.T) {
 	naming := Default().FileNaming
-	for _, template := range []string{"{prefix}{id} - {name}.txt", "{prefix}{id} - {name}.cal"} {
-		naming.Template = template
-		for _, path := range []string{"t18 - Customer.txt", "t18 - Customer.CAL"} {
-			typ, id, name, ok := naming.ParseFilename(path)
-			if !ok || typ != "Table" || id != 18 || name != "Customer" {
-				t.Fatalf("%q with %q: got (%q, %d, %q, %t)", path, template, typ, id, name, ok)
+	for _, ext := range []string{".txt", ".navobj", ".part.obj"} {
+		naming.Template = "{prefix}{id} - {name}" + ext
+		want := "t18 - Customer" + ext
+		if got := naming.FormatFilename("Table", 18, "Customer"); got != want {
+			t.Fatalf("export filename = %q, want %q", got, want)
+		}
+		typ, id, name, ok := naming.ParseFilename(strings.ToUpper(want))
+		if !ok || typ != "Table" || id != 18 || name != "CUSTOMER" {
+			t.Fatalf("%q: got (%q, %d, %q, %t)", want, typ, id, name, ok)
+		}
+		for _, path := range []string{"t18 - Customer.cal", "t18 - Customer.xml", "notes" + ext, want + ".bak", "t18 - Customer.txt", "t18 - Customer.obj"} {
+			if _, _, _, ok := naming.ParseFilename(path); path != want && ok {
+				t.Fatalf("template %q accepted %q", naming.Template, path)
 			}
 		}
 	}
-	if got := naming.FormatFilename("Table", 18, "Customer"); got != "t18 - Customer.cal" {
-		t.Fatalf("export filename = %q", got)
+}
+
+func TestFileNamingCaseOverride(t *testing.T) {
+	cfg, err := Parse([]byte("{\"fileNaming\":{\"typePrefixes\":{\"table\":\"TAB\"}}}"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, path := range []string{"t18 - Customer.cal.bak", "t18 - Customer.xml", "notes.cal"} {
-		if _, _, _, ok := naming.ParseFilename(path); ok {
-			t.Fatalf("accepted %q", path)
-		}
+	if got := cfg.FileNaming.FormatFilename("Table", 18, "Customer"); got != "TAB18 - Customer.txt" {
+		t.Fatal(got)
+	}
+	if _, _, _, ok := cfg.FileNaming.ParseFilename("t18 - Customer.txt"); ok {
+		t.Fatal("old prefix still matches")
 	}
 }
 

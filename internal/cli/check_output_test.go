@@ -203,11 +203,11 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 		}
 	})
 
-	t.Run("cal file as explicit input", func(t *testing.T) {
+	t.Run("custom extension file as explicit input", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := filepath.Join(dir, ".prereviewcal.json")
-		coWriteFile(t, cfg, []byte(coConfigJSON))
-		input := filepath.Join(dir, "c50920 - Check Output Dirty.cal")
+		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
+		input := filepath.Join(dir, "c50920 - Check Output Dirty.navobj")
 		coWriteFile(t, input, []byte(coDirtySource))
 
 		code, _, stderr := coRun("check", "--config", cfg, "--format", "codequality", "--output", input, input)
@@ -215,28 +215,58 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 			t.Fatalf("exit = %d, want 2 with collision message (stderr=%q)", code, stderr)
 		}
 		if got := coMustRead(t, input); !bytes.Equal(got, []byte(coDirtySource)) {
-			t.Fatalf("cal input was modified: %q", got)
+			t.Fatalf("navobj input was modified: %q", got)
 		}
 	})
 
-	t.Run("cal and txt inside directory input", func(t *testing.T) {
+	t.Run("cal file as explicit input is never overwritten", func(t *testing.T) {
 		dir := t.TempDir()
 		cfg := filepath.Join(dir, ".prereviewcal.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
+		calInput := filepath.Join(dir, "c50920 - Check Output Dirty.cal")
+		coWriteFile(t, calInput, []byte(coDirtySource))
+		backup := filepath.Join(dir, "c50920 - Check Output Dirty.txt.bak")
+		coWriteFile(t, backup, []byte(coDirtySource))
+
+		for _, input := range []string{calInput, backup} {
+			code, _, stderr := coRun("check", "--config", cfg, "--format", "codequality", "--output", input, input)
+			if code != 2 || !strings.Contains(string(stderr), "would overwrite") {
+				t.Fatalf("input %s: exit = %d, want 2 with collision message (stderr=%q)", input, code, stderr)
+			}
+			if got := coMustRead(t, input); !bytes.Equal(got, []byte(coDirtySource)) {
+				t.Fatalf("ignored input %s was modified: %q", input, got)
+			}
+		}
+	})
+
+	t.Run("custom extension files inside directory input", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, ".prereviewcal.json")
+		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
 		objs := filepath.Join(dir, "objs")
+		navDirty := filepath.Join(objs, "c50920 - Check Output Dirty.navobj")
+		navClean := filepath.Join(objs, "c50921 - Check Output Clean.navobj")
 		calObj := filepath.Join(objs, "c50920 - Check Output Dirty.cal")
 		txtObj := filepath.Join(objs, "c50920 - Check Output Dirty.txt")
+		backupObj := filepath.Join(objs, "c50920 - Check Output Dirty.navobj.bak")
+		coWriteFile(t, navDirty, []byte(coDirtySource))
+		coWriteFile(t, navClean, []byte(coCleanSource))
 		coWriteFile(t, calObj, []byte(coDirtySource))
 		coWriteFile(t, txtObj, []byte(coDirtySource))
+		coWriteFile(t, backupObj, []byte(coDirtySource))
 
-		for _, out := range []string{calObj, txtObj} {
+		for _, out := range []string{navDirty, navClean} {
 			code, _, stderr := coRun("check", "--config", cfg, "--format", "json", "--output", out, objs)
 			if code != 2 || !strings.Contains(string(stderr), "would overwrite") {
 				t.Fatalf("output %s: exit = %d, want 2 with collision message (stderr=%q)", out, code, stderr)
 			}
 		}
-		for _, obj := range []string{calObj, txtObj} {
-			if got := coMustRead(t, obj); !bytes.Equal(got, []byte(coDirtySource)) {
+		for _, obj := range []string{navDirty, navClean, calObj, txtObj, backupObj} {
+			want := []byte(coDirtySource)
+			if obj == navClean {
+				want = []byte(coCleanSource)
+			}
+			if got := coMustRead(t, obj); !bytes.Equal(got, want) {
 				t.Fatalf("%s was modified: %q", obj, got)
 			}
 		}
@@ -258,6 +288,29 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 		}
 		if got := coMustRead(t, symFile); !bytes.Equal(got, []byte(coCleanSource)) {
 			t.Fatalf("symbols file was modified: %q", got)
+		}
+	})
+
+	t.Run("symbols dir file with custom extension", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, ".prereviewcal.json")
+		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
+		input := filepath.Join(dir, "c50920 - Check Output Dirty.navobj")
+		coWriteFile(t, input, []byte(coDirtySource))
+		symDir := filepath.Join(dir, "symbols")
+		symFile := filepath.Join(symDir, "t32 - Schema.navobj")
+		ignoredSyn := filepath.Join(symDir, "t32 - Schema.cal")
+		coWriteFile(t, symFile, []byte(coCleanSource))
+		coWriteFile(t, ignoredSyn, []byte(coCleanSource))
+
+		code, _, stderr := coRun("check", "--config", cfg, "--symbols-dir", symDir, "--format", "json", "--output", symFile, input)
+		if code != 2 || !strings.Contains(string(stderr), "would overwrite") {
+			t.Fatalf("exit = %d, want 2 with collision message (stderr=%q)", code, stderr)
+		}
+		for _, path := range []string{symFile, ignoredSyn} {
+			if got := coMustRead(t, path); !bytes.Equal(got, []byte(coCleanSource)) {
+				t.Fatalf("symbols file %s was modified: %q", path, got)
+			}
 		}
 	})
 }

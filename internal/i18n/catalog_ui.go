@@ -36,7 +36,7 @@ const (
 	UICLIFixed                      = "ui.cli.fixed"
 	UICLINeedsFix                   = "ui.cli.needs-fix"
 	UICLINeedsFixCAL040             = "ui.cli.needs-fix-cal040"
-	UICLINoTxtFiles                 = "ui.cli.no-txt-files"
+	UICLINoObjectFiles              = "ui.cli.no-txt-files"
 	UICLIGitLabReviewModeSynced     = "ui.cli.gitlab-review.mode.synced"
 	UICLIGitLabReviewModeDryRun     = "ui.cli.gitlab-review.mode.dry-run"
 	UICLIGitLabReviewSummary        = "ui.cli.gitlab-review.summary"
@@ -182,9 +182,9 @@ func init() {
 			ENU: "needs fix: %s (CAL040: renumber to %d, rename to %s)",
 			RUS: "требует исправления: %s (CAL040: перенумеровать в %d, переименовать в %s)",
 		},
-		UICLINoTxtFiles: {
-			ENU: "no .txt or .cal files found",
-			RUS: "файлы .txt или .cal не найдены",
+		UICLINoObjectFiles: {
+			ENU: "no %s files found",
+			RUS: "файлы %s не найдены",
 		},
 		UICLIGitLabReviewModeSynced: {
 			ENU: "synced",

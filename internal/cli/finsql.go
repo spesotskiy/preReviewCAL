@@ -83,6 +83,15 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 2
 	}
+	if sub == "import" || sub == "compile" {
+		// Validate the entire batch before the first database operation.
+		for _, file := range positional {
+			if !rootCfg.FileNaming.IsObjectFile(file) {
+				fmt.Fprintf(stderr, "error: %s: expected %s from fileNaming.template\n", file, rootCfg.FileNaming.Extension())
+				return 2
+			}
+		}
+	}
 	if *finsqlPath != "" {
 		finCfg.Path = *finsqlPath
 	}

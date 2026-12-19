@@ -463,7 +463,7 @@ func TestDocumentSymbolEndToEnd(t *testing.T) {
 
 	// Unknown document returns an empty JSON array, not null, and no error.
 	c.request(3, "textDocument/documentSymbol", map[string]any{
-		"textDocument": map[string]any{"uri": "file:///C:/work/nope.cal"},
+		"textDocument": map[string]any{"uri": "file:///C:/work/nope.txt"},
 	})
 	m = c.recv()
 	if m.Error != nil {

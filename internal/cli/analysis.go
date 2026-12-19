@@ -29,6 +29,7 @@ type gitOutcome struct {
 
 func analyzeGit(cfg *config.Config, p gitRunParams, apply, keepOutput bool) (*gitAnalysis, error) {
 	opts := resolveGitDiffOptions(p)
+	opts.Naming = cfg.FileNaming
 	targets, root, snapshot, err := gitdiff.CollectTargets(opts, p.targets, apply)
 	if err != nil {
 		return nil, fmt.Errorf("git diff error: %w", err)

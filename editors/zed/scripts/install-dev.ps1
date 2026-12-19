@@ -187,7 +187,7 @@ Write-Host ''
 Write-Host 'Install in Zed (Windows):'
 Write-Host '  1. Открой палитру команд (ctrl-shift-p) и выполни: zed: install dev extension'
 Write-Host "  2. Выбери папку: $OutDir"
-Write-Host '  3. Открой .txt/.cal объект NAV. Если язык не C/AL: нижняя панель -> Select Language -> C/AL'
+Write-Host '  3. В корне проекта NAV выполни prereviewcal zed --write и открой объект.'
 Write-Host '  4. Диагностика: палитра команд -> zed: open log'
 Write-Host ''
 Write-Host 'После изменения грамматики закоммить её, запусти скрипт снова и переустанови dev extension.'

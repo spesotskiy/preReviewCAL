@@ -96,7 +96,7 @@ func TestCLICheckUsesSnapshotSchemas(t *testing.T) {
 	run(true, "WITH", "--git-base", "main", "--git-head", "candidate", callerPath)
 }
 
-func TestCALDirectoryAndGitDiscovery(t *testing.T) {
+func TestCLIDirectoryAndGitDiscovery(t *testing.T) {
 	repo := initTestRepo(t)
 	symbols, src := filepath.Join(repo, "symbols"), filepath.Join(repo, "src")
 	for _, dir := range []string{symbols, src} {
@@ -104,12 +104,14 @@ func TestCALDirectoryAndGitDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	table := filepath.Join(symbols, "t50123 - Snapshot Table.CAL")
+	table := filepath.Join(symbols, "t50123 - Snapshot Table.TXT")
 	writeFile(t, table, snapshotTable("Quantity"))
 	runGitCmd(t, repo, "add", "symbols")
 	runGitCmd(t, repo, "commit", "-m", "schema")
-	const name = "c50100 - Snapshot Caller.cal"
+	const name = "c50100 - Snapshot Caller.txt"
 	writeFile(t, filepath.Join(src, name), snapshotCaller)
+	// Wrong extensions and backups are not object files for the default template.
+	writeFile(t, filepath.Join(src, "c50100 - Ignored Caller.cal"), snapshotCaller)
 	writeFile(t, filepath.Join(src, name+".bak"), "not an object")
 	check := func(mode ...string) {
 		t.Helper()
@@ -124,12 +126,61 @@ func TestCALDirectoryAndGitDiscovery(t *testing.T) {
 		}
 		f := rep.Findings[0]
 		if filepath.Base(f.File) != name || f.Rule != "CAL005" || f.Line != 10 || !f.Fixable {
-			t.Fatalf("%v: expected CAL005 using the .CAL schema, got %+v", mode, f)
+			t.Fatalf("%v: expected CAL005 using the .txt schema, got %+v", mode, f)
 		}
 	}
 	check(src)
 	check("--git-base", "HEAD")
 	runGitCmd(t, repo, "add", "src")
+	writeFile(t, table, snapshotTable("DiskOnly"))
+	check("--staged", src)
+	runGitCmd(t, repo, "commit", "-m", "caller")
+	check("--git-base", "HEAD~1", "--git-head", "HEAD")
+}
+
+func TestCLIDirectoryAndGitDiscoveryCustomNavobj(t *testing.T) {
+	repo := initTestRepo(t)
+	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+  "fileNaming": { "template": "{prefix}{id} - {name}.navobj" }
+}
+`)
+	symbols, src := filepath.Join(repo, "symbols"), filepath.Join(repo, "src")
+	for _, dir := range []string{symbols, src} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	table := filepath.Join(symbols, "t50123 - Snapshot Table.navobj")
+	writeFile(t, table, snapshotTable("Quantity"))
+	writeFile(t, filepath.Join(symbols, "t50123 - Snapshot Table.cal"), snapshotTable("CALOnly"))
+	writeFile(t, filepath.Join(symbols, "t50123 - Snapshot Table.txt"), snapshotTable("TxtOnly"))
+	writeFile(t, filepath.Join(symbols, "t50123 - Snapshot Table.navobj.bak"), snapshotTable("BackupOnly"))
+	runGitCmd(t, repo, "add", "symbols")
+	runGitCmd(t, repo, "commit", "-m", "schema")
+	const name = "c50100 - Snapshot Caller.navobj"
+	writeFile(t, filepath.Join(src, name), snapshotCaller)
+	writeFile(t, filepath.Join(src, "c50100 - Ignored Caller.cal"), snapshotCaller)
+	writeFile(t, filepath.Join(src, "c50100 - Ignored Caller.txt"), snapshotCaller)
+	writeFile(t, filepath.Join(src, name+".bak"), snapshotCaller)
+	check := func(mode ...string) {
+		t.Helper()
+		args := []string{"check", "--repo", repo, "--only", "CAL005", "--symbols-dir", symbols, "--format", "json"}
+		var stdout, stderr bytes.Buffer
+		if code := Run(append(args, mode...), &stdout, &stderr); code != 1 {
+			t.Fatalf("%v: exit %d, stdout=%s stderr=%s", mode, code, &stdout, &stderr)
+		}
+		rep, err := report.ParseJSON(stdout.Bytes())
+		if err != nil || rep.Summary.FilesChecked != 1 || len(rep.Findings) != 1 {
+			t.Fatalf("%v: expected one file and one finding, got %s (%v)", mode, &stdout, err)
+		}
+		f := rep.Findings[0]
+		if filepath.Base(f.File) != name || f.Rule != "CAL005" || f.Line != 10 || !f.Fixable {
+			t.Fatalf("%v: expected CAL005 using the .navobj schema, got %+v", mode, f)
+		}
+	}
+	check(src)
+	check("--git-base", "HEAD")
+	runGitCmd(t, repo, "add", filepath.Join("src", name))
 	writeFile(t, table, snapshotTable("DiskOnly"))
 	check("--staged", src)
 	runGitCmd(t, repo, "commit", "-m", "caller")
