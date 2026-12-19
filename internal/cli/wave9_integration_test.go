@@ -63,4 +63,21 @@ func TestCLIWave9RuleSelection(t *testing.T) {
 			}
 		}
 	}
+
+	cfg := filepath.Join(dir, "verified.json")
+	if err := os.WriteFile(cfg, []byte(`{"rules":{"CAL051":{"autoFix":true,"sourceLocale":"ENU","verifiedFormulas":["1M"]}}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"check", "fix", "fix"} {
+		var out, stderr bytes.Buffer
+		exit := Run([]string{cmd, "--config", cfg, "--only", "CAL051", path}, &out, &stderr)
+		want, wantExit := src, 1
+		if cmd == "fix" {
+			want = strings.Replace(src, "'1M'", "'<1M>'", 1)
+			wantExit = 0
+		}
+		if data, err := os.ReadFile(path); err != nil || string(data) != want || exit != wantExit {
+			t.Fatalf("%s exit=%d: %s %s, file=%q err=%v", cmd, exit, out.String(), stderr.String(), data, err)
+		}
+	}
 }

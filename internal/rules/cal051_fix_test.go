@@ -101,3 +101,16 @@ func TestCAL051VerifiedDiff(t *testing.T) {
 		t.Fatal("disabled rule ran")
 	}
 }
+
+func TestCAL051FixPreservesOriginalLineAfterCAL001(t *testing.T) {
+	src := cal051Fixture("", "UnusedL@1 : Integer;", []string{"D := CALCDATE('1M');"})
+	cfg := verifiedDateConfig(t)
+	cfg.SetRuleEnabled("CAL001", true)
+	res := cal051Run(t, src, cfg)
+	ds := cal051Diags(res.Diagnostics)
+	out := string(res.Output)
+	if strings.Contains(out, "UnusedL") || !strings.Contains(out, "CALCDATE('<1M>')") || len(ds) != 1 || !ds[0].Fixed ||
+		ds[0].SourceLine() != lineOfSrc(t, src, "CALCDATE") || ds[0].Line != lineOfSrc(t, out, "CALCDATE") || src[ds[0].Start:ds[0].End] != "CALCDATE" {
+		t.Fatalf("CAL051 after cleanup: %+v\n%s", res.Diagnostics, out)
+	}
+}
