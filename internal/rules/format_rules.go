@@ -312,9 +312,13 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// statement in CASE arms / CASE ELSE / THEN / ELSE / DO bodies, BEFORE the
 	// keyword-casing, blank-line, placement and indentation passes run.
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-		// Reuse cached tokens when present; nil lets removeUnnecessaryBeginEndWithTokens
-		// skip lexing entirely when the body has no BEGIN word.
-		next, d := removeUnnecessaryBeginEndWithTokens(cur, curTokens, getChanged(cur), obj, fileBaseOffset)
+		// Populate the shared token slice when BEGIN is present so Steps 1-5
+		// reuse the same tokens instead of lexing the body a second time.
+		var beginTokens []cal.Token
+		if containsWordFoldASCII(cur, "BEGIN") {
+			beginTokens = getTokens()
+		}
+		next, d := removeUnnecessaryBeginEndWithTokens(cur, beginTokens, getChanged(cur), obj, fileBaseOffset)
 		diags = append(diags, mapBodyDiags(d)...)
 		advanceBody(next)
 	}

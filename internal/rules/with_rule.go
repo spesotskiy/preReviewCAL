@@ -24,7 +24,8 @@ func containsFoldASCIIWord(s, lowerWord string) bool {
 	if len(lowerWord) == 0 {
 		return true
 	}
-	for i := 0; i < len(s); i++ {
+	limit := len(s) - len(lowerWord)
+	for i := 0; i <= limit; i++ {
 		j, k := 0, i
 		for j < len(lowerWord) && k < len(s) {
 			wc := lowerWord[j]
