@@ -84,7 +84,7 @@ func (p *Plan) ActionFor(relPath string) *Action {
 }
 
 // BaselineFromGitRef builds the baseline ID set from the tree of a git ref:
-// all .txt files matching the fileNaming template, keyed by parsed filename ID.
+// all object files matching the fileNaming template, keyed by parsed filename ID.
 func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]BaselineObject, error) {
 	return BaselineFromGitRefExcluding(repoDir, ref, naming, nil)
 }
@@ -226,13 +226,19 @@ func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incomin
 			continue
 		}
 		addClaim(f.ObjectType, newID, f.RelPath)
+		filename := cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName)
+		// Renumbering a source must not convert an editor file to a NAV
+		// export (or vice versa). Keep custom, non-source templates intact.
+		if config.IsObjectFile(filename) && config.IsObjectFile(f.RelPath) {
+			filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + filepath.Ext(f.RelPath)
+		}
 		plan.Actions[f.RelPath] = &Action{
 			RelPath:     f.RelPath,
 			ObjectType:  canonical(f.ObjectType),
 			OldID:       f.ID,
 			NewID:       newID,
 			ObjectName:  f.ObjectName,
-			NewFileName: cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName),
+			NewFileName: filename,
 		}
 	}
 

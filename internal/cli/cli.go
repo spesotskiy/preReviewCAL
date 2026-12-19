@@ -314,6 +314,10 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	}
 
 	conflicts := analysis.conflicts()
+	// Never publish a partial patch or write a subset of a conflicting plan.
+	if len(conflicts) != 0 {
+		applied = false
+	}
 	for _, c := range conflicts {
 		fmt.Fprintf(diagnostics, "%s: %s\n", c.RelPath,
 			i18n.Format(lang, i18n.UICLIDiagLine, c.Line, config.RuleNumericIDUniqueness,
@@ -341,7 +345,7 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 			if renum != nil {
 				filename = renum.NewFileName
 			}
-			if p.showDiff {
+			if p.showDiff && len(conflicts) == 0 {
 				renamedPath, err := renamedObjectPath(tf.RelPath, filename)
 				if err != nil {
 					fmt.Fprintf(stderr, "%s: %v\n", tf.RelPath, err)

@@ -83,6 +83,79 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 	}
 }
 
+func TestCAL040MixedExtensionsReserveEditedIDsAndKeepOtherTypes(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, filepath.Join("cal040_object_id_dup", "input"), repo)
+	alpha := filepath.Join(repo, "t50050 - Incoming Alpha.txt")
+	beta := filepath.Join(repo, "t50050 - Incoming Beta.txt")
+	gamma := filepath.Join(repo, "t50051 - Existing Gamma.txt")
+	writeFile(t, gamma, strings.Replace(readFile(t, alpha), "50050 Incoming Alpha", "50051 Existing Gamma", 1))
+	if err := os.Rename(alpha, strings.TrimSuffix(alpha, ".txt")+".cal"); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, repo, "add", "*.cal", filepath.Base(gamma))
+	runGitCmd(t, repo, "commit", "-m", "two existing tables")
+	edited := strings.Replace(readFile(t, gamma), "Version List=TEST;", "Version List=MERGE;", 1)
+	writeFile(t, gamma, edited)
+	source := strings.Replace(readFile(t, beta), "    END.", "      PAGE.RUN(50050);\n      MESSAGE('PAGE.RUN(50050)');\n    END.", 1)
+	if err := os.Remove(beta); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := filepath.Join(repo, "t50050 - Incoming Beta.cal")
+	newPath := filepath.Join(repo, "t50052 - Incoming Beta.cal")
+	writeFile(t, oldPath, source)
+	want := strings.Replace(source, "Table 50050", "Table 50052", 1)
+	for i := 0; i < 2; i++ {
+		var out, stderr bytes.Buffer
+		if code := Run([]string{"fix", "--git-base", "HEAD", "--only", "CAL040", "--repo", repo}, &out, &stderr); code != 0 {
+			t.Fatalf("run %d exit %d, stdout=%s stderr=%s", i, code, &out, &stderr)
+		}
+		if got := readFile(t, newPath); got != want || readFile(t, gamma) != edited {
+			t.Fatalf("unexpected edits on run %d: %s", i, got)
+		}
+		if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+			t.Fatalf("old path still present: %v", err)
+		}
+		if i == 1 && out.Len() != 0 {
+			t.Fatalf("second run should have no changes: %s", &out)
+		}
+	}
+}
+
+func TestCAL040ConflictBlocksOtherRenames(t *testing.T) {
+	repo := initTestRepo(t)
+	copyFixture(t, filepath.Join("cal040_conflict", "input"), repo)
+	runGitCmd(t, repo, "add", ".")
+	runGitCmd(t, repo, "commit", "-m", "existing conflict")
+	for _, name := range []string{"t50060 - Existing Alpha.txt", "t50060 - Existing Beta.txt"} {
+		p := filepath.Join(repo, name)
+		writeFile(t, p, strings.Replace(readFile(t, p), "Version List=TEST;", "Version List=MERGE;", 1))
+	}
+	copyFixture(t, filepath.Join("cal040_object_id_dup", "input"), repo)
+	beta := filepath.Join(repo, "t50050 - Incoming Beta.txt")
+	before := readFile(t, beta)
+	for _, preview := range []bool{true, false} {
+		args := []string{"fix", "--git-base", "HEAD", "--only", "CAL040", "--repo", repo, "--language", "enu"}
+		if preview {
+			args = append(args, "--diff")
+		}
+		var stdout, stderr bytes.Buffer
+		code := Run(args, &stdout, &stderr)
+		if code != 1 || !strings.Contains(stdout.String()+stderr.String(), "CONFLICT") {
+			t.Fatalf("exit %d, stdout=%s stderr=%s", code, &stdout, &stderr)
+		}
+		if preview && stdout.Len() != 0 {
+			t.Fatalf("partial patch on conflict: %s", &stdout)
+		}
+		if readFile(t, beta) != before {
+			t.Fatal("conflicting plan changed another object")
+		}
+		if _, err := os.Stat(filepath.Join(repo, "t50061 - Incoming Beta.txt")); !os.IsNotExist(err) {
+			t.Fatalf("unexpected rename destination: %v", err)
+		}
+	}
+}
+
 func TestCAL040PreviewIsApplicableRenamePatch(t *testing.T) {
 	repo, fixed := initTestRepo(t), initTestRepo(t)
 	fixture := filepath.Join("cal040_object_id_dup", "input")
