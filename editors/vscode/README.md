@@ -69,7 +69,7 @@ editors/vscode/
 | --- | --- | --- |
 | `prereviewcal.serverPath` | `""` | Путь к `prereviewcal` или `prereviewcal.exe`. Пусто: `prereviewcal` из `PATH`. Область `machine`: задаётся в пользовательских настройках, рабочая папка переопределить её не может. |
 | `prereviewcal.logPath` | `""` | Файл лога сервера (передаётся как `--log`). Пусто: лог не пишется в файл. |
-| `prereviewcal.showFormatDiagnostics` | `false` | Показывать диагностики форматирования (`CAL030`–`CAL034`). Передаётся серверу в `initializationOptions`. |
+| `prereviewcal.showFormatDiagnostics` | `false` | Показывать диагностики форматирования (`CAL030`–`CAL034`). Если значение в VS Code не задано явно, сервер читает `lsp.showFormatDiagnostics` из `.prereviewcal.json`. Явные `true` и `false` в VS Code имеют приоритет. |
 
 Пример `settings.json` (Ctrl+Shift+P → **Preferences: Open User Settings (JSON)**):
 

@@ -78,7 +78,11 @@ function createClient(): LanguageClient {
   const config = vscode.workspace.getConfiguration(configSection);
   const serverCommand = (config.get<string>("serverPath") ?? "").trim() || defaultServerCommand;
   const logPath = (config.get<string>("logPath") ?? "").trim();
-  const showFormatDiagnostics = config.get<boolean>("showFormatDiagnostics") ?? false;
+  // The extension's default must not mask changes to .prereviewcal.json.
+  // An explicit false is still an override.
+  const format = config.inspect<boolean>("showFormatDiagnostics");
+  const showFormatDiagnostics =
+    format?.workspaceFolderValue ?? format?.workspaceValue ?? format?.globalValue;
 
   const args = ["lsp"];
   if (logPath !== "") {
@@ -96,7 +100,7 @@ function createClient(): LanguageClient {
       { scheme: "file", language: "cal" },
       { scheme: "untitled", language: "cal" },
     ],
-    initializationOptions: { showFormatDiagnostics },
+    initializationOptions: showFormatDiagnostics === undefined ? {} : { showFormatDiagnostics },
     synchronize: {
       fileEvents: fileWatchers,
     },
