@@ -15,6 +15,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/rules"
+	"prereviewcal/internal/workspace"
 )
 
 func incScaleWriteln(sb *strings.Builder, line string) {
@@ -541,11 +542,45 @@ func TestLSPIncrementalCacheUnparseableDocumentFallback(t *testing.T) {
 }
 
 func BenchmarkLSPDidChangeLargeCodeunit(b *testing.B) {
+	benchmarkDidChangeLargeCodeunit(b, nil)
+}
+
+// Include synchronous workspace updates on every edit. Tier-2 runs after
+// typing stops, so exclude its idle timer from this measurement.
+func BenchmarkLSPDidChangeWorkspace5000(b *testing.B) {
+	dir := b.TempDir()
+	for id := 1; id <= 5000; id++ {
+		name := fmt.Sprintf("t%d - Bench.txt", id)
+		src := fmt.Sprintf("OBJECT Table %d Bench%d\r\n{\r\n  FIELDS\r\n  {\r\n    { 1 ; ;Code ;Code20 }\r\n  }\r\n}\r\n", id, id)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			b.Fatal(err)
+		}
+	}
+	st := workspace.NewStore(config.Default().FileNaming)
+	snap, err := st.LoadDirsCached("", dir)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if got := len(snap.Entries()); got != 5000 {
+		b.Fatalf("indexed %d objects, want 5000", got)
+	}
+	benchmarkDidChangeLargeCodeunit(b, st)
+}
+
+func benchmarkDidChangeLargeCodeunit(b *testing.B, st *workspace.Store) {
 	base := string(incBuildLargeCodeunit(400, nil))
 	if len(base) != 387612 {
 		b.Fatalf("synthetic codeunit size = %d, want 387612", len(base))
 	}
 	s := incTestServer(b)
+	s.SetWorkspaceStore(st)
+	s.SetTier2Debounce(time.Hour)
+	b.Cleanup(func() {
+		s.scheduler.stop()
+		s.tier2Scheduler.stop()
+		s.finsql.Stop()
+		s.clearIncrementalCaches()
+	})
 	uri := "file:///C:/work/c50991 - Scale Bench Codeunit.txt"
 	incNotify(b, s, "textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{

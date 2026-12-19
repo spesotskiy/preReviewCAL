@@ -42,7 +42,7 @@ func runOptionCaptionCountCheck(obj *objectfile.ObjectFile, fscope *diffscope.Fi
 		if !cal054Section(sec.Name) {
 			continue
 		}
-		body := cal054MaskedBody(obj, sec)
+		body := maskedSectionBody(obj, sec)
 		pairs := cal054BracePairs(body)
 		for _, p := range pairs {
 			diags = append(diags, cal054CheckEntry(obj, sec.BodyStart, body, pairs, p, fscope)...)
@@ -51,10 +51,10 @@ func runOptionCaptionCountCheck(obj *objectfile.ObjectFile, fscope *diffscope.Fi
 	return diags
 }
 
-// cal054MaskedBody returns the section body with embedded C/AL trigger spans
+// maskedSectionBody returns the section body with embedded C/AL trigger spans
 // blanked out (like objectfile.maskTriggers) so trigger code containing words
 // like "OptionString" never enters the property scan.
-func cal054MaskedBody(obj *objectfile.ObjectFile, sec objectfile.Section) string {
+func maskedSectionBody(obj *objectfile.ObjectFile, sec objectfile.Section) string {
 	body := []byte(obj.Raw[sec.BodyStart:sec.BodyEnd])
 	for _, tr := range obj.Triggers {
 		s := tr.StartOffset - sec.BodyStart
@@ -85,10 +85,10 @@ func cal054BracePairs(body string) [][2]int {
 	for i := 0; i < len(body); {
 		switch body[i] {
 		case '\'', '"':
-			i = cal054SkipString(body, i, body[i])
+			i = skipPropertyString(body, i, body[i])
 			continue
 		case '[':
-			i = cal054SkipBracket(body, i)
+			i = skipPropertyBracket(body, i)
 			continue
 		case '{':
 			stack = append(stack, i)
@@ -165,10 +165,10 @@ func cal054DirectProps(body string, pairs [][2]int, open, close int) []cal054Pro
 		ch := body[i]
 		switch {
 		case ch == '\'' || ch == '"':
-			i = cal054SkipString(body, i, ch)
+			i = skipPropertyString(body, i, ch)
 			continue
 		case ch == '[':
-			i = cal054SkipBracket(body, i)
+			i = skipPropertyBracket(body, i)
 			continue
 		case ch == '{':
 			if c, ok := nested[i]; ok {
@@ -229,12 +229,12 @@ func cal054ValueExtent(body string, pos, close int) (start, end int, ok bool) {
 	}
 	start = i
 	if body[i] == '[' {
-		return start, cal054SkipBracket(body, i), true
+		return start, skipPropertyBracket(body, i), true
 	}
 	for i < close {
 		ch := body[i]
 		if ch == '\'' || ch == '"' {
-			i = cal054SkipString(body, i, ch)
+			i = skipPropertyString(body, i, ch)
 			continue
 		}
 		if ch == ';' || ch == '}' {
@@ -255,7 +255,7 @@ func cal054JoinLines(raw string) string {
 	for i := 0; i < len(raw); {
 		ch := raw[i]
 		if ch == '\'' || ch == '"' {
-			e := cal054SkipString(raw, i, ch)
+			e := skipPropertyString(raw, i, ch)
 			b.WriteString(raw[i:e])
 			i = e
 			continue
@@ -382,7 +382,7 @@ func cal054SpanChanged(obj *objectfile.ObjectFile, fscope *diffscope.FileScope, 
 	return false
 }
 
-func cal054SkipString(s string, pos int, quote byte) int {
+func skipPropertyString(s string, pos int, quote byte) int {
 	i := pos + 1
 	for i < len(s) {
 		if s[i] == quote {
@@ -400,7 +400,7 @@ func cal054SkipString(s string, pos int, quote byte) int {
 	return len(s)
 }
 
-func cal054SkipBracket(s string, pos int) int {
+func skipPropertyBracket(s string, pos int) int {
 	depth := 0
 	for i := pos; i < len(s); i++ {
 		switch s[i] {

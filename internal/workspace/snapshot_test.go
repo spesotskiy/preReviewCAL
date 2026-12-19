@@ -235,6 +235,32 @@ func TestStoreDiskChangedDeletedAndSnapshotImmutability(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDiscoversCALOnColdAndWarmLoad(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "t36 - Customer.CAL"), tableSource(36, "Customer", "No", 20))
+	writeFile(t, filepath.Join(dir, "t37 - Vendor.txt"), tableSource(37, "Vendor", "No", 10))
+	writeFile(t, filepath.Join(dir, "t38 - Backup.cal.bak"), tableSource(38, "Backup", "No", 5))
+	for _, mode := range []string{"uncached", "cold", "warm"} {
+		st := NewStore(config.Default().FileNaming)
+		var snap *Snapshot
+		var err error
+		if mode == "uncached" {
+			snap, err = st.LoadDirs(dir)
+		} else {
+			snap, err = st.LoadDirsCached(cache, dir)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Entries()) != 2 || snap.Entry("Table", 37) == nil || snap.Entry("Table", 38) != nil {
+			t.Fatalf("%s: unexpected entries %v", mode, snap.Entries())
+		}
+		if got := snap.SearchSymbols("t36", 10); len(got) != 1 || got[0].Name != "Table 36 Customer" {
+			t.Fatalf("%s: search t36 = %+v", mode, got)
+		}
+	}
+}
+
 func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()
@@ -266,6 +292,9 @@ func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 	// A single overlay overrides disk ambiguity and takes effect.
 	const uri = "file:///overlay/t50990.txt"
 	snapOverlay, changed := store.SetOverlay(uri, pathA, tableSource(acceptanceTableID, "Overlay", acceptanceField, 5))
+	if len(snapOverlay.diskAll) != 2 || &snap.diskAll[0] != &snapOverlay.diskAll[0] {
+		t.Fatal("an overlay edit should reuse the sorted disk inventory")
+	}
 	if !hasObjectKey(changed, "Table", acceptanceTableID) {
 		t.Fatalf("overlay changed = %v", changed)
 	}
@@ -297,6 +326,9 @@ func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapSingle, _ := store.NotifyFileDeleted(pathB)
+	if len(snapSingle.diskAll) != 1 || len(snapOverlay.diskAll) != 2 || snapOverlay.diskAll[1].Path != pathB {
+		t.Fatal("disk deletion must publish a new inventory without changing old snapshots")
+	}
 	if snapSingle.AmbiguousID("Table", acceptanceTableID) {
 		t.Fatal("ambiguity should clear after dirB duplicate deletion")
 	}

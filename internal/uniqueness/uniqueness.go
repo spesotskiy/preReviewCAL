@@ -83,14 +83,8 @@ func (p *Plan) ActionFor(relPath string) *Action {
 	return p.Actions[relPath]
 }
 
-type claim struct {
-	path       string
-	isBaseline bool
-	isNew      bool
-}
-
 // BaselineFromGitRef builds the baseline ID set from the tree of a git ref:
-// all .txt files matching the fileNaming template, keyed by parsed filename ID.
+// all object files matching the fileNaming template, keyed by parsed filename ID.
 func BaselineFromGitRef(repoDir, ref string, naming config.FileNamingConfig) ([]BaselineObject, error) {
 	return BaselineFromGitRefExcluding(repoDir, ref, naming, nil)
 }
@@ -146,95 +140,106 @@ func BaselineFromIndex(ws *objectfile.WorkspaceIndex, excludeRel map[string]bool
 
 // BuildPlan computes object-ID renumbering for incoming changed files.
 //
-// Determinism: incoming files are processed in path-sorted order; the first
-// claimant of an ID keeps it. IDs claimed by the priority baseline are never
-// changed. A duplicate involving an incoming file that already existed in the
-// git base (a modified shipped object) is reported as a conflict unless
-// uniqueness.onConflict = "renumber".
+// Determinism: every source ID (baseline and incoming) is reserved per object
+// type before any new ID is allocated, so a renumbered object never takes an ID
+// that another incoming file still uses. Among claimants of the same ID,
+// the baseline wins, then existing (non-new) incoming files, then new ones;
+// within a group the path-sorted order decides. IDs claimed by the priority
+// baseline are never changed. A duplicate involving an incoming file that
+// already existed in the git base (a modified shipped object) is reported as a
+// conflict unless uniqueness.onConflict = "renumber".
 func BuildPlan(cfg *config.Config, baseline []BaselineObject, incoming []Incoming) *Plan {
 	plan := &Plan{Actions: make(map[string]*Action)}
 
-	claims := make(map[string]map[int]claim)
-	addClaim := func(objType string, id int, c claim) {
+	claims := make(map[string]map[int]string)
+	maxID := make(map[string]int)
+	addClaim := func(objType string, id int, path string) {
 		t := canonical(objType)
 		if claims[t] == nil {
-			claims[t] = make(map[int]claim)
+			claims[t] = make(map[int]string)
 		}
-		claims[t][id] = c
+		claims[t][id] = path
+		if id > maxID[t] {
+			maxID[t] = id
+		}
 	}
-	lookup := func(objType string, id int) (claim, bool) {
+	lookup := func(objType string, id int) (string, bool) {
 		c, ok := claims[canonical(objType)][id]
 		return c, ok
 	}
-	maxClaimed := func(objType string) int {
-		m := 0
-		for id := range claims[canonical(objType)] {
-			if id > m {
-				m = id
-			}
-		}
-		return m
-	}
 
 	for _, b := range baseline {
-		addClaim(b.ObjectType, b.ID, claim{path: b.Path, isBaseline: true})
+		addClaim(b.ObjectType, b.ID, b.Path)
 	}
 
 	inc := make([]Incoming, len(incoming))
 	copy(inc, incoming)
-	sort.Slice(inc, func(i, j int) bool {
+	sort.SliceStable(inc, func(i, j int) bool {
+		if inc[i].IsNew != inc[j].IsNew {
+			return !inc[i].IsNew
+		}
 		return strings.ToLower(inc[i].RelPath) < strings.ToLower(inc[j].RelPath)
 	})
 
 	conflictMode := cfg.Uniqueness.ConflictMode()
 
+	// Reserve pass: every source ID is claimed before any new ID is allocated.
+	// Same-file claims are edits of an existing object and are skipped.
+	var contenders []Incoming
 	for _, f := range inc {
 		if other, taken := lookup(f.ObjectType, f.ID); taken {
-			if strings.EqualFold(other.path, f.RelPath) {
-				// Same file claiming the ID it already holds in the baseline:
-				// an edit of an existing object, not a duplicate. ID immutable.
-				continue
-			}
-			if !f.IsNew && conflictMode == "error" {
-				args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, other.path}
-				plan.Conflicts = append(plan.Conflicts, Conflict{
-					RelPath:     f.RelPath,
-					Line:        f.HeaderLine,
-					Message:     i18n.FormatENU(i18n.MsgCAL040ConflictClaimed, args...),
-					MessageKey:  i18n.MsgCAL040ConflictClaimed,
-					MessageArgs: args,
-				})
-				// Keep the claim registered so later files see the ID as taken.
-				continue
-			}
-			lo, hi := cfg.Uniqueness.RangeFor(f.ObjectType)
-			newID := maxClaimed(f.ObjectType) + 1
-			if newID < lo {
-				newID = lo
-			}
-			if hi > 0 && newID > hi {
-				args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, lo, hi}
-				plan.Conflicts = append(plan.Conflicts, Conflict{
-					RelPath:     f.RelPath,
-					Line:        f.HeaderLine,
-					Message:     i18n.FormatENU(i18n.MsgCAL040ConflictNoFreeID, args...),
-					MessageKey:  i18n.MsgCAL040ConflictNoFreeID,
-					MessageArgs: args,
-				})
-				continue
-			}
-			addClaim(f.ObjectType, newID, claim{path: f.RelPath, isNew: f.IsNew})
-			plan.Actions[f.RelPath] = &Action{
-				RelPath:     f.RelPath,
-				ObjectType:  canonical(f.ObjectType),
-				OldID:       f.ID,
-				NewID:       newID,
-				ObjectName:  f.ObjectName,
-				NewFileName: cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName),
+			if !strings.EqualFold(other, f.RelPath) {
+				contenders = append(contenders, f)
 			}
 			continue
 		}
-		addClaim(f.ObjectType, f.ID, claim{path: f.RelPath, isNew: f.IsNew})
+		addClaim(f.ObjectType, f.ID, f.RelPath)
+	}
+
+	for _, f := range contenders {
+		if !f.IsNew && conflictMode == "error" {
+			other, _ := lookup(f.ObjectType, f.ID)
+			args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, other}
+			plan.Conflicts = append(plan.Conflicts, Conflict{
+				RelPath:     f.RelPath,
+				Line:        f.HeaderLine,
+				Message:     i18n.FormatENU(i18n.MsgCAL040ConflictClaimed, args...),
+				MessageKey:  i18n.MsgCAL040ConflictClaimed,
+				MessageArgs: args,
+			})
+			continue
+		}
+		lo, hi := cfg.Uniqueness.RangeFor(f.ObjectType)
+		newID := maxID[canonical(f.ObjectType)] + 1
+		if newID < lo {
+			newID = lo
+		}
+		if hi > 0 && newID > hi {
+			args := []any{canonical(f.ObjectType), f.ID, f.RelPath, f.HeaderLine, lo, hi}
+			plan.Conflicts = append(plan.Conflicts, Conflict{
+				RelPath:     f.RelPath,
+				Line:        f.HeaderLine,
+				Message:     i18n.FormatENU(i18n.MsgCAL040ConflictNoFreeID, args...),
+				MessageKey:  i18n.MsgCAL040ConflictNoFreeID,
+				MessageArgs: args,
+			})
+			continue
+		}
+		addClaim(f.ObjectType, newID, f.RelPath)
+		filename := cfg.FileNaming.FormatFilename(canonical(f.ObjectType), newID, f.ObjectName)
+		// Renumbering a source must not convert an editor file to a NAV
+		// export (or vice versa). Keep custom, non-source templates intact.
+		if config.IsObjectFile(filename) && config.IsObjectFile(f.RelPath) {
+			filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + filepath.Ext(f.RelPath)
+		}
+		plan.Actions[f.RelPath] = &Action{
+			RelPath:     f.RelPath,
+			ObjectType:  canonical(f.ObjectType),
+			OldID:       f.ID,
+			NewID:       newID,
+			ObjectName:  f.ObjectName,
+			NewFileName: filename,
+		}
 	}
 
 	return plan

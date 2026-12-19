@@ -88,6 +88,7 @@ type Server struct {
 	analyzeHook      func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
 	workspaceStore   *workspace.Store
+	workspaceConfig  *workspaceSettings
 }
 
 // NewServer returns a server that writes protocol messages to stdout and

@@ -33,6 +33,14 @@ type indexCacheFile struct {
 // (see snapshot.go); dropping Raw would make a warm-loaded snapshot's
 // WorkspaceIndex silently lose schemas. Symbols is reused without re-parsing
 // when (size, mtime) or the content hash matches.
+//
+// A NonObject entry is a marker for a successfully read file that does not
+// parse as a C/AL object (e.g. a notes.txt stored next to real objects). It
+// carries only the file stamp and content hash — never the file bytes — so
+// repeat loads neither re-parse the file nor rewrite index.gob just because
+// such a file exists. Adding the field is gob-compatible with existing v2
+// caches (absent field decodes as false), so the version stays 2; a v2 cache
+// without markers is rebuilt once and then becomes stable.
 type cachedFileEntry struct {
 	PathKey     string
 	Path        string
@@ -42,6 +50,7 @@ type cachedFileEntry struct {
 	ModTimeNano int64
 	Hash        uint64 // FNV-1a 64-bit of the file bytes
 	Entry       *Entry
+	NonObject   bool // Entry is nil; Hash/Size/ModTimeNano identify the skipped file
 }
 
 type cachedDiscovery struct {
@@ -147,7 +156,7 @@ func discoverCachedFiles(dirs []string) []cachedDiscovery {
 		if strings.TrimSpace(dir) == "" {
 			continue
 		}
-		for _, path := range collectTxtFiles(dir) {
+		for _, path := range collectObjectFiles(dir) {
 			pk := pathKey(path)
 			if pk == "" || seen[pk] {
 				continue
@@ -175,42 +184,38 @@ func discoverCachedFiles(dirs []string) []cachedDiscovery {
 // stamp refreshed) so the caller knows the cache must be rewritten.
 func resolveCachedFile(f cachedDiscovery, cacheByKey map[string]*cachedFileEntry) (*diskRecord, *cachedFileEntry, bool) {
 	ce := cacheByKey[f.pathKey]
-	if ce != nil && cachedEntryValid(ce) && ce.Size == f.size {
-		if ce.ModTimeNano == f.modTimeNs {
-			// Fast stat hit: reuse without reading the file bytes.
-			entry := shallowCachedEntry(ce.Entry, f.path)
-			return newDiskRecord(f, entry), newCachedEntry(f, ce.Hash, entry), false
-		}
-		// Size matches but mtime differs: verify by content hash, reusing the
-		// cached symbols without re-parsing when the hash matches.
-		data, err := os.ReadFile(f.path)
-		if err == nil {
-			if hashFileBytes(data) == ce.Hash {
-				entry := shallowCachedEntry(ce.Entry, f.path)
-				return newDiskRecord(f, entry), newCachedEntry(f, ce.Hash, entry), true
-			}
-			return parseCachedFile(f, data)
-		}
-		return nil, nil, false
+	valid := ce != nil && ce.Size == f.size && cachedEntryValid(ce)
+	if valid && ce.ModTimeNano == f.modTimeNs {
+		rec, current := restoreCachedFile(f, ce)
+		return rec, current, false
 	}
-
 	data, err := os.ReadFile(f.path)
 	if err != nil {
+		// Read failures must be retried, never cached as non-objects.
 		return nil, nil, false
+	}
+	if valid && hashFileBytes(data) == ce.Hash {
+		rec, current := restoreCachedFile(f, ce)
+		return rec, current, true
 	}
 	return parseCachedFile(f, data)
 }
 
+func restoreCachedFile(f cachedDiscovery, ce *cachedFileEntry) (*diskRecord, *cachedFileEntry) {
+	entry := shallowCachedEntry(ce.Entry, f.path)
+	return newDiskRecord(f, entry), newCachedEntry(f, ce.Hash, entry)
+}
+
 func parseCachedFile(f cachedDiscovery, data []byte) (*diskRecord, *cachedFileEntry, bool) {
 	cachedLoadParseCount.Add(1)
-	entry, ok := parseEntryData(f.path, "", false, data)
-	if !ok {
-		return nil, nil, true
-	}
+	entry, _ := parseEntryData(f.path, "", false, data)
 	return newDiskRecord(f, entry), newCachedEntry(f, hashFileBytes(data), entry), true
 }
 
 func newDiskRecord(f cachedDiscovery, entry *Entry) *diskRecord {
+	if entry == nil {
+		return nil
+	}
 	return &diskRecord{path: f.path, dirIndex: f.dirIndex, relPath: f.relPath, entry: entry}
 }
 
@@ -224,6 +229,7 @@ func newCachedEntry(f cachedDiscovery, hash uint64, entry *Entry) *cachedFileEnt
 		ModTimeNano: f.modTimeNs,
 		Hash:        hash,
 		Entry:       entry,
+		NonObject:   entry == nil,
 	}
 }
 
@@ -241,7 +247,13 @@ func shallowCachedEntry(cached *Entry, path string) *Entry {
 }
 
 func cachedEntryValid(ce *cachedFileEntry) bool {
-	if ce == nil || ce.Entry == nil || ce.Entry.Symbols == nil {
+	if ce == nil {
+		return false
+	}
+	if ce.NonObject {
+		return ce.Entry == nil && ce.Hash != 0
+	}
+	if ce.Entry == nil || ce.Entry.Symbols == nil {
 		return false
 	}
 	if ce.Entry.Key.ID <= 0 || strings.TrimSpace(ce.Entry.Key.Type) == "" {

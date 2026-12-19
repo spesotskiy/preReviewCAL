@@ -20,7 +20,9 @@
 
 Параметр `autoFix` управляет исправлениями отдельных правил. Для `CAL013` и `CAL022`–`CAL024` исправления включены по умолчанию. Для `CAL014`, `CAL015`, `CAL025`, `CAL051` и `CAL052` по умолчанию выдаётся только диагностика. В конфигурации этого репозитория для `CAL052` включена замена сравнений `COUNT()` с нулём на `ISEMPTY()`. Для [CAL051](RULES_EXAMPLES.md#cal051) дополнительно укажите локаль NAV и проверенные формулы. Команда `check` файлы не изменяет.
 
-Передайте `--symbols-dir` с экспортами объектов для разрешения имён в `CAL024` и связанных полей в `CAL069`. Если данных недостаточно, анализатор пропускает неоднозначные замены.
+При включённом `CAL005` (по умолчанию) укажите каталог экспортов NAV через `--symbols-dir` или `"symbolsDir": "./objects"` в `.prereviewcal.json`. Примеры ниже предполагают, что объекты лежат в `./objects/`. Без каталога схем можно выполнить `prereviewcal check --skip CAL005 ./objects/`. Схемы также помогают разрешать имена в `CAL024` и связанные поля в `CAL069`.
+
+При обходе каталогов, проверке Git и построении индекса LSP учитываются файлы `.txt` и `.cal` независимо от регистра расширения. Для поиска схем по имени файла сохраняйте шаблон `fileNaming`.
 
 ## Команды
 
@@ -31,32 +33,32 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 
 ### Обновить файл или папку на месте
 ```powershell
-.\prereviewcal.exe fix "path\to\c50000 - My Object.txt"
-.\prereviewcal.exe fix ./objects/
+.\prereviewcal.exe fix --symbols-dir ./objects "./objects/c50000 - My Object.txt"
+.\prereviewcal.exe fix --symbols-dir ./objects ./objects/
 ```
 
 ### Посмотреть diff без изменения файла
 ```powershell
-.\prereviewcal.exe fix --diff --symbols-dir "path\to\objects" "path\to\c50000 - My Object.txt"
+.\prereviewcal.exe fix --diff --symbols-dir ./objects "./objects/c50000 - My Object.txt"
 ```
 
 При `--diff` в stdout выводится патч для `git apply`, а диагностики — в stderr. Для staged-режима патч строится относительно версии из Git-индекса.
 
 ### Проверка без изменений (exit code 1 при нарушениях/предупреждениях)
 ```powershell
-.\prereviewcal.exe check "path\to\objects"
+.\prereviewcal.exe check --symbols-dir ./objects ./objects/
 ```
 
 ### Своя конфигурация правил
 ```powershell
-.\prereviewcal.exe fix --config .prereviewcal.json "./objects/"
+.\prereviewcal.exe fix --symbols-dir ./objects --config .prereviewcal.json "./objects/"
 ```
 
 ### LSP-сервер и интеграция с `finsql.exe` (NAV 2017)
 ```powershell
 .\prereviewcal.exe lsp --log prereviewcal-lsp.log
-.\prereviewcal.exe finsql import "path\to\c50000 - My Object.txt"
-.\prereviewcal.exe finsql compile "path\to\c50000 - My Object.txt"
+.\prereviewcal.exe finsql import "./objects/c50000 - My Object.txt"
+.\prereviewcal.exe finsql compile "./objects/c50000 - My Object.txt"
 .\prereviewcal.exe finsql export --filter "Type=Codeunit;ID=50000" --out-dir ./objects/
 ```
 
@@ -64,12 +66,14 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 
 Начиная с `v0.2.0` PreReviewCAL работает как полноценный языковой сервер C/AL (JSON-RPC 2.0 / LSP 3.17 поверх stdio, UTF-8 и UTF-16) для **Zed** и **VS Code**:
 
-- **Диагностики (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`) на базе CST без потерь, быстрый инкрементальный кэш анализа процедур/триггеров (`< 30 мс` при правке процедуры в 400-процедурном объекте), кросс-файловые проверки (`CAL005`, `CAL024`, `CAL059`–`CAL063`, `CAL069` и др.) на несохранённых буферах.
+- **Диагностики (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`) на базе CST без потерь, быстрый инкрементальный кэш анализа процедур/триггеров, кросс-файловые проверки (`CAL005`, `CAL024`, `CAL059`–`CAL063`, `CAL069` и др.) на несохранённых буферах.
 - **Форматирование:** `textDocument/formatting` и `textDocument/rangeFormatting` (`formatOnSave`, минимальные правки, без удаления закомментированного кода `CAL035`).
 - **Исправления и действия C/SIDE:** `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), компиляция `Compile in NAV`.
 - **Навигация и рефакторинг:** `definition`, `references` (включая кросс-файловые процедуры и поля таблиц), `hover` (тип, длина, `OptionString`, `TableRelation`, сигнатуры, `TextConst`), безопасный `prepareRename` / `rename` (лимит 30 символов, коллизии, встроенные функции), `documentSymbol` и `workspace/symbol` (с gob-кэшем).
 - **Подсказки и подсветка:** `completion` (переменные, поля `Record`, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны 6 типов объектов и стандартных триггеров), `inlayHint` (имена параметров и индексы `Option`), `semanticTokens/full` и `range`.
 - **Компиляция в NAV 2017:** `prereviewcal finsql import|compile|export`, Code Action `Compile in NAV`, `compileOnSave`, наблюдение за `.prereviewcal/compile/*.json` с публикацией диагностик `source = "finsql"`.
+
+Если клиент передаёт `workspace/didChangeWatchedFiles`, изменение `.prereviewcal.json` обновляет диагностики открытых документов. Изменение `symbolsDir` или `fileNaming` также перестраивает индекс с сохранением несохранённых правок. Если клиент не передаёт события, перезапустите сервер после смены настроек.
 
 Документация по редакторам:
 - Расширение **Zed**: [editors/zed/README.md](editors/zed/README.md)
@@ -89,40 +93,42 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ```
 
 ```powershell
-.\prereviewcal.exe check --language enu "./objects/"
-.\prereviewcal.exe fix --language rus ./objects/
-.\prereviewcal.exe gitlab-review --language enu --codequality-out gl-code-quality-report.json
+.\prereviewcal.exe check --symbols-dir ./objects --language enu "./objects/"
+.\prereviewcal.exe fix --symbols-dir ./objects --language rus ./objects/
+.\prereviewcal.exe gitlab-review --symbols-dir ./objects --language enu --codequality-out gl-code-quality-report.json
 ```
 
 ## Режимы работы
 
 1. **Внутри разработки (до коммита):** staged против `HEAD`
 ```powershell
-.\prereviewcal.exe fix --staged
-.\prereviewcal.exe check --staged
+.\prereviewcal.exe fix --symbols-dir ./objects --staged
+.\prereviewcal.exe check --symbols-dir ./objects --staged
 ```
 
 `fix --staged` записывает исправления в рабочие файлы, не обновляя Git-индекс. Если в выбранном файле есть незастейдженные правки, команда останавливается до записи. `fix --staged --diff` показывает исправления для версии из индекса.
 
 2. **Преревью:** полировка локальной ветки относительно базовой ветки (например `origin/main`)
 ```powershell
-.\prereviewcal.exe fix --git-base origin/main
-.\prereviewcal.exe fix --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
+.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/main
+.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
 .\prereviewcal.exe fix --git-base origin/main --only CAL001,CAL032     # исправить только выбранные правила (без массовых правок)
 .\prereviewcal.exe fix --git-base origin/main --skip CAL005,CAL010     # пропустить указанные правила (если CAL005 пропущен, --symbols-dir не нужен)
 ```
 
 3. **Приоритетный ref при слияниях:** указанный ref задаёт неизменяемые числовые ID объектов (подробнее см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md#cal040))
 ```powershell
-.\prereviewcal.exe fix --git-base origin/master --priority-ref origin/TEST
+.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/master --priority-ref origin/TEST
 ```
 
 4. **CI/CD (Merge Request):** проверка двух коммитов без изменения файлов (exit code 1 при нарушениях)
 ```powershell
-.\prereviewcal.exe check --git-base origin/main --git-head HEAD --diff
-.\prereviewcal.exe check --git-base origin/main --git-head HEAD --format json --output review.json
-.\prereviewcal.exe check --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
+.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --diff
+.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format json --output review.json
+.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
 ```
+
+Для `check --output` выбирайте отдельный файл отчёта. При совпадении с исходником или конфигурацией команда завершится с кодом 2. Отчёт публикуется при кодах 0 и 1. Ошибка анализа оставляет предыдущий отчёт на месте.
 
 Если `--symbols-dir` находится в том же Git-репозитории, в staged-режиме схемы берутся из индекса, а при `--git-head` — из указанного коммита. Изменения этих файлов только в рабочей копии на результаты такой проверки не влияют.
 

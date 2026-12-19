@@ -96,6 +96,46 @@ func TestCLICheckUsesSnapshotSchemas(t *testing.T) {
 	run(true, "WITH", "--git-base", "main", "--git-head", "candidate", callerPath)
 }
 
+func TestCALDirectoryAndGitDiscovery(t *testing.T) {
+	repo := initTestRepo(t)
+	symbols, src := filepath.Join(repo, "symbols"), filepath.Join(repo, "src")
+	for _, dir := range []string{symbols, src} {
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	table := filepath.Join(symbols, "t50123 - Snapshot Table.CAL")
+	writeFile(t, table, snapshotTable("Quantity"))
+	runGitCmd(t, repo, "add", "symbols")
+	runGitCmd(t, repo, "commit", "-m", "schema")
+	const name = "c50100 - Snapshot Caller.cal"
+	writeFile(t, filepath.Join(src, name), snapshotCaller)
+	writeFile(t, filepath.Join(src, name+".bak"), "not an object")
+	check := func(mode ...string) {
+		t.Helper()
+		args := []string{"check", "--repo", repo, "--only", "CAL005", "--symbols-dir", symbols, "--format", "json"}
+		var stdout, stderr bytes.Buffer
+		if code := Run(append(args, mode...), &stdout, &stderr); code != 1 {
+			t.Fatalf("%v: exit %d, stdout=%s stderr=%s", mode, code, &stdout, &stderr)
+		}
+		rep, err := report.ParseJSON(stdout.Bytes())
+		if err != nil || rep.Summary.FilesChecked != 1 || len(rep.Findings) != 1 {
+			t.Fatalf("%v: expected one file and one finding, got %s (%v)", mode, &stdout, err)
+		}
+		f := rep.Findings[0]
+		if filepath.Base(f.File) != name || f.Rule != "CAL005" || f.Line != 10 || !f.Fixable {
+			t.Fatalf("%v: expected CAL005 using the .CAL schema, got %+v", mode, f)
+		}
+	}
+	check(src)
+	check("--git-base", "HEAD")
+	runGitCmd(t, repo, "add", "src")
+	writeFile(t, table, snapshotTable("DiskOnly"))
+	check("--staged", src)
+	runGitCmd(t, repo, "commit", "-m", "caller")
+	check("--git-base", "HEAD~1", "--git-head", "HEAD")
+}
+
 func TestCLICheckTextAndJSONUseSameFindings(t *testing.T) {
 	repo := initTestRepo(t)
 	copyFixture(t, filepath.Join("cal001_unused_local", "input"), repo)

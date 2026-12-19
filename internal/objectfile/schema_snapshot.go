@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 
 	"prereviewcal/internal/config"
@@ -103,7 +102,7 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if strings.EqualFold(filepath.Ext(d.Name()), ".txt") {
+		if config.IsObjectFile(d.Name()) {
 			paths = append(paths, path)
 		}
 		return nil

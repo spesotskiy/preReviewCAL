@@ -183,8 +183,8 @@ func init() {
 			RUS: "требует исправления: %s (CAL040: перенумеровать в %d, переименовать в %s)",
 		},
 		UICLINoTxtFiles: {
-			ENU: "no .txt files found",
-			RUS: "файлы .txt не найдены",
+			ENU: "no .txt or .cal files found",
+			RUS: "файлы .txt или .cal не найдены",
 		},
 		UICLIGitLabReviewModeSynced: {
 			ENU: "synced",
