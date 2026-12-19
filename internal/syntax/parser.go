@@ -2063,6 +2063,13 @@ func (p *parser) parseStatement() (*Node, bool) {
 	if tok.Kind == TokEOF || tok.Kind == TokRBrace {
 		return nil, false
 	}
+	if tok.Kind == TokSemi {
+		// An empty statement is a valid body for IF/ELSE/WHILE/FOR/WITH.
+		// Consume its ';' so the caller sees a consumed statement terminator.
+		mark := p.markNode()
+		p.consume()
+		return p.finishNode(KindEmptyStmt, mark, ""), true
+	}
 	if tok.Kind == TokIdent && isExprStopWord(tok.Text) && !tok.IsWord("EXIT") && !tok.IsWord("IF") && !tok.IsWord("CASE") && !tok.IsWord("REPEAT") && !tok.IsWord("WHILE") && !tok.IsWord("FOR") && !tok.IsWord("WITH") && !tok.IsWord("BEGIN") {
 		return nil, false
 	}

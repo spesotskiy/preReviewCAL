@@ -563,6 +563,203 @@ func BenchmarkSyntaxParseLargeCodeunit(b *testing.B) {
 	}
 }
 
+const (
+	emptyStmtPrefix = "OBJECT Codeunit 50600 EmptyStmt {\r\n  CODE\r\n  {\r\n    PROCEDURE P@1();\r\n    BEGIN\r\n"
+	emptyStmtSuffix = "\r\n    END;\r\n  }\r\n}\r\n"
+)
+
+func TestEmptyStatementAfterControlKeywords(t *testing.T) {
+	semiOffset := func(t *testing.T, body, context string) int {
+		t.Helper()
+		if !strings.HasSuffix(context, ";") {
+			t.Fatalf("test context %q must end with ';'", context)
+		}
+		idx := strings.Index(body, context)
+		if idx < 0 {
+			t.Fatalf("test context %q not found in %q", context, body)
+		}
+		return idx + len(context) - 1
+	}
+
+	cases := []struct {
+		name    string
+		body    string
+		context string
+	}{
+		{"if then attached", "IF PrinterSelection.GET('',0) THEN;", "THEN;"},
+		{"if then space", "IF RecRef.FINDSET THEN ;", "THEN ;"},
+		{"if then comment", "IF RecRef.FINDSET THEN { empty } ;", "} ;"},
+		{"if else empty", "IF Cond THEN DoA() ELSE;", "ELSE;"},
+		{"if assignment else empty", "IF Cond THEN A := 1 ELSE;", "ELSE;"},
+		{"if block else empty", "IF Cond THEN BEGIN DoA(); END ELSE;", "ELSE;"},
+		{"while do empty", "WHILE Rec.NEXT <> 0 DO;", "DO;"},
+		{"for do empty", "FOR I := 1 TO 10 DO;", "DO;"},
+		{"with do empty", "WITH Rec DO;", "DO;"},
+		{"case arm if then empty", "CASE X OF 1: IF A THEN; 2: B := 1; END;", "IF A THEN;"},
+		{"if then empty next statement", "IF A THEN; B := 1;", "THEN;"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := emptyStmtPrefix + tc.body + emptyStmtSuffix
+			tree := Parse([]byte(src))
+			if tree.Render() != src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+			}
+			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %+v", tree.Diagnostics)
+			}
+			if len(tree.Root.FindAll(KindMissing)) != 0 {
+				t.Fatalf("unexpected Missing nodes: %+v", tree.Root.FindAll(KindMissing))
+			}
+			if len(tree.Root.FindAll(KindError)) != 0 {
+				t.Fatalf("unexpected Error nodes: %+v", tree.Root.FindAll(KindError))
+			}
+			if !hasKind(tree.Root, KindEmptyStmt) {
+				t.Fatalf("AST has no KindEmptyStmt node")
+			}
+			empties := tree.Root.FindAll(KindEmptyStmt)
+			if len(empties) != 1 {
+				t.Fatalf("expected 1 KindEmptyStmt, got %d", len(empties))
+			}
+			empty := empties[0]
+			wantStart := len(emptyStmtPrefix) + semiOffset(t, tc.body, tc.context)
+			if empty.Start != wantStart || empty.End != wantStart+1 {
+				t.Fatalf("empty stmt range = [%d,%d), want [%d,%d)", empty.Start, empty.End, wantStart, wantStart+1)
+			}
+			if empty.Text != ";" || empty.Render() != ";" {
+				t.Fatalf("empty stmt text = %q, render = %q, want %q", empty.Text, empty.Render(), ";")
+			}
+		})
+	}
+}
+
+func TestEmptyStatementNestedIfChain(t *testing.T) {
+	body := "IF NOT PrinterSelection.GET(USERID,ReportID) THEN\r\n" +
+		"  IF NOT PrinterSelection.GET('',ReportID) THEN\r\n" +
+		"    IF NOT PrinterSelection.GET(USERID,0) THEN\r\n" +
+		"      IF PrinterSelection.GET('',0) THEN;\r\n" +
+		"PrinterName := PrinterSelection.\"Printer Name\";"
+	src := emptyStmtPrefix + body + emptyStmtSuffix
+	tree := Parse([]byte(src))
+	if tree.Render() != src {
+		t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+	}
+	assertTreeInvariants(t, src, tree)
+	if len(tree.Diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", tree.Diagnostics)
+	}
+	if len(tree.Root.FindAll(KindMissing)) != 0 || len(tree.Root.FindAll(KindError)) != 0 {
+		t.Fatalf("unexpected Missing/Error nodes")
+	}
+
+	emptyOffset := strings.Index(body, "THEN;") + len("THEN")
+	emptyStart := len(emptyStmtPrefix) + emptyOffset
+	emptyEnd := emptyStart + 1
+
+	empties := tree.Root.FindAll(KindEmptyStmt)
+	if len(empties) != 1 {
+		t.Fatalf("expected 1 KindEmptyStmt, got %d", len(empties))
+	}
+	if empties[0].Start != emptyStart || empties[0].End != emptyEnd || empties[0].Text != ";" {
+		t.Fatalf("empty stmt = [%d,%d) %q, want [%d,%d) %q", empties[0].Start, empties[0].End, empties[0].Text, emptyStart, emptyEnd, ";")
+	}
+
+	ifs := tree.Root.FindAll(KindIfStmt)
+	if len(ifs) != 4 {
+		t.Fatalf("expected 4 nested KindIfStmt nodes, got %d", len(ifs))
+	}
+	ifNeedles := []string{
+		"IF NOT PrinterSelection.GET(USERID,ReportID) THEN",
+		"IF NOT PrinterSelection.GET('',ReportID) THEN",
+		"IF NOT PrinterSelection.GET(USERID,0) THEN",
+		"IF PrinterSelection.GET('',0) THEN;",
+	}
+	searchFrom := 0
+	for i, needle := range ifNeedles {
+		idx := strings.Index(body[searchFrom:], needle)
+		if idx < 0 {
+			t.Fatalf("needle %q not found", needle)
+		}
+		idx += searchFrom
+		searchFrom = idx + len(needle)
+		wantStart := len(emptyStmtPrefix) + idx
+		if ifs[i].Start != wantStart || ifs[i].End != emptyEnd {
+			t.Fatalf("if[%d] range = [%d,%d), want [%d,%d)", i, ifs[i].Start, ifs[i].End, wantStart, emptyEnd)
+		}
+	}
+
+	assignText := "PrinterName := PrinterSelection.\"Printer Name\";"
+	assignOffset := strings.Index(body, assignText)
+	assignStart := len(emptyStmtPrefix) + assignOffset
+	// The terminating ';' belongs to the statement terminator consumption,
+	// not to the KindAssignStmt node's own span.
+	assignEnd := assignStart + len(assignText) - 1
+	assigns := tree.Root.FindAll(KindAssignStmt)
+	if len(assigns) != 1 {
+		t.Fatalf("expected 1 KindAssignStmt, got %d", len(assigns))
+	}
+	if assigns[0].Start != assignStart || assigns[0].End != assignEnd {
+		t.Fatalf("assign range = [%d,%d), want [%d,%d)", assigns[0].Start, assigns[0].End, assignStart, assignEnd)
+	}
+	if assigns[0].Text != assignText[:len(assignText)-1] {
+		t.Fatalf("assign text = %q, want %q", assigns[0].Text, assignText[:len(assignText)-1])
+	}
+	if !(assignStart >= emptyEnd) {
+		t.Fatalf("assignment was nested inside the IF chain")
+	}
+
+	blocks := tree.Root.FindAll(KindBlock)
+	if len(blocks) != 1 {
+		t.Fatalf("expected 1 KindBlock, got %d", len(blocks))
+	}
+	if len(blocks[0].Children) != 2 || blocks[0].Children[0].Kind != KindIfStmt || blocks[0].Children[1].Kind != KindAssignStmt {
+		t.Fatalf("expected procedure block children [IfStmt, AssignStmt], got %+v", blocks[0].Children)
+	}
+}
+
+func TestEmptyStatementNegativeCases(t *testing.T) {
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{"if then end missing statement", "IF Cond THEN END;", "expected statement after THEN"},
+		{"if then before end missing statement", "IF Cond THEN", "expected statement after THEN"},
+		{"if then invalid token", "IF Cond THEN ) ;", "expected statement after THEN"},
+		{"if assignment missing expression", "IF Cond THEN A := ;", "expected expression after assignment operator"},
+		{"while do end missing statement", "WHILE Cond DO END;", "expected statement after DO"},
+		{"while do invalid token", "WHILE Cond DO ) ;", "expected statement after DO"},
+		{"for do before end missing statement", "FOR I := 1 TO 10 DO", "expected statement after DO"},
+		{"missing semicolon between statements", "IF Cond THEN A := 1 B := 2;", "missing ';' after statement"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := emptyStmtPrefix + tc.body + emptyStmtSuffix
+			tree := Parse([]byte(src))
+			if tree.Render() != src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+			}
+			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) == 0 {
+				t.Fatalf("expected syntax diagnostics, got none")
+			}
+			found := false
+			for _, d := range tree.Diagnostics {
+				if d.Code != DiagCodeSyntax {
+					t.Fatalf("unexpected diagnostic code %q in %+v", d.Code, tree.Diagnostics)
+				}
+				if d.Message == tc.wantMsg {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("diagnostics %+v do not contain %q", tree.Diagnostics, tc.wantMsg)
+			}
+		})
+	}
+}
+
 func TestStatementRecoveryAtDelimiters(t *testing.T) {
 	for _, bad := range []string{"CustL.DELETE( , );", "DoIt(1,,2);", ",", ")", "]", ":", ".", "::", "REPEAT , UNTIL TRUE;", "IF TRUE THEN ) ;"} {
 		t.Run(bad, func(t *testing.T) {
