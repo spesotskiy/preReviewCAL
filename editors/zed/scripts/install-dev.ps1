@@ -3,14 +3,17 @@
 # Zed fetches the grammar from [grammars.cal] in extension.toml by repository + rev.
 # Inside this monorepo the committed rev is not known until the change is committed,
 # so the dev copy points the grammar at this local repository (file:/// URL) and pins
-# it to the current HEAD SHA. Only languages/ and extension.toml are copied into
-# -OutDir; nothing tracked by git is modified.
+# it to the current HEAD SHA. languages/, extension.toml, Cargo.toml and src/ (the Rust
+# LSP client, built by Zed on install; needs rustup) are copied into -OutDir; nothing
+# tracked by git is modified. With -GrammarOnly only languages/ and extension.toml are
+# copied and the [language_servers.prereviewcal] section is removed, so no Rust is needed.
 #
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
 
 [CmdletBinding()]
 param(
-    [string]$OutDir = (Join-Path $env:TEMP 'prereviewcal-zed-dev')
+    [string]$OutDir = (Join-Path $env:TEMP 'prereviewcal-zed-dev'),
+    [switch]$GrammarOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -106,14 +109,29 @@ $outLanguages = Join-Path $OutDir 'languages'
 New-Item -ItemType Directory -Path $outLanguages -Force | Out-Null
 Copy-Item -LiteralPath $langSource -Destination $outLanguages -Recurse -Force
 
+if (-not $GrammarOnly) {
+    $cargoSource = Join-Path $zedDir 'Cargo.toml'
+    $srcSource = Join-Path $zedDir 'src'
+    if (-not (Test-Path -LiteralPath $cargoSource) -or -not (Test-Path -LiteralPath $srcSource)) {
+        throw "Missing Cargo.toml or src/ under $zedDir (use -GrammarOnly for a grammar-only install)."
+    }
+    Copy-Item -LiteralPath $cargoSource -Destination $OutDir -Force
+    Copy-Item -LiteralPath $srcSource -Destination $OutDir -Recurse -Force
+}
+
 $lines = [System.IO.File]::ReadAllLines($extSource, [System.Text.Encoding]::UTF8)
 $rewritten = New-Object System.Collections.Generic.List[string]
 $inGrammar = $false
+$inLanguageServer = $false
 $setRepo = $false
 $setRev = $false
 foreach ($line in $lines) {
     if ($line -match '^\s*\[') {
         $inGrammar = ($line.Trim() -eq '[grammars.cal]')
+        $inLanguageServer = ($line.Trim() -eq '[language_servers.prereviewcal]')
+    }
+    if ($GrammarOnly -and $inLanguageServer) {
+        continue
     }
     if ($inGrammar -and $line -match '^\s*repository\s*=') {
         $rewritten.Add("repository = `"$fileUri`"")
@@ -143,15 +161,26 @@ $generated = [System.IO.File]::ReadAllText($outExt)
 if ($generated -notmatch [regex]::Escape("repository = `"$fileUri`"") -or $generated -notmatch "rev = `"$headSha`"") {
     throw "Generated extension.toml does not contain the expected grammar source."
 }
+if ($GrammarOnly -and $generated -match '\[language_servers\.') {
+    throw "Generated extension.toml still contains a language server section in -GrammarOnly mode."
+}
 $requiredFiles = @('config.toml', 'highlights.scm', 'outline.scm', 'brackets.scm', 'indents.scm', 'injections.scm', 'folds.scm', 'textobjects.scm')
 foreach ($name in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $outLanguages 'cal') $name))) {
         throw "Missing languages/cal/$name in the dev copy."
     }
 }
+if (-not $GrammarOnly) {
+    $outCargo = Join-Path $OutDir 'Cargo.toml'
+    $outLib = Join-Path (Join-Path $OutDir 'src') 'lib.rs'
+    if (-not (Test-Path -LiteralPath $outCargo) -or -not (Test-Path -LiteralPath $outLib)) {
+        throw 'Missing Cargo.toml or src/lib.rs in the dev copy.'
+    }
+}
 
 Write-Host ''
 Write-Host "Dev extension ready: $OutDir"
+Write-Host "  mode: $(if ($GrammarOnly) { 'grammar only (no LSP)' } else { 'grammar + LSP (Zed builds the Rust extension; needs rustup)' })"
 Write-Host "  grammar repository: $fileUri"
 Write-Host "  grammar rev (HEAD): $headSha"
 Write-Host ''
