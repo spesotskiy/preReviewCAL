@@ -320,6 +320,7 @@ func (s *Server) SetTier2Result(uri string, version int, raw []rules.Diagnostic,
 		st = &analysisState{version: version}
 		s.analysis[key] = st
 	}
+	prevEmpty := len(st.tier2LSP) == 0
 	copiedRaw := make([]rules.Diagnostic, len(raw))
 	copy(copiedRaw, raw)
 	st.tier2Raw = copiedRaw
@@ -327,7 +328,7 @@ func (s *Server) SetTier2Result(uri string, version int, raw []rules.Diagnostic,
 	if st.cfg == nil {
 		st.cfg = cfg
 	}
-	if !st.tier1Done {
+	if !st.tier1Done || (prevEmpty && len(tier2LSP) == 0) {
 		return
 	}
 	v := snap.Version

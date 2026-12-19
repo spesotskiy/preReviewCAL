@@ -117,6 +117,8 @@ fn download_from_url(language_server_id: &LanguageServerId, url: &str) -> zed::R
         "prereviewcal"
     };
     let binary_path = format!("{CUSTOM_DOWNLOAD_DIR}/{binary_name}");
+    fs::create_dir_all(CUSTOM_DOWNLOAD_DIR)
+        .map_err(|err| format!("failed to create directory {CUSTOM_DOWNLOAD_DIR}: {err}"))?;
 
     zed::set_language_server_installation_status(
         language_server_id,
@@ -156,8 +158,11 @@ fn download_from_github(language_server_id: &LanguageServerId) -> zed::Result<St
             )
         })?;
 
-    let binary_path = format!("{LANGUAGE_SERVER_NAME}-{}/{asset_name}", release.version);
+    let version_dir = format!("{LANGUAGE_SERVER_NAME}-{}", release.version);
+    let binary_path = format!("{version_dir}/{asset_name}");
     if !is_file(&binary_path) {
+        fs::create_dir_all(&version_dir)
+            .map_err(|err| format!("failed to create directory {version_dir}: {err}"))?;
         zed::set_language_server_installation_status(
             language_server_id,
             &LanguageServerInstallationStatus::Downloading,

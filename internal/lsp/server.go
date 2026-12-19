@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"prereviewcal/internal/version"
+	"prereviewcal/internal/workspace"
 )
 
 const serverName = "prereviewcal"
@@ -57,6 +58,8 @@ type Server struct {
 
 	// scheduler debounces didChange Tier-1 analysis and tracks in-flight runs.
 	scheduler *diagnosticScheduler
+	// tier2Scheduler debounces idle Tier-2 (workspace-scope) analysis.
+	tier2Scheduler *diagnosticScheduler
 
 	// analysisMu guards the per-document analysis cache. Lock ordering:
 	// analysisMu -> scheduler.mu -> documents.mu.
@@ -76,6 +79,7 @@ type Server struct {
 	workDoneProgress bool
 	analyzeHook      func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
+	workspaceStore   *workspace.Store
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
@@ -90,14 +94,18 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		log:           logger,
 		requests:      make(map[string]RequestHandler),
 		notifications: make(map[string]NotificationHandler),
-		documents:     NewDocumentStore(),
-		scheduler:     newDiagnosticScheduler(DefaultTier1Debounce),
-		analysis:      make(map[string]*analysisState),
-		encoding:      PositionEncodingUTF16,
-		pending:       make(map[string]*inflight),
-		configLoader:  LoadConfigFile,
+		documents:      NewDocumentStore(),
+		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
+		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
+		analysis:       make(map[string]*analysisState),
+		encoding:       PositionEncodingUTF16,
+		pending:        make(map[string]*inflight),
+		configLoader:   LoadConfigFile,
 	}
 	s.registerDocumentSync()
+	s.registerFormatting()
+	s.registerDocumentSymbols()
+	s.registerWorkspaceHandlers()
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	return s
 }
@@ -168,6 +176,7 @@ func (s *Server) Serve(in io.Reader) int {
 	defer func() {
 		cancel()
 		s.scheduler.stop()
+		s.tier2Scheduler.stop()
 		s.wg.Wait()
 	}()
 
@@ -314,6 +323,9 @@ func (s *Server) initialize(msg incomingMessage) {
 	}
 	s.workDoneProgress = workDoneProgress
 	s.mu.Unlock()
+	if root != "" {
+		s.initWorkspace(root)
+	}
 	s.state = stateActive
 	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding), "workspaceRoot", root)
 
@@ -328,6 +340,9 @@ func (s *Server) initialize(msg incomingMessage) {
 			CodeActionProvider: &CodeActionOptions{
 				CodeActionKinds: []string{CodeActionKindQuickFix, CodeActionKindSourceFixAllPreReviewCAL},
 			},
+			DocumentFormattingProvider:      true,
+			DocumentRangeFormattingProvider: true,
+			DocumentSymbolProvider:          true,
 		},
 		ServerInfo: &ServerInfo{Name: serverName, Version: version.Version},
 	})

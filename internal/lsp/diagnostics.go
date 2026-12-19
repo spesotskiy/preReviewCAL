@@ -38,6 +38,7 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
 		s.runTier1(ctx, key, snap, gen)
 	})
+	s.onWorkspaceOverlayChanged(key, snap, false)
 	return nil
 }
 
@@ -65,6 +66,7 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 	s.scheduler.schedule(key, func(ctx context.Context, gen uint64) {
 		s.runTier1(ctx, key, snap, gen)
 	})
+	s.onWorkspaceOverlayChanged(key, snap, false)
 	return nil
 }
 
@@ -91,6 +93,7 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
 		s.runTier1(ctx, key, snap, gen)
 	})
+	s.onWorkspaceOverlayChanged(key, snap, true)
 	return nil
 }
 
@@ -106,6 +109,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	key := CanonicalURI(uri)
 	s.analysisMu.Lock()
 	s.scheduler.cancelURI(key)
+	s.tier2Scheduler.cancelURI(key)
 	if snap, ok := s.documents.Get(uri); ok {
 		uri = snap.URI
 	}
@@ -115,6 +119,7 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	// publish stale diagnostics after the close notification.
 	s.publishDiagnosticsNow(uri, nil, []LSPDiagnostic{})
 	s.analysisMu.Unlock()
+	s.onWorkspaceOverlayClosed(key)
 	return nil
 }
 
