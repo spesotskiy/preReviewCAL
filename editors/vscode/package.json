@@ -1,0 +1,95 @@
+{
+  "name": "prereviewcal",
+  "displayName": "PreReviewCAL (C/AL for NAV 2017)",
+  "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal language server (diagnostics, formatting and code actions when available).",
+  "version": "0.2.0",
+  "publisher": "spesotskiy",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/spesotskiy/preReviewCAL"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters"
+  ],
+  "keywords": [
+    "C/AL",
+    "NAV",
+    "Dynamics NAV",
+    "finsql"
+  ],
+  "activationEvents": [
+    "onLanguage:cal"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "cal",
+        "aliases": [
+          "C/AL",
+          "cal"
+        ],
+        "extensions": [
+          ".cal"
+        ],
+        "firstLine": "^OBJECT\\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\\s+\\d+",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cal",
+        "scopeName": "source.cal",
+        "path": "./syntaxes/cal.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "PreReviewCAL",
+      "properties": {
+        "prereviewcal.serverPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Path to the prereviewcal or prereviewcal.exe binary. Empty uses prereviewcal from PATH. Set in user settings: a workspace cannot choose the executable."
+        },
+        "prereviewcal.logPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional log file for the language server (passed as --log). Empty disables the log file."
+        },
+        "prereviewcal.showFormatDiagnostics": {
+          "type": "boolean",
+          "default": false,
+          "description": "Show formatting diagnostics (CAL035) from the language server."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "prereviewcal.restartServer",
+        "title": "PreReviewCAL: Restart Language Server"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.0.0",
+    "typescript": "^5.5.0"
+  }
+}

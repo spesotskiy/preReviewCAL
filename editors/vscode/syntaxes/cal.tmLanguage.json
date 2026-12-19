@@ -1,0 +1,96 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "C/AL",
+  "scopeName": "source.cal",
+  "patterns": [
+    { "include": "#object-header" },
+    { "include": "#section-header" },
+    { "include": "#embedded-section" },
+    { "include": "#line-comment" },
+    { "include": "#structure-brace" },
+    { "include": "#block-comment" },
+    { "include": "#attribute" },
+    { "include": "#string" },
+    { "include": "#quoted-identifier" },
+    { "include": "#anchor" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#operator-word" },
+    { "include": "#boolean" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "object-header": {
+      "match": "^(OBJECT)\\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\\s+(\\d+)\\s+(.+?)\\s*$",
+      "captures": {
+        "1": { "name": "keyword.other.object.cal" },
+        "2": { "name": "storage.type.object.cal" },
+        "3": { "name": "constant.numeric.object-id.cal" },
+        "4": { "name": "entity.name.type.object.cal" }
+      }
+    },
+    "section-header": {
+      "match": "^\\s*(OBJECT-PROPERTIES|PROPERTIES|FIELDS|KEYS|FIELDGROUPS|CONTROLS|DATASET|ELEMENTS|REQUESTPAGE|LABELS|MENUNODES|CODE)\\s*$",
+      "captures": {
+        "1": { "name": "keyword.other.section.cal" }
+      }
+    },
+    "embedded-section": {
+      "begin": "^\\s*(RDLDATA|WORDLAYOUT)\\s*$",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.section.cal" }
+      },
+      "end": "(?=^\\s*[A-Z][A-Z-]*\\s*$)",
+      "name": "meta.embedded.block.cal"
+    },
+    "line-comment": {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.cal"
+    },
+    "structure-brace": {
+      "match": "^\\s*[{}]\\s*$",
+      "name": "punctuation.section.block.cal"
+    },
+    "block-comment": {
+      "begin": "\\{",
+      "end": "\\}",
+      "name": "comment.block.cal"
+    },
+    "attribute": {
+      "match": "(?i)\\[\\s*(EventSubscriber|IntegrationEvent|BusinessEvent|Integration|Business|TryFunction|Test)\\b[^\\]]*\\]",
+      "name": "support.other.attribute.cal"
+    },
+    "string": {
+      "match": "'(?:[^']|'')*'",
+      "name": "string.quoted.single.cal"
+    },
+    "quoted-identifier": {
+      "match": "\"(?:[^\"]|\"\")*\"",
+      "name": "variable.other.quoted.cal"
+    },
+    "anchor": {
+      "match": "@\\d+",
+      "name": "constant.other.anchor.cal"
+    },
+    "number": {
+      "match": "(?i)\\b(?:\\d+\\.\\d+|\\d+)(?:DT|[DTL])?\\b",
+      "name": "constant.numeric.cal"
+    },
+    "keyword": {
+      "match": "(?i)\\b(?:BEGIN|END|IF|THEN|ELSE|CASE|OF|REPEAT|UNTIL|WHILE|FOR|TO|DOWNTO|DO|WITH|EXIT|VAR|PROCEDURE|LOCAL|EVENT|TEMPORARY|ARRAY)\\b",
+      "name": "keyword.control.cal"
+    },
+    "operator-word": {
+      "match": "(?i)\\b(?:AND|OR|XOR|NOT|DIV|MOD|IN)\\b",
+      "name": "keyword.operator.word.cal"
+    },
+    "boolean": {
+      "match": "(?i)\\b(?:TRUE|FALSE)\\b",
+      "name": "constant.language.boolean.cal"
+    },
+    "operator": {
+      "match": ":=|::|<>|<=|>=|\\.\\.|[-+*/=<>]",
+      "name": "keyword.operator.cal"
+    }
+  }
+}
