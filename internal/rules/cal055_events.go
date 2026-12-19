@@ -143,3 +143,7 @@ func isHandledFlagParam(param *cal.VarDecl, paramSuffix string) bool {
 func isHandledName(lower string) bool {
 	return lower == "handled" || lower == "ishandled" || strings.HasSuffix(lower, "handled")
 }
+
+func isASCIIIdentPart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
