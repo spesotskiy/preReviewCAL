@@ -198,6 +198,7 @@ func (s *Server) Serve(in io.Reader) int {
 		if s.finsql != nil {
 			s.finsql.Stop()
 		}
+		s.clearIncrementalCaches()
 		s.wg.Wait()
 	}()
 

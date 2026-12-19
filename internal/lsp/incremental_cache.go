@@ -88,6 +88,17 @@ func (s *Server) dropIncrementalCache(key string) {
 	incCaches.mu.Unlock()
 }
 
+// clearIncrementalCaches drops all cached incremental entries owned by s when
+// Serve exits, preventing map retention if a client disconnects without didClose.
+func (s *Server) clearIncrementalCaches() {
+	if s == nil {
+		return
+	}
+	incCaches.mu.Lock()
+	delete(incCaches.servers, s)
+	incCaches.mu.Unlock()
+}
+
 // incSyntaxDiagnostics returns the syntax diagnostics for snap. When the rules
 // cache took the single-procedure fast path, the previous document had no
 // syntax errors, and a tiny parse of only the edited procedure is clean, the
