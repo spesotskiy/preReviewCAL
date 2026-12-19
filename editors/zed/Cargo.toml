@@ -1,0 +1,11 @@
+[package]
+name = "zed-cal"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.3"

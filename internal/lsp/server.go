@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"prereviewcal/internal/version"
+	"prereviewcal/internal/workspace"
 )
 
 const serverName = "prereviewcal"
@@ -55,16 +56,30 @@ type Server struct {
 	// documents holds the open editor buffers.
 	documents *DocumentStore
 
+	// scheduler debounces didChange Tier-1 analysis and tracks in-flight runs.
+	scheduler *diagnosticScheduler
+	// tier2Scheduler debounces idle Tier-2 (workspace-scope) analysis.
+	tier2Scheduler *diagnosticScheduler
+
+	// analysisMu guards the per-document analysis cache. Lock ordering:
+	// analysisMu -> scheduler.mu -> documents.mu.
+	analysisMu sync.Mutex
+	analysis   map[string]*analysisState
+
 	// state is touched only by the Serve read loop.
 	state lifecycle
 	wg    sync.WaitGroup
 
-	mu             sync.Mutex
-	encoding       PositionEncoding
-	pending        map[string]*inflight
-	configLoader   ConfigLoader
-	workspaceRoot  string
-	initShowFormat *bool
+	mu               sync.Mutex
+	encoding         PositionEncoding
+	pending          map[string]*inflight
+	configLoader     ConfigLoader
+	workspaceRoot    string
+	initShowFormat   *bool
+	workDoneProgress bool
+	analyzeHook      func(context.Context, DocumentSnapshot) error
+	onTier1Complete  func(DocumentSnapshot)
+	workspaceStore   *workspace.Store
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
@@ -79,12 +94,19 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		log:           logger,
 		requests:      make(map[string]RequestHandler),
 		notifications: make(map[string]NotificationHandler),
-		documents:     NewDocumentStore(),
-		encoding:      PositionEncodingUTF16,
-		pending:       make(map[string]*inflight),
-		configLoader:  LoadConfigFile,
+		documents:      NewDocumentStore(),
+		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
+		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
+		analysis:       make(map[string]*analysisState),
+		encoding:       PositionEncodingUTF16,
+		pending:        make(map[string]*inflight),
+		configLoader:   LoadConfigFile,
 	}
 	s.registerDocumentSync()
+	s.registerFormatting()
+	s.registerDocumentSymbols()
+	s.registerWorkspaceHandlers()
+	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	return s
 }
 
@@ -153,6 +175,8 @@ func (s *Server) Serve(in io.Reader) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer func() {
 		cancel()
+		s.scheduler.stop()
+		s.tier2Scheduler.stop()
 		s.wg.Wait()
 	}()
 
@@ -287,6 +311,7 @@ func (s *Server) initialize(msg incomingMessage) {
 	encoding := negotiatePositionEncoding(params.Capabilities)
 	root := resolveWorkspaceRoot(params)
 	showFormat := parseInitShowFormat(params.InitializationOptions)
+	workDoneProgress := params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
 
 	s.mu.Lock()
 	s.encoding = encoding
@@ -296,7 +321,11 @@ func (s *Server) initialize(msg incomingMessage) {
 	if showFormat != nil {
 		s.initShowFormat = showFormat
 	}
+	s.workDoneProgress = workDoneProgress
 	s.mu.Unlock()
+	if root != "" {
+		s.initWorkspace(root)
+	}
 	s.state = stateActive
 	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding), "workspaceRoot", root)
 
@@ -308,6 +337,12 @@ func (s *Server) initialize(msg incomingMessage) {
 				Change:    TextDocumentSyncKindIncremental,
 				Save:      &SaveOptions{IncludeText: true},
 			},
+			CodeActionProvider: &CodeActionOptions{
+				CodeActionKinds: []string{CodeActionKindQuickFix, CodeActionKindSourceFixAllPreReviewCAL},
+			},
+			DocumentFormattingProvider:      true,
+			DocumentRangeFormattingProvider: true,
+			DocumentSymbolProvider:          true,
 		},
 		ServerInfo: &ServerInfo{Name: serverName, Version: version.Version},
 	})

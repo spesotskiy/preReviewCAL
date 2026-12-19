@@ -1,10 +1,12 @@
 # C/AL (NAV 2017) для Zed
 
-Языковое расширение C/AL для [Zed](https://zed.dev) на базе грамматики [`editors/tree-sitter-cal`](../tree-sitter-cal) (E5.1).
+Языковое расширение C/AL для [Zed](https://zed.dev) на базе грамматики [`editors/tree-sitter-cal`](../tree-sitter-cal) (E5.1) и языковой сервер `prereviewcal lsp` (E6.2).
 
-Этап **E6.1**: только языковые возможности, без LSP. LSP-адаптер, диагностика, автодополнение и переход к определению относятся к **E6.2**.
+Этапы: **E6.1** — подсветка, структура и редакторские функции без сервера; **E6.2** — подключение языкового сервера `prereviewcal lsp` (диагностики и заготовки под форматирование, быстрые исправления и document symbols).
 
-## Что работает (E6.1)
+## Что работает
+
+### Язык (E6.1)
 
 - **Автоопределение языка**: файлы с расширением `.cal` и файлы, у которых первая строка `OBJECT <Type> <id> ...` (Table, Form, Report, Dataport, Codeunit, XMLport, MenuSuite, Page, Query).
 - **Подсветка синтаксиса**: комментарии, строки, ключевые слова, типы, вызовы, встроенные функции и методы, свойства, переменные и параметры.
@@ -15,11 +17,19 @@
 - **Text objects**: процедуры и триггеры (функции), объект (класс), комментарии.
 - **Вложенный XML**: содержимое `RDLDATA` и `WORDLAYOUT` подсвечивается как XML (injections).
 
+### Языковой сервер (E6.2)
+
+- Zed запускает `prereviewcal lsp` для языка C/AL (`[language_servers.prereviewcal]` в `extension.toml`). Сервер работает через stdio.
+- **Диагностики** при открытии, изменении, сохранении и закрытии документа. Включение диагностик форматирования (`CAL035`): `initialization_options.showFormatDiagnostics` (по умолчанию выключено).
+- **Форматирование, быстрые исправления (`source.fixAll.prereviewcal`) и document symbols** сервер в текущей версии пока не отдаёт: в `initialize` объявлены только синхронизация документов и `positionEncoding`. Эти возможности относятся к E4.3–E4.5. Пример настроек ниже уже готов к ним, но до выхода E4.3–E4.5 форматирование и исправления на сохранении ничего не меняют.
+
 ## Структура
 
 ```
 editors/zed/
-  extension.toml                 манифест; грамматика cal, rev зафиксирован
+  extension.toml                 манифест; грамматика cal (rev зафиксирован); сервер prereviewcal
+  Cargo.toml                     пакет Rust-расширения (zed_extension_api 0.3)
+  src/lib.rs                     запуск prereviewcal lsp: поиск и загрузка бинарника
   languages/cal/config.toml      имя, суффиксы, first_line_pattern, комментарии, скобки
   languages/cal/*.scm            highlights, outline, brackets, indents, folds, textobjects, injections
   scripts/install-dev.ps1        dev-копия для локальной установки (Windows PowerShell 5.1 / PowerShell 7+)
@@ -29,15 +39,111 @@ editors/zed/
 ## Требования
 
 - Zed с поддержкой dev extensions.
+- **Rust** (через [rustup](https://rustup.rs)): Zed собирает Rust-часть расширения в WASM при установке. Без Rust установка с LSP не пройдёт; для установки только подсветки используйте `install-dev.ps1 -GrammarOnly`.
+- Сервер `prereviewcal`: из GitHub Releases, из `PATH` или собранный локально (см. «Откуда берётся `prereviewcal`»).
 - Windows 10/11, Windows PowerShell 5.1 или PowerShell 7+.
 - Git в `PATH`.
 - Для `validate-queries.mjs`: Node.js 18+ и однократный `npm ci` в `editors/tree-sitter-cal` (ставит tree-sitter CLI 0.25.10 в `node_modules`, каталог игнорируется git).
+
+## Откуда берётся `prereviewcal`
+
+Расширение ищет бинарник в таком порядке:
+
+1. **`lsp.prereviewcal.binary.path`** из настроек Zed. Используется как есть, без проверок. Ошибки запуска видны в `zed: open log`.
+2. **`prereviewcal` в `PATH`** (через окружение воркспейса).
+3. **`lsp.prereviewcal.settings.download_url`**: прямой URL на бинарник во внутреннем контуре. Заголовки авторизации не передаются: WASM-песочница Zed не отправляет `PRIVATE-TOKEN` и подобные заголовки, поэтому приватный GitLab/GitHub без открытого зеркала не подойдёт. Файл сохраняется в `prereviewcal-custom/` и скачивается один раз за сессию Zed.
+4. **Последний релиз `spesotskiy/preReviewCAL` на GitHub** (`latest_github_release`, без pre-release). Ассеты, которые публикует `.github/workflows/go.yml` без архивации:
+   - Windows x86-64: `prereviewcal.exe`;
+   - Linux x86-64: `prereviewcal-linux-amd64`.
+
+   Файл сохраняется в `prereviewcal-<версия>/`. Новый релиз подхватывается при следующем запуске Zed. Старые папки версий не удаляются. Для других ОС и архитектур расширение сообщит, что готовой сборки нет: соберите `go build ./cmd/prereviewcal` и укажите `binary.path`.
+
+У `binary` есть ещё два поля, которые применяются к бинарнику из любого источника выше:
+
+- `arguments`: по умолчанию `["lsp"]`. Если задаёте свой список, добавьте `"lsp"` первым элементом.
+- `env`: дополнительные переменные окружения поверх окружения воркспейса.
+
+## Настройки Zed (`settings.json`)
+
+Полный пример для `settings.json` (пользовательские настройки или `.zed/settings.json` в проекте). Замените путь к `prereviewcal.exe` на свой:
+
+```json
+{
+  "lsp": {
+    "prereviewcal": {
+      "binary": {
+        "path": "C:\\Tools\\prereviewcal\\prereviewcal.exe"
+      },
+      "initialization_options": {
+        "showFormatDiagnostics": false
+      }
+    }
+  },
+  "languages": {
+    "C/AL": {
+      "format_on_save": "on",
+      "code_actions_on_format": {
+        "source.fixAll.prereviewcal": true
+      }
+    }
+  }
+}
+```
+
+- `format_on_save` и `code_actions_on_format` начнут работать после E4.3 и E4.4 на стороне сервера.
+- `showFormatDiagnostics: true` показывает диагностики форматирования `CAL035`.
+- Для semantic tokens (E11) добавьте в `languages` → `C/AL` строку `"semantic_tokens": "combined"`. До E11 сервер их не отдаёт, и настройка ничего не меняет.
+
+Если путь к бинарнику не задан, расширение возьмёт `prereviewcal` из `PATH` или скачает релиз. Внутренний контур без GitHub:
+
+```json
+{
+  "lsp": {
+    "prereviewcal": {
+      "settings": {
+        "download_url": "https://intranet.example.local/tools/prereviewcal.exe"
+      }
+    }
+  }
+}
+```
+
+Для отладки сервера добавьте лог-файл. Тогда `arguments` задаются полностью:
+
+```json
+"binary": {
+  "path": "C:\\Tools\\prereviewcal\\prereviewcal.exe",
+  "arguments": ["lsp", "--log", "C:\\Temp\\prereviewcal-lsp.log"]
+}
+```
+
+## Задачи (`tasks.json`)
+
+Пример `.zed/tasks.json` в корне проекта (или через `zed: open tasks` для пользовательских задач). Компилирует текущий объект через `finsql.exe`, который задан в `.prereviewcal.json`:
+
+```json
+[
+  {
+    "label": "PreReviewCAL: compile current object",
+    "command": "prereviewcal",
+    "args": ["finsql", "compile", "$ZED_FILE"],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": false,
+    "allow_concurrent_runs": false,
+    "reveal": "always",
+    "hide": "never"
+  }
+]
+```
+
+- Запуск: палитра команд → `task: spawn` → нужная задача. Если `prereviewcal` нет в `PATH`, укажите полный путь в `command`.
+- Задачи Zed не превращают вывод в диагностики (у них нет problem matchers). Ошибки компиляции видны в терминале задачи. Результаты записываются в `.prereviewcal/compile/<Type><ID>.json`. Публикация их как диагностик в редакторе относится к E12.2.
 
 ## Установка как dev extension на Windows
 
 ### Вариант 1: скрипт (рекомендуется)
 
-Нужен, потому что в `extension.toml` грамматика привязана к коммиту `rev`, а свежие изменения грамматики ещё не запушены. Скрипт не меняет tracked-файлы: он копирует `extension.toml` и `languages/` во временную папку и подставляет `repository = "file:///<этот репозиторий>"` и `rev = <HEAD>`.
+Нужен, потому что в `extension.toml` грамматика привязана к коммиту `rev`, а свежие изменения грамматики ещё не запушены. Скрипт не меняет tracked-файлы: он копирует `extension.toml`, `languages/`, `Cargo.toml` и `src/` во временную папку и подставляет `repository = "file:///<этот репозиторий>"` и `rev = <HEAD>`.
 
 1. Из корня репозитория:
 
@@ -47,14 +153,29 @@ editors/zed/
 
    По умолчанию папка создаётся в `%TEMP%\prereviewcal-zed-dev`. Другой путь: `-OutDir C:\zed\cal-dev`. Существующая папка заменяется только если в ней есть маркер `.prereviewcal-zed-dev` от этого скрипта.
 
-2. В Zed откройте палитру команд (`ctrl-shift-p`) и выполните `zed: install dev extension`. Выберите папку, которую вывел скрипт.
+   Если Rust не установлен, добавьте `-GrammarOnly`: скрипт скопирует только подсветку и структуру, без `Cargo.toml`, `src/` и секции `[language_servers.prereviewcal]`. Языкового сервера в этом режиме не будет.
+
+2. В Zed откройте палитру команд (`ctrl-shift-p`) и выполните `zed: install dev extension`. Выберите папку, которую вывел скрипт. Zed соберёт Rust-часть сам.
 
 Грамматика собирается из **закоммиченного** `HEAD`. После правок в `editors/tree-sitter-cal` сначала сделайте коммит, затем снова запустите скрипт и переустановите dev extension. Скрипт предупреждает, если в `editors/tree-sitter-cal` есть незакоммиченные изменения.
 
 ### Вариант 2: напрямую
 
-1. `zed: install dev extension` → выберите папку `editors/zed` этого репозитория.
+1. `zed: install dev extension` → выберите папку `editors/zed` этого репозитория. Zed соберёт Rust-часть из `src/` и `Cargo.toml`.
 2. Zed возьмёт грамматику из `[grammars.cal]`: `repository = https://github.com/spesotskiy/preReviewCAL`, `rev = ce865eef7c14481ee795d2aed0aa689a40814058`. Этот коммит должен быть доступен на GitHub. Если его там ещё нет, используйте вариант 1.
+
+## Сборка Rust-части вручную
+
+Проверка компиляции до установки в Zed:
+
+```powershell
+rustup target add wasm32-wasip1
+cd editors\zed
+cargo check
+cargo build --release --target wasm32-wasip1
+```
+
+`cargo check` проверяет код на хост-платформе, `cargo build --target wasm32-wasip1` собирает WASM-модуль в `target\wasm32-wasip1\release\zed_cal.wasm`. Каталог `target/` игнорируется git (`editors/zed/.gitignore`).
 
 ## Автоопределение `.txt`
 
@@ -74,7 +195,9 @@ editors/zed/
 
 ## Диагностика
 
-- `zed: open log` (палитра команд): ошибки загрузки расширения, клонирования и сборки грамматики, компиляции запросов.
+- `zed: open log` (палитра команд): ошибки загрузки расширения, сборки Rust-части, клонирования и сборки грамматики, компиляции запросов, запуска сервера и загрузки бинарника.
+- Лог самого сервера: добавьте `--log <путь>` в `binary.arguments` (см. пример выше).
+- Проверка сервера вне Zed: `prereviewcal lsp --help` в терминале должен вывести справку.
 - Если языка нет в списке: проверьте в панели расширений, что `C/AL (NAV 2017)` установлен как dev extension и указывает на нужную папку.
 - Подсветки RDLDATA нет: в Zed должен быть доступен язык `xml` (встроенный или из галереи расширений).
 
@@ -86,14 +209,21 @@ node editors/zed/scripts/validate-queries.mjs
 
 Скрипт проверяет:
 
-- `extension.toml`: схема, `rev` (40-символьный SHA, существует в git, совпадает с рабочим деревом), `path` с `src/parser.c`.
+- `extension.toml`: схема, версия `0.2.0`, `rev` (40-символьный SHA, существует в git, совпадает с рабочим деревом), `path` с `src/parser.c`.
 - `config.toml`: суффиксы без `txt`, `first_line_pattern` (9 типов объектов, негативные строки, все `.txt` из `testdata/`, совпадение с `objectHeaderRe` из `internal/objectfile/parser.go`).
 - Все 7 `.scm` компилируются через `tree-sitter query` и дают ожидаемые захваты на реальных объектах из `testdata/` и на синтетическом отчёте с `RDLDATA` (и без него).
 
-## Известные ограничения E6.1
+Проверка Rust-части (`cargo check`, сборка под `wasm32-wasip1`) в скрипт не входит: она требует Rust-тулчейна, см. «Сборка Rust-части вручную».
 
-- **Ручная проверка в GUI Zed на Windows** в этом этапе не выполнена. Проверены конфиги, запросы и сборка dev-копии; поведение в редакторе нужно проверить вручную.
+## Известные ограничения
+
+- **Ручная проверка в GUI Zed на Windows** не выполнена. Проверены конфиги, запросы и сборка dev-копии; сценарий «установка → диагностика → форматирование → быстрое исправление» нужно пройти вручную.
+- **Rust-часть (E6.2)** в среде разработки не компилировалась (нет `rustc`/`cargo`). Первый `cargo check` и `cargo build --target wasm32-wasip1` нужно выполнить на машине с Rust.
+- Форматирование, быстрые исправления и document symbols зависят от E4.3–E4.5 на стороне сервера (см. выше).
+- Semantic tokens: после E11.
+- Загрузка из `download_url` не передаёт заголовки авторизации (ограничение WASM-песочницы Zed).
+- Старые `prereviewcal-<версия>/` не очищаются автоматически.
 - Автоотступы не охватывают `IF ... THEN` без `BEGIN` (однострочное тело без отступа).
 - Outline для строк `FIELDS`/`KEYS`/`CONTROLS` берёт первое значение строки, а не имя элемента; для полей это обычно номер поля.
-- `not_in` в `brackets` работает по областям (`string`, `comment`), которые задаются в `overrides.scm`. Этот файл в E6.1 не добавлен, поэтому автозакрытие кавычек внутри строк и комментариев не отключается.
-- Нет LSP, диагностики, автодополнения и навигации: это E6.2.
+- `not_in` в `brackets` работает по областям (`string`, `comment`), которые задаются в `overrides.scm`. Этот файл пока не добавлен, поэтому автозакрытие кавычек внутри строк и комментариев не отключается.
+- Задачи `tasks.json` не дают диагностик; результаты компиляции — в `.prereviewcal/compile/` (E12.2).

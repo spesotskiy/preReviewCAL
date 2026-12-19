@@ -195,7 +195,7 @@ function validateManifestAndConfig() {
   check('extension', 'schema_version = 1', /^schema_version\s*=\s*1\s*$/m.test(top));
   check('extension', 'id = "cal"', tomlString(top, 'id') === 'cal');
   check('extension', 'name = "C/AL (NAV 2017)"', tomlString(top, 'name') === 'C/AL (NAV 2017)');
-  check('extension', 'version = "0.1.0"', tomlString(top, 'version') === '0.1.0');
+  check('extension', 'version = "0.2.0"', tomlString(top, 'version') === '0.2.0');
   check('extension', 'repository = preReviewCAL URL', tomlString(top, 'repository') === REPO_URL);
 
   const grammar = section(ext, '[grammars.cal]');
