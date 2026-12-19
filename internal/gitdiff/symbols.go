@@ -83,7 +83,7 @@ func symbolsDirSources(root, dir string, mode Mode, snapshot Snapshot, naming co
 		} else if fields[1] != "blob" {
 			continue
 		}
-		if !strings.EqualFold(filepath.Ext(path), ".txt") {
+		if !config.IsObjectFile(path) {
 			continue
 		}
 		objType, id, _, ok := naming.ParseFilename(filepath.Base(path))

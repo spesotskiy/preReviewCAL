@@ -38,6 +38,27 @@ func TestFileNamingFormatAndParse(t *testing.T) {
 	}
 }
 
+func TestObjectFilenameExtensions(t *testing.T) {
+	naming := Default().FileNaming
+	for _, template := range []string{"{prefix}{id} - {name}.txt", "{prefix}{id} - {name}.cal"} {
+		naming.Template = template
+		for _, path := range []string{"t18 - Customer.txt", "t18 - Customer.CAL"} {
+			typ, id, name, ok := naming.ParseFilename(path)
+			if !ok || typ != "Table" || id != 18 || name != "Customer" {
+				t.Fatalf("%q with %q: got (%q, %d, %q, %t)", path, template, typ, id, name, ok)
+			}
+		}
+	}
+	if got := naming.FormatFilename("Table", 18, "Customer"); got != "t18 - Customer.cal" {
+		t.Fatalf("export filename = %q", got)
+	}
+	for _, path := range []string{"t18 - Customer.cal.bak", "t18 - Customer.xml", "notes.cal"} {
+		if _, _, _, ok := naming.ParseFilename(path); ok {
+			t.Fatalf("accepted %q", path)
+		}
+	}
+}
+
 func TestConfigPartialOverride(t *testing.T) {
 	raw := []byte(`{
 		"fileNaming": {

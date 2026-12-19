@@ -335,10 +335,18 @@ func (s *Server) commitTier1(ctx context.Context, key string, snap DocumentSnaps
 // matching version, the Tier-2 result is kept pending and merged when Tier-1
 // commits.
 func (s *Server) SetTier2Result(uri string, version int, raw []rules.Diagnostic, cfg *config.Config, showFormat bool) {
+	s.setTier2Result(context.Background(), 0, uri, version, raw, cfg, showFormat)
+}
+
+func (s *Server) setTier2Result(ctx context.Context, gen uint64, uri string, version int, raw []rules.Diagnostic, cfg *config.Config, showFormat bool) {
 	key := CanonicalURI(uri)
 	enc := s.PositionEncoding()
 	s.analysisMu.Lock()
 	defer s.analysisMu.Unlock()
+	// Reloading settings invalidates results even when the text version is unchanged.
+	if ctx.Err() != nil || (gen != 0 && !s.tier2Scheduler.isCurrent(key, gen)) {
+		return
+	}
 	snap, ok := s.documents.Get(uri)
 	if !ok || snap.Version != version {
 		return

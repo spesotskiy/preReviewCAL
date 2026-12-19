@@ -74,7 +74,7 @@ func (st *Store) Snapshot() *Snapshot {
 	return st.snap.Load()
 }
 
-// LoadDirs walks .txt files recursively across dirs in the given order and
+// LoadDirs walks object files recursively across dirs in the given order and
 // builds the initial snapshot. Files are visited deterministically (sorted by
 // slash-normalized relative path within each directory); when the same object
 // key appears more than once, the earlier directory wins and the key is marked
@@ -187,7 +187,7 @@ func (st *Store) RemoveOverlay(uri string) (*Snapshot, []ObjectKey) {
 	return st.publishLocked(false)
 }
 
-// NotifyFileChanged incrementally reloads one watched .txt file (new, modified
+// NotifyFileChanged incrementally reloads one watched object file (new, modified
 // or unreadable) into a new snapshot, reusing every unaffected Entry pointer.
 func (st *Store) NotifyFileChanged(path string) (*Snapshot, []ObjectKey) {
 	st.mu.Lock()
@@ -435,7 +435,7 @@ func collectTxtFiles(dir string) []string {
 		if d.IsDir() {
 			return nil
 		}
-		if strings.EqualFold(filepath.Ext(d.Name()), ".txt") {
+		if config.IsObjectFile(d.Name()) {
 			paths = append(paths, path)
 		}
 		return nil

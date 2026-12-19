@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 
 	"prereviewcal/internal/textpos"
@@ -185,4 +186,24 @@ func (s *DocumentStore) Len() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.docs)
+}
+
+// snapshots returns immutable snapshots of all open documents in canonical
+// URI order. The returned values do not alias the store.
+func (s *DocumentStore) snapshots() []DocumentSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.docs) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(s.docs))
+	for key := range s.docs {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]DocumentSnapshot, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, s.docs[key].snapshot())
+	}
+	return out
 }

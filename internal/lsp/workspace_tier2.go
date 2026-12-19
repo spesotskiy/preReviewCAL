@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ func (s *Server) WorkspaceStore() *workspace.Store {
 func (s *Server) SetWorkspaceStore(st *workspace.Store) {
 	s.mu.Lock()
 	s.workspaceStore = st
+	s.workspaceConfig = nil
 	s.mu.Unlock()
 }
 
@@ -65,16 +67,26 @@ func (s *Server) SetTier2Debounce(d time.Duration) {
 // configured symbolsDir fallback). If a store was already explicitly installed
 // via SetWorkspaceStore, it is preserved.
 func (s *Server) initWorkspace(root string) {
+	s.loadWorkspace(root, nil)
+}
+
+func (s *Server) loadWorkspace(root string, snaps []DocumentSnapshot) {
 	s.mu.Lock()
-	if s.workspaceStore != nil {
-		s.mu.Unlock()
+	prev, settings := s.workspaceStore, s.workspaceConfig
+	s.mu.Unlock()
+	if prev != nil && settings == nil {
+		// Explicitly supplied store has its own inventory.
 		return
 	}
-	s.mu.Unlock()
-
 	loaded, err := s.ResolveConfig(root)
 	if err != nil || loaded.Config == nil {
 		loaded = LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}
+	}
+	naming := loaded.Config.FileNaming
+	next := &workspaceSettings{root: root, symbolsDir: loaded.Config.SymbolsDir, configDir: loaded.ConfigDir,
+		template: naming.Template, prefixes: maps.Clone(naming.TypePrefixes)}
+	if settings.equal(next) {
+		return
 	}
 	dirs := []string{root}
 	if loaded.Config.SymbolsDir != "" && loaded.Config.SymbolsDir != root {
@@ -85,10 +97,16 @@ func (s *Server) initWorkspace(root string) {
 	if _, err := st.LoadDirsCached(cacheDir, dirs...); err != nil {
 		s.log.Debug("lsp workspace load failed", "root", root, "err", err)
 	}
-	s.mu.Lock()
-	if s.workspaceStore == nil {
-		s.workspaceStore = st
+	for _, snap := range snaps {
+		st.SetOverlay(CanonicalURI(snap.URI), snap.Path, snap.Text)
 	}
+	s.mu.Lock()
+	if s.workspaceStore != prev {
+		s.mu.Unlock()
+		return
+	}
+	s.workspaceStore = st
+	s.workspaceConfig = next
 	s.mu.Unlock()
 	if s.finsql != nil {
 		baseDir := loaded.ConfigDir
@@ -99,18 +117,25 @@ func (s *Server) initWorkspace(root string) {
 	}
 }
 
-func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, immediate bool) {
+func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, saved bool) {
 	st := s.WorkspaceStore()
 	if st == nil {
 		return
 	}
 	wsSnap, changed := st.SetOverlay(key, snap.Path, snap.Text)
+	// A file watcher may never fire. Refresh the disk fallback for didClose
+	// while the open buffer still has priority.
+	if saved && config.IsObjectFile(snap.Path) {
+		var diskChanged []workspace.ObjectKey
+		wsSnap, diskChanged = st.NotifyFileChanged(snap.Path)
+		changed = append(changed, diskChanged...)
+	}
 	targets := map[string]bool{key: true}
 	for _, depURI := range wsSnap.DependentOpenURIs(changed...) {
 		targets[CanonicalURI(depURI)] = true
 	}
 	for targetKey := range targets {
-		s.scheduleTier2ForURI(targetKey, wsSnap, immediate)
+		s.scheduleTier2ForURI(targetKey, wsSnap, saved)
 	}
 }
 
@@ -131,26 +156,34 @@ func (s *Server) onWorkspaceOverlayClosed(key string) {
 	}
 }
 
-func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawMessage) error {
+func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.RawMessage) error {
 	var p DidChangeWatchedFilesParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return fmt.Errorf("invalid didChangeWatchedFiles params: %w", err)
 	}
 	st := s.WorkspaceStore()
-	if st == nil || len(p.Changes) == 0 {
-		return nil
-	}
 	var lastSnap *workspace.Snapshot
 	var allChanged []workspace.ObjectKey
+	configChanged := false
 	for _, ev := range p.Changes {
 		path, ok := FileURIToPath(ev.URI)
 		if !ok || path == "" {
 			continue
 		}
+		if strings.EqualFold(filepath.Base(path), configFileName) {
+			if !configChanged && s.isConfigEventRelevant(path) {
+				configChanged = true
+			}
+			continue
+		}
 		if strings.EqualFold(filepath.Ext(path), ".json") {
-			if s.finsql != nil && ev.Type != FileChangeTypeDeleted {
+			if s.finsql != nil && ev.Type != FileChangeTypeDeleted &&
+				finsqlResultNameRe.MatchString(filepath.Base(path)) {
 				s.finsql.HandleWatchedFile(path)
 			}
+			continue
+		}
+		if st == nil || !config.IsObjectFile(path) {
 			continue
 		}
 		var snap *workspace.Snapshot
@@ -164,6 +197,10 @@ func (s *Server) handleDidChangeWatchedFiles(_ context.Context, params json.RawM
 			lastSnap = snap
 		}
 		allChanged = append(allChanged, changed...)
+	}
+	if configChanged {
+		s.reloadConfigForWatchedFiles(ctx)
+		return nil
 	}
 	if lastSnap == nil || len(allChanged) == 0 {
 		return nil
@@ -179,8 +216,8 @@ func (s *Server) scheduleTier2ForURI(key string, wsSnap *workspace.Snapshot, imm
 	if !ok || wsSnap == nil {
 		return
 	}
-	run := func(ctx context.Context, _ uint64) {
-		s.runTier2(ctx, docSnap, wsSnap)
+	run := func(ctx context.Context, gen uint64) {
+		s.runTier2(ctx, docSnap, wsSnap, gen)
 	}
 	if immediate {
 		s.tier2Scheduler.runImmediate(key, run)
@@ -218,7 +255,7 @@ func WorkspaceOnlyConfig(cfg *config.Config, matchPath string) *config.Config {
 	return &out
 }
 
-func (s *Server) runTier2(ctx context.Context, docSnap DocumentSnapshot, wsSnap *workspace.Snapshot) {
+func (s *Server) runTier2(ctx context.Context, docSnap DocumentSnapshot, wsSnap *workspace.Snapshot, gen uint64) {
 	if ctx.Err() != nil || wsSnap == nil {
 		return
 	}
@@ -242,5 +279,5 @@ func (s *Server) runTier2(ctx context.Context, docSnap DocumentSnapshot, wsSnap 
 	if err != nil || ctx.Err() != nil {
 		return
 	}
-	s.SetTier2Result(docSnap.URI, docSnap.Version, res.Diagnostics, wsCfg, loaded.LSP.ShowFormatDiagnostics)
+	s.setTier2Result(ctx, gen, docSnap.URI, docSnap.Version, res.Diagnostics, wsCfg, loaded.LSP.ShowFormatDiagnostics)
 }

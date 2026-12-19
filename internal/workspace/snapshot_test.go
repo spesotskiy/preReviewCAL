@@ -235,6 +235,32 @@ func TestStoreDiskChangedDeletedAndSnapshotImmutability(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDiscoversCALOnColdAndWarmLoad(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(dir, "t36 - Customer.CAL"), tableSource(36, "Customer", "No", 20))
+	writeFile(t, filepath.Join(dir, "t37 - Vendor.txt"), tableSource(37, "Vendor", "No", 10))
+	writeFile(t, filepath.Join(dir, "t38 - Backup.cal.bak"), tableSource(38, "Backup", "No", 5))
+	for _, mode := range []string{"uncached", "cold", "warm"} {
+		st := NewStore(config.Default().FileNaming)
+		var snap *Snapshot
+		var err error
+		if mode == "uncached" {
+			snap, err = st.LoadDirs(dir)
+		} else {
+			snap, err = st.LoadDirsCached(cache, dir)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Entries()) != 2 || snap.Entry("Table", 37) == nil || snap.Entry("Table", 38) != nil {
+			t.Fatalf("%s: unexpected entries %v", mode, snap.Entries())
+		}
+		if got := snap.SearchSymbols("t36", 10); len(got) != 1 || got[0].Name != "Table 36 Customer" {
+			t.Fatalf("%s: search t36 = %+v", mode, got)
+		}
+	}
+}
+
 func TestStoreLoadDirsOrderAmbiguityAndOverlayPrecedence(t *testing.T) {
 	dirA := t.TempDir()
 	dirB := t.TempDir()

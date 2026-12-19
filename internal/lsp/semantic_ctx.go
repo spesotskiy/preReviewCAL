@@ -16,20 +16,19 @@ import (
 // prefix length (0 or 3) so OffsetAt / RangeForSpan convert cleanly to and from
 // LSP positions on Text.
 type docSemantic struct {
-	URI       string
-	Path      string
-	Version   int
-	WSVersion uint64
-	Encoding  PositionEncoding
-	BOM       int
-	Text      string
-	Raw       string
-	Tree      *syntax.Tree
-	Obj       *objectfile.ObjectFile
-	Model     *semantic.Model
-	WS        *workspace.Snapshot
-	WSIdx     *objectfile.WorkspaceIndex
-	Conv      *Converter
+	URI      string
+	Path     string
+	Version  int
+	Encoding PositionEncoding
+	BOM      int
+	Text     string
+	Raw      string
+	Tree     *syntax.Tree
+	Obj      *objectfile.ObjectFile
+	Model    *semantic.Model
+	WS       *workspace.Snapshot
+	WSIdx    *objectfile.WorkspaceIndex
+	Conv     *Converter
 }
 
 // OffsetAt converts an LSP Position in Text to a 0-based byte offset in Raw.
@@ -135,12 +134,8 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	}
 	enc := s.PositionEncoding()
 	var wsSnap *workspace.Snapshot
-	var wsVersion uint64
 	if st := s.WorkspaceStore(); st != nil {
 		wsSnap = st.Snapshot()
-		if wsSnap != nil {
-			wsVersion = wsSnap.Version()
-		}
 	}
 	key := CanonicalURI(snap.URI)
 
@@ -150,7 +145,7 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	if cached != nil &&
 		cached.Version == snap.Version &&
 		cached.Text == snap.Text &&
-		cached.WSVersion == wsVersion &&
+		cached.WS == wsSnap &&
 		cached.Encoding == enc {
 		return cached, true
 	}
@@ -177,20 +172,19 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	}
 
 	doc := &docSemantic{
-		URI:       snap.URI,
-		Path:      snap.Path,
-		Version:   snap.Version,
-		WSVersion: wsVersion,
-		Encoding:  enc,
-		BOM:       bom,
-		Text:      snap.Text,
-		Raw:       raw,
-		Tree:      tree,
-		Obj:       obj,
-		Model:     model,
-		WS:        wsSnap,
-		WSIdx:     wsIdx,
-		Conv:      snap.Converter(enc),
+		URI:      snap.URI,
+		Path:     snap.Path,
+		Version:  snap.Version,
+		Encoding: enc,
+		BOM:      bom,
+		Text:     snap.Text,
+		Raw:      raw,
+		Tree:     tree,
+		Obj:      obj,
+		Model:    model,
+		WS:       wsSnap,
+		WSIdx:    wsIdx,
+		Conv:     snap.Converter(enc),
 	}
 
 	s.semMu.Lock()

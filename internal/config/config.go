@@ -1179,7 +1179,15 @@ func (f FileNamingConfig) FormatFilename(objectType string, id int, name string)
 	return r.Replace(tmpl)
 }
 
-// ParseFilename extracts objectType, id, and name from a filename using the configured template.
+// IsObjectFile reports whether a path has a supported C/AL source extension.
+// Discovery accepts both editor files and NAV text exports.
+func IsObjectFile(path string) bool {
+	ext := filepath.Ext(path)
+	return strings.EqualFold(ext, ".txt") || strings.EqualFold(ext, ".cal")
+}
+
+// ParseFilename accepts either C/AL extension for a source template. The
+// configured extension still controls new exports through FormatFilename.
 func (f FileNamingConfig) ParseFilename(filename string) (objectType string, id int, name string, ok bool) {
 	base := filepath.Base(filename)
 	tmpl := f.Template
@@ -1187,6 +1195,9 @@ func (f FileNamingConfig) ParseFilename(filename string) (objectType string, id 
 		tmpl = "{prefix}{id} - {name}.txt"
 	}
 
+	if IsObjectFile(tmpl) && IsObjectFile(base) {
+		base = strings.TrimSuffix(base, filepath.Ext(base)) + filepath.Ext(tmpl)
+	}
 	re, err := f.buildTemplateRegex(tmpl)
 	if err != nil {
 		return "", 0, "", false

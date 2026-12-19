@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"prereviewcal/internal/config"
 )
 
 // Mode represents one of the Git comparison workflows.
@@ -107,7 +109,7 @@ func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// CollectTargets discovers changed .txt files (or filters explicitPaths) and loads Base and Current bytes.
+// CollectTargets discovers changed object files (or filters explicitPaths) and loads Base and Current bytes.
 // In ModeStaged, Current is always read from the Git index. The staged
 // worktree is only read separately for operations preparing to write it.
 func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) ([]TargetFile, string, Snapshot, error) {
@@ -181,7 +183,7 @@ func CollectTargets(opts Options, explicitPaths []string, captureWorktree bool) 
 		}
 	}
 	for _, rel := range relPaths {
-		if !strings.EqualFold(filepath.Ext(rel), ".txt") {
+		if !config.IsObjectFile(rel) {
 			continue
 		}
 		diskPath := filepath.Join(root, filepath.FromSlash(rel))
@@ -349,7 +351,7 @@ func listChangedTxtFiles(root string, opts Options, baseCommit, headRef string) 
 	}
 	addLines(out)
 
-	// In ModeWorktree also include untracked new .txt files in the working tree.
+	// In ModeWorktree also include untracked object files in the working tree.
 	if opts.Mode == ModeWorktree && baseCommit != "" {
 		untracked, err := runGit(root, "ls-files", "-z", "--others", "--exclude-standard")
 		if err != nil {
@@ -368,7 +370,7 @@ func expandExplicitPaths(root string, explicitPaths []string, opts Options, base
 	var out []string
 	addRel := func(rel string) {
 		rel = filepath.ToSlash(rel)
-		if !strings.EqualFold(filepath.Ext(rel), ".txt") {
+		if !config.IsObjectFile(rel) {
 			return
 		}
 		if !seen[rel] {
@@ -424,7 +426,7 @@ func gitShowBlob(repoRoot, spec string) ([]byte, error) {
 	return runGit(repoRoot, "show", spec)
 }
 
-// LsTreeTxt lists repo-relative paths of all .txt files in the tree of a git ref.
+// LsTreeTxt lists repo-relative paths of all .txt and .cal files in a Git tree.
 func LsTreeTxt(repoDir, ref string) ([]string, error) {
 	out, err := runGit(repoDir, "ls-tree", "-r", "--name-only", "-z", ref)
 	if err != nil {
@@ -433,7 +435,7 @@ func LsTreeTxt(repoDir, ref string) ([]string, error) {
 	return txtPaths(out), nil
 }
 
-// LsFilesTxt lists tracked .txt files in the repository index/worktree.
+// LsFilesTxt lists tracked .txt and .cal files in the repository index/worktree.
 func LsFilesTxt(repoDir string) ([]string, error) {
 	out, err := runGit(repoDir, "ls-files", "-z", "--cached")
 	if err != nil {
@@ -445,7 +447,7 @@ func LsFilesTxt(repoDir string) ([]string, error) {
 func txtPaths(raw []byte) []string {
 	var files []string
 	for _, p := range strings.Split(string(raw), "\x00") {
-		if p == "" || !strings.EqualFold(filepath.Ext(p), ".txt") {
+		if !config.IsObjectFile(p) {
 			continue
 		}
 		files = append(files, p)
