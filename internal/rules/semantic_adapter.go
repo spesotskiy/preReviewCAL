@@ -150,8 +150,13 @@ func (o *objectSymbols) semanticSymbols() *semantic.ObjectSymbols {
 	return core
 }
 
+// buildObjectSymbols returns the object-level symbols for obj/cs. The result is
+// memoized on obj per cs and shared by every caller, so it must be treated as
+// read-only.
 func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection) *objectSymbols {
-	return objectSymbolsFromCore(semantic.BuildObjectSymbols(obj, cs))
+	return obj.CachedSymbols(cs, func() any {
+		return objectSymbolsFromCore(semantic.BuildObjectSymbols(obj, cs))
+	}).(*objectSymbols)
 }
 
 func objectSymbolsFromCore(core *semantic.ObjectSymbols) *objectSymbols {
