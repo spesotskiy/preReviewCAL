@@ -9,6 +9,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // CAL013 (AL AA0073 / AA0237 port): a TEMPORARY Record variable is named with
@@ -16,19 +17,28 @@ import (
 //
 // Temporary record locals of CODE procedures and embedded triggers are renamed
 // to "Temp" + name when the rename is provably confined to one unit: the @ID
-// and the L suffix are preserved, the
-// declaration and the bound references in the unit body are rewritten, and the
-// result stays within 30 characters without colliding with any name visible in
-// the object. Every other case is warning-only: partial diff units, WITH
-// blocks, implicit SourceTable records, name collisions, the 30-character limit,
+// and the L suffix are preserved, the declaration and the bound references
+// in the unit body are rewritten, and the result stays within 30 characters
+// without colliding with any name visible in
+// the object. Every other case is warning-only: partial diff units, ambiguous
+// WITH or implicit record references, name collisions, the 30-character limit,
 // parameters and globals (never renamed), and every ordinary record with a
 // Temp prefix. Event procedures are skipped entirely. With autoFix disabled the
 // safe renames are reported as warnings too.
 const tempRecordPrefix = "Temp"
 
+// TempPrefixMayNeedWorkspace is a cheap scheduling hint for the language
+// server. Only the semantic check determines whether a rename is safe.
+func TempPrefixMayNeedWorkspace(text string) bool {
+	return containsFoldASCIIWord(text, "temporary") && (containsFoldASCIIWord(text, "with") ||
+		containsFoldASCIIWord(text, "tableno") || containsFoldASCIIWord(text, "sourcetable"))
+}
+
 type tempPrefixCtx struct {
 	obj      *objectfile.ObjectFile
 	osym     *objectSymbols
+	ws       *objectfile.WorkspaceIndex
+	sem      *semantic.Model
 	procName map[string]bool
 	autoFix  bool
 	analyze  bool
@@ -37,16 +47,16 @@ type tempPrefixCtx struct {
 // runTempPrefixRule implements CAL013. It runs after the CAL010/CAL011 suffix
 // pass, so local names already carry their L suffix when the prefix is added.
 func runTempPrefixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
-	return runTempPrefixRuleMode(obj, cfg, fs, false)
+	return runTempPrefixRuleMode(obj, cfg, nil, fs, false)
 }
 
 // runTempPrefixRuleAnalyze is the read-only ModeAnalyze variant of CAL013.
-func runTempPrefixRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope) []Diagnostic {
-	_, diags := runTempPrefixRuleMode(obj, cfg, fs, true)
+func runTempPrefixRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope) []Diagnostic {
+	_, diags := runTempPrefixRuleMode(obj, cfg, ws, fs, true)
 	return diags
 }
 
-func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
 	if cfg == nil || !cfg.IsRuleEnabled(config.RuleTempPrefix) {
 		return nil, nil
 	}
@@ -57,6 +67,7 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fs *d
 	c := &tempPrefixCtx{
 		obj:      obj,
 		osym:     buildObjectSymbols(obj, cs),
+		ws:       ws,
 		procName: make(map[string]bool),
 		autoFix:  cfg.AutoFixEnabled(config.RuleTempPrefix),
 		analyze:  analyze,
@@ -137,13 +148,13 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 	var body string
 	var occupied *occupiedNameSet
 	var hasWith bool
+	var withRefs tempWithRefs
 	renames := make(map[string]string)
 	type tempFixPending struct {
 		diagIdx int
-		newName string
 		edits   []TextEdit
 	}
-	var pending []tempFixPending
+	pending := make(map[string]*tempFixPending)
 
 	for _, lv := range locals.Decls {
 		if !isPlainRecordVar(lv) || !us.IsNewLocalVar(lv.Name) {
@@ -166,7 +177,10 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			occupied = buildOccupiedNames(params, retVar, locals, c.osym)
 			if bodyStart >= 0 && bodyEnd > bodyStart {
 				body = raw[bodyStart:bodyEnd]
-				hasWith = bodyHasWith(body)
+				hasWith = us.Mode == diffscope.ModeFull && bodyHasWith(body)
+				if hasWith {
+					withRefs = c.bindWithRefs(base+bodyStart, buildLocalScope(params, retVar, locals, c.osym))
+				}
 			}
 		}
 		newName := tempRecordName(lv.Name)
@@ -176,10 +190,7 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		case us.Mode == diffscope.ModePartial:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013PartialDiff, lv.Name, newName).withSpan(spanStart, spanEnd))
-		case hasWith:
-			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-				i18n.MsgCAL013WithBlock, lv.Name).withSpan(spanStart, spanEnd))
-		case c.implicitRecordScope():
+		case c.implicitRecordConflict(lv.Name, newName):
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013ImplicitRec, lv.Name, newName).withSpan(spanStart, spanEnd))
 		case len([]rune(newName)) > navMaxIdentLen:
@@ -188,6 +199,9 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		case occupied.has(lowerNew) || c.procName[lowerNew] || newIsOwnField || conflictsGlobalBuiltin(newName) || conflictsGlobalBuiltin(lv.Name):
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013Collision, lv.Name, newName).withSpan(spanStart, spanEnd))
+		case hasWith && !c.safeWithRename(withRefs, lv, base, newName):
+			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
+				i18n.MsgCAL013WithBlock, lv.Name).withSpan(spanStart, spanEnd))
 		case !c.autoFix:
 			diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 				i18n.MsgCAL013Suggest, lv.Name, newName).withSpan(spanStart, spanEnd))
@@ -202,22 +216,27 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			d := newDiag(config.RuleTempPrefix, SeverityInfo, lineNum, true,
 				i18n.MsgCAL013Renamed, lv.Name, newName).withSpan(spanStart, spanEnd)
 			if c.analyze {
-				pending = append(pending, tempFixPending{
+				pending[newName] = &tempFixPending{
 					diagIdx: len(diags),
-					newName: newName,
 					edits: []TextEdit{{
 						Start:   base + lv.NameStart,
 						End:     base + lv.NameEnd,
 						NewText: cal.FormatIdent(newName, lv.IsQuoted),
 					}},
-				})
+				}
 			}
 			diags = append(diags, d)
 		}
 	}
 
 	if len(renames) > 0 && body != "" {
-		for _, be := range identifierRenameEdits(body, renames, buildLocalScope(params, retVar, locals, c.osym)) {
+		var bodyEdits []textEdit
+		if hasWith {
+			bodyEdits = withRefs.renameEdits(body, base+bodyStart, renames)
+		} else {
+			bodyEdits = identifierRenameEdits(body, renames, buildLocalScope(params, retVar, locals, c.osym))
+		}
+		for _, be := range bodyEdits {
 			edits = append(edits, textEdit{
 				start:   bodyStart + be.start,
 				end:     bodyStart + be.end,
@@ -229,12 +248,12 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 					End:     base + bodyStart + be.end,
 					NewText: be.newText,
 				}
-				for pi := range pending {
-					gotName := strings.Trim(be.newText, `"`)
-					if strings.EqualFold(gotName, pending[pi].newName) {
-						pending[pi].edits = append(pending[pi].edits, abs)
-						break
-					}
+				name := be.newText
+				if strings.HasPrefix(name, `"`) {
+					name = (cal.Token{Kind: cal.TokQuotedIdent, Text: name}).IdentName()
+				}
+				if pf := pending[name]; pf != nil {
+					pf.edits = append(pf.edits, abs)
 				}
 			}
 		}
@@ -258,13 +277,6 @@ func procIdentName(name string) string {
 		name = name[:i]
 	}
 	return strings.ToLower(name)
-}
-
-// implicitRecordScope reports whether unqualified identifiers may bind to
-// fields of an implicit SourceTable (Page / Report / XMLport ...). The table
-// schema is not available to this pass, so such a field cannot be ruled out.
-func (c *tempPrefixCtx) implicitRecordScope() bool {
-	return c.obj.SourceTable > 0 && !strings.EqualFold(c.obj.ObjectType, "Table")
 }
 
 func (c *tempPrefixCtx) line(base, offset int) int {
@@ -325,11 +337,11 @@ func hasTempPrefix(name string) bool {
 	return len(rest) == 0 || !unicode.IsLower(rest[0])
 }
 
-// bodyHasWith reports whether a unit body contains a WITH statement, which
-// makes the binding of unqualified identifiers ambiguous.
+// bodyHasWith excludes comments, strings and member names.
 func bodyHasWith(body string) bool {
-	for _, tok := range cal.Lex(body) {
-		if tok.IsWord("WITH") {
+	tokens := cal.Lex(body)
+	for i, tok := range tokens {
+		if tok.IsWord("WITH") && !isMemberAccess(tokens, i) {
 			return true
 		}
 	}

@@ -730,7 +730,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 
 	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runTempPrefixRule(obj, cfg, fscope)
+			return runTempPrefixRuleMode(obj, cfg, ws, fscope, false)
 		}); err != nil {
 			return nil, err
 		}
@@ -1176,7 +1176,7 @@ func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, 
 	}
 	// Pass 5b: CAL013 temporary record prefix.
 	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
-		collect(runTempPrefixRuleAnalyze(obj, cfg, fscope))
+		collect(runTempPrefixRuleAnalyze(obj, cfg, ws, fscope))
 	}
 	// Pass 5c: CAL015 local VAR declaration order.
 	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {

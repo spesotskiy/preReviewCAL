@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"prereviewcal/internal/config"
 )
 
 func waitPublishForURI(t *testing.T, c *testClient, uri string) PublishDiagnosticsParams {
@@ -18,6 +20,73 @@ func waitPublishForURI(t *testing.T, c *testClient, uri string) PublishDiagnosti
 	}
 	t.Fatalf("did not receive publishDiagnostics for %s", uri)
 	return PublishDiagnosticsParams{}
+}
+
+func TestCAL013QuickFixTracksUnsavedTableFields(t *testing.T) {
+	const src = `OBJECT Codeunit 50134 Temp Prefix
+{
+  CODE
+  {
+    PROCEDURE Run@1();
+    VAR
+      Other@1 : Record 50133;
+      Buffer@2 : TEMPORARY Record 18;
+    BEGIN
+      WITH Other DO
+        Buffer.RESET;
+    END;
+  }
+}
+`
+	t.Run("WITH", func(t *testing.T) { checkTempPrefixQuickFix(t, src) })
+	t.Run("TableNo", func(t *testing.T) {
+		implicit := strings.NewReplacer("  CODE", "  PROPERTIES\n  {\n    TableNo=50133;\n  }\n  CODE",
+			"      Other@1 : Record 50133;\n", "", "      WITH Other DO\n", "").Replace(src)
+		checkTempPrefixQuickFix(t, implicit)
+	})
+}
+
+func checkTempPrefixQuickFix(t *testing.T, src string) {
+	t.Helper()
+	const uri = "file:///C:/work/c50134.txt"
+	const tableURI = "file:///C:/work/t50133.txt"
+	st := inlayStore(t, map[string]string{"t50133 - Inlay Options.txt": inlayOptionSrc})
+	c := startServer(t, func(s *Server) {
+		s.SetConfigLoader(onlyRulesConfigLoader(config.RuleTempPrefix))
+		s.SetWorkspaceStore(st)
+		s.SetTier2Debounce(0)
+	})
+	initializeServer(t, c, []string{"utf-16"}, "", nil)
+	check := func(id int, wantFix bool) {
+		t.Helper()
+		pub := waitPublishForURI(t, c, uri)
+		if len(pub.Diagnostics) != 1 || pub.Diagnostics[0].Code != config.RuleTempPrefix {
+			t.Fatalf("expected one CAL013, got %+v", pub.Diagnostics)
+		}
+		actions := requestCodeAction(t, c, id, uri, pub.Diagnostics[0].Range, []string{CodeActionKindQuickFix})
+		fix, ok := findQuickFixByCode(actions, config.RuleTempPrefix)
+		if ok != wantFix {
+			t.Fatalf("want CAL013 fix %t, got %+v for %+v", wantFix, actions, pub.Diagnostics)
+		}
+		if ok {
+			if got := applyLSPEdits(t, src, fix.Edit.Changes[uri], PositionEncodingUTF16); got != strings.ReplaceAll(src, "Buffer", "TempBuffer") {
+				t.Fatalf("unexpected CAL013 result:\n%s", got)
+			}
+		}
+	}
+	openCodeActionDoc(t, c, uri, src)
+	check(2, true)
+	// A new field on the active record can shadow the proposed local name.
+	conflict := strings.Replace(inlayOptionSrc, "; DocStatus ;", "; TempBuffer ;", 1)
+	openCodeActionDoc(t, c, tableURI, conflict)
+	check(3, false)
+	c.notify("textDocument/didClose", DidCloseTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: tableURI}})
+	check(4, true)
+	c.shutdown(5)
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
 }
 
 func TestTier2UnsavedTableBufferUpdatesDependentCodeunit(t *testing.T) {

@@ -9,6 +9,10 @@ import (
 // recordFieldArgumentTokens marks only bare field names, never value expressions.
 // Scan every opening parenthesis so nested calls resolve their own receiver.
 func recordFieldArgumentTokens(tokens []cal.Token, scope *localScope) map[int]bool {
+	return fieldArgumentTokens(tokens, func(method int) bool { return hasRecordReceiver(tokens, method, scope) })
+}
+
+func fieldArgumentTokens(tokens []cal.Token, recordReceiver func(int) bool) map[int]bool {
 	var fields map[int]bool
 	for lp, tok := range tokens {
 		if tok.Kind != cal.TokLParen {
@@ -23,7 +27,7 @@ func recordFieldArgumentTokens(tokens []cal.Token, scope *localScope) map[int]bo
 		if !all && !recordFirstArgFieldMethods[name] {
 			continue
 		}
-		if !hasRecordReceiver(tokens, method, scope) {
+		if !recordReceiver(method) {
 			continue
 		}
 		// Record methods take either one leading field or a list of fields.

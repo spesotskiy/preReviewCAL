@@ -214,6 +214,11 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 	showFormat := loaded.LSP.ShowFormatDiagnostics
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
 	effective := EffectiveConfig(cfg, matchPath)
+	// WITH and implicit Rec can depend on another open table. Run CAL013 in Tier-2
+	// for these documents so a schema edit refreshes the fix without duplicates.
+	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.WorkspaceStore() != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {
+		effective.SetRuleEnabled(config.RuleTempPrefix, false)
+	}
 	if !showFormat {
 		for _, meta := range config.AllRuleMeta() {
 			if meta.Category != config.CategoryFormat {
