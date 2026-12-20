@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -214,18 +215,29 @@ func hoverIsTextConstDecl(vd *cal.VarDecl) bool {
 	return false
 }
 
-func hoverVarTypeString(doc *docSemantic, sym *semantic.Symbol) string {
+// NAV exports an Option list as the entire type literal, optionally after
+// ARRAY [...] OF. Match the whole type to exclude quoted TextConst/interop data.
+var hoverOptionTypeRE = regexp.MustCompile(`(?i)^(?:(ARRAY\s*\[\s*\d+(?:\s*,\s*\d+)*\s*\]\s*OF)\s*)?(?:Option\s*)?('(?:[^']|'')*')$`)
+
+func hoverVarType(doc *docSemantic, sym *semantic.Symbol) (string, []string) {
 	if hoverIsTextConstSym(sym) {
-		return "TextConst"
+		return "TextConst", nil
 	}
 	if sym.Decl != nil {
-		return hoverDeclTypeString(doc, sym.Decl)
+		if m := hoverOptionTypeRE.FindStringSubmatch(strings.TrimSpace(sym.Decl.TypeText)); m != nil {
+			typ := "Option"
+			if m[1] != "" {
+				typ = collapseSpace(m[1]) + " Option"
+			}
+			return typ, hoverSplitOptionStringPreserve(hoverUnquoteCALString(m[2]))
+		}
+		return hoverDeclTypeString(doc, sym.Decl), nil
 	}
-	return hoverTypeString(doc, sym.Type)
+	return hoverTypeString(doc, sym.Type), nil
 }
 
 func hoverFormatVar(doc *docSemantic, sym *semantic.Symbol) string {
-	typeStr := hoverVarTypeString(doc, sym)
+	typeStr, options := hoverVarType(doc, sym)
 	idStr := ""
 	if sym.Decl != nil && sym.Decl.ID != "" {
 		idStr = "@" + sym.Decl.ID
@@ -260,6 +272,9 @@ func hoverFormatVar(doc *docSemantic, sym *semantic.Symbol) string {
 				b.WriteString(fmt.Sprintf("- `%s`: %s\n", e.Lang, e.Text))
 			}
 		}
+	} else if len(options) > 0 {
+		b.WriteString("\n")
+		hoverWriteOptionValues(&b, options)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -558,10 +573,7 @@ func hoverFormatField(doc *docSemantic, sym *semantic.Symbol) string {
 		meta.WriteString(fmt.Sprintf("- FieldClass: %s\n", tf.FieldClass))
 	}
 	if vals := hoverOptionListForField(doc, schema, sym); len(vals) > 0 {
-		meta.WriteString("- Option values:\n")
-		for i, v := range vals {
-			meta.WriteString(fmt.Sprintf("  - `%d = %s`\n", i, hoverOptionDisplayValue(v)))
-		}
+		hoverWriteOptionValues(&meta, vals)
 	}
 	if tf != nil && tf.TableRelation != nil {
 		meta.WriteString(fmt.Sprintf("- TableRelation: %s\n", hoverTableRelationString(doc, tf.TableRelation)))
@@ -579,6 +591,15 @@ func hoverOptionDisplayValue(v string) string {
 		return "(empty)"
 	}
 	return v
+}
+
+// hoverWriteOptionValues writes the shared "- Option values:" block used by
+// table fields and Option-typed variables/parameters/return values.
+func hoverWriteOptionValues(b *strings.Builder, vals []string) {
+	b.WriteString("- Option values:\n")
+	for i, v := range vals {
+		b.WriteString(fmt.Sprintf("  - `%d = %s`\n", i, hoverOptionDisplayValue(v)))
+	}
 }
 
 func hoverTableRelationString(doc *docSemantic, rel *objectfile.TableRelation) string {

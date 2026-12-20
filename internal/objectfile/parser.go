@@ -345,7 +345,7 @@ func (o *ObjectFile) LineOfOffset(offset int) int {
 func isTopLevelSection(name string) bool {
 	switch name {
 	case "OBJECT-PROPERTIES", "PROPERTIES", "FIELDS", "KEYS", "FIELDGROUPS",
-		"CONTROLS", "DATASET", "REQUESTPAGE", "LABELS", "ELEMENTS",
+		"CONTROLS", "DATASET", "REQUESTPAGE", "LABELS", "ELEMENTS", "EVENTS",
 		"MENUNODES", "CODE", "RDLDATA", "WORDLAYOUT", "MENUS":
 		return true
 	default:
