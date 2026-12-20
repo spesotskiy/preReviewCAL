@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 	"prereviewcal/internal/workspace"
 )
 
@@ -189,6 +191,25 @@ const hoverPageSrc = `OBJECT Page 50131 Hover Page
 }
 `
 
+const hoverPageRecSrc = `OBJECT Page 50131 Hover Page
+{
+  PROPERTIES
+  {
+    SourceTable=36;
+  }
+  CODE
+  {
+    PROCEDURE Show@1();
+    BEGIN
+      Rec."No." := '';
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
 const hoverEncodingSrc = `OBJECT Codeunit 50132 Hover Encoding
 {
   CODE
@@ -328,6 +349,59 @@ func hoverAssertNil(t *testing.T, hv *Hover, what string) {
 	}
 }
 
+// hoverAssertOccurrences fails unless sub occurs exactly want times in the hover value.
+func hoverAssertOccurrences(t *testing.T, hv *Hover, sub string, want int) {
+	t.Helper()
+	if got := strings.Count(hv.Contents.Value, sub); got != want {
+		t.Fatalf("occurrences of %q = %d, want %d\nvalue:\n%s", sub, got, want, hv.Contents.Value)
+	}
+}
+
+// hoverAssertNoLegacyBullets fails when the hover still repeats the removed
+// Kind / Type / Return type metadata bullets.
+func hoverAssertNoLegacyBullets(t *testing.T, hv *Hover) {
+	t.Helper()
+	for _, bad := range []string{"Kind:", "Type:", "Return type:"} {
+		if strings.Contains(hv.Contents.Value, bad) {
+			t.Fatalf("hover repeats %q:\n%s", bad, hv.Contents.Value)
+		}
+	}
+}
+
+// hoverCheckVar requests a hover on a variable, parameter or return value and
+// checks the declaration and context lines (wants), that the type appears once
+// (in the code block), that the kind label appears once and that no Kind/Type
+// bullets remain.
+func hoverCheckVar(t *testing.T, srv *Server, uri, text string, enc PositionEncoding, pos Position, start, end int, kind, typeStr string, wants ...string) {
+	t.Helper()
+	hv := hoverRequest(t, srv, uri, pos)
+	hoverAssert(t, hv, text, enc, start, end, wants...)
+	hoverAssertOccurrences(t, hv, typeStr, 1)
+	hoverAssertOccurrences(t, hv, kind, 1)
+	hoverAssertNoLegacyBullets(t, hv)
+}
+
+// hoverCheckField checks a table field hover: the type appears once in the
+// declaration (" : <type>") and no "- Type:" bullet remains.
+func hoverCheckField(t *testing.T, srv *Server, uri, text string, enc PositionEncoding, pos Position, start, end int, typeStr string, wants ...string) {
+	t.Helper()
+	hv := hoverRequest(t, srv, uri, pos)
+	hoverAssert(t, hv, text, enc, start, end, wants...)
+	hoverAssertOccurrences(t, hv, " : "+typeStr, 1)
+	hoverAssertNoLegacyBullets(t, hv)
+}
+
+// hoverAssertTextConstNoRepeat checks that TextConst is named once in the
+// declaration; the "TextConst entries:" heading is the only other mention.
+func hoverAssertTextConstNoRepeat(t *testing.T, hv *Hover) {
+	t.Helper()
+	got := strings.Count(strings.ReplaceAll(hv.Contents.Value, "TextConst entries:", ""), "TextConst")
+	if got != 1 {
+		t.Fatalf("TextConst mentioned %d times outside the entries heading, want 1\nvalue:\n%s", got, hv.Contents.Value)
+	}
+	hoverAssertNoLegacyBullets(t, hv)
+}
+
 func TestHoverVariablesParamsReturns(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
@@ -338,54 +412,60 @@ func TestHoverVariablesParamsReturns(t *testing.T) {
 
 	// Global var at declaration: CustL@1002
 	at := hoverNthIndex(t, text, "CustL@1002", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+5,
-		"CustL@1002 : Record 18 \"Customer\"", "global var", "Kind: global var", "Type: Record 18 \"Customer\"")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+5, "global var", `Record 18 "Customer"`,
+		"CustL@1002 : Record 18 \"Customer\"", "\n**global var**")
 
 	// Global var at usage (receiver), resolving Table 18 from the workspace.
 	at = hoverNthIndex(t, text, ":= CustL.", 0) + len(":= ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+5,
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+5, "global var", `Record 18 "Customer"`,
 		"global var", "Record 18 \"Customer\"", "CustL@1002")
 
 	// Global var at usage (declared in the CODE VAR section).
 	at = hoverNthIndex(t, text, "LocalCodeL :=", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+10,
-		"LocalCodeL@1006 : Code[20]", "global var", "Type: Code[20]")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+3), at, at+10, "global var", "Code[20]",
+		"LocalCodeL@1006 : Code[20]", "global var")
 
 	// VAR parameter at usage inside LocalHelper.
 	at = hoverNthIndex(t, text, "TargetP.Status", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+7,
-		"VAR TargetP@1000 : Record 36 \"Sales Header\"", "VAR parameter")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+3), at, at+7, "VAR parameter", `Record 36 "Sales Header"`,
+		"VAR TargetP@1000 : Record 36 \"Sales Header\"", "**VAR parameter** · `LocalHelper`")
 
 	// Plain parameter (not VAR) at usage.
 	at = hoverNthIndex(t, text, ":= ItemNoP;", 0) + len(":= ")
 	hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
-	hoverAssert(t, hv, text, enc, at, at+7, "parameter", "ItemNoP@1001 : Code[20]")
+	hoverAssert(t, hv, text, enc, at, at+7, "**parameter** · `LocalHelper`", "ItemNoP@1001 : Code[20]")
+	hoverAssertOccurrences(t, hv, "Code[20]", 1)
+	hoverAssertOccurrences(t, hv, "parameter", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 	if strings.Contains(hv.Contents.Value, "VAR parameter") {
 		t.Fatalf("plain parameter hover must not say VAR parameter:\n%s", hv.Contents.Value)
 	}
 
 	// Return value at declaration (header) and at usage.
 	at = hoverNthIndex(t, text, " Result :", 0) + 1
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+6,
-		"return value", "Result : Boolean")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+6, "**return value** · `LocalHelper`", "Result : Boolean")
+	hoverAssertOccurrences(t, hv, "Boolean", 1)
+	hoverAssertOccurrences(t, hv, "return value", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 	at = hoverNthIndex(t, text, "Result :=", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+6,
-		"return value", "Boolean")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+6, "return value", "Boolean",
+		"return value", "**return value** · `LocalHelper`")
 
 	// TEMPORARY local record var.
 	at = hoverNthIndex(t, text, "TempCustL.", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+9,
-		"local var", "TEMPORARY Record 18 \"Customer\"", "TempCustL@1008")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+3), at, at+9, "local var", `TEMPORARY Record 18 "Customer"`,
+		"local var", "TEMPORARY Record 18 \"Customer\"", "TempCustL@1008", "**local var** · `LocalHelper`")
 
 	// True procedure-local Code[20] var at usage.
 	at = hoverNthIndex(t, text, "LocalTxtL := LocalCodeL;", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+len("LocalTxtL"),
-		"local var", "LocalTxtL@1011 : Code[20]")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+3), at, at+len("LocalTxtL"), "local var", "Code[20]",
+		"LocalTxtL@1011 : Code[20]", "**local var** · `Main`")
 
 	// Decimal global var.
 	at = hoverNthIndex(t, text, "AmountL :=", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+7,
-		"global var", "Type: Decimal", "AmountL@1007")
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+7, "global var", "Decimal",
+		"global var", "AmountL@1007")
 }
 
 func TestHoverTextConst(t *testing.T) {
@@ -398,18 +478,25 @@ func TestHoverTextConst(t *testing.T) {
 
 	// At declaration.
 	at := hoverNthIndex(t, text, "ConfirmMsg@1005", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+10,
-		"TextConst", "ENU", "Please confirm 'now'?", "RUS", "Подтвердить 'да'?")
+	hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3))
+	hoverAssert(t, hv, text, enc, at, at+10,
+		"ConfirmMsg@1005 : TextConst", "**global var**", "TextConst entries:",
+		"- `ENU`: Please confirm 'now'?", "- `RUS`: Подтвердить 'да'?")
+	hoverAssertTextConstNoRepeat(t, hv)
 
 	// At usage in MESSAGE(ConfirmMsg).
 	at = hoverNthIndex(t, text, "MESSAGE(ConfirmMsg)", 0) + len("MESSAGE(")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+10,
-		"TextConst", "Please confirm 'now'?", "Подтвердить 'да'?")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3))
+	hoverAssert(t, hv, text, enc, at, at+10,
+		"TextConst", "- `ENU`: Please confirm 'now'?", "- `RUS`: Подтвердить 'да'?")
+	hoverAssertTextConstNoRepeat(t, hv)
 
 	// Multiline TextConst declaration.
 	at = hoverNthIndex(t, text, "MultiMsg@1010", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+8,
-		"TextConst", "First line", "continued 'quoted' text", "RUS", "Продолжение строки")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3))
+	hoverAssert(t, hv, text, enc, at, at+8,
+		"TextConst", "- `ENU`: First line continued 'quoted' text", "- `RUS`: Продолжение строки")
+	hoverAssertTextConstNoRepeat(t, hv)
 }
 
 func TestHoverTableFields(t *testing.T) {
@@ -422,49 +509,84 @@ func TestHoverTableFields(t *testing.T) {
 
 	// Own-table field at declaration in FIELDS.
 	at := hoverNthIndex(t, text, "Status            ;Option", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+6,
-		"table field", "Table 50125 \"Hover Item\"", "Field ID: 3", "Type: Option",
-		"0 = Open", "1 = Released", "2 = Closed")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+6, "Option",
+		"Status : Option", "**table field** · `Table 50125 \"Hover Item\"`\n\n- Field ID: 3\n- Option values:\n  - `0 = Open`",
+		"  - `1 = Released`", "  - `2 = Closed`")
 
 	// Own-table field at unqualified usage.
 	at = hoverNthIndex(t, text, "Status := Status::Released;", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+6,
-		"table field", "Field ID: 3")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+6, "Option",
+		"**table field** · `Table 50125 \"Hover Item\"`\n\n- Field ID: 3")
 
 	// Empty-leading OptionString: 0 = (empty).
 	at = hoverNthIndex(t, text, "Old Status        ;Option", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+10,
-		"table field", "Field ID: 4", "0 = (empty)", "1 = Open", "2 = Released")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+10, "Option",
+		"\"Old Status\" : Option", "- Field ID: 4", "  - `0 = (empty)`", "  - `1 = Open`", "  - `2 = Released`")
 
 	// FlowField own field at usage.
 	at = hoverNthIndex(t, text, "Balance := AmountL;", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+7,
-		"table field", "Field ID: 5", "Type: Decimal", "FieldClass: FlowField")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+7, "Decimal",
+		"Balance : Decimal", "**table field** · `Table 50125 \"Hover Item\"`\n\n- Field ID: 5\n- FieldClass: FlowField")
 
 	// Cross-file field via TEMPORARY record variable, quoted name (range includes quotes).
 	at = hoverNthIndex(t, text, `TempCustL."No."`, 0) + len("TempCustL.")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+5,
-		"table field", "Table 18 \"Customer\"", "Field ID: 1", "Type: Code[20]")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+5, "Code[20]",
+		"**table field** · `Table 18 \"Customer\"`\n\n- Field ID: 1")
 
 	// Cross-file field with TableRelation.
 	at = hoverNthIndex(t, text, `"Country/Region Code"`, 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+len(`"Country/Region Code"`),
-		"table field", "Type: Code[10]", "TableRelation: Table 44.\"Code\"")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+3), at, at+len(`"Country/Region Code"`), "Code[10]",
+		"\"Country/Region Code\" : Code[10]", "- Field ID: 10\n- TableRelation: Table 44.\"Code\"")
 
 	// WITH field.
 	at = hoverNthIndex(t, text, "Name := LocalCodeL;", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+4,
-		"table field", "Table 18 \"Customer\"", "Field ID: 2", "Type: Text[50]")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+4, "Text[50]",
+		"**table field** · `Table 18 \"Customer\"`\n\n- Field ID: 2")
 
 	// Cross-file Option field via SalesHeaderL.Status.
 	at = hoverNthIndex(t, text, "SalesHeaderL.Status", 0) + len("SalesHeaderL.")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+6,
-		"table field", "Table 36 \"Sales Header\"", "Field ID: 3", "0 = Open", "1 = Released", "2 = Closed")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+6, "Option",
+		"**table field** · `Table 36 \"Sales Header\"`\n\n- Field ID: 3", "  - `0 = Open`", "  - `1 = Released`", "  - `2 = Closed`")
 
 	// Rec."No." member field (own table through implicit record).
 	at = hoverNthIndex(t, text, `Rec."No."`, 0) + len("Rec.")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+5,
-		"table field", "Table 50125 \"Hover Item\"", "Field ID: 1", "Type: Code[20]")
+	hoverCheckField(t, srv, uri, text, enc, hoverPosAt(text, enc, at+2), at, at+5, "Code[20]",
+		"**table field** · `Table 50125 \"Hover Item\"`\n\n- Field ID: 1")
+}
+
+// Field metadata is separated from the context line by exactly one blank line,
+// also when the Field ID is absent and only other bullets are present.
+func TestHoverFieldMetadataSpacing(t *testing.T) {
+	withMeta := &semantic.Symbol{
+		Name: "Amount", Lower: "amount", Kind: semantic.SymField,
+		Type: semantic.Type{BaseType: "Decimal", Field: &objectfile.TableField{
+			BaseType:   "Decimal",
+			FieldClass: "FlowField",
+			TableRelation: &objectfile.TableRelation{
+				Raw: `18."No."`, Valid: true, TargetTableID: 18, TargetFieldName: "No.",
+			},
+		}},
+	}
+	got := hoverFormatField(nil, withMeta)
+	want := "**table field**\n\n- FieldClass: FlowField\n- TableRelation: Table 18.\"No.\""
+	if !strings.Contains(got, want) {
+		t.Fatalf("field without Field ID: value missing %q\nvalue:\n%s", want, got)
+	}
+	if strings.Contains(got, "Field ID") || strings.Contains(got, "- Type:") {
+		t.Fatalf("field without Field ID must not list Field ID or Type:\n%s", got)
+	}
+
+	plain := &semantic.Symbol{
+		Name: "Note", Lower: "note", Kind: semantic.SymField,
+		Type: semantic.Type{BaseType: "Text", Length: 50, Field: &objectfile.TableField{BaseType: "Text", Length: 50, FieldClass: "Normal"}},
+	}
+	got = hoverFormatField(nil, plain)
+	if !strings.HasSuffix(got, "\n**table field**") {
+		t.Fatalf("field without metadata must end at the context line:\n%s", got)
+	}
+	if strings.Contains(got, "\n\n- ") {
+		t.Fatalf("field without metadata must not have a metadata list:\n%s", got)
+	}
 }
 
 func TestHoverFlowFilterField(t *testing.T) {
@@ -480,8 +602,8 @@ func TestHoverFlowFilterField(t *testing.T) {
 	uri36 := "file:///C:/work/t36.txt"
 	srv.documents.Open(uri36, "cal", 1, hoverTable36Src)
 	at := hoverNthIndex(t, hoverTable36Src, "Shipment Date Filter", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri36, hoverPosAt(hoverTable36Src, enc, at+3)), hoverTable36Src, enc, at, at+len("Shipment Date Filter"),
-		"table field", "Table 36 \"Sales Header\"", "Field ID: 5", "FieldClass: FlowFilter", "Type: Date")
+	hoverCheckField(t, srv, uri36, hoverTable36Src, enc, hoverPosAt(hoverTable36Src, enc, at+3), at, at+len("Shipment Date Filter"), "Date",
+		"\"Shipment Date Filter\" : Date", "**table field** · `Table 36 \"Sales Header\"`\n\n- Field ID: 5\n- FieldClass: FlowFilter")
 	_ = text
 }
 
@@ -495,18 +617,27 @@ func TestHoverOptionValues(t *testing.T) {
 
 	// Own field option value.
 	at := hoverNthIndex(t, text, "Status := Status::Released;", 0) + len("Status := Status::")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+len("Released"),
-		"option value", "Status::Released = 1", "0 = Open", "1 = Released", "2 = Closed")
+	hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+len("Released"),
+		"**option value** · `Table 50125 \"Hover Item\"`", "Status::Released = 1", "\nOption values:\n", "- `0 = Open`", "- `1 = Released`", "- `2 = Closed`")
+	hoverAssertOccurrences(t, hv, "Status::Released", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// Cross-record option value: field name derived from token before ::.
 	at = hoverNthIndex(t, text, "SalesHeaderL.Status::Released", 0) + len("SalesHeaderL.Status::")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+len("Released"),
-		"option value", "Status::Released = 1", "0 = Open", "1 = Released", "2 = Closed")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+len("Released"),
+		"**option value** · `Table 36 \"Sales Header\"`", "Status::Released = 1", "\nOption values:\n", "- `0 = Open`", "- `1 = Released`", "- `2 = Closed`")
+	hoverAssertOccurrences(t, hv, "Status::Released", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// Empty-leading option list: Open has ordinal 1.
 	at = hoverNthIndex(t, text, `"Old Status"::Open`, 0) + len(`"Old Status"::`)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1)), text, enc, at, at+len("Open"),
-		"option value", `"Old Status"::Open = 1`, "0 = (empty)", "1 = Open", "2 = Released")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1))
+	hoverAssert(t, hv, text, enc, at, at+len("Open"),
+		"**option value** · `Table 50125 \"Hover Item\"`", `"Old Status"::Open = 1`, "- `0 = (empty)`", "- `1 = Open`", "- `2 = Released`")
+	hoverAssertOccurrences(t, hv, `"Old Status"::Open`, 1)
+	hoverAssertNoLegacyBullets(t, hv)
 }
 
 func TestHoverProcedures(t *testing.T) {
@@ -521,25 +652,34 @@ func TestHoverProcedures(t *testing.T) {
 
 	// Own LOCAL PROCEDURE at declaration.
 	at := hoverNthIndex(t, text, "LocalHelper@1(", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+len("LocalHelper"),
-		wantSig, "local procedure", "Table 50125 \"Hover Item\"")
+	hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3))
+	hoverAssert(t, hv, text, enc, at, at+len("LocalHelper"),
+		wantSig, "**local procedure** · `Table 50125 \"Hover Item\"`")
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// Own LOCAL PROCEDURE at call site.
 	at = hoverNthIndex(t, text, "RetL := LocalHelper(", 0) + len("RetL := ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3)), text, enc, at, at+len("LocalHelper"),
-		wantSig, "Return type: Boolean")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+3))
+	hoverAssert(t, hv, text, enc, at, at+len("LocalHelper"),
+		wantSig, "**local procedure** · `Table 50125 \"Hover Item\"`")
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// External Codeunit.Proc via codeunit variable.
 	at = hoverNthIndex(t, text, "SalesPostL.Run(", 0) + len("SalesPostL.")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1)), text, enc, at, at+len("Run"),
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1))
+	hoverAssert(t, hv, text, enc, at, at+len("Run"),
 		`PROCEDURE Run(VAR SalesHeaderP : Record 36 "Sales Header") : Boolean`,
-		"Codeunit 80 \"Sales-Post\"", "Return type: Boolean")
+		"**procedure** · `Codeunit 80 \"Sales-Post\"`")
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// External procedure via CODEUNIT::"Sales-Post".Run
 	at = hoverNthIndex(t, text, `CODEUNIT::"Sales-Post".Run(`, 0) + len(`CODEUNIT::"Sales-Post".`)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1)), text, enc, at, at+len("Run"),
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1))
+	hoverAssert(t, hv, text, enc, at, at+len("Run"),
 		`PROCEDURE Run(VAR SalesHeaderP : Record 36 "Sales Header") : Boolean`,
-		"Codeunit 80 \"Sales-Post\"")
+		"**procedure** · `Codeunit 80 \"Sales-Post\"`")
+	hoverAssertOccurrences(t, hv, "Codeunit 80", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 }
 
 func TestHoverObjectReferencesAndImplicitRecords(t *testing.T) {
@@ -551,46 +691,75 @@ func TestHoverObjectReferencesAndImplicitRecords(t *testing.T) {
 	const enc = PositionEncodingUTF16
 
 	// Rec / xRec implicit record.
+	// Target table is already in the Record <id> "<name>" code line: no "Table 50125" repeat.
 	at := hoverNthIndex(t, text, "Rec.\"No.\"", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1)), text, enc, at, at+3,
-		"implicit record", "Rec : Record 50125 \"Hover Item\"", "Table 50125 \"Hover Item\"")
+	hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1))
+	hoverAssert(t, hv, text, enc, at, at+3,
+		"implicit record", "Rec : Record 50125 \"Hover Item\"", "\n**implicit record**")
+	hoverAssertOccurrences(t, hv, "Table 50125", 0)
+	hoverAssertOccurrences(t, hv, "**implicit record** · ", 0)
+	hoverAssertOccurrences(t, hv, "Record 50125 \"Hover Item\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	at = hoverNthIndex(t, text, "xRec.Description", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1)), text, enc, at, at+4,
-		"implicit record", "xRec : Record 50125 \"Hover Item\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+1))
+	hoverAssert(t, hv, text, enc, at, at+4,
+		"xRec : Record 50125 \"Hover Item\"", "\n**implicit record**")
+	hoverAssertOccurrences(t, hv, "Table 50125", 0)
+	hoverAssertOccurrences(t, hv, "**implicit record** · ", 0)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// Record 18 subtype number in a VAR declaration type.
 	at = hoverNthIndex(t, text, "Record 18;", 0) + len("Record ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at)), text, enc, at, at+2,
-		"object reference", "Record 18 \"Customer\"", "Table 18 \"Customer\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at))
+	hoverAssert(t, hv, text, enc, at, at+2,
+		"object reference", "Record 18 \"Customer\"", "**object reference** · `Table 18 \"Customer\"`")
+	hoverAssertOccurrences(t, hv, "Record 18 \"Customer\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
-	// Codeunit 80 subtype number in a VAR declaration type.
+	// Codeunit 80 subtype number in a VAR declaration type: canonical == display, no repeat.
 	at = hoverNthIndex(t, text, "Codeunit 80;", 0) + len("Codeunit ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at)), text, enc, at, at+2,
-		"object reference", "Codeunit 80 \"Sales-Post\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at))
+	hoverAssert(t, hv, text, enc, at, at+2,
+		"object reference", "\n**object reference**", "Codeunit 80 \"Sales-Post\"")
+	hoverAssertOccurrences(t, hv, "Codeunit 80 \"Sales-Post\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// CODEUNIT::80 number token.
 	at = hoverNthIndex(t, text, "CODEUNIT::80", 0) + len("CODEUNIT::")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at)), text, enc, at, at+2,
-		"object reference", "Codeunit 80 \"Sales-Post\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at))
+	hoverAssert(t, hv, text, enc, at, at+2,
+		"object reference", "\n**object reference**", "Codeunit 80 \"Sales-Post\"")
+	hoverAssertOccurrences(t, hv, "Codeunit 80 \"Sales-Post\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// CODEUNIT::"Sales-Post" quoted name token (range includes quotes).
 	at = hoverNthIndex(t, text, `"Sales-Post"`, 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+len(`"Sales-Post"`),
-		"object reference", "Codeunit 80 \"Sales-Post\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+len(`"Sales-Post"`),
+		"object reference", "\n**object reference**", "Codeunit 80 \"Sales-Post\"")
+	hoverAssertOccurrences(t, hv, "Codeunit 80 \"Sales-Post\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// OBJECT header: type word, id, and name of the current object.
 	at = hoverNthIndex(t, text, "OBJECT Table 50125", 0) + len("OBJECT ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+len("Table"),
-		"object reference", "Table 50125 \"Hover Item\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+len("Table"),
+		"object reference", "\n**object reference**", "Table 50125 \"Hover Item\"")
+	hoverAssertOccurrences(t, hv, "Table 50125 \"Hover Item\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	at = hoverNthIndex(t, text, "OBJECT Table 50125", 0) + len("OBJECT Table ")
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+5,
-		"object reference", "Table 50125 \"Hover Item\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+5,
+		"object reference", "\n**object reference**", "Table 50125 \"Hover Item\"")
+	hoverAssertOccurrences(t, hv, "Table 50125 \"Hover Item\"", 1)
 
 	at = hoverNthIndex(t, text, "Hover Item", 0)
-	hoverAssert(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2)), text, enc, at, at+len("Hover Item"),
-		"object reference", "Table 50125 \"Hover Item\"")
+	hv = hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+2))
+	hoverAssert(t, hv, text, enc, at, at+len("Hover Item"),
+		"object reference", "\n**object reference**", "Table 50125 \"Hover Item\"")
+	hoverAssertOccurrences(t, hv, "Table 50125 \"Hover Item\"", 1)
 }
 
 func TestHoverDataItemAndSourceTable(t *testing.T) {
@@ -601,25 +770,56 @@ func TestHoverDataItemAndSourceTable(t *testing.T) {
 	// DataItem usage and declaration in a Report.
 	ruri := "file:///C:/work/hover-report.txt"
 	srv.documents.Open(ruri, "cal", 1, hoverReportSrc)
+	// The data item's target table is shown once as Record 18; the context names the current report.
 	at := hoverNthIndex(t, hoverReportSrc, "CustomerLbl.\"No.\"", 0)
-	hoverAssert(t, hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at+3)), hoverReportSrc, enc, at, at+len("CustomerLbl"),
-		"data item", "Record 18 \"Customer\"", "Table 18 \"Customer\"")
+	hv := hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at+3))
+	hoverAssert(t, hv, hoverReportSrc, enc, at, at+len("CustomerLbl"),
+		"data item", "Record 18 \"Customer\"", "\n**data item** · `Report 50130 \"Hover Report\"`")
+	hoverAssertOccurrences(t, hv, "Table 18", 0)
+	hoverAssertOccurrences(t, hv, "Record 18 \"Customer\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	at = hoverNthIndex(t, hoverReportSrc, ";CustomerLbl ;", 0) + 1
-	hoverAssert(t, hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at+3)), hoverReportSrc, enc, at, at+len("CustomerLbl"),
-		"data item", "Record 18 \"Customer\"")
+	hv = hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at+3))
+	hoverAssert(t, hv, hoverReportSrc, enc, at, at+len("CustomerLbl"),
+		"data item", "Record 18 \"Customer\"", "**data item** · `Report 50130 \"Hover Report\"`")
+	hoverAssertOccurrences(t, hv, "Table 18", 0)
+	hoverAssertNoLegacyBullets(t, hv)
 
-	// DataItemTable=Table18 digits.
+	// DataItemTable=Table18 digits: canonical == display, so no repeated object line.
 	at = hoverNthIndex(t, hoverReportSrc, "DataItemTable=Table18", 0) + len("DataItemTable=Table")
-	hoverAssert(t, hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at)), hoverReportSrc, enc, at, at+2,
-		"object reference", "Table 18 \"Customer\"")
+	hv = hoverRequest(t, srv, ruri, hoverPosAt(hoverReportSrc, enc, at))
+	hoverAssert(t, hv, hoverReportSrc, enc, at, at+2,
+		"object reference", "\n**object reference**", "Table 18 \"Customer\"")
+	hoverAssertOccurrences(t, hv, "Table 18 \"Customer\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 
 	// SourceTable=36 property on a Page.
 	puri := "file:///C:/work/hover-page.txt"
 	srv.documents.Open(puri, "cal", 1, hoverPageSrc)
 	at = hoverNthIndex(t, hoverPageSrc, "SourceTable=36;", 0) + len("SourceTable=")
-	hoverAssert(t, hoverRequest(t, srv, puri, hoverPosAt(hoverPageSrc, enc, at)), hoverPageSrc, enc, at, at+2,
-		"object reference", "Table 36 \"Sales Header\"")
+	hv = hoverRequest(t, srv, puri, hoverPosAt(hoverPageSrc, enc, at))
+	hoverAssert(t, hv, hoverPageSrc, enc, at, at+2,
+		"object reference", "\n**object reference**", "Table 36 \"Sales Header\"")
+	hoverAssertOccurrences(t, hv, "Table 36 \"Sales Header\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
+}
+
+// Rec on a Page with SourceTable=36 names the target table once and the page as context.
+func TestHoverPageImplicitRecord(t *testing.T) {
+	dir := hoverWriteWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+	uri := "file:///C:/work/hover-page-rec.txt"
+	srv.documents.Open(uri, "cal", 1, hoverPageRecSrc)
+
+	at := hoverNthIndex(t, hoverPageRecSrc, `Rec."No."`, 0)
+	hv := hoverRequest(t, srv, uri, hoverPosAt(hoverPageRecSrc, enc, at+1))
+	hoverAssert(t, hv, hoverPageRecSrc, enc, at, at+3,
+		"Rec : Record 36 \"Sales Header\"", "\n**implicit record** · `Page 50131 \"Hover Page\"`")
+	hoverAssertOccurrences(t, hv, "Table 36", 0)
+	hoverAssertOccurrences(t, hv, "Record 36 \"Sales Header\"", 1)
+	hoverAssertNoLegacyBullets(t, hv)
 }
 
 func TestHoverEncodingsCyrillicAndBOM(t *testing.T) {
