@@ -1371,16 +1371,23 @@ func parsePrimaryKey(body string) []string {
 
 func splitCommaFieldNames(s string) []string {
 	var names []string
+	visitCommaFields(s, func(name, _ string, _ int) {
+		names = append(names, name)
+	})
+	return names
+}
+
+// visitCommaFields keeps the source spelling and byte offset alongside each
+// decoded name so key metadata and hover use the same quoting rules.
+func visitCommaFields(s string, visit func(name, raw string, offset int)) {
 	n := len(s)
 	start := 0
 	inDouble := false
-	emit := func(raw string) {
-		name := strings.TrimSpace(raw)
-		if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
-			name = strings.ReplaceAll(name[1:len(name)-1], `""`, `"`)
-		}
-		if name != "" {
-			names = append(names, name)
+	emit := func(end int) {
+		left := strings.TrimLeftFunc(s[start:end], unicode.IsSpace)
+		raw := strings.TrimRightFunc(left, unicode.IsSpace)
+		if name, _ := unquoteDoubleQuoted(raw); name != "" {
+			visit(name, raw, end-len(left))
 		}
 	}
 	for i := 0; i < n; i++ {
@@ -1398,12 +1405,11 @@ func splitCommaFieldNames(s string) []string {
 		if ch == '"' {
 			inDouble = true
 		} else if ch == ',' {
-			emit(s[start:i])
+			emit(i)
 			start = i + 1
 		}
 	}
-	emit(s[start:])
-	return names
+	emit(n)
 }
 
 var datasetRowRe = regexp.MustCompile(`\{\s*\d+\s*;\s*\d*\s*;\s*([^;]*?)\s*;\s*(DataItem|Column)\s*;([^\}]*)\}`)

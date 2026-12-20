@@ -986,3 +986,172 @@ func TestHoverEndToEndServe(t *testing.T) {
 		t.Fatalf("server exit code = %d, want 0", code)
 	}
 }
+
+const hoverTableKeysSrc = `OBJECT Table 50140 Key Fields
+{
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.                  ;Code20         }
+    { 2   ;   ;Description          ;Text50         }
+    { 3   ;   ;Status               ;Option         ;OptionString=Open,Released,Closed }
+    { 4   ;   ;Sell-to Customer No. ;Code20         }
+    { 5   ;   ;"Country/Region Code" ;Code10        ;TableRelation=44."Code" }
+    { 6   ;   ;Код Товара           ;Code20         }
+    { 7   ;   ;"A""B"               ;Text10         }
+    { 8   ;   ;Balance              ;Decimal        ;FieldClass=FlowField }
+  }
+  KEYS
+  {
+    {    ;No.                              ;Clustered=Yes }
+    {    ;Description,Status               ;Clustered=No }
+    {    ;"Sell-to Customer No.",No.       ;Clustered=Yes }
+    {    ;"Country/Region Code",
+          "Код Товара"                     ;Clustered=No }
+    {    ;"A""B",no.                       ;Clustered=No }
+    {    ;Balance                          ;Clustered=No }
+    {    ;Sell-to Customer No., Код Товара,Status }
+    {    ;Missing Field                    ;Clustered=No }
+    {    ;No.                              ;Enabled=No. }
+    {    ;No.                              ;No.=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestHoverTableKeyFields(t *testing.T) {
+	dir := hoverWriteWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+
+	// Primary key field in hoverMainDocSrc.
+	mainURI := "file:///C:/work/hover-main.txt"
+	srv.documents.Open(mainURI, "cal", 1, hoverMainDocSrc)
+	at := hoverNthIndex(t, hoverMainDocSrc, "{    ;No.", 0) + len("{    ;")
+	hv := hoverRequest(t, srv, mainURI, hoverPosAt(hoverMainDocSrc, enc, at+1))
+	hoverAssert(t, hv, hoverMainDocSrc, enc, at, at+len("No."))
+	wantMain := "```cal\n\"No.\" : Code[20]\n```\n**table field** · `Table 50125 \"Hover Item\"`\n\n- Field ID: 1"
+	if hv.Contents.Value != wantMain {
+		t.Fatalf("primary key hover value:\n%s\nwant:\n%s", hv.Contents.Value, wantMain)
+	}
+	hoverAssertNoLegacyBullets(t, hv)
+
+	uri := "file:///C:/work/hover-keys.txt"
+	text := hoverTableKeysSrc
+	srv.documents.Open(uri, "cal", 1, text)
+	keys := hoverNthIndex(t, text, "  KEYS", 0)
+
+	cases := []struct {
+		label, prefix, field string
+		cursor               int
+		signature, metadata  string
+	}{
+		{"primary", ";", "No.", 2, `"No." : Code[20]`, "1"},
+		{"first field", ";", "Description", 2, "Description : Text[50]", "2"},
+		{"option", "Description,", "Status", 2, "Status : Option",
+			"3\n- Option values:\n  - `0 = Open`\n  - `1 = Released`\n  - `2 = Closed`"},
+		{"quoted", ";", `"Sell-to Customer No."`, 3, `"Sell-to Customer No." : Code[20]`, "4"},
+		{"after quoted field", `"Sell-to Customer No.",`, "No.", 1, `"No." : Code[20]`, "1"},
+		{"table relation", ";", `"Country/Region Code"`, 2, `"Country/Region Code" : Code[10]`,
+			`5
+- TableRelation: Table 44."Code"`},
+		{"continuation", "          ", `"Код Товара"`, 1, `"Код Товара" : Code[20]`, "6"},
+		{"escaped quote", ";", `"A""B"`, 2, `"A""B" : Text[10]`, "7"},
+		{"case insensitive", `"A""B",`, "no.", 1, `"No." : Code[20]`, "1"},
+		{"field class", ";", "Balance", 2, "Balance : Decimal", "8\n- FieldClass: FlowField"},
+		{"internal space", ";", "Sell-to Customer No.", len("Sell-to"), `"Sell-to Customer No." : Code[20]`, "4"},
+		{"after padding", ", ", "Код Товара", len("Код "), `"Код Товара" : Code[20]`, "6"},
+		{"after Cyrillic", "Код Товара,", "Status", 0, "Status : Option",
+			"3\n- Option values:\n  - `0 = Open`\n  - `1 = Released`\n  - `2 = Closed`"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			at := keys + hoverNthIndex(t, text[keys:], tc.prefix+tc.field, 0) + len(tc.prefix)
+			hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, at+tc.cursor))
+			hoverAssert(t, hv, text, enc, at, at+len(tc.field))
+			want := "```cal\n" + tc.signature + "\n```\n**table field** · `Table 50140 \"Key Fields\"`\n\n- Field ID: " + tc.metadata
+			if hv.Contents.Value != want {
+				t.Fatalf("key field hover value:\n%s\nwant:\n%s", hv.Contents.Value, want)
+			}
+		})
+	}
+}
+
+func TestHoverTableKeyFieldsEncodingsAndCRLF(t *testing.T) {
+	base := hoverTableKeysSrc
+	cases := []struct {
+		name string
+		enc  PositionEncoding
+		text string
+	}{
+		{"utf16 lf", PositionEncodingUTF16, base},
+		{"utf8 lf", PositionEncodingUTF8, base},
+		{"utf16 crlf", PositionEncodingUTF16, strings.ReplaceAll(base, "\n", "\r\n")},
+		{"utf8 crlf", PositionEncodingUTF8, strings.ReplaceAll(base, "\n", "\r\n")},
+		{"utf16 bom", PositionEncodingUTF16, "\ufeff" + base},
+		{"utf8 bom", PositionEncodingUTF8, "\ufeff" + base},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := hoverNewServer(t, "", tc.enc)
+			uri := "file:///C:/work/hover-keys-enc.txt"
+			srv.documents.Open(uri, "cal", 1, tc.text)
+			at := hoverNthIndex(t, tc.text, `"Код Товара"`, 0)
+			hv := hoverRequest(t, srv, uri, hoverPosAt(tc.text, tc.enc, at+1))
+			hoverAssert(t, hv, tc.text, tc.enc, at, at+len(`"Код Товара"`),
+				"```cal\n\"Код Товара\" : Code[20]\n```",
+				"**table field** · `Table 50140 \"Key Fields\"`",
+				"- Field ID: 6")
+			hoverAssertNoLegacyBullets(t, hv)
+		})
+	}
+}
+
+func TestHoverTableKeyFieldsNegative(t *testing.T) {
+	srv := hoverNewServer(t, "", PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+	text := hoverTableKeysSrc
+	uri := "file:///C:/work/hover-keys-neg.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+
+	primaryLineStart := hoverNthIndex(t, text, "{    ;No.", 0)
+	primaryLineEnd := primaryLineStart + strings.Index(text[primaryLineStart:], "\n")
+	primaryLine := text[primaryLineStart:primaryLineEnd]
+	noStart := primaryLineStart + strings.Index(primaryLine, "No.")
+	semiBefore := primaryLineStart + strings.Index(primaryLine, ";")
+	semiAfter := primaryLineStart + strings.Index(primaryLine, ";Clustered")
+	clustered := primaryLineStart + strings.Index(primaryLine, "Clustered")
+	yes := primaryLineStart + strings.Index(primaryLine, "Yes")
+
+	cases := []struct {
+		name string
+		off  int
+	}{
+		{"separator before field", semiBefore},
+		{"separator after field", semiAfter},
+		{"padding after open brace", primaryLineStart + 2},
+		{"padding after field", noStart + len("No.") + 1},
+		{"field end boundary", noStart + len("No.")},
+		{"KEYS header", hoverNthIndex(t, text, "  KEYS", 0) + 2},
+		{"property name", clustered},
+		{"property value", yes},
+		{"comma between composite fields", hoverNthIndex(t, text, "Description,Status", 0) + len("Description")},
+		{"unknown field", hoverNthIndex(t, text, "Missing Field", 0) + 2},
+		{"property value matching field", hoverNthIndex(t, text, "Enabled=No.", 0) + len("Enabled=") + 1},
+		{"property name matching field", hoverNthIndex(t, text, "No.=Yes", 0) + 1},
+		{"continuation indentation", hoverNthIndex(t, text, `"Код Товара"`, 0) - 2},
+		{"closing brace", hoverNthIndex(t, text, "Clustered=Yes }", 0) + len("Clustered=Yes ")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, tc.off))
+			hoverAssertNil(t, hv, tc.name)
+		})
+	}
+}

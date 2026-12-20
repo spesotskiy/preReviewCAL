@@ -44,6 +44,9 @@ func hoverResolveAt(doc *docSemantic, offset int) *Hover {
 	if doc == nil || doc.Model == nil {
 		return nil
 	}
+	if hv, handled := hoverKeyFieldAt(doc, offset); handled {
+		return hv
+	}
 	for _, off := range hoverOffsetCandidates(doc.Raw, offset) {
 		if sym := doc.Model.DeclarationAt(off); sym != nil {
 			if hv := hoverForSymbol(doc, sym, nil); hv != nil {
@@ -484,6 +487,44 @@ func hoverTextConstNextIsEntry(s string, pos int) bool {
 		pos++
 	}
 	return false
+}
+
+// Inside KEYS only the field under the cursor is a hover target. Do not
+// fall back to a preceding identifier on commas or in column padding.
+func hoverKeyFieldAt(doc *docSemantic, offset int) (*Hover, bool) {
+	if doc.Obj == nil || !strings.EqualFold(doc.Obj.ObjectType, "Table") {
+		return nil, false
+	}
+	sec, ok := compSectionAt(doc.Obj, offset)
+	if !ok || !strings.EqualFold(sec.Name, "KEYS") {
+		return nil, false
+	}
+	if sec.BodyStart < 0 || sec.BodyEnd > len(doc.Raw) {
+		return nil, true
+	}
+	body := doc.Raw[sec.BodyStart:sec.BodyEnd]
+	pos := offset - sec.BodyStart
+	for _, field := range objectfile.ExtractKeyFieldSpans(body) {
+		if pos < field.Start || pos >= field.End {
+			continue
+		}
+		syms := doc.Model.Symbols
+		sym := syms.LookupOwnField(strings.ToLower(field.Name))
+		if sym == nil {
+			// FIELDS can retain quotes in the declaration. Normalize only
+			// the display copy so the shared semantic model stays unchanged.
+			sym = syms.LookupOwnField(strings.ToLower(hoverQuotedName(field.Name)))
+			if sym == nil {
+				return nil, true
+			}
+			display := *sym
+			display.Name = cleanIdent(sym.Name)
+			sym = &display
+		}
+		return hoverMakeHover(doc, hoverFormatField(doc, sym),
+			sec.BodyStart+field.Start, sec.BodyStart+field.End), true
+	}
+	return nil, true
 }
 
 // --- table field formatting ---
