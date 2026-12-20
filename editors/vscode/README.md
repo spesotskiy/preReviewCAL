@@ -2,15 +2,35 @@
 
 Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp` (этап E7.1). Вся семантика — в языковом сервере; расширение только подключает его к редактору.
 
-## Что работает (`v0.2.2`)
+## Что работает (`v0.2.3`)
 
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
-- **Подсветка синтаксиса + Semantic Tokens**: базовая TextMate-грамматика (заголовок `OBJECT`, секции, комментарии `//` и `{ ... }`, строки, идентификаторы, атрибуты, числа, `@ID`) дополняется семантической подсветкой от LSP (`textDocument/semanticTokens/full` и `range`: параметры, локальные/глобальные переменные, `TextConst`, поля таблиц, значения `Option`, процедуры и встроенные функции).
+- **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
 - **Диагностики Tier-1 и Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`), правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах), кросс-файловые проверки на несохранённых буферах и публикация ошибок компиляции `finsql` (`source = "finsql"`).
 - **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`.
 - **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
 - **Навигация, подсказки и рефакторинг**: `definition`, `references`, `hover`, безопасный `prepareRename`/`rename` (лимит 30 символов, коллизии, встроенные функции), `completion` (переменные, поля, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `documentSymbol` и `workspace/symbol`.
 - **Управление сервером**: перезапуск командой **PreReviewCAL: Restart Language Server** и автоматически при изменении настроек `prereviewcal.*`.
+
+### Подсветка C/AL
+
+Как в Microsoft AL, `VAR`, `LOCAL PROCEDURE` и `IN` относятся к `keyword.control`, а `AND`, `OR` и `NOT` — к `keyword.operators`. Имена триггеров, например `OnValidate`, получают скоуп `entity.name.function.trigger.cal`. LSP помечает их как объявления функций.
+
+В `Customer@1000 : Record 18` якорь `@1000` имеет отдельный цвет. Для тем с `Dark` в названии и Default High Contrast это `#FF91B8`, для тем с `Light` — `#A52660`, для остальных — `#BF5787`. Подсветка работает и без LSP.
+
+Если вы уже используете собственный массив `textMateRules`, он может заменить правила расширения. Чтобы задать свой цвет, добавьте правило для `constant.other.anchor.cal` в настройки нужной темы в `settings.json`. Пример для Dark Modern
+
+```json
+{
+  "editor.tokenColorCustomizations": {
+    "[Dark Modern]": {
+      "textMateRules": [
+        { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#FFA870" } }
+      ]
+    }
+  }
+}
+```
 
 ### Ограничения TextMate-грамматики
 
@@ -31,7 +51,7 @@
 Из готового `.vsix`:
 
 ```powershell
-code --install-extension prereviewcal-vscode-0.2.2.vsix
+code --install-extension prereviewcal-vscode-0.2.3.vsix
 ```
 
 Или в VS Code: вкладка Extensions → меню `...` → **Install from VSIX...**.
@@ -43,7 +63,7 @@ code --install-extension prereviewcal-vscode-0.2.2.vsix
 ```powershell
 npm ci
 npm test             # компиляция TypeScript и тесты расширения
-npm run package -- --out prereviewcal-vscode-0.2.2.vsix
+npm run package -- --out prereviewcal-vscode-0.2.3.vsix
 ```
 
 - `npm run package` включает в `.vsix` runtime-зависимость `vscode-languageclient`, поэтому используется `vsce package` без `--no-dependencies`.

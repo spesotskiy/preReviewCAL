@@ -512,6 +512,106 @@ func TestSemanticTokensDataItemDeclarationAndReference(t *testing.T) {
 	semTokExpectToken(t, toks, semTokReportSrc, "Quantity", 0, semTokTestTypeProperty, 0)
 }
 
+const semTokTriggerCodeunitSrc = `OBJECT Codeunit 50150 Trigger Run
+{
+  PROPERTIES
+  {
+    Caption='OnRun field';
+    OnRun=VAR
+            Msg@1000 : TextConst 'ENU=Hi OnRun';
+          BEGIN
+            // OnRun in a comment
+            MESSAGE(Msg);
+            MESSAGE('OnRun');
+          END;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const semTokTriggerTableSrc = "\uFEFF" + `OBJECT Table 50151 Trigger Field
+{
+  PROPERTIES
+  {
+    Caption='OnValidate field';
+  }
+  FIELDS
+  {
+    { 1   ;   ;"😀 Поле"         ;Code20         ;OnValidate=VAR
+                                                       Check@1000 : Boolean;
+                                                     BEGIN
+                                                       // OnValidate in a comment
+                                                       Check := TRUE;
+                                                       MESSAGE('OnValidate');
+                                                     END; }
+    { 2   ;   ;Quantity           ;Integer        ;OnValidate=BEGIN
+                                                       MESSAGE('OnValidate');
+                                                     END; }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestSemanticTokensTriggerPropertyOnRun(t *testing.T) {
+	const uri = "file:///semtok-trigger-codeunit.txt"
+	const src = semTokTriggerCodeunitSrc
+	s := semTokServer(t, uri, src, nil, "")
+	_, toks := semTokFull(t, s, uri)
+	semTokExpectToken(t, toks, src, "OnRun", 1, semTokTestTypeFunction, semTokTestModDeclaration)
+	semTokExpectToken(t, toks, src, "Msg", 0, semTokTestTypeVariable, semTokTestModDeclaration)
+	// Caption, TextConst, comment, and string literal.
+	for _, occurrence := range []int{0, 2, 3, 4} {
+		semTokExpectAbsent(t, toks, src, "OnRun", occurrence)
+	}
+}
+
+func TestSemanticTokensTriggerFieldOnValidate(t *testing.T) {
+	const uri = "file:///semtok-trigger-table.txt"
+	const src = semTokTriggerTableSrc
+	s := semTokServer(t, uri, src, nil, PositionEncodingUTF16)
+	_, toks := semTokFull(t, s, uri)
+	semTokExpectToken(t, toks, src, "Check", 0, semTokTestTypeVariable, semTokTestModDeclaration)
+	for _, occurrence := range []int{0, 2, 3, 5} {
+		semTokExpectAbsent(t, toks, src, "OnValidate", occurrence)
+	}
+
+	// Both OnValidate=VAR and OnValidate=BEGIN, excluding the field and '='.
+	for _, occurrence := range []int{1, 4} {
+		want := semTokExpectToken(t, toks, src, "OnValidate", occurrence, semTokTestTypeFunction, semTokTestModDeclaration)
+		start := Position{Line: want.line, Character: want.start}
+		end := Position{Line: want.line, Character: want.start + want.length}
+		_, got := semTokRange(t, s, uri, Range{Start: start, End: end})
+		if !reflect.DeepEqual(got, []semTokTuple{want}) {
+			t.Fatalf("trigger range = %+v, want only %+v", got, want)
+		}
+		_, got = semTokRange(t, s, uri, Range{Start: end, End: Position{Line: end.Line, Character: end.Character + 1}})
+		if len(got) != 0 {
+			t.Fatalf("unexpected tokens on '=': %+v", got)
+		}
+	}
+}
+
+func TestSemanticTokensTriggerWithBOM(t *testing.T) {
+	const uri = "file:///semtok-trigger-encoding.txt"
+	// The quoted field before OnValidate contains an emoji and Cyrillic letters.
+	for enc, col := range map[PositionEncoding]int{PositionEncodingUTF16: 50, PositionEncodingUTF8: 56} {
+		s := semTokServer(t, uri, semTokTriggerTableSrc, nil, enc)
+		_, toks := semTokFull(t, s, uri)
+		want := semTokTuple{line: 8, start: col, length: len("OnValidate"), typ: semTokTestTypeFunction, mods: semTokTestModDeclaration}
+		if got := semTokTupleAt(t, toks, want.line, col); got != want {
+			t.Fatalf("%s trigger token = %+v, want %+v", enc, got, want)
+		}
+	}
+}
+
 func TestSemanticTokensNegativeCases(t *testing.T) {
 	s := NewServer(&discardWriter{}, nil)
 	s.registerSemanticTokens()
