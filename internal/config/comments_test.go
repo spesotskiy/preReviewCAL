@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 	cfg := Default()
@@ -74,5 +78,123 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 
 	if _, err := Parse([]byte(`{"comments":{"codeMarkerPattern":"(["}}`)); err == nil {
 		t.Error("invalid codeMarkerPattern must produce a config error")
+	}
+}
+
+func TestDefaultCommentedCodePatternSeparatesCodeFromProse(t *testing.T) {
+	_, commented := Default().Comments.Patterns()
+	if commented == nil {
+		t.Fatal("default commentedCodePattern must compile")
+	}
+	for _, code := range []string{
+		"OldVal := 1;",
+		`NumberArr[2] := SalesHeader."Job No.";`,
+		"IF GenJnlLine.Amount <= 0 THEN",
+		`IF STRPOS(Rec."Package Code",'*') > 0 THEN BEGIN`,
+		`IF NOT FADeprBook.GET(FA."No.",TaxRegisterSetup."Tax Depreciation Book") THEN`,
+		"IF (_CustFilter = '')",
+		"THEN SQLBigText.ADDTEXT('  ,@CustomerNo = '''' ')",
+		"ELSE",
+		"END;",
+		"END ELSE BEGIN",
+		"MODIFY;",
+		"UpdateLineBalance;",
+		"SetPoints(Direction::Backward);",
+		"ResourceFindCost.RUN(ResCost);",
+		"EVALUATE(Type,GetNextParam(ParamString));",
+		`CheckLedgEntry2.SETRANGE("Bank Account No.",GenJnlLine."Account No.")`,
+		`VALIDATE("Task ID", 0);`,
+		"UNTIL Rec.NEXT() = 0",
+	} {
+		if !commented.MatchString(code) {
+			t.Errorf("default commentedCodePattern must match code %q", code)
+		}
+	}
+	for _, text := range []string{
+		"The OnRunPreview event expects subscriber following template: Result := <Codeunit>.RUN",
+		"If we can't get both entries then the application is not a real application",
+		"If not exists then get the day after the last period of opened fiscal year",
+		`If "Applied Amount" and Difference have the same sign, then this is an overpayment situation.`,
+		"If comparison used <=, it messes up the calculations",
+		"If the CRM Unit Group contains > 1 Units, fail",
+		"If quote no. is NOT empty that means this sales header came from an existing quote",
+		`"Start Date" passed in needs to be adjusted based on the Deferral Code's Start Date setting;`,
+		`Example of SearchText = "Search string ''";`,
+		"Returns FALSE if CRMSystemuser.FINDFIRST throws an exception, e.g. due to wrong credentials;",
+		"Base the customer config template off the first customer template with currency code '' (LCY);",
+		"IMPORTSTREAM(stream,description, mime-type,filename)",
+		"SORTING(No.) WHERE(No=FILTER(01121212..01454545|31669966),Balance Due=FILTER(>0))",
+		"ID1 (IDentification 1)",
+		"becomes  ((No ge '01121212' and No le '01445544') or No eq '10000') and ((Name eq 'bob') and Name eq 'frank')",
+		"IF (<CAPTIONAREA> = 1) <DIMCAPTIONTYPE>,<DIMCAPTIONREF>",
+		"<DataType>   := [Integer]",
+		"'0' -> Currency Result := Local Currency Code",
+		`NameStartChar ::= ":" | [A-Z] | "_" | [a-z]`,
+		"<PeriodFormula> ::= <signed integer> <formula> | blank",
+		"Deprecated: OldVal := 1;",
+		"LANGUAGE",
+		"file.txt",
+		"v1.2",
+		"Note (see spec",
+		"CAL020: zero-arg calls including TODAY() get ()",
+		"see manual (v2)",
+		"total amount (net)",
+		"see manual for details",
+		"If customer is blocked, skip this check",
+		"For backward compatibility",
+		"With this flag enabled",
+		"Case when order is empty",
+		"Begin processing orders",
+	} {
+		if commented.MatchString(text) {
+			t.Errorf("default commentedCodePattern must NOT match prose %q", text)
+		}
+	}
+}
+
+func TestCommentedCodeClassifierSelection(t *testing.T) {
+	for _, tc := range []struct {
+		pattern string
+		want    bool
+	}{
+		{"", true},
+		{DefaultCommentedCodePattern, true},
+		{LegacyDefaultCommentedCodePattern, true},
+		{"(?i)^TODO-CODE", false},
+	} {
+		cc := CommentsConfig{CommentedCodePattern: tc.pattern}
+		if got := cc.UsesDefaultCommentedCodeClassifier(); got != tc.want {
+			t.Errorf("UsesDefaultCommentedCodeClassifier(%q) = %v, want %v", tc.pattern, got, tc.want)
+		}
+	}
+	if LegacyDefaultCommentedCodePattern == DefaultCommentedCodePattern {
+		t.Error("legacy default must stay distinct from the current default")
+	}
+	if !strings.HasPrefix(LegacyDefaultCommentedCodePattern, "(?i)(:=|;\\s*$|") {
+		t.Error("legacy default must keep the original shipped expression")
+	}
+}
+
+func TestRepoConfigUsesCurrentCommentedCodePattern(t *testing.T) {
+	cfg, err := Load("../../.prereviewcal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Comments.CommentedCodePattern != DefaultCommentedCodePattern {
+		t.Errorf("repo .prereviewcal.json commentedCodePattern must equal DefaultCommentedCodePattern")
+	}
+}
+
+func TestLegacyCommentedCodePatternLoadsAsDefaultClassifier(t *testing.T) {
+	raw, err := json.Marshal(map[string]any{"comments": map[string]string{"commentedCodePattern": LegacyDefaultCommentedCodePattern}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+		t.Error("legacy commentedCodePattern in an old config must use the default classifier")
 	}
 }

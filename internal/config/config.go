@@ -327,13 +327,43 @@ const DefaultMaxLineLength = 132
 // Default patterns for the CAL035 commented-code cleanup (task 6.3).
 const (
 	DefaultCodeMarkerPattern = `^\s*//\s*LCG\s+[A-Za-z]{2,4}\s+(?:[A-Za-z]+-?\d+)\s+\d{2}\.\d{2}\.\d{4}(?:\s*(?:<<|>>).*)?$`
-	// Applied to the comment text after trimming the leading "//" and whitespace
-	// and stripping any nested trailing "//..." (stripInnerLineComment, task 5A):
-	// matches ':=', a trailing ';', a C/AL control statement line (including a
-	// bare multi-line IF condition and THEN/ELSE followed by code), or the whole
-	// line being a procedure/method call statement like 'DoSomething(...);'.
-	DefaultCommentedCodePattern = `(?i)(:=|;\s*$|^(IF\b.*\bTHEN\b|IF\b\s+(\(|NOT\b|[\p{L}_"][^;]*(=|<>|<|>|\.))|FOR\b.*\bDO\b|WHILE\b.*\bDO\b|WITH\b.*\bDO\b|CASE\b.*\bOF\b|UNTIL\b.*(=|<>|<|>|\()|(BEGIN|END|REPEAT|ELSE|THEN|EXIT)(\s+(BEGIN|ELSE))*\s*;?$|(THEN|ELSE)\s+(([\p{L}_][\p{L}\p{N}_"]*(\.[\p{L}\p{N}_"]+)*\s*\()|(BEGIN|IF|EXIT|WITH|CASE|FOR|WHILE|REPEAT)\b))|^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}\p{N}_"]+)*\s*\(.*\)\s*;?$)`
-	DefaultKeepCommentPrefix    = "-"
+	// Pieces of DefaultCommentedCodePattern. An identifier or a dotted chain is
+	// unquoted or "quoted"; call arguments allow nested (...), quoted literals and
+	// spaced binary minus, but reject an unquoted ident-ident minus (mime-type).
+	commentIdentRE = `(?:[\p{L}_][\p{L}\p{N}_]*|"[^"]*")`
+	commentChainRE = commentIdentRE + `(?:\s*\.\s*` + commentIdentRE + `)*`
+	commentArgsRE  = `(?:"[^"]*"|'(?:[^']|'')*'|\([^()]*\)|[^-'"()]|\s-\s|-\d)*`
+	commentCallRE  = commentChainRE + `\(` + commentArgsRE + `\)`
+	// commentBodyRE is the optional statement after THEN / DO that closes a
+	// control header: nothing, BEGIN, EXIT, an assignment or a call.
+	commentBodyRE = `(?:\s+(?:BEGIN\b|EXIT\b|` + commentChainRE + `\s*:=|` + commentCallRE + `)[^;]*)?\s*;?\s*$`
+	// Coarse, line-anchored approximation of the default CAL035 classifier. The
+	// default rule is decided by the syntax parser (see internal/rules), so this
+	// pattern is only consulted for documentation and tests. It matches an
+	// assignment at the start, a structural keyword line (BEGIN, END, ELSE, THEN,
+	// EXIT, ...), a control header (IF/WHILE/WITH/FOR/CASE/UNTIL) that is complete
+	// as code, a THEN/ELSE followed by code, or a statement call with or without
+	// a trailing ';'. Prose with ':=' in the middle, '::=', '<Tag> := ...' and
+	// 'Word: ...;' never match.
+	DefaultCommentedCodePattern = `(?i)^(?:` +
+		commentChainRE + `(?:\[[^\]]*\])?\s*(?::=|[-+*/]=)` + `|` +
+		`(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT)(?:\s+(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT))*\s*;?\s*$` + `|` +
+		`(?:THEN|ELSE)\s+(?:BEGIN\b|EXIT\b|IF\b|CASE\b|WITH\b|FOR\b|WHILE\b|REPEAT\b|` + commentChainRE + `\s*:=|` + commentCallRE + `)` + `|` +
+		`IF\s+[^;]+\s+THEN` + commentBodyRE + `|` +
+		`IF\s+(?:\([^;]*\)\s*$|NOT\s+` + commentChainRE + `\(|` + commentChainRE + `\s*(?:<>|<=|>=|=|<|>))` + `|` +
+		`WHILE\s+[^;]+\s+DO` + commentBodyRE + `|` +
+		`WITH\s+[^;]+\s+DO` + commentBodyRE + `|` +
+		`FOR\s+[^;]*:=[^;]*\s+(?:TO|DOWNTO)\s+[^;]*\s+DO` + commentBodyRE + `|` +
+		`CASE\s+[^;]+\s+OF\s*$` + `|` +
+		`UNTIL\s+[^;]*(?:<>|<=|>=|=|<|>)[^;]*;?\s*$` + `|` +
+		commentChainRE + `\s*;\s*$` + `|` +
+		commentCallRE + `\s*;?\s*$` +
+		`)`
+	// LegacyDefaultCommentedCodePattern is the classifier shipped before the
+	// parser-based CAL035 check. Configs that still carry it get the new default
+	// classifier (see UsesDefaultCommentedCodeClassifier).
+	LegacyDefaultCommentedCodePattern = `(?i)(:=|;\s*$|^(IF\b.*\bTHEN\b|IF\b\s+(\(|NOT\b|[\p{L}_"][^;]*(=|<>|<|>|\.))|FOR\b.*\bDO\b|WHILE\b.*\bDO\b|WITH\b.*\bDO\b|CASE\b.*\bOF\b|UNTIL\b.*(=|<>|<|>|\()|(BEGIN|END|REPEAT|ELSE|THEN|EXIT)(\s+(BEGIN|ELSE))*\s*;?$|(THEN|ELSE)\s+(([\p{L}_][\p{L}\p{N}_"]*(\.[\p{L}\p{N}_"]+)*\s*\()|(BEGIN|IF|EXIT|WITH|CASE|FOR|WHILE|REPEAT)\b))|^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}\p{N}_"]+)*\s*\(.*\)\s*;?$)`
+	DefaultKeepCommentPrefix          = "-"
 )
 
 // CommentsConfig configures the CAL035 commented-code rule (task 6.3).
@@ -347,6 +377,17 @@ func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 	marker, _ = compileRegexpCached(cc.CodeMarkerPattern)
 	commented, _ = compileRegexpCached(cc.CommentedCodePattern)
 	return
+}
+
+// UsesDefaultCommentedCodeClassifier reports whether commentedCodePattern is the
+// built-in one (unset, current default or legacy default). Those configs use
+// the parser-based CAL035 classifier; a custom regex keeps line-by-line matching.
+func (cc CommentsConfig) UsesDefaultCommentedCodeClassifier() bool {
+	switch cc.CommentedCodePattern {
+	case "", DefaultCommentedCodePattern, LegacyDefaultCommentedCodePattern:
+		return true
+	}
+	return false
 }
 
 // TextConstConfig configures CAL006 (hardcoded-textconst, task 6.4).

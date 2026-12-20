@@ -2,6 +2,7 @@ package rules
 
 import (
 	"regexp"
+	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -9,6 +10,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/syntax"
 )
 
 var defaultCodeMarkerRE = regexp.MustCompile(config.DefaultCodeMarkerPattern)
@@ -244,6 +246,7 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 		return body, nil, nil, nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
+	useClassifier := cfg.Comments.UsesDefaultCommentedCodeClassifier()
 
 	lines := splitLinesKeepEOL(body)
 	lineStart := make([]int, len(lines)+1)
@@ -262,6 +265,16 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 	firstBlockLine, firstCodeLine := 0, 0
 	firstBlockStart, firstBlockEnd := 0, 0
 	firstCodeStart, firstCodeEnd := 0, 0
+	markCode := func(ln int, tok cal.Token) {
+		removals = append(removals, commentedCodeRemoval{start: lineStart[ln-1], end: lineStart[ln]})
+		removedLines[ln] = true
+		if firstCodeLine == 0 || ln < firstCodeLine {
+			firstCodeLine = ln
+			firstCodeStart, firstCodeEnd = tok.Start, tok.End
+		}
+		nCode++
+	}
+	candidates := map[int]commentedCodeLine{}
 
 	if tokens == nil {
 		tokens = cal.Lex(body)
@@ -297,9 +310,6 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 			if pos < 0 || !wsOnly(text[:pos]) {
 				continue // trailing comment on a code line: keep
 			}
-			if !linesAllChanged(changedLines, ln, ln) {
-				continue
-			}
 			content := strings.TrimSpace(text[pos+2:])
 			if markerRE.MatchString(text) {
 				continue // code marker: kept here, pair handling in step 3
@@ -308,16 +318,38 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 				continue // protected explanatory comment
 			}
 			codeCandidate := stripInnerLineComment(content)
-			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
-				removals = append(removals, commentedCodeRemoval{start: lineStart[ln-1], end: lineStart[ln]})
-				removedLines[ln] = true
-				if firstCodeLine == 0 || ln < firstCodeLine {
-					firstCodeLine = ln
-					firstCodeStart, firstCodeEnd = tok.Start, tok.End
+			if useClassifier {
+				if codeCandidate != "" && !strings.Contains(codeCandidate, "://") {
+					candidates[ln] = commentedCodeLine{ln: ln, cand: codeCandidate, tok: tok}
 				}
-				nCode++
+				continue
+			}
+			if !linesAllChanged(changedLines, ln, ln) {
+				continue
+			}
+			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
+				markCode(ln, tok)
 			}
 		}
+	}
+	if useClassifier {
+		// Lines removed by the passes around this one disappear from the final
+		// text, so they must not split a commented statement in this pass; otherwise
+		// a second pass would join them and remove more.
+		transparent := map[int]bool{}
+		for ln := range removedLines {
+			transparent[ln] = true
+		}
+		for _, p := range emptyMarkerPairs(body, changedLines, cfg) {
+			transparent[p.openLine] = true
+			transparent[p.closeLine] = true
+		}
+		for _, run := range commentedCodeRuns(candidates, transparent, len(lines)) {
+			for _, c := range dropCommentedCodeRun(run, changedLines) {
+				markCode(c.ln, c.tok)
+			}
+		}
+		sort.SliceStable(removals, func(a, b int) bool { return removals[a].start < removals[b].start })
 	}
 
 	out := body
@@ -358,6 +390,420 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 	}
 
 	return out, removedLines, removals, diags
+}
+
+// commentedCodeLine is a pure "//" comment line that may hold commented-out code.
+// cand is its text after stripInnerLineComment.
+type commentedCodeLine struct {
+	ln   int
+	cand string
+	tok  cal.Token
+}
+
+// maxCommentedCodeSpan bounds how many consecutive comment lines are joined when
+// looking for a multi-line commented-out statement.
+const maxCommentedCodeSpan = 12
+
+// commentedCodeRuns groups candidate comment lines into runs. A run ends at any
+// line that is neither a candidate nor transparent (code, blank, marker that
+// stays, protected or non-candidate comment). Transparent lines are skipped.
+func commentedCodeRuns(candidates map[int]commentedCodeLine, transparent map[int]bool, nLines int) [][]commentedCodeLine {
+	var runs [][]commentedCodeLine
+	var cur []commentedCodeLine
+	for ln := 1; ln <= nLines; ln++ {
+		if transparent[ln] {
+			continue
+		}
+		c, ok := candidates[ln]
+		if !ok {
+			if len(cur) > 0 {
+				runs = append(runs, cur)
+				cur = nil
+			}
+			continue
+		}
+		cur = append(cur, c)
+	}
+	if len(cur) > 0 {
+		runs = append(runs, cur)
+	}
+	return runs
+}
+
+// dropCommentedCodeRun returns the lines of one run that are commented-out code.
+// A line is dropped when it is code alone, or when it starts a statement that
+// continues over the following lines and the joined text is code. Dropping lines
+// can make the lines around them adjacent, so the run is re-scanned until no
+// further line is dropped; this keeps a second cleanup pass a no-op.
+func dropCommentedCodeRun(run []commentedCodeLine, changed map[int]bool) []commentedCodeLine {
+	var dropped []commentedCodeLine
+	live := run
+	for {
+		mark := make([]bool, len(live))
+		hit := false
+		for i := 0; i < len(live); {
+			if commentedCodeNeedsContinuation(live[i].cand) {
+				if j := multilineCommentedCodeEnd(live, i); j > i && commentLinesChanged(changed, live[i:j+1]) {
+					for k := i; k <= j; k++ {
+						mark[k] = true
+					}
+					hit = true
+					i = j + 1
+					continue
+				}
+			}
+			if commentLinesChanged(changed, live[i:i+1]) && isCommentedCALCode(live[i].cand) {
+				mark[i] = true
+				hit = true
+			}
+			i++
+		}
+		if !hit {
+			return dropped
+		}
+		next := make([]commentedCodeLine, 0, len(live))
+		for k, c := range live {
+			if mark[k] {
+				dropped = append(dropped, c)
+			} else {
+				next = append(next, c)
+			}
+		}
+		live = next
+	}
+}
+
+// multilineCommentedCodeEnd returns the index of the last line of the shortest
+// group starting at lines[i] that is commented-out code, or -1. Lines are joined
+// while the text still needs continuation.
+func multilineCommentedCodeEnd(lines []commentedCodeLine, i int) int {
+	text := lines[i].cand
+	for j := i + 1; j < len(lines) && j-i < maxCommentedCodeSpan; j++ {
+		text += "\n" + lines[j].cand
+		if isCommentedCALCode(text) {
+			return j
+		}
+		if !commentedCodeNeedsContinuation(text) {
+			return -1
+		}
+	}
+	return -1
+}
+
+func commentLinesChanged(changed map[int]bool, group []commentedCodeLine) bool {
+	if changed == nil {
+		return true
+	}
+	for _, c := range group {
+		if !changed[c.ln] {
+			return false
+		}
+	}
+	return true
+}
+
+// commentedCodeNeedsContinuation reports whether text is an unfinished C/AL
+// fragment: unclosed ( or [, a trailing operator or comma, or an IF/WHILE/FOR/
+// WITH/CASE header without its THEN/DO/OF.
+func commentedCodeNeedsContinuation(text string) bool {
+	s := strings.TrimSpace(text)
+	if s == "" {
+		return false
+	}
+	if commentBracketDepth(s) > 0 || endsWithContinuationOp(s) {
+		return true
+	}
+	word, _ := splitLeadingWord(s)
+	switch strings.ToUpper(word) {
+	case "IF":
+		return len(commentWordOffsets(s, "THEN")) == 0
+	case "WHILE", "WITH", "FOR":
+		return len(commentWordOffsets(s, "DO")) == 0
+	case "CASE":
+		return !hasTrailingWord(s, "OF")
+	}
+	return false
+}
+
+var commentContinuationOps = []string{":=", "+=", "-=", "*=", "/=", "<>", "<=", ">=", "=", "<", ">", "+", "-", "*", "/", ","}
+
+func endsWithContinuationOp(s string) bool {
+	for _, op := range commentContinuationOps {
+		if strings.HasSuffix(s, op) {
+			return true
+		}
+	}
+	return hasTrailingWord(s, "AND") || hasTrailingWord(s, "OR") || hasTrailingWord(s, "XOR")
+}
+
+// isCommentedCALCode reports whether the text of a "//" comment (already stripped
+// of its prefix and any nested "//" tail) is valid C/AL code from its first
+// character. Prose, URLs and anything that does not parse are not code.
+func isCommentedCALCode(snippet string) bool {
+	s := strings.TrimSpace(snippet)
+	if s == "" || strings.Contains(s, "://") {
+		return false
+	}
+	if isStructuralKeywordLine(s) {
+		return true
+	}
+	word, rest := splitLeadingWord(s)
+	switch strings.ToUpper(word) {
+	case "IF":
+		return isCommentedIfHeader(rest)
+	case "WHILE", "WITH":
+		return isCommentedDoHeader(rest)
+	case "FOR":
+		return isCommentedForHeader(rest)
+	case "CASE":
+		return isCommentedCaseHeader(rest)
+	case "UNTIL":
+		return isCommentedUntil(rest)
+	case "THEN", "ELSE":
+		return isOptionalBodyTail(rest)
+	}
+	return isStatementCommentedCode(s)
+}
+
+func isStructuralKeywordLine(s string) bool {
+	t := strings.TrimSpace(strings.TrimSuffix(s, ";"))
+	if t == "" {
+		return false
+	}
+	for _, w := range strings.Fields(t) {
+		switch strings.ToUpper(w) {
+		case "BEGIN", "END", "REPEAT", "ELSE", "THEN", "EXIT":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isCommentedIfHeader accepts "IF <cond> THEN [<body>]" and a multi-line
+// "IF <cond>" whose condition is clearly code (see isCodeLikeCondition).
+func isCommentedIfHeader(rest string) bool {
+	offs := commentWordOffsets(rest, "THEN")
+	if len(offs) == 0 {
+		return isCodeLikeCondition(rest)
+	}
+	for _, k := range offs {
+		if isExprClean(rest[:k]) {
+			return isOptionalBodyTail(rest[k+len("THEN"):])
+		}
+	}
+	return false
+}
+
+func isCommentedDoHeader(rest string) bool {
+	for _, k := range commentWordOffsets(rest, "DO") {
+		if isExprClean(rest[:k]) {
+			return isOptionalBodyTail(rest[k+len("DO"):])
+		}
+	}
+	return false
+}
+
+func isCommentedForHeader(rest string) bool {
+	for _, k := range commentWordOffsets(rest, "DO") {
+		stmts, diags := syntax.ParseCodeSnippet("FOR " + strings.TrimSpace(rest[:k]) + " DO ;")
+		if len(diags) == 0 && len(stmts) == 1 && stmts[0].Kind == syntax.KindForStmt {
+			return isOptionalBodyTail(rest[k+len("DO"):])
+		}
+	}
+	return false
+}
+
+func isCommentedCaseHeader(rest string) bool {
+	t := strings.TrimSpace(rest)
+	if !hasTrailingWord(t, "OF") {
+		return false
+	}
+	return isExprClean(t[:len(t)-len("OF")])
+}
+
+func isCommentedUntil(rest string) bool {
+	c := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rest), ";"))
+	if c == "" || isSingleWord(c) {
+		return false
+	}
+	return isExprClean(c)
+}
+
+// isOptionalBodyTail accepts the statement following THEN / ELSE / DO when it is
+// absent (a bare header), a lone ';', or itself commented-out code.
+func isOptionalBodyTail(tail string) bool {
+	t := strings.TrimSpace(tail)
+	if t == "" || t == ";" {
+		return true
+	}
+	return isCommentedCALCode(t)
+}
+
+// isCodeLikeCondition accepts an IF condition without THEN only when it is a
+// valid expression that is clearly code: it has a parenthesis, a dot, a
+// comparison operator, a bracket or IN. A lone word is prose.
+func isCodeLikeCondition(cond string) bool {
+	c := strings.TrimSpace(cond)
+	if !isExprClean(c) {
+		return false
+	}
+	return strings.ContainsAny(c, "()<>=.[") || len(commentWordOffsets(c, "IN")) > 0
+}
+
+// isStatementCommentedCode parses s as statements. Every statement must be a
+// complete C/AL statement: a control or assignment statement, or a call that is
+// terminated by ';' or is a parenthesised call (see isParenCallStatement).
+func isStatementCommentedCode(s string) bool {
+	stmts, diags := syntax.ParseCodeSnippet(s)
+	if len(diags) > 0 || len(stmts) == 0 {
+		return false
+	}
+	for _, st := range stmts {
+		switch st.Kind {
+		case syntax.KindAssignStmt, syntax.KindExitStmt, syntax.KindIfStmt, syntax.KindForStmt,
+			syntax.KindWhileStmt, syntax.KindRepeatStmt, syntax.KindWithStmt, syntax.KindCaseStmt,
+			syntax.KindBlock:
+		case syntax.KindCallStmt:
+			if !strings.HasPrefix(strings.TrimSpace(s[st.End:]), ";") && !isParenCallStatement(st) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isParenCallStatement reports whether a call statement without ';' is a
+// parenthesised call such as "A.B.C(1, 2)": the name chain is directly followed
+// by '(', the call closes at the end of the statement, and no unquoted
+// ident-ident minus appears (rejects prose such as "mime-type").
+func isParenCallStatement(st *syntax.Node) bool {
+	var sig []syntax.Token
+	for _, t := range st.Tokens {
+		if !t.IsTrivia() && t.Kind != syntax.TokEOF {
+			sig = append(sig, t)
+		}
+	}
+	if len(sig) < 3 || sig[len(sig)-1].Kind != syntax.TokRParen {
+		return false
+	}
+	i := 0
+	for {
+		if i >= len(sig) || (sig[i].Kind != syntax.TokIdent && sig[i].Kind != syntax.TokQuotedIdent) {
+			return false
+		}
+		i++
+		if i < len(sig) && sig[i].Kind == syntax.TokDot {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(sig) || sig[i].Kind != syntax.TokLParen || sig[i].Start != sig[i-1].End {
+		return false
+	}
+	for k := 1; k+1 < len(sig); k++ {
+		if sig[k].Kind == syntax.TokMinus && sig[k-1].Kind == syntax.TokIdent && sig[k+1].Kind == syntax.TokIdent &&
+			sig[k-1].End == sig[k].Start && sig[k].End == sig[k+1].Start {
+			return false
+		}
+	}
+	return true
+}
+
+func isExprClean(src string) bool {
+	node, diags := syntax.ParseExprSnippet(src)
+	return node != nil && len(diags) == 0
+}
+
+func isSingleWord(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isCommentIdentByte(s[i]) {
+			return false
+		}
+	}
+	return s != ""
+}
+
+func isCommentIdentByte(b byte) bool {
+	return b == '_' || b >= 0x80 || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// splitLeadingWord splits s into its leading identifier-like word and the
+// trimmed rest.
+func splitLeadingWord(s string) (string, string) {
+	i := 0
+	for i < len(s) && isCommentIdentByte(s[i]) {
+		i++
+	}
+	return s[:i], strings.TrimSpace(s[i:])
+}
+
+func hasTrailingWord(s, word string) bool {
+	if len(s) < len(word) || !strings.EqualFold(s[len(s)-len(word):], word) {
+		return false
+	}
+	start := len(s) - len(word)
+	return start == 0 || !isCommentIdentByte(s[start-1])
+}
+
+// skipCommentQuoted returns the index just after the quoted literal that starts
+// at s[i] ('...' or "..."; a doubled quote is an escape). Unclosed literals run
+// to the end of s.
+func skipCommentQuoted(s string, i int) int {
+	q := s[i]
+	i++
+	for i < len(s) {
+		if s[i] == q {
+			if i+1 < len(s) && s[i+1] == q {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+// commentWordOffsets returns the byte offsets of whole-word, case-insensitive
+// occurrences of word in s that lie outside quoted literals.
+func commentWordOffsets(s, word string) []int {
+	var out []int
+	for i := 0; i < len(s); {
+		if s[i] == '\'' || s[i] == '"' {
+			i = skipCommentQuoted(s, i)
+			continue
+		}
+		end := i + len(word)
+		if end <= len(s) && strings.EqualFold(s[i:end], word) &&
+			(i == 0 || !isCommentIdentByte(s[i-1])) && (end == len(s) || !isCommentIdentByte(s[end])) {
+			out = append(out, i)
+		}
+		i++
+	}
+	return out
+}
+
+// commentBracketDepth returns the count of unclosed ( and [ outside quoted
+// literals; a negative value means more closing brackets than opening ones.
+func commentBracketDepth(s string) int {
+	depth := 0
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\'', '"':
+			i = skipCommentQuoted(s, i)
+			continue
+		case '(', '[':
+			depth++
+		case ')', ']':
+			depth--
+		}
+		i++
+	}
+	return depth
 }
 
 // remapChangedLines shifts 1-based line numbers in changedLines downward after
@@ -402,21 +848,26 @@ func removeEmptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.
 	return out, diags
 }
 
-func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
+// markerPair is a "<<" marker line and its matching ">>" line (1-based) that
+// cleanup step 3 removes.
+type markerPair struct {
+	openLine, closeLine int
+}
+
+// emptyMarkerPairs returns the matching marker pairs whose interior holds no code
+// and no protected comment. Step 2 never removes marker lines, code or protected
+// comments, so the pairs are the same before and after the commented-code removals.
+func emptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.Config) []markerPair {
 	if !strings.Contains(body, "//") || (!strings.Contains(body, "<<") && !strings.Contains(body, ">>")) {
-		return body, nil, nil
+		return nil
 	}
 	markerRE, _ := cfg.Comments.Patterns()
 	if markerRE == nil {
-		return body, nil, nil
+		return nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
 
 	lines := splitLinesKeepEOL(body)
-	lineStart := make([]int, len(lines)+1)
-	for i, l := range lines {
-		lineStart[i+1] = lineStart[i] + len(l)
-	}
 
 	var markers []markerLine
 	protected := map[int]bool{}
@@ -439,7 +890,7 @@ func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg 
 		}
 	}
 	if len(markers) == 0 {
-		return body, nil, nil
+		return nil
 	}
 
 	codeLine := map[int]bool{}
@@ -450,10 +901,7 @@ func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg 
 		codeLine[tok.Line] = true
 	}
 
-	type removal struct{ start, end int }
-	var removals []removal
-	nPairs := 0
-	firstPairLine := 0
+	var pairs []markerPair
 	var stack []markerLine
 	for _, m := range markers {
 		if m.open {
@@ -479,22 +927,33 @@ func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg 
 			if changedLines != nil && (!changedLines[open.line] || !changedLines[m.line]) {
 				break
 			}
-			removals = append(removals,
-				removal{lineStart[open.line-1], lineStart[open.line]},
-				removal{lineStart[m.line-1], lineStart[m.line]})
-			if firstPairLine == 0 || open.line < firstPairLine {
-				firstPairLine = open.line
-			}
-			nPairs++
+			pairs = append(pairs, markerPair{openLine: open.line, closeLine: m.line})
 			break
 		}
 	}
-	if nPairs == 0 {
+	return pairs
+}
+
+func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
+	pairs := emptyMarkerPairs(body, changedLines, cfg)
+	if len(pairs) == 0 {
 		return body, nil, nil
 	}
-	edits := make([]textEdit, 0, len(removals))
-	for _, r := range removals {
-		edits = append(edits, textEdit{start: r.start, end: r.end, newText: ""})
+	lines := splitLinesKeepEOL(body)
+	lineStart := make([]int, len(lines)+1)
+	for i, l := range lines {
+		lineStart[i+1] = lineStart[i] + len(l)
+	}
+
+	edits := make([]textEdit, 0, 2*len(pairs))
+	firstPairLine := 0
+	for _, p := range pairs {
+		edits = append(edits,
+			textEdit{start: lineStart[p.openLine-1], end: lineStart[p.openLine], newText: ""},
+			textEdit{start: lineStart[p.closeLine-1], end: lineStart[p.closeLine], newText: ""})
+		if firstPairLine == 0 || p.openLine < firstPairLine {
+			firstPairLine = p.openLine
+		}
 	}
 	out := applyTextEdits(body, edits)
 	ln := obj.LineOfOffset(fileBaseOffset)
@@ -505,7 +964,7 @@ func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg 
 	// line because body offsets may have shifted after earlier cleanup passes.
 	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
 		ln, true,
-		i18n.MsgCAL035RemovedMarkerPairs, nPairs)}
+		i18n.MsgCAL035RemovedMarkerPairs, len(pairs))}
 	return out, edits, diags
 }
 

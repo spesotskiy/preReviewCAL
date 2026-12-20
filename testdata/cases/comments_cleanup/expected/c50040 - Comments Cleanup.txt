@@ -17,6 +17,7 @@ OBJECT Codeunit 50040 Comments Cleanup
       TotalL@1001 : Integer;
       SalesHeaderL@1002 : Record 36;
     BEGIN
+      // Deprecated: OldVal := 1;
       // - important explanation, keep me
       // LCG AL STR119 17.09.2008
       IF CodeP > 0 { inline } THEN BEGIN
