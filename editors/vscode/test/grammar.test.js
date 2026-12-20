@@ -84,6 +84,14 @@ function expectPlain(doc, line, text, occurrence = 0) {
   );
 }
 
+function ruleScopes(rule) {
+  return Array.isArray(rule.scope) ? rule.scope : [rule.scope];
+}
+
+function findRule(config, scope) {
+  return (config.textMateRules || []).find((rule) => ruleScopes(rule).includes(scope));
+}
+
 const CODEUNIT_EXPORT = `OBJECT Codeunit 50100 All Rules Combined
 {
   OBJECT-PROPERTIES
@@ -604,12 +612,103 @@ END;`);
       const defaults = require('../package.json').contributes.configurationDefaults['editor.tokenColorCustomizations'];
       for (const [rules, color] of [
         [defaults, '#BF5787'],
-        [defaults['[*Dark*][Default High Contrast]'], '#FF91B8'],
+        [defaults['[Default High Contrast]'], '#FF91B8'],
         [defaults['[*Light*]'], '#A52660'],
+        [defaults['[*Dark*]'], '#707880'],
       ]) {
-        const rule = rules.textMateRules.find(r => r.scope === scope);
+        assert.ok(rules, 'missing theme token color customizations');
+        const rule = findRule(rules, scope);
+        assert.ok(rule, `missing ${scope} rule for ${color}`);
         assert.equal(rule.settings.foreground, color);
       }
+      assert.equal(defaults['[*Dark*][Default High Contrast]'], undefined);
+    });
+  });
+
+  describe('Dark+ palette', () => {
+    const config = require('../package.json').contributes.configurationDefaults;
+    const defaults = config['editor.tokenColorCustomizations'];
+    const dark = defaults['[*Dark*]'];
+
+    it('limits Dark+ TextMate overrides to C/AL in dark themes', () => {
+      for (const rule of dark.textMateRules) {
+        for (const scope of ruleScopes(rule)) {
+          assert.match(scope, /^[A-Za-z0-9_.-]+\.cal$/, `[*Dark*] scope ${scope} must target C/AL only`);
+        }
+      }
+      for (const [label, config] of [
+        ['fallback', defaults],
+        ['[*Light*]', defaults['[*Light*]']],
+        ['[Default High Contrast]', defaults['[Default High Contrast]']],
+      ]) {
+        assert.ok(config && Array.isArray(config.textMateRules), `missing ${label} textMateRules`);
+        assert.deepEqual(
+          config.textMateRules.flatMap(ruleScopes),
+          ['constant.other.anchor.cal'],
+          `${label} must only style the anchor`,
+        );
+      }
+    });
+
+    it('applies exact Dark+ colors to declarations, anchors, TextConst strings and comments', async () => {
+      const doc = await tokenize(`PROCEDURE Calc@1(UseCurrFactorOnly@1078 : Boolean);
+VAR
+  ResidualRoundingErr@1008 : TextConst 'ENU=Residual'; // Post VAT
+  Counter@1009 : Integer;
+BEGIN
+  IF UseCurrFactorOnly THEN
+    Counter := Counter + 1;
+END;`);
+      const proc = lineNumber(doc, 'PROCEDURE Calc');
+      const decl = lineNumber(doc, 'ResidualRoundingErr@1008');
+      for (const [line, text, scope, color] of [
+        [proc, 'PROCEDURE', 'keyword.control.cal', '#C586C0'],
+        [proc, 'Calc', 'entity.name.function.cal', '#DCDCAA'],
+        [proc, '@1', 'constant.other.anchor.cal', '#707880'],
+        [proc, 'UseCurrFactorOnly', 'variable.other.declaration.cal', '#9CDCFE'],
+        [proc, '@1078', 'constant.other.anchor.cal', '#707880'],
+        [proc, 'Boolean', 'keyword.other.builtintypes.cal', '#569CD6'],
+        [decl, 'ResidualRoundingErr', 'variable.other.declaration.cal', '#9CDCFE'],
+        [decl, '@1008', 'constant.other.anchor.cal', '#707880'],
+        [decl, 'TextConst', 'keyword.other.builtintypes.cal', '#569CD6'],
+        [decl, "'ENU=Residual'", 'string.quoted.single.cal', '#CE9178'],
+        [decl, '// Post VAT', 'comment.line.double-slash.cal', '#6A9955'],
+        [lineNumber(doc, 'IF UseCurrFactorOnly'), 'IF', 'keyword.control.cal', '#C586C0'],
+        [lineNumber(doc, 'Counter := Counter + 1'), '1', 'constant.numeric.cal', '#B5CEA8'],
+      ]) {
+        const token = expectToken(doc, line, text, scope);
+        const rule = findRule(dark, token.scope);
+        assert.ok(rule, `missing [*Dark*] rule for ${token.scope}`);
+        assert.equal(rule.settings.foreground, color, `Dark+ color for "${text}" on line ${line + 1}`);
+      }
+    });
+
+    it('keeps string and comment colors on embedded @123', async () => {
+      const doc = await tokenize("PROCEDURE P@1(Cust@1000 : Boolean);\nMESSAGE('Use@123'); // Post @123\n{ @123 }");
+      const anchors = doc.tokens.flat().filter((token) => token.scope === 'constant.other.anchor.cal');
+      assert.deepEqual(anchors.map((token) => token.text), ['@1', '@1000']);
+      const inString = expectToken(doc, 1, '@123', 'string.quoted.single.cal', 0);
+      const inComment = expectToken(doc, 1, '@123', 'comment.line.double-slash.cal', 1);
+      const inBlock = expectToken(doc, 2, '@123', 'comment.block.cal');
+      assert.equal(findRule(dark, inString.scope).settings.foreground, '#CE9178');
+      assert.equal(findRule(dark, inComment.scope).settings.foreground, '#6A9955');
+      assert.equal(findRule(dark, inBlock.scope).settings.foreground, '#6A9955');
+    });
+
+    it('defines semantic token colors only for [*Dark*] with :cal selectors', () => {
+      const semantic = config['editor.semanticTokenColorCustomizations'];
+      assert.deepEqual(Object.keys(semantic), ['[*Dark*]']);
+      assert.deepEqual(semantic['[*Dark*]'].rules, {
+        'variable:cal': '#9CDCFE',
+        'variable.readonly:cal': '#4FC1FF',
+        'parameter:cal': '#9CDCFE',
+        'property:cal': '#9CDCFE',
+        'function:cal': '#DCDCAA',
+        'method:cal': '#DCDCAA',
+        'enumMember:cal': '#4FC1FF',
+        'type:cal': '#4EC9B0',
+        'keyword:cal': '#569CD6',
+      });
     });
   });
 

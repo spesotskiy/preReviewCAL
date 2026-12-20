@@ -51,7 +51,21 @@
         "textMateRules": [
           { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#BF5787" } }
         ],
-        "[*Dark*][Default High Contrast]": {
+        "[*Dark*]": {
+          "textMateRules": [
+            { "scope": ["source.cal", "meta.key-fields.cal", "keyword.operator.cal", "punctuation.section.block.cal", "punctuation.section.brackets.cal", "punctuation.section.parens.cal"], "settings": { "foreground": "#D4D4D4" } },
+            { "scope": ["keyword.other.object.cal", "keyword.other.section.cal", "keyword.other.applicationobject.cal", "keyword.other.builtintypes.cal", "keyword.operators.cal", "constant.language.boolean.cal"], "settings": { "foreground": "#569CD6" } },
+            { "scope": "keyword.control.cal", "settings": { "foreground": "#C586C0" } },
+            { "scope": ["variable.other.declaration.cal", "variable.other.quoted.cal", "support.type.property-name.cal"], "settings": { "foreground": "#9CDCFE" } },
+            { "scope": ["entity.name.function.cal", "entity.name.function.trigger.cal"], "settings": { "foreground": "#DCDCAA" } },
+            { "scope": ["entity.name.type.object.cal", "entity.other.attribute.cal"], "settings": { "foreground": "#4EC9B0" } },
+            { "scope": ["constant.numeric.cal", "constant.numeric.object-id.cal"], "settings": { "foreground": "#B5CEA8" } },
+            { "scope": ["string.quoted.single.cal", "string.unquoted.property.cal"], "settings": { "foreground": "#CE9178" } },
+            { "scope": ["comment.line.double-slash.cal", "comment.block.cal"], "settings": { "foreground": "#6A9955" } },
+            { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#707880" } }
+          ]
+        },
+        "[Default High Contrast]": {
           "textMateRules": [
             { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#FF91B8" } }
           ]
@@ -60,6 +74,21 @@
           "textMateRules": [
             { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#A52660" } }
           ]
+        }
+      },
+      "editor.semanticTokenColorCustomizations": {
+        "[*Dark*]": {
+          "rules": {
+            "variable:cal": "#9CDCFE",
+            "variable.readonly:cal": "#4FC1FF",
+            "parameter:cal": "#9CDCFE",
+            "property:cal": "#9CDCFE",
+            "function:cal": "#DCDCAA",
+            "method:cal": "#DCDCAA",
+            "enumMember:cal": "#4FC1FF",
+            "type:cal": "#4EC9B0",
+            "keyword:cal": "#569CD6"
+          }
         }
       }
     },

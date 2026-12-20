@@ -16,16 +16,18 @@
 
 Как в Microsoft AL, `VAR`, `LOCAL PROCEDURE` и `IN` относятся к `keyword.control`, а `AND`, `OR` и `NOT` — к `keyword.operators`. Имена триггеров, например `OnValidate`, получают скоуп `entity.name.function.trigger.cal`. LSP помечает их как объявления функций.
 
-В `Customer@1000 : Record 18` якорь `@1000` имеет отдельный цвет. Для тем с `Dark` в названии и Default High Contrast это `#FF91B8`, для тем с `Light` — `#A52660`, для остальных — `#BF5787`. Подсветка работает и без LSP.
+В темах с `Dark` в названии, включая Dark 2026, расширение применяет палитру Dark+ только к коду C/AL. Фон редактора и цвета других языков остаются прежними. Комментарии зелёные (`#6A9955`), строки рыжие (`#CE9178`), имена переменных голубые (`#9CDCFE`). При включённой семантической подсветке LSP выделяет имена глобальных `TextConst` более насыщенным голубым (`#4FC1FF`).
 
-Если вы уже используете собственный массив `textMateRules`, он может заменить правила расширения. Чтобы задать свой цвет, добавьте правило для `constant.other.anchor.cal` в настройки нужной темы в `settings.json`. Пример для Dark Modern
+В `Customer@1000 : Record 18` автоматически созданный якорь `@1000` выделен приглушённым серым (`#707880`). В Default High Contrast он сохраняет цвет `#FF91B8`, в темах с `Light` в названии — `#A52660`, в остальных — `#BF5787`. Якоря подсвечиваются и без LSP.
+
+Собственный массив `textMateRules` может заменить правила расширения. Чтобы изменить только цвет якорей в Dark 2026, задайте отдельное правило для этой темы в `settings.json`.
 
 ```json
 {
   "editor.tokenColorCustomizations": {
-    "[Dark Modern]": {
+    "[Dark 2026]": {
       "textMateRules": [
-        { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#FFA870" } }
+        { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#858585" } }
       ]
     }
   }
