@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/rules"
@@ -265,6 +266,85 @@ func TestCyrillicRangePositionsEndToEnd(t *testing.T) {
 			}
 			if d.Range.End.Line != 8 || d.Range.End.Character != tt.startChar+2 {
 				t.Fatalf("CAL012 range = %+v, want end line 8 char %d", d.Range, tt.startChar+2)
+			}
+			c.shutdown(2)
+			c.notify("exit", nil)
+			if code := c.waitExit(); code != 0 {
+				t.Fatalf("exit code = %d, want 0", code)
+			}
+		})
+	}
+}
+
+func TestCAL006FirstLiteralRangeEndToEnd(t *testing.T) {
+	doc := `OBJECT Codeunit 50111 Cyrillic Lift
+{
+  CODE
+  {
+    VAR
+      CompanyNameL@1000 : TextConst 'ENU=Company name;RUS=Название компании';
+
+    PROCEDURE Initialize@1();
+    BEGIN
+      { Кириллица до литерала } MESSAGE('Initialize the company %1', CompanyNameL);
+      MESSAGE('Second company message');
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	const lit = "'Initialize the company %1'"
+	lines := strings.Split(doc, "\n")
+	wantLine := -1
+	for i, l := range lines {
+		if strings.Contains(l, lit) {
+			wantLine = i
+			break
+		}
+	}
+	if wantLine < 0 {
+		t.Fatal("fixture literal not found")
+	}
+	line := lines[wantLine]
+	byteStart := strings.Index(line, lit)
+	byteEnd := byteStart + len(lit)
+	utf16Col := func(s string) int { return len(utf16.Encode([]rune(s))) }
+	tests := []struct {
+		name      string
+		encodings []string
+		startChar int
+		endChar   int
+	}{
+		{"utf-16", []string{"utf-16"}, utf16Col(line[:byteStart]), utf16Col(line[:byteEnd])},
+		{"utf-8", []string{"utf-8", "utf-16"}, byteStart, byteEnd},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := startServer(t, func(s *Server) {
+				s.SetConfigLoader(func(_, _ string) (LoadedConfig, error) {
+					return LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}, nil
+				})
+			})
+			initializeServer(t, c, tt.encodings, "", nil)
+			uri := "file:///C:/work/cal006-span.txt"
+			c.notify("textDocument/didOpen", map[string]any{
+				"textDocument": map[string]any{
+					"uri": uri, "languageId": "cal", "version": 1, "text": doc,
+				},
+			})
+			p := recvPublish(t, c)
+			d, ok := findDiag(p.Diagnostics, config.RuleHardcodedTextConst)
+			if !ok {
+				t.Fatalf("missing CAL006 in %+v", p.Diagnostics)
+			}
+			want := Range{
+				Start: Position{Line: wantLine, Character: tt.startChar},
+				End:   Position{Line: wantLine, Character: tt.endChar},
+			}
+			if d.Range != want {
+				t.Fatalf("CAL006 range = %+v, want %+v (literal line %d)", d.Range, want, wantLine)
 			}
 			c.shutdown(2)
 			c.notify("exit", nil)

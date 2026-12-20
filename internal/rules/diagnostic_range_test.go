@@ -866,6 +866,55 @@ func TestDiagnosticRangesAfterEarlierShift(t *testing.T) {
 	requireExactSlice(t, input, res, config.RuleUnusedLocalVar, "UnusedL")
 }
 
+func TestDiagnosticRangesCAL006FirstLiteral(t *testing.T) {
+	src := `OBJECT Codeunit 50982 CAL006 Range
+{
+  OBJECT-PROPERTIES
+  {
+    Date=20.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      CompanyNameL@1000 : TextConst 'ENU=Company name;RUS=Название компании';
+
+    PROCEDURE Initialize@1();
+    BEGIN
+      MESSAGE('Initialize the company now');
+      MESSAGE('Second message here');
+      MESSAGE(CompanyNameL);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	const lit = "'Initialize the company now'"
+	input, res := runRangeFixture(t, src)
+	d := requireExactSlice(t, input, res, config.RuleHardcodedTextConst, lit)
+	span := string(input[d.Start:d.End])
+	if strings.ContainsAny(span, "\r\n") {
+		t.Errorf("CAL006 span must stay on one line, got %q", span)
+	}
+	if strings.HasPrefix(span, "VAR") {
+		t.Errorf("CAL006 span must not start at the global VAR section, got %q", span)
+	}
+	wantStart := strings.Index(src, lit)
+	if d.Start != wantStart {
+		t.Errorf("CAL006 Start = %d, want %d", d.Start, wantStart)
+	}
+	if want := 1 + strings.Count(src[:wantStart], "\n"); d.SourceLine() != want {
+		t.Errorf("CAL006 SourceLine = %d, want %d", d.SourceLine(), want)
+	}
+}
+
 func maxInt(a, b int) int {
 	if a > b {
 		return a
