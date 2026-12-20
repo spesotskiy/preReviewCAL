@@ -786,6 +786,44 @@ func isSectionNameToken(tok Token) bool {
 	return sectionNameSet[strings.ToUpper(tok.Text)]
 }
 
+var objectTypeSet = map[string]bool{
+	"TABLE":     true,
+	"FORM":      true,
+	"REPORT":    true,
+	"DATAPORT":  true,
+	"CODEUNIT":  true,
+	"XMLPORT":   true,
+	"MENUSUITE": true,
+	"PAGE":      true,
+	"QUERY":     true,
+}
+
+// isSectionHeaderStart reports whether tok starts a real section header
+// (`SECTION {`) rather than being a bare identifier that happens to share a
+// section name inside code or a property value (for example `Code;`,
+// `Code(...)`, `Code := ...`, `Code.Field`, `Code[1]` or `FieldGroup=...`).
+// The lookahead deliberately scans in metadata mode so a `{` on the following
+// line is still recognized even when the current parser mode is code (where
+// `{` normally begins a comment).
+func (p *parser) isSectionHeaderStart(tok Token) bool {
+	if !isSectionNameToken(tok) {
+		return false
+	}
+	nxt, ok := nextTokenFrom(p.raw, tok.End, modeMeta, false)
+	return ok && nxt.Kind == TokLBrace
+}
+
+// isObjectHeaderStart reports whether tok is an OBJECT keyword followed by a
+// valid object type, rather than an `Object` identifier used in code or a
+// CalcFormula (`Object.GET`, `Object.TESTFIELD`, `Object :=`, `Object Type=...`).
+func (p *parser) isObjectHeaderStart(tok Token) bool {
+	if !tok.IsWord("OBJECT") {
+		return false
+	}
+	nxt, ok := nextTokenFrom(p.raw, tok.End, modeMeta, false)
+	return ok && nxt.Kind == TokIdent && objectTypeSet[strings.ToUpper(nxt.Text)]
+}
+
 func isNestedSectionName(tok Token) bool {
 	if tok.Kind != TokIdent {
 		return false
@@ -805,7 +843,7 @@ func (p *parser) parseTopLevelError() *Node {
 	p.consume()
 	for {
 		cur := p.peek()
-		if cur.Kind == TokEOF || cur.IsWord("OBJECT") || p.pendingHasNewline() {
+		if cur.Kind == TokEOF || p.isObjectHeaderStart(cur) || p.pendingHasNewline() {
 			break
 		}
 		if cur.Kind == TokRBrace || cur.Kind == TokLBrace {
@@ -897,12 +935,12 @@ func (p *parser) parseObject() *Node {
 			p.consume()
 			break
 		}
-		if cur.IsWord("OBJECT") && p.curAtLineStart() {
+		if cur.IsWord("OBJECT") && p.isObjectHeaderStart(cur) && p.curAtLineStart() {
 			p.addDiag(cur.Start, cur.End, "missing '}' to close object")
 			children = append(children, p.missingNode(cur.Start, "}"))
 			break
 		}
-		if isSectionNameToken(cur) {
+		if p.isSectionHeaderStart(cur) {
 			sec := p.parseSection()
 			if sec != nil {
 				children = append(children, sec)
@@ -925,7 +963,7 @@ func (p *parser) parseObjectErrorLine() *Node {
 	}
 	for {
 		cur := p.peek()
-		if cur.Kind == TokEOF || cur.Kind == TokRBrace || cur.Kind == TokLBrace || isSectionNameToken(cur) || p.pendingHasNewline() {
+		if cur.Kind == TokEOF || cur.Kind == TokRBrace || cur.Kind == TokLBrace || p.isObjectHeaderStart(cur) || p.isSectionHeaderStart(cur) || p.pendingHasNewline() {
 			break
 		}
 		p.consume()
@@ -1096,18 +1134,16 @@ func (p *parser) parseMetadataContents(sectionName string, children *[]*Node) {
 			}
 			continue
 		}
-		if isSectionNameToken(tok) && p.curAtLineStart() {
+		if p.isSectionHeaderStart(tok) && p.curAtLineStart() {
 			if sectionName == "REQUESTPAGE" && isNestedSectionName(tok) {
-				if nxt, ok := p.nextTokenAfter(tok.End); ok && nxt.Kind == TokLBrace {
-					if sec := p.parseSection(); sec != nil {
-						*children = append(*children, sec)
-					}
-					continue
+				if sec := p.parseSection(); sec != nil {
+					*children = append(*children, sec)
 				}
+				continue
 			}
 			return
 		}
-		if tok.IsWord("OBJECT") && p.curAtLineStart() {
+		if p.isObjectHeaderStart(tok) && p.curAtLineStart() {
 			return
 		}
 		if item := p.parseMetaItem(sectionName); item != nil {
@@ -1262,7 +1298,7 @@ func (p *parser) parsePropertyValue(mark nodeMark, name string, entryMode bool, 
 					break
 				}
 			}
-			if consumedValue && p.curAtLineStart() && (isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+			if consumedValue && p.curAtLineStart() && (p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 				break
 			}
 			if consumedValue && tok.Kind == TokIdent && prevTok.Kind != TokEQ && prevTok.Kind != TokAssign && isKnownPropertyName(tok.Text) {
@@ -1331,7 +1367,7 @@ func (p *parser) parseEntry(sectionName string) *Node {
 			colIndex++
 			continue
 		}
-		if p.curAtLineStart() && (tok.Kind == TokLBrace || isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+		if p.curAtLineStart() && (tok.Kind == TokLBrace || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			p.addDiag(tok.Start, tok.End, "missing '}' to close entry")
 			children = append(children, p.missingNode(tok.Start, "}"))
 			break
@@ -1407,7 +1443,7 @@ func (p *parser) parseEntryColumn(sectionName string, children *[]*Node, first T
 			p.consume()
 			return colConsumedSep
 		}
-		if p.curAtLineStart() && (tok.Kind == TokLBrace || isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+		if p.curAtLineStart() && (tok.Kind == TokLBrace || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			return colStopped
 		}
 		if consumedAny && tok.Kind == TokIdent && prev.Kind != TokEQ && prev.Kind != TokAssign {
@@ -1440,7 +1476,7 @@ func (p *parser) parseCodeContents() []*Node {
 		if tok.Kind == TokEOF || tok.Kind == TokRBrace {
 			return children
 		}
-		if isSectionNameToken(tok) && p.curAtLineStart() {
+		if p.curAtLineStart() && (p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			return children
 		}
 		if tok.Kind == TokSemi {
@@ -1861,7 +1897,7 @@ func (p *parser) parseParamList() *Node {
 			p.consume()
 			continue
 		}
-		if tok.Kind == TokRBrace || (p.curAtLineStart() && (tok.IsWord("BEGIN") || tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket)) {
+		if tok.Kind == TokRBrace || (p.curAtLineStart() && (tok.IsWord("BEGIN") || tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok))) {
 			p.diagMissing(tok.Start, "missing ')' to close parameter list")
 			children = append(children, p.missingNode(tok.Start, ")"))
 			break
@@ -2015,7 +2051,7 @@ func (p *parser) parseBlock(name string, docPunct bool) *Node {
 			children = append(children, p.finishNode(KindEmptyStmt, m, ""))
 			continue
 		}
-		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			p.diagMissing(tok.Start, "missing 'END'")
 			children = append(children, p.missingNode(tok.Start, "END"))
 			break
@@ -2041,7 +2077,7 @@ func (p *parser) parseBlock(name string, docPunct bool) *Node {
 		if !consumedSemi {
 			nxt := p.peek()
 			if nxt.Kind != TokEOF && nxt.Kind != TokRBrace && nxt.Kind != TokSemi && !nxt.IsWord("END") && !nxt.IsWord("ELSE") && !nxt.IsWord("UNTIL") && !nxt.IsWord("OF") {
-				if p.curAtLineStart() && (nxt.IsWord("PROCEDURE") || nxt.IsWord("LOCAL") || nxt.IsWord("EVENT") || nxt.Kind == TokLBracket || isSectionNameToken(nxt)) {
+				if p.curAtLineStart() && (nxt.IsWord("PROCEDURE") || nxt.IsWord("LOCAL") || nxt.IsWord("EVENT") || nxt.Kind == TokLBracket || p.isSectionHeaderStart(nxt) || p.isObjectHeaderStart(nxt)) {
 					// Unclosed block recovery will handle this on the next iteration.
 					continue
 				}
@@ -2208,7 +2244,7 @@ func (p *parser) parseRepeatStmt() *Node {
 			children = append(children, p.missingNode(tok.Start, "UNTIL"))
 			break
 		}
-		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			p.diagMissing(tok.Start, "missing 'UNTIL' in REPEAT statement")
 			children = append(children, p.missingNode(tok.Start, "UNTIL"))
 			break
@@ -2270,13 +2306,44 @@ func (p *parser) parseWhileStmt() (*Node, bool) {
 	return p.finishNode(KindWhileStmt, mark, "", children...), bodySemi
 }
 
+// parseForLoopVar consumes the loop variable lvalue after FOR: an identifier
+// or quoted identifier followed by a chain of `.Field` / `."Field"` members
+// and `[idx, ...]` indexes. It stops before `:=`, TO, DOWNTO, DO and other
+// statement delimiters.
+func (p *parser) parseForLoopVar() {
+	p.consume() // identifier / quoted identifier
+	var scratch []*Node
+	for {
+		tok := p.peek()
+		if tok.Kind == TokDot {
+			dot := p.consume()
+			next := p.peek()
+			if (next.Kind == TokIdent || next.Kind == TokQuotedIdent) && !(next.Kind == TokIdent && isMemberStopWord(next.Text)) {
+				p.consume()
+				continue
+			}
+			if (next.Kind == TokIdent || next.Kind == TokQuotedIdent) && next.Start == dot.End {
+				p.consume()
+				continue
+			}
+			p.addDiag(dot.Start, dot.End, "expected member name after '.'")
+			return
+		}
+		if tok.Kind == TokLBracket {
+			p.parseIndexSuffix(&scratch)
+			continue
+		}
+		return
+	}
+}
+
 func (p *parser) parseForStmt() (*Node, bool) {
 	mark := p.markNode()
 	p.consume() // FOR
 	var children []*Node
 	tok := p.peek()
 	if tok.Kind == TokIdent || tok.Kind == TokQuotedIdent {
-		p.consume()
+		p.parseForLoopVar()
 	} else {
 		p.diagMissing(tok.Start, "expected loop variable after FOR")
 		children = append(children, p.missingNode(tok.Start, "variable"))
@@ -2413,21 +2480,53 @@ func (p *parser) parseCaseStmt() *Node {
 			p.consume()
 			break
 		}
-		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || isSectionNameToken(tok) || tok.IsWord("OBJECT")) {
+		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			p.diagMissing(tok.Start, "missing 'END' in CASE statement")
 			children = append(children, p.missingNode(tok.Start, "END"))
 			break
 		}
 		if tok.IsWord("ELSE") {
 			p.consume()
-			if n := p.peek(); n.Kind != TokSemi && !n.IsWord("END") && n.Kind != TokEOF && n.Kind != TokRBrace {
-				stmt, _ := p.parseStatement()
-				if stmt != nil {
-					children = append(children, stmt)
+			// The ELSE branch of a CASE statement may contain a sequence of
+			// statements without BEGIN/END (e.g. several calls followed by
+			// EXIT), so parse until the closing END of the CASE.
+			for {
+				n := p.peek()
+				if n.Kind == TokEOF || n.Kind == TokRBrace || n.IsWord("END") || n.IsWord("ELSE") {
+					break
 				}
-			}
-			if p.peek().Kind == TokSemi {
-				p.consume()
+				if p.curAtLineStart() && (n.IsWord("PROCEDURE") || n.IsWord("LOCAL") || n.IsWord("EVENT") || n.Kind == TokLBracket || p.isSectionHeaderStart(n) || p.isObjectHeaderStart(n)) {
+					break
+				}
+				if n.Kind == TokSemi {
+					m := p.markNode()
+					p.consume()
+					children = append(children, p.finishNode(KindEmptyStmt, m, ""))
+					continue
+				}
+				stmt, consumedSemi := p.parseStatement()
+				if stmt == nil {
+					cur := p.peek()
+					if cur.Kind == TokEOF || cur.Kind == TokRBrace || cur.IsWord("END") {
+						break
+					}
+					m := p.markNode()
+					p.addDiag(cur.Start, cur.End, "unexpected token in block")
+					p.consume()
+					children = append(children, p.finishNode(KindError, m, "unexpected token"))
+					continue
+				}
+				children = append(children, stmt)
+				if !consumedSemi {
+					nxt := p.peek()
+					if nxt.Kind != TokEOF && nxt.Kind != TokRBrace && nxt.Kind != TokSemi && !nxt.IsWord("END") && !nxt.IsWord("ELSE") && !nxt.IsWord("UNTIL") && !nxt.IsWord("OF") {
+						if p.curAtLineStart() && (nxt.IsWord("PROCEDURE") || nxt.IsWord("LOCAL") || nxt.IsWord("EVENT") || nxt.Kind == TokLBracket || p.isSectionHeaderStart(nxt) || p.isObjectHeaderStart(nxt)) {
+							continue
+						}
+						p.addDiag(nxt.Start, nxt.End, "missing ';' after statement")
+						children = append(children, p.missingNode(nxt.Start, ";"))
+					}
+				}
 			}
 			continue
 		}
@@ -2608,15 +2707,7 @@ func (p *parser) parseExprTerm(children *[]*Node) {
 			continue
 		}
 		if tok.Kind == TokLBracket {
-			open := p.consume()
-			*children = append(*children, p.parseExpr())
-			cl := p.peek()
-			if cl.Kind == TokRBracket {
-				p.consume()
-			} else {
-				p.addDiag(open.Start, open.End, "missing ']' to close index expression")
-				*children = append(*children, p.missingNode(cl.Start, "]"))
-			}
+			p.parseIndexSuffix(children)
 			continue
 		}
 		if tok.Kind == TokScope {
@@ -2632,6 +2723,30 @@ func (p *parser) parseExprTerm(children *[]*Node) {
 			continue
 		}
 		break
+	}
+}
+
+// parseIndexSuffix parses a postfix `[e1, e2, ...]` index expression. C/AL
+// arrays may be multi-dimensional, so the index list is comma-separated like
+// an array literal. The `missing ']'` diagnostic is only emitted when the
+// closing bracket is genuinely absent; empty or malformed elements are
+// diagnosed by parseExpr as `expected expression`.
+func (p *parser) parseIndexSuffix(children *[]*Node) {
+	open := p.consume() // '['
+	for {
+		*children = append(*children, p.parseExpr())
+		cl := p.peek()
+		if cl.Kind == TokComma {
+			p.consume()
+			continue
+		}
+		if cl.Kind == TokRBracket {
+			p.consume()
+			return
+		}
+		p.addDiag(open.Start, open.End, "missing ']' to close index expression")
+		*children = append(*children, p.missingNode(cl.Start, "]"))
+		return
 	}
 }
 
@@ -2782,7 +2897,7 @@ var exprStopWords = map[string]bool{
 	"DOWNTO": true, "UNTIL": true, "END": true, "BEGIN": true,
 	"REPEAT": true, "WHILE": true, "FOR": true, "WITH": true,
 	"IF": true, "CASE": true, "EXIT": true, "PROCEDURE": true,
-	"LOCAL": true, "EVENT": true, "OBJECT": true, "RDLDATA": true,
+	"LOCAL": true, "EVENT": true, "RDLDATA": true,
 	"WORDLAYOUT": true, "VAR": true,
 }
 
