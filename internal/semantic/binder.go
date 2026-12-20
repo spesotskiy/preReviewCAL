@@ -476,7 +476,7 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 			m.resolveOptionValue(scope, unit, exprValue{typ: baseType}, tok, true)
 			continue
 		}
-		res := m.resolveIdentifier(scope, tok)
+		res := m.resolveIdentifierAt(scope, toks, i)
 		typ := res.symbolType()
 		role := RefUnqualified
 		next := nextSignificantIndex(toks, i)

@@ -291,3 +291,190 @@ func TestReturnVarBuiltinConflictCollisionWarnsOnly(t *testing.T) {
 		t.Errorf("local TimeL must be untouched, got:\n%s", out)
 	}
 }
+
+func TestProcBuiltinCollisionAndArityDisambiguation(t *testing.T) {
+	src := `OBJECT Codeunit 10 Type Helper
+{
+  OBJECT-PROPERTIES
+  {
+    Date=10.01.22;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Evaluate@3(VAR Variable@1000 : Variant;String@1001 : Text;Format@1002 : Text;CultureName@1003 : Text) : Boolean;
+    BEGIN
+      EXIT(TRUE);
+    END;
+
+    LOCAL PROCEDURE TryEvaluateDateTime@41();
+    VAR
+      EvaluatedTimeL@1008 : Time;
+      MyVarL@1009 : Variant;
+      DecL@1010 : Decimal;
+      TxtL@1011 : Text;
+    BEGIN
+      IF NOT EVALUATE(
+           EvaluatedTimeL,
+           STRSUBSTNO(
+             '%1:%2:%3.%4',
+             1,
+             2,
+             3,
+             4))
+      THEN
+        EXIT;
+      IF NOT evaluate(DecL, TxtL) THEN
+        EXIT;
+      IF evaluate(MyVarL, TxtL, '', '') THEN
+        EXIT;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	cfg := onlyRuleConfig(config.RuleIdentifierCasing, config.RuleKeywordCasing)
+	res, err := Process([]byte(src), cfg, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	out := string(res.Output)
+
+	// 2-arg EVALUATE must NOT be renamed to Evaluate; lowercase 2-arg evaluate is uppercased by CAL033.
+	if !strings.Contains(out, "IF NOT EVALUATE(\n") {
+		t.Fatalf("2-arg EVALUATE must stay uppercase builtin:\n%s", out)
+	}
+	if !strings.Contains(out, "IF NOT EVALUATE(DecL, TxtL) THEN") {
+		t.Fatalf("lowercase 2-arg evaluate must be uppercased as builtin EVALUATE:\n%s", out)
+	}
+	// 4-arg evaluate matches PROCEDURE Evaluate -> CAL012 adjusts casing to Evaluate.
+	if !strings.Contains(out, "IF Evaluate(MyVarL, TxtL, '', '') THEN") {
+		t.Fatalf("4-arg evaluate must be adjusted to Evaluate by CAL012:\n%s", out)
+	}
+
+	// Procedure declaration line (line 12) must emit a CAL012 warning about colliding with EVALUATE,
+	// and must NOT emit CAL012 casing diagnostics on the 2-arg EVALUATE calls.
+	var procWarn, casingFix int
+	for _, d := range res.Diagnostics {
+		if d.Rule != config.RuleIdentifierCasing {
+			continue
+		}
+		if d.Severity == SeverityWarning && !d.Fixed && strings.Contains(d.Message, "procedure 'Evaluate' collides with system function 'EVALUATE'") {
+			procWarn++
+			if d.Line != 12 {
+				t.Errorf("proc collision warning line = %d, want 12", d.Line)
+			}
+			if !d.HasRange() || src[d.Start:d.End] != "Evaluate" {
+				t.Errorf("proc collision warning span = [%d,%d) (%q), want Evaluate", d.Start, d.End, src[d.Start:d.End])
+			}
+		} else if d.Fixed && strings.Contains(d.Message, "'evaluate' -> 'Evaluate'") {
+			casingFix++
+		} else {
+			t.Errorf("unexpected CAL012 diagnostic: %+v", d)
+		}
+	}
+	if procWarn != 1 {
+		t.Fatalf("proc collision warnings = %d, want 1; diags=%+v", procWarn, res.Diagnostics)
+	}
+	if casingFix != 1 {
+		t.Fatalf("CAL012 casing fixes = %d, want 1 (only the 4-arg call); diags=%+v", casingFix, res.Diagnostics)
+	}
+
+	// ModeAnalyze parity: exact same warning on line 12 and 1 casing diagnostic on the 4-arg call.
+	analyzeRes, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+	if err != nil {
+		t.Fatalf("ProcessWithOptions(ModeAnalyze): %v", err)
+	}
+	var aWarn, aCasing int
+	for _, d := range analyzeRes.Diagnostics {
+		if d.Rule != config.RuleIdentifierCasing {
+			continue
+		}
+		if d.Severity == SeverityWarning && !d.Fixed && strings.Contains(d.Message, "procedure 'Evaluate' collides with system function 'EVALUATE'") {
+			aWarn++
+		} else if strings.Contains(d.Message, "'evaluate' -> 'Evaluate'") {
+			aCasing++
+		} else {
+			t.Errorf("unexpected ModeAnalyze CAL012 diagnostic: %+v", d)
+		}
+	}
+	if aWarn != 1 || aCasing != 1 {
+		t.Fatalf("ModeAnalyze CAL012 counts = (warn=%d, casing=%d), want (1, 1); diags=%+v", aWarn, aCasing, analyzeRes.Diagnostics)
+	}
+}
+
+func TestProcBuiltinCollisionTypeAndVarDisambiguation(t *testing.T) {
+	src := `OBJECT Codeunit 50311 Type Disambiguation
+{
+  OBJECT-PROPERTIES
+  {
+    Date=10.01.22;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Evaluate@1(A@1000 : Integer;B@1001 : Integer) : Boolean;
+    BEGIN
+      EXIT(A = B);
+    END;
+
+    PROCEDURE Format@2(VAR X@1000 : Integer;Y@1001 : Text) : Text;
+    BEGIN
+      EXIT(Y);
+    END;
+
+    LOCAL PROCEDURE Run@3(Format@1000 : Text);
+    VAR
+      MyDateL@1001 : Date;
+      IntAL@1002 : Integer;
+      IntBL@1003 : Integer;
+      TxtL@1004 : Text;
+    BEGIN
+      IF EVALUATE(MyDateL, '01.01.26') THEN
+        EXIT;
+      IF evaluate(IntAL, IntBL) THEN
+        EXIT;
+      TxtL := FORMAT(123, 'a');
+      TxtL := format(IntAL, Format);
+      TxtL := FORMAT(IntAL);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	cfg := onlyRuleConfig(config.RuleIdentifierCasing)
+	res, err := Process([]byte(src), cfg, nil)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	out := string(res.Output)
+
+	// Incompatible argument types (Date/Text vs Integer/Integer) -> stays EVALUATE.
+	if !strings.Contains(out, "IF EVALUATE(MyDateL, '01.01.26') THEN") {
+		t.Fatalf("type-mismatched EVALUATE must stay untouched:\n%s", out)
+	}
+	// Compatible types (Integer, Integer) -> adjusted to Evaluate.
+	if !strings.Contains(out, "IF Evaluate(IntAL, IntBL) THEN") {
+		t.Fatalf("type-matched evaluate must be adjusted to Evaluate:\n%s", out)
+	}
+	// Literal 123 passed to VAR X -> cannot match PROCEDURE Format -> stays FORMAT.
+	if !strings.Contains(out, "TxtL := FORMAT(123, 'a');") {
+		t.Fatalf("VAR-incompatible FORMAT(123, 'a') must stay untouched:\n%s", out)
+	}
+	// Assignable IntAL + Text Format param -> matches PROCEDURE Format -> adjusted to Format.
+	if !strings.Contains(out, "TxtL := Format(IntAL, Format);") {
+		t.Fatalf("VAR-compatible format(IntAL, Format) must be adjusted to Format:\n%s", out)
+	}
+	// Parameter Format : Text must NOT cause 1-arg builtin FORMAT(IntAL) to be renamed to Format(IntAL).
+	if !strings.Contains(out, "TxtL := FORMAT(IntAL);") {
+		t.Fatalf("1-arg builtin FORMAT(IntAL) must not be lowercased by parameter Format:\n%s", out)
+	}
+}

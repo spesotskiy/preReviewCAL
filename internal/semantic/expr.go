@@ -153,7 +153,8 @@ func (p *exprParser) parsePrimary() exprValue {
 				return exprValue{typ: Type{BaseType: "Boolean"}}
 			}
 		}
-		res := p.m.resolveIdentifier(p.scope, tok)
+		identIdx := p.pos - 1
+		res := p.m.resolveIdentifierAt(p.scope, p.toks, identIdx)
 		v := exprValue{typ: res.symbolType(), sym: res.symbol, builtin: res.builtin}
 		if v.builtin {
 			v.builtinName = tok.IdentName()
@@ -509,19 +510,24 @@ func combineBinaryType(op string, left, right Type, m *Model) Type {
 
 func builtinReturnType(name string) Type {
 	switch strings.ToUpper(name) {
-	case "TODAY", "WORKDATE", "CALCDATE":
+	case "TODAY", "WORKDATE", "CALCDATE", "DMY2DATE", "DWY2DATE", "CLOSINGDATE", "NORMALDATE", "DT2DATE":
 		return Type{BaseType: "Date"}
-	case "TIME":
+	case "TIME", "DT2TIME":
 		return Type{BaseType: "Time"}
-	case "CURRENTDATETIME":
+	case "CURRENTDATETIME", "CREATEDATETIME":
 		return Type{BaseType: "DateTime"}
-	case "COPYSTR", "STRSUBSTNO", "FORMAT", "LOWERFORM", "UPPERFORM", "CONVERTSTR", "DELCHARS", "USERID", "COMPANYNAME", "APPLICATIONPATH":
+	case "COPYSTR", "STRSUBSTNO", "FORMAT", "LOWERFORM", "UPPERFORM", "CONVERTSTR", "DELCHARS", "DELCHR", "DELSTR",
+		"INCSTR", "INSSTR", "LOWERCASE", "UPPERCASE", "PADSTR", "SELECTSTR", "STRCHECKSUM",
+		"USERID", "COMPANYNAME", "APPLICATIONPATH", "TEMPORARYPATH", "ENVIRON", "CREATEGUID",
+		"GETLASTERRORTEXT", "GETLASTERRORCALLSTACK":
 		return Type{BaseType: "Text"}
 	case "ROUND", "ABS", "POWER", "SQRT":
 		return Type{BaseType: "Decimal"}
-	case "RANDOM", "SESSIONID", "GETLASTERRORCODE", "OBJECTID":
+	case "RANDOM", "SESSIONID", "GETLASTERRORCODE", "OBJECTID",
+		"STRLEN", "STRPOS", "MAXSTRLEN", "ARRAYLEN", "DATE2DMY", "DATE2DWY", "STRMENU":
 		return Type{BaseType: "Integer"}
-	case "GUIALLOWED", "SELECTLATESTVERSION", "YIELD", "COMMIT":
+	case "GUIALLOWED", "SELECTLATESTVERSION", "YIELD", "COMMIT",
+		"EVALUATE", "CONFIRM", "EXISTS", "ERASE", "ISCLEAR", "ISNULLGUID":
 		return Type{BaseType: "Boolean"}
 	}
 	return Type{}
