@@ -4,6 +4,7 @@
   "scopeName": "source.cal",
   "patterns": [
     { "include": "#object-header" },
+    { "include": "#keys-section" },
     { "include": "#section-header" },
     { "include": "#embedded-section" },
     { "include": "#structure-brace" },
@@ -21,10 +22,44 @@
       }
     },
     "section-header": {
-      "match": "^\\s*(OBJECT-PROPERTIES|PROPERTIES|FIELDS|KEYS|FIELDGROUPS|CONTROLS|DATASET|ELEMENTS|REQUESTPAGE|LABELS|MENUNODES|CODE)\\s*$",
+      "match": "^\\s*(OBJECT-PROPERTIES|PROPERTIES|FIELDS|FIELDGROUPS|CONTROLS|DATASET|ELEMENTS|REQUESTPAGE|LABELS|MENUNODES|CODE)\\s*$",
       "captures": {
         "1": { "name": "keyword.other.section.cal" }
       }
+    },
+    "keys-section": {
+      "begin": "^\\s*(KEYS)\\s*$",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.section.cal" }
+      },
+      "end": "^(?=\\s*(?:\\}|[A-Z][A-Z-]*)\\s*$|OBJECT\\b)",
+      "patterns": [
+        { "include": "#structure-brace" },
+        { "include": "#key-entry" },
+        { "include": "#key-properties" }
+      ]
+    },
+    "key-entry": {
+      "begin": "^(\\s*\\{)[^;\\n]*;",
+      "beginCaptures": {
+        "1": { "name": "punctuation.section.block.cal" }
+      },
+      "end": "(?=;)|(\\})",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.block.cal" }
+      },
+      "contentName": "meta.key-fields.cal"
+    },
+    "key-properties": {
+      "begin": ";",
+      "end": "\\}",
+      "endCaptures": {
+        "0": { "name": "punctuation.section.block.cal" }
+      },
+      "name": "meta.key-entry.cal",
+      "patterns": [
+        { "include": "#code" }
+      ]
     },
     "embedded-section": {
       "begin": "^\\s*(RDLDATA|WORDLAYOUT)\\s*$",
