@@ -91,21 +91,14 @@ func fixStrSubstNoMode(b *recordBodyAnalysis, fix bool, analyze bool) ([]objectf
 			key, fixedKey = i18n.MsgCAL023StrSubstNoConfirm, i18n.MsgCAL023StrSubstNoConfirmFixed
 			keyArgs = []any{fmtTok.Text, tokens[defIdx].Text}
 			if fix {
-				rest := obj.Raw[base+fmtTok.End : base+rp.Start]
-				at := base + tokens[defIdx].End
-				occEdits = append(occEdits,
-					objectfile.SpanEdit{Start: base + st.Start, End: base + lp.End},
-					objectfile.SpanEdit{Start: base + fmtTok.End, End: base + rp.End},
-					objectfile.SpanEdit{Start: at, End: at, NewText: rest})
+				occEdits = strSubstNoConfirmEdits(obj.Raw, base, st, lp, rp, fmtTok, tokens[defIdx])
 				edits = append(edits, occEdits...)
 			}
 		} else {
 			key, fixedKey = i18n.MsgCAL023StrSubstNoBuiltin, i18n.MsgCAL023StrSubstNoBuiltinFixed
 			keyArgs = []any{tok.Text, fmtTok.Text}
 			if fix {
-				occEdits = append(occEdits,
-					objectfile.SpanEdit{Start: base + st.Start, End: base + lp.End},
-					objectfile.SpanEdit{Start: base + rp.Start, End: base + rp.End})
+				occEdits = strSubstNoBuiltinEdits(obj.Raw, base, *tok, st, lp, rp, fmtTok)
 				edits = append(edits, occEdits...)
 			}
 		}
@@ -265,4 +258,286 @@ func hasCommentToken(tokens []cal.Token, start, end int) bool {
 		}
 	}
 	return false
+}
+
+// strSubstNoBuiltinEdits builds non-overlapping SpanEdits to unwrap
+// STRSUBSTNO(...) inside ERROR / MESSAGE. When STRSUBSTNO( sits on its own
+// line, the wrapper line is removed and wrapped inner lines are dedented so no
+// blank line or stale indentation remains.
+func strSubstNoBuiltinEdits(raw string, base int, outerTok, st, lp, rp, fmtTok cal.Token) []objectfile.SpanEdit {
+	stStart := base + st.Start
+	lpEnd := base + lp.End
+	rpStart := base + rp.Start
+	rpEnd := base + rp.End
+
+	stLineStart := lineStartOf(raw, stStart)
+	lpEol, lpNextLine := lineEndOf(raw, lpEnd)
+	rpLineStart := lineStartOf(raw, rpStart)
+	rpEol, rpNextLine := lineEndOf(raw, rpEnd)
+
+	if stLineStart == rpLineStart {
+		return []objectfile.SpanEdit{
+			{Start: stStart, End: lpEnd},
+			{Start: rpStart, End: rpEnd},
+		}
+	}
+
+	stFirstOnLine := isHorizontalWS(raw[stLineStart:stStart])
+	stAloneOnLine := stFirstOnLine && lpNextLine > lpEol && isHorizontalWS(raw[lpEnd:lpEol])
+
+	var edits []objectfile.SpanEdit
+	if stAloneOnLine {
+		edits = append(edits, objectfile.SpanEdit{Start: stLineStart, End: lpNextLine})
+	} else {
+		edits = append(edits, objectfile.SpanEdit{Start: stStart, End: lpEnd})
+	}
+
+	stIndent := leadingIndentOf(raw, stLineStart)
+	var extra string
+	if stFirstOnLine && lpNextLine > lpEol && lpNextLine <= rpLineStart {
+		refLine := firstNonBlankLineIn(raw, lpNextLine, rpLineStart)
+		if stAloneOnLine {
+			fmtLine := lineStartOf(raw, base+fmtTok.Start)
+			if fmtLine >= lpNextLine && fmtLine <= rpLineStart {
+				refLine = fmtLine
+			}
+		}
+		if refLine != -1 {
+			refIndent := leadingIndentOf(raw, refLine)
+			if strings.HasPrefix(refIndent, stIndent) && len(refIndent) > len(stIndent) {
+				extra = refIndent[len(stIndent):]
+			}
+		}
+	}
+
+	rpFirstOnLine := isHorizontalWS(raw[rpLineStart:rpStart])
+	rpAloneOnLine := rpFirstOnLine && rpNextLine > rpEol && isHorizontalWS(raw[rpEnd:rpEol])
+
+	if extra != "" && lpNextLine > lpEol {
+		dedentUntil := rpLineStart
+		if rpFirstOnLine {
+			dedentUntil = rpLineStart - 1
+		}
+		if lpNextLine <= dedentUntil {
+			edits = append(edits, dedentLinesEdits(raw, lpNextLine, dedentUntil, stIndent, extra)...)
+		}
+	}
+
+	if rpAloneOnLine {
+		edits = append(edits, objectfile.SpanEdit{Start: rpLineStart, End: rpNextLine})
+	} else {
+		if rpFirstOnLine && extra != "" {
+			outerIndent := leadingIndentOf(raw, lineStartOf(raw, base+outerTok.Start))
+			rpIndent := leadingIndentOf(raw, rpLineStart)
+			if strings.HasPrefix(rpIndent, outerIndent) && strings.HasPrefix(rpIndent[len(outerIndent):], extra) {
+				edits = append(edits, objectfile.SpanEdit{
+					Start: rpLineStart + len(outerIndent),
+					End:   rpLineStart + len(outerIndent) + len(extra),
+				})
+			}
+		}
+		edits = append(edits, objectfile.SpanEdit{Start: rpStart, End: rpEnd})
+	}
+
+	return edits
+}
+
+// strSubstNoConfirmEdits builds non-overlapping SpanEdits to unwrap
+// STRSUBSTNO(...) inside CONFIRM(STRSUBSTNO(fmt, args...), default), removing
+// blank wrapper lines and re-indenting moved arguments when multiline.
+func strSubstNoConfirmEdits(raw string, base int, st, lp, rp, fmtTok, defTok cal.Token) []objectfile.SpanEdit {
+	stStart := base + st.Start
+	lpEnd := base + lp.End
+	fmtEnd := base + fmtTok.End
+	rpStart := base + rp.Start
+	rpEnd := base + rp.End
+	defEnd := base + defTok.End
+
+	stLineStart := lineStartOf(raw, stStart)
+	lpEol, lpNextLine := lineEndOf(raw, lpEnd)
+	rpLineStart := lineStartOf(raw, rpStart)
+
+	if stLineStart == rpLineStart {
+		rest := raw[fmtEnd:rpStart]
+		return []objectfile.SpanEdit{
+			{Start: stStart, End: lpEnd},
+			{Start: fmtEnd, End: rpEnd},
+			{Start: defEnd, End: defEnd, NewText: rest},
+		}
+	}
+
+	stFirstOnLine := isHorizontalWS(raw[stLineStart:stStart])
+	stAloneOnLine := stFirstOnLine && lpNextLine > lpEol && isHorizontalWS(raw[lpEnd:lpEol])
+	stIndent := leadingIndentOf(raw, stLineStart)
+
+	var edits []objectfile.SpanEdit
+	if stAloneOnLine {
+		edits = append(edits, objectfile.SpanEdit{Start: stLineStart, End: lpNextLine})
+	} else {
+		edits = append(edits, objectfile.SpanEdit{Start: stStart, End: lpEnd})
+	}
+
+	fmtLineStart := lineStartOf(raw, base+fmtTok.Start)
+	var extra string
+	if stFirstOnLine && lpNextLine > lpEol && lpNextLine <= rpLineStart {
+		refLine := firstNonBlankLineIn(raw, lpNextLine, rpLineStart)
+		if stAloneOnLine && fmtLineStart >= lpNextLine && fmtLineStart <= rpLineStart {
+			refLine = fmtLineStart
+		}
+		if refLine != -1 {
+			refIndent := leadingIndentOf(raw, refLine)
+			if strings.HasPrefix(refIndent, stIndent) && len(refIndent) > len(stIndent) {
+				extra = refIndent[len(stIndent):]
+			}
+		}
+	}
+
+	if extra != "" && stAloneOnLine && fmtLineStart >= lpNextLine {
+		fmtInd := leadingIndentOf(raw, fmtLineStart)
+		if strings.HasPrefix(fmtInd, stIndent) && strings.HasPrefix(fmtInd[len(stIndent):], extra) {
+			edits = append(edits, objectfile.SpanEdit{
+				Start: fmtLineStart + len(stIndent),
+				End:   fmtLineStart + len(stIndent) + len(extra),
+			})
+		}
+	}
+
+	rest := raw[fmtEnd:rpStart]
+	if isHorizontalWS(raw[rpLineStart:rpStart]) {
+		rest = trimTrailingBlankLine(rest)
+	}
+	if extra != "" {
+		targetIndent := stIndent
+		defLineStart := lineStartOf(raw, base+defTok.Start)
+		if isHorizontalWS(raw[defLineStart : base+defTok.Start]) {
+			targetIndent = leadingIndentOf(raw, defLineStart)
+		}
+		rest = reindentContinuationLines(rest, stIndent+extra, targetIndent)
+	}
+
+	edits = append(edits,
+		objectfile.SpanEdit{Start: fmtEnd, End: rpEnd},
+		objectfile.SpanEdit{Start: defEnd, End: defEnd, NewText: rest},
+	)
+	return edits
+}
+
+func lineStartOf(raw string, pos int) int {
+	i := pos
+	for i > 0 && raw[i-1] != '\n' {
+		i--
+	}
+	return i
+}
+
+func lineEndOf(raw string, pos int) (eolStart, nextLineStart int) {
+	i := pos
+	for i < len(raw) && raw[i] != '\n' && raw[i] != '\r' {
+		i++
+	}
+	eolStart = i
+	if i < len(raw) && raw[i] == '\r' {
+		i++
+	}
+	if i < len(raw) && raw[i] == '\n' {
+		i++
+	}
+	return eolStart, i
+}
+
+func isHorizontalWS(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+func leadingIndentOf(raw string, lineStart int) string {
+	i := lineStart
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+		i++
+	}
+	return raw[lineStart:i]
+}
+
+func firstNonBlankLineIn(raw string, fromLineStart, toLineStart int) int {
+	for ls := fromLineStart; ls <= toLineStart && ls < len(raw); {
+		eol, nextLS := lineEndOf(raw, ls)
+		if ls+len(leadingIndentOf(raw, ls)) < eol {
+			return ls
+		}
+		if nextLS <= ls {
+			break
+		}
+		ls = nextLS
+	}
+	return -1
+}
+
+func dedentLinesEdits(raw string, fromLineStart, toLineStart int, baseIndent, extra string) []objectfile.SpanEdit {
+	var edits []objectfile.SpanEdit
+	for ls := fromLineStart; ls <= toLineStart && ls < len(raw); {
+		eol, nextLS := lineEndOf(raw, ls)
+		ind := leadingIndentOf(raw, ls)
+		if ls+len(ind) < eol && strings.HasPrefix(ind, baseIndent) && strings.HasPrefix(ind[len(baseIndent):], extra) {
+			edits = append(edits, objectfile.SpanEdit{
+				Start: ls + len(baseIndent),
+				End:   ls + len(baseIndent) + len(extra),
+			})
+		}
+		if nextLS <= ls {
+			break
+		}
+		ls = nextLS
+	}
+	return edits
+}
+
+func trimTrailingBlankLine(s string) string {
+	i := len(s)
+	for i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
+		i--
+	}
+	if i > 0 && s[i-1] == '\n' {
+		i--
+		if i > 0 && s[i-1] == '\r' {
+			i--
+		}
+		return s[:i]
+	}
+	return s
+}
+
+func reindentContinuationLines(s, oldPrefix, newPrefix string) string {
+	if !strings.ContainsRune(s, '\n') || oldPrefix == newPrefix {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	first := true
+	for len(s) > 0 {
+		nl := strings.IndexByte(s, '\n')
+		var line string
+		if nl == -1 {
+			line = s
+			s = ""
+		} else {
+			line = s[:nl+1]
+			s = s[nl+1:]
+		}
+		if first {
+			b.WriteString(line)
+			first = false
+			continue
+		}
+		if strings.HasPrefix(line, oldPrefix) {
+			b.WriteString(newPrefix)
+			b.WriteString(line[len(oldPrefix):])
+		} else {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }

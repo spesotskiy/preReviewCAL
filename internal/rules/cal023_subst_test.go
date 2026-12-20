@@ -15,6 +15,7 @@ const cal023Globals = `    VAR
       QstTxt@1001 : TextConst 'ENU=Delete %1 and %2?;RUS=Удалить %1 и %2?';
       BadTxt@1002 : TextConst 'ENU=Only %1;RUS=Без подстановки';
       RusBadTxt@1003 : TextConst 'ENU=Only %1;RUS=Только %2';
+      Text016@1004 : TextConst '@@@={Locked};ENU=%1\\ %2 %3 %4;RUS=%1\\ %2 %3 %4';
 
 `
 
@@ -267,4 +268,197 @@ func replaceOnce(t *testing.T, s, old, new string) string {
 		t.Fatalf("expected exactly one %q, found %d", old, n)
 	}
 	return strings.Replace(s, old, new, 1)
+}
+
+func TestCAL023MultilineFormattingAndQuickFix(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		out  string
+	}{
+		{
+			name: "c8 error strsubstno own line",
+			in: "ERROR(\n" +
+				"        STRSUBSTNO(\n" +
+				"          Text016,\n" +
+				"          MessageLine,\n" +
+				"          Text017,\n" +
+				"          STRSUBSTNO(Text018,AccSchedLine.\"Row No.\",AccSchedLine.\"Line No.\",AccSchedLine.Totaling),\n" +
+				"          STRSUBSTNO(Text019,ColumnLayout.\"Column No.\",ColumnLayout.\"Line No.\",ColumnLayout.Formula)));",
+			out: "ERROR(\n" +
+				"        Text016,\n" +
+				"        MessageLine,\n" +
+				"        Text017,\n" +
+				"        STRSUBSTNO(Text018,AccSchedLine.\"Row No.\",AccSchedLine.\"Line No.\",AccSchedLine.Totaling),\n" +
+				"        STRSUBSTNO(Text019,ColumnLayout.\"Column No.\",ColumnLayout.\"Line No.\",ColumnLayout.Formula));",
+		},
+		{
+			name: "error with nested wrapped argument keeps relative indent",
+			in: "ERROR(\n" +
+				"        STRSUBSTNO(\n" +
+				"          QstTxt,\n" +
+				"          STRSUBSTNO(\n" +
+				"            ErrTxt,\n" +
+				"            x),\n" +
+				"          y));",
+			out: "ERROR(\n" +
+				"        QstTxt,\n" +
+				"        STRSUBSTNO(\n" +
+				"          ErrTxt,\n" +
+				"          x),\n" +
+				"        y);",
+		},
+		{
+			name: "error strsubstno on same line as outer call",
+			in: "ERROR(STRSUBSTNO(\n" +
+				"        QstTxt,\n" +
+				"        x,\n" +
+				"        y));",
+			out: "ERROR(\n" +
+				"        QstTxt,\n" +
+				"        x,\n" +
+				"        y);",
+		},
+		{
+			name: "error strsubstno with format on same line dedents continuation",
+			in: "ERROR(\n" +
+				"        STRSUBSTNO(QstTxt,\n" +
+				"          x,\n" +
+				"          y));",
+			out: "ERROR(\n" +
+				"        QstTxt,\n" +
+				"        x,\n" +
+				"        y);",
+		},
+		{
+			name: "closing paren alone on its own line",
+			in: "ERROR(\n" +
+				"        STRSUBSTNO(\n" +
+				"          QstTxt,\n" +
+				"          x,\n" +
+				"          y\n" +
+				"        )\n" +
+				"      );",
+			out: "ERROR(\n" +
+				"        QstTxt,\n" +
+				"        x,\n" +
+				"        y\n" +
+				"      );",
+		},
+		{
+			name: "closing double paren on its own line aligns with outer call",
+			in: "ERROR(\n" +
+				"        STRSUBSTNO(\n" +
+				"          QstTxt,\n" +
+				"          x,\n" +
+				"          y\n" +
+				"        ));",
+			out: "ERROR(\n" +
+				"        QstTxt,\n" +
+				"        x,\n" +
+				"        y\n" +
+				"      );",
+		},
+		{
+			name: "multiline confirm reindents moved args",
+			in: "IF CONFIRM(\n" +
+				"           STRSUBSTNO(\n" +
+				"             QstTxt,\n" +
+				"             x,\n" +
+				"             y),\n" +
+				"           FALSE)\n" +
+				"      THEN\n" +
+				"        EXIT;",
+			out: "IF CONFIRM(\n" +
+				"           QstTxt,\n" +
+				"           FALSE,\n" +
+				"           x,\n" +
+				"           y)\n" +
+				"      THEN\n" +
+				"        EXIT;",
+		},
+		{
+			name: "multiline confirm with closing paren on own line",
+			in: "IF CONFIRM(\n" +
+				"           STRSUBSTNO(\n" +
+				"             QstTxt,\n" +
+				"             x,\n" +
+				"             y\n" +
+				"           ),\n" +
+				"           FALSE)\n" +
+				"      THEN\n" +
+				"        EXIT;",
+			out: "IF CONFIRM(\n" +
+				"           QstTxt,\n" +
+				"           FALSE,\n" +
+				"           x,\n" +
+				"           y)\n" +
+				"      THEN\n" +
+				"        EXIT;",
+		},
+	}
+
+	for _, eol := range []struct {
+		name string
+		sep  string
+	}{
+		{"LF", "\n"},
+		{"CRLF", "\r\n"},
+	} {
+		for _, tc := range cases {
+			t.Run(eol.name+"/"+tc.name, func(t *testing.T) {
+				src := strings.ReplaceAll(cal023Object(tc.in), "\n", eol.sep)
+				want := strings.ReplaceAll(cal023Object(tc.out), "\n", eol.sep)
+
+				// 1. Direct CLI fix path.
+				got, diags, edits := cal023Fix(t, src, true)
+				if got != want {
+					t.Fatalf("fix output mismatch\n got:\n%s\nwant:\n%s", got, want)
+				}
+				if edits == 0 || len(diags) != 1 {
+					t.Fatalf("want edits and 1 diagnostic, got %d edits and %+v", edits, diags)
+				}
+
+				// 2. Second pass is idempotent.
+				again, diags2, edits2 := cal023Fix(t, got, true)
+				if again != got || edits2 != 0 || len(diags2) != 0 {
+					t.Fatalf("second pass must be no-op; edits=%d diags=%+v", edits2, diags2)
+				}
+
+				// 3. ModeAnalyze (LSP quick-fix) produces strictly non-overlapping
+				// ascending edits that yield the exact same output.
+				cfg := onlyRuleConfig(config.RuleStrSubstNo)
+				res, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+				if err != nil {
+					t.Fatalf("ModeAnalyze: %v", err)
+				}
+				var fixDiag *Diagnostic
+				for i := range res.Diagnostics {
+					if res.Diagnostics[i].Rule == config.RuleStrSubstNo {
+						fixDiag = &res.Diagnostics[i]
+						break
+					}
+				}
+				if fixDiag == nil || len(fixDiag.Fixes) != 1 {
+					t.Fatalf("want 1 CAL023 fix in ModeAnalyze, got %+v", res.Diagnostics)
+				}
+				spanEdits := make([]objectfile.SpanEdit, 0, len(fixDiag.Fixes[0].Edits))
+				prevEnd := -1
+				for _, ed := range fixDiag.Fixes[0].Edits {
+					if ed.Start < prevEnd || ed.End < ed.Start {
+						t.Fatalf("edits must be non-overlapping and ascending: %+v", fixDiag.Fixes[0].Edits)
+					}
+					prevEnd = ed.End
+					spanEdits = append(spanEdits, objectfile.SpanEdit{Start: ed.Start, End: ed.End, NewText: ed.NewText})
+				}
+				obj, err := objectfile.Parse([]byte(src))
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				if quickGot := string(obj.ApplyEdits(spanEdits)); quickGot != want {
+					t.Fatalf("quick-fix output mismatch\n got:\n%s\nwant:\n%s", quickGot, want)
+				}
+			})
+		}
+	}
 }
