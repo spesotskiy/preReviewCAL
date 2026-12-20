@@ -82,6 +82,45 @@ func canonicalPath(p string) (string, error) {
 	}
 }
 
+// ReadHeadBlob returns the contents of filePath as stored in Git HEAD. It
+// reports ok=false without an error when filePath is empty, its directory does
+// not exist or is outside a Git repository, the path is outside the repository
+// root, HEAD has no commits yet, or the file is untracked / absent from HEAD.
+func ReadHeadBlob(filePath string) (base []byte, ok bool, err error) {
+	if filePath == "" {
+		return nil, false, nil
+	}
+	dir := filepath.Dir(filePath)
+	info, statErr := os.Stat(dir)
+	if statErr != nil || !info.IsDir() {
+		return nil, false, nil
+	}
+	root, repoErr := RepoRoot(dir)
+	if repoErr != nil {
+		return nil, false, nil
+	}
+	canonRoot, canonErr := canonicalPath(root)
+	if canonErr != nil {
+		canonRoot = root
+	}
+	canonFile, canonErr := canonicalPath(filePath)
+	if canonErr != nil {
+		return nil, false, canonErr
+	}
+	rel, relErr := filepath.Rel(canonRoot, canonFile)
+	if relErr != nil {
+		return nil, false, nil
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, false, nil
+	}
+	blob, showErr := gitShowBlob(root, "HEAD:"+filepath.ToSlash(rel))
+	if showErr != nil {
+		return nil, false, nil
+	}
+	return blob, true, nil
+}
+
 // ResolveBaseCommit computes the merge-base between baseRef and headRef (falling back to baseRef).
 func ResolveBaseCommit(repoRoot, baseRef, headRef string) (string, error) {
 	if baseRef == "" {

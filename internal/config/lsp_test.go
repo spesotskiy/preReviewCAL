@@ -73,3 +73,69 @@ func TestParseLSP(t *testing.T) {
 		t.Fatalf("ParseLSP must reject invalid JSON")
 	}
 }
+
+func TestLSPEffectiveFixScope(t *testing.T) {
+	if got := DefaultLSP().EffectiveFixScope(); got != LSPFixScopeDiff {
+		t.Fatalf("default EffectiveFixScope = %q, want %q", got, LSPFixScopeDiff)
+	}
+	cases := []struct {
+		scope string
+		want  string
+	}{
+		{"", LSPFixScopeDiff},
+		{"diff", LSPFixScopeDiff},
+		{"FILE", LSPFixScopeFile},
+		{"  file  ", LSPFixScopeFile},
+		{"invalid", LSPFixScopeDiff},
+	}
+	for _, tc := range cases {
+		if got := (LSPConfig{FixScope: tc.scope}).EffectiveFixScope(); got != tc.want {
+			t.Fatalf("EffectiveFixScope(%q) = %q, want %q", tc.scope, got, tc.want)
+		}
+	}
+}
+
+func TestLSPFixScopeMergeAndParse(t *testing.T) {
+	baseFile := LSPConfig{FixScope: LSPFixScopeFile}
+	tests := []struct {
+		name string
+		base LSPConfig
+		data string
+		want LSPConfig
+	}{
+		{"parse diff", DefaultLSP(), `{"fixScope":"diff"}`, LSPConfig{FixScope: LSPFixScopeDiff}},
+		{"parse file", DefaultLSP(), `{"fixScope":"file"}`, LSPConfig{FixScope: LSPFixScopeFile}},
+		{"parse FILE normalized", DefaultLSP(), `{"fixScope":"FILE"}`, LSPConfig{FixScope: LSPFixScopeFile}},
+		{"parse whitespace mixed case", DefaultLSP(), `{"fixScope":"  FiLe  "}`, LSPConfig{FixScope: LSPFixScopeFile}},
+		{"parse empty resets to default", baseFile, `{"fixScope":""}`, LSPConfig{FixScope: ""}},
+		{"parse null keeps base", baseFile, `{"fixScope":null}`, baseFile},
+		{"parse omitted keeps base", baseFile, `{}`, baseFile},
+		{"merge diff over file", baseFile, `{"fixScope":"diff"}`, LSPConfig{FixScope: LSPFixScopeDiff}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := MergeLSP(tt.base, []byte(tt.data))
+			if err != nil {
+				t.Fatalf("MergeLSP(%q) error: %v", tt.data, err)
+			}
+			if got != tt.want {
+				t.Fatalf("MergeLSP(%q) = %+v, want %+v", tt.data, got, tt.want)
+			}
+		})
+	}
+	if got, err := ParseLSP([]byte(`{"fixScope":" file "}`)); err != nil || got.FixScope != LSPFixScopeFile || got.EffectiveFixScope() != LSPFixScopeFile {
+		t.Fatalf("ParseLSP fixScope file = %+v, err %v", got, err)
+	}
+	if got, err := ParseLSP([]byte(`{"fixScope":""}`)); err != nil || got.FixScope != "" || got.EffectiveFixScope() != LSPFixScopeDiff {
+		t.Fatalf("ParseLSP fixScope empty = %+v, err %v", got, err)
+	}
+	if _, err := ParseLSP([]byte(`{"fixScope":"invalid"}`)); err == nil {
+		t.Fatal("ParseLSP must reject invalid fixScope")
+	}
+	if _, err := MergeLSP(LSPConfig{FixScope: LSPFixScopeFile}, []byte(`{"fixScope":"invalid"}`)); err == nil {
+		t.Fatal("MergeLSP must reject invalid fixScope")
+	}
+	if _, err := ParseLSP([]byte(`{"fixScope":1}`)); err == nil {
+		t.Fatal("ParseLSP must reject non-string fixScope")
+	}
+}
