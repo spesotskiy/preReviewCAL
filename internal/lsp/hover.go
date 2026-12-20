@@ -238,9 +238,11 @@ func hoverFormatVar(doc *docSemantic, sym *semantic.Symbol) string {
 	kind := hoverVarKindLabel(sym)
 	var b strings.Builder
 	b.WriteString(hoverCodeBlock(header))
-	b.WriteString(fmt.Sprintf("**%s** · `%s`\n", kind, typeStr))
-	b.WriteString(fmt.Sprintf("\n- Kind: %s\n", kind))
-	b.WriteString(fmt.Sprintf("- Type: %s\n", typeStr))
+	if unit := hoverVarScopeUnit(sym); unit != "" {
+		b.WriteString(fmt.Sprintf("**%s** · `%s`\n", kind, unit))
+	} else {
+		b.WriteString(fmt.Sprintf("**%s**\n", kind))
+	}
 	if hoverIsTextConstSym(sym) {
 		entries := hoverParseTextConstEntries(hoverTextConstSource(doc, sym))
 		if len(entries) == 0 && doc != nil && sym.DeclStart >= 0 && sym.DeclStart < len(doc.Raw) {
@@ -260,6 +262,20 @@ func hoverFormatVar(doc *docSemantic, sym *semantic.Symbol) string {
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// hoverVarScopeUnit returns the name of the procedure that declares a local
+// variable, parameter or return value; empty for globals.
+func hoverVarScopeUnit(sym *semantic.Symbol) string {
+	switch sym.Kind {
+	case semantic.SymLocalVar, semantic.SymParam, semantic.SymReturnVar:
+	default:
+		return ""
+	}
+	if sym.Scope == nil || sym.Scope.Unit == nil {
+		return ""
+	}
+	return strings.TrimSpace(sym.Scope.Unit.Name)
 }
 
 func hoverTextConstSource(doc *docSemantic, sym *semantic.Symbol) string {
@@ -534,21 +550,25 @@ func hoverFormatField(doc *docSemantic, sym *semantic.Symbol) string {
 	} else {
 		b.WriteString("**table field**\n")
 	}
+	var meta strings.Builder
 	if tf != nil && tf.ID > 0 {
-		b.WriteString(fmt.Sprintf("\n- Field ID: %d\n", tf.ID))
+		meta.WriteString(fmt.Sprintf("- Field ID: %d\n", tf.ID))
 	}
-	b.WriteString(fmt.Sprintf("- Type: %s\n", typeStr))
 	if tf != nil && tf.FieldClass != "" && !strings.EqualFold(tf.FieldClass, "Normal") {
-		b.WriteString(fmt.Sprintf("- FieldClass: %s\n", tf.FieldClass))
+		meta.WriteString(fmt.Sprintf("- FieldClass: %s\n", tf.FieldClass))
 	}
 	if vals := hoverOptionListForField(doc, schema, sym); len(vals) > 0 {
-		b.WriteString("- Option values:\n")
+		meta.WriteString("- Option values:\n")
 		for i, v := range vals {
-			b.WriteString(fmt.Sprintf("  - `%d = %s`\n", i, hoverOptionDisplayValue(v)))
+			meta.WriteString(fmt.Sprintf("  - `%d = %s`\n", i, hoverOptionDisplayValue(v)))
 		}
 	}
 	if tf != nil && tf.TableRelation != nil {
-		b.WriteString(fmt.Sprintf("- TableRelation: %s\n", hoverTableRelationString(doc, tf.TableRelation)))
+		meta.WriteString(fmt.Sprintf("- TableRelation: %s\n", hoverTableRelationString(doc, tf.TableRelation)))
+	}
+	if meta.Len() > 0 {
+		b.WriteString("\n")
+		b.WriteString(meta.String())
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -750,9 +770,6 @@ func hoverFormatProc(doc *docSemantic, sym *semantic.Symbol) string {
 	} else {
 		b.WriteString(fmt.Sprintf("**%s**\n", kind))
 	}
-	if ret := hoverProcReturnTypeString(doc, sym); ret != "" {
-		b.WriteString(fmt.Sprintf("\n- Return type: %s\n", ret))
-	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -839,8 +856,16 @@ func hoverFormatOptionValue(doc *docSemantic, sym *semantic.Symbol, ref *semanti
 		fieldName = sym.OptionSymbol.Name
 		schema = hoverFieldSchema(doc, sym.OptionSymbol)
 	}
-	if ref != nil && fieldName == "" {
-		fieldName = hoverPrevIdentName(doc.Raw, ref.Start)
+	fieldStart := -1
+	if ref != nil {
+		var prev string
+		prev, fieldStart = hoverPrevIdentName(doc.Raw, ref.Start)
+		if fieldName == "" {
+			fieldName = prev
+		}
+	}
+	if schema == nil && fieldName != "" && fieldStart >= 0 {
+		schema = hoverOptionOwnerSchema(doc, fieldName, fieldStart)
 	}
 	vals := hoverOptionValuesForOption(doc, schema, sym, fieldName)
 	idx := -1
@@ -854,10 +879,17 @@ func hoverFormatOptionValue(doc *docSemantic, sym *semantic.Symbol, ref *semanti
 	if fieldName != "" {
 		header = cal.FormatIdent(fieldName, false) + "::" + header
 	}
+	if idx >= 0 {
+		header = fmt.Sprintf("%s = %d", header, idx)
+	}
 	var b strings.Builder
 	b.WriteString(hoverCodeBlock(header))
-	if idx >= 0 {
-		b.WriteString(fmt.Sprintf("**option value** · %s = %d\n", header, idx))
+	ownerDisp := ""
+	if schema != nil {
+		ownerDisp = hoverObjectDisplay(doc, hoverSchemaDisplayType(schema), schema.TableID, schema.TableName)
+	}
+	if ownerDisp != "" {
+		b.WriteString(fmt.Sprintf("**option value** · `%s`\n", ownerDisp))
 	} else {
 		b.WriteString("**option value**\n")
 	}
@@ -899,9 +931,47 @@ func hoverOptionValuesForOption(doc *docSemantic, schema *objectfile.TableSchema
 	return nil
 }
 
+// hoverOptionOwnerSchema returns the table that owns the option field named
+// before "::" at fieldStart. A member reference (Rec.Status::X) takes its
+// owner from the receiver record, a WITH field from its symbol owner, and an
+// unqualified field from the current object.
+func hoverOptionOwnerSchema(doc *docSemantic, fieldName string, fieldStart int) *objectfile.TableSchema {
+	if doc == nil || doc.Model == nil {
+		return nil
+	}
+	if ref := doc.Model.ReferenceAt(fieldStart); ref != nil && ref.Symbol != nil && ref.Symbol.Kind == semantic.SymField {
+		if ref.Receiver != nil && ref.Receiver.Schema != nil {
+			return ref.Receiver.Schema
+		}
+		if ref.Symbol.Owner != nil {
+			return ref.Symbol.Owner
+		}
+	}
+	if hoverIsQualifiedAt(doc.Raw, fieldStart) {
+		return nil
+	}
+	if doc.Model.Symbols == nil {
+		return nil
+	}
+	if own := doc.Model.Symbols.LookupOwnField(strings.ToLower(fieldName)); own != nil {
+		return hoverFieldSchema(doc, own)
+	}
+	return nil
+}
+
+// hoverIsQualifiedAt reports whether the token starting at pos follows a "." qualifier.
+func hoverIsQualifiedAt(raw string, pos int) bool {
+	i := pos
+	for i > 0 && (raw[i-1] == ' ' || raw[i-1] == '\t' || raw[i-1] == '\r' || raw[i-1] == '\n') {
+		i--
+	}
+	return i > 0 && raw[i-1] == '.'
+}
+
 // hoverPrevIdentName reads the identifier token immediately before pos,
-// skipping whitespace and a preceding "::" scope operator.
-func hoverPrevIdentName(raw string, pos int) string {
+// skipping whitespace and a preceding "::" scope operator. It returns the
+// identifier and its start offset, or ("", -1) when there is none.
+func hoverPrevIdentName(raw string, pos int) (string, int) {
 	i := pos
 	skipSpace := func() {
 		for i > 0 {
@@ -920,7 +990,7 @@ func hoverPrevIdentName(raw string, pos int) string {
 		skipSpace()
 	}
 	if i <= 0 {
-		return ""
+		return "", -1
 	}
 	if raw[i-1] == '"' {
 		// Quoted identifier: scan back to the opening quote.
@@ -929,10 +999,10 @@ func hoverPrevIdentName(raw string, pos int) string {
 			j--
 		}
 		if j <= 0 {
-			return ""
+			return "", -1
 		}
 		inner := raw[j : i-1]
-		return strings.ReplaceAll(inner, `""`, `"`)
+		return strings.ReplaceAll(inner, `""`, `"`), j - 1
 	}
 	end := i
 	for end > 0 {
@@ -942,7 +1012,10 @@ func hoverPrevIdentName(raw string, pos int) string {
 		}
 		end -= size
 	}
-	return raw[end:i]
+	if end == i {
+		return "", -1
+	}
+	return raw[end:i], end
 }
 
 // --- implicit record / data item / system object ---
@@ -955,14 +1028,8 @@ func hoverFormatRecordLike(doc *docSemantic, sym *semantic.Symbol, label string)
 	header := cal.FormatIdent(sym.Name, false) + " : " + typeStr
 	var b strings.Builder
 	b.WriteString(hoverCodeBlock(header))
-	ownerDisp := ""
-	if sym.Type.Schema != nil {
-		ownerDisp = hoverObjectDisplay(doc, hoverSchemaDisplayType(sym.Type.Schema), sym.Type.Schema.TableID, sym.Type.Schema.TableName)
-	} else if sym.Type.SubtypeID > 0 {
-		ownerDisp = hoverObjectDisplay(doc, "Table", sym.Type.SubtypeID, "")
-	}
-	if ownerDisp != "" {
-		b.WriteString(fmt.Sprintf("**%s** · `%s`\n", label, ownerDisp))
+	if doc != nil && doc.Obj != nil && !(hoverObjectTypesMatch(doc.Obj.ObjectType, "Table") && doc.Obj.ObjectID == sym.Type.TableID()) {
+		b.WriteString(fmt.Sprintf("**%s** · `%s`\n", label, hoverObjectDisplay(doc, doc.Obj.ObjectType, doc.Obj.ObjectID, doc.Obj.ObjectName)))
 	} else {
 		b.WriteString(fmt.Sprintf("**%s**\n", label))
 	}
@@ -1252,7 +1319,7 @@ func hoverMakeObjectHover(doc *docSemantic, sourceWord, canonType string, id int
 	if canon != disp {
 		b.WriteString(fmt.Sprintf("**object reference** · `%s`\n", canon))
 	} else {
-		b.WriteString(fmt.Sprintf("**object reference** · `%s`\n", disp))
+		b.WriteString("**object reference**\n")
 	}
 	return hoverMakeHover(doc, strings.TrimRight(b.String(), "\n"), start, end)
 }
