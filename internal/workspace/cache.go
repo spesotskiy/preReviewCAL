@@ -146,15 +146,20 @@ func (st *Store) LoadDirsCached(cacheDir string, dirs ...string) (*Snapshot, err
 	}
 	st.diskFiles = disks
 
-	if cacheDir != "" && dirty {
-		entries := make([]*cachedFileEntry, 0, len(cacheOut))
-		for _, ce := range cacheOut {
-			if ce != nil {
-				entries = append(entries, ce)
+	if cacheDir != "" {
+		if dirty {
+			entries := make([]*cachedFileEntry, 0, len(cacheOut))
+			for _, ce := range cacheOut {
+				if ce != nil {
+					entries = append(entries, ce)
+				}
 			}
+			// Cache write failures must never fail the load.
+			_ = writeIndexCache(cacheDir, &indexCacheFile{Version: indexCacheVersion, Files: entries})
+		} else if len(cacheByKey) > 0 {
+			// Backfill .gitignore for existing caches created before auto-ignore existed.
+			ensureCacheGitIgnore(cacheDir)
 		}
-		// Cache write failures must never fail the load.
-		_ = writeIndexCache(cacheDir, &indexCacheFile{Version: indexCacheVersion, Files: entries})
 	}
 
 	snap, _ := st.rebuildLocked()
@@ -342,10 +347,35 @@ func loadIndexCache(cacheDir string) map[string]*cachedFileEntry {
 	return out
 }
 
+const cacheGitIgnoreContent = "# Created by PreReviewCAL automatically.\n*\n"
+
+// ensureCacheGitIgnore creates a self-ignoring .gitignore (containing "*") in
+// the .prereviewcal runtime directory (when cacheDir is <root>/.prereviewcal/<sub...>)
+// or in cacheDir itself otherwise. Existing .gitignore files are never overwritten,
+// and errors are ignored so cache operations never fail.
+func ensureCacheGitIgnore(cacheDir string) {
+	clean := filepath.Clean(strings.TrimSpace(cacheDir))
+	if clean == "" || clean == "." {
+		return
+	}
+	targetDir := clean
+	if parent := filepath.Dir(clean); filepath.Base(parent) == ".prereviewcal" {
+		targetDir = parent
+	}
+	path := filepath.Join(targetDir, ".gitignore")
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(cacheGitIgnoreContent)
+	_ = f.Close()
+}
+
 func writeIndexCache(cacheDir string, cache *indexCacheFile) error {
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return err
 	}
+	ensureCacheGitIgnore(cacheDir)
 	tmp, err := os.CreateTemp(cacheDir, "index-*.tmp")
 	if err != nil {
 		return err
