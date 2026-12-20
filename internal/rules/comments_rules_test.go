@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -439,5 +441,319 @@ func TestCommentsEndToEnd(t *testing.T) {
 	// Pipeline still formats everything else.
 	if !strings.Contains(out, "IF CodeP > 0 { inline } THEN") {
 		t.Errorf("unexpected formatting:\n%s", out)
+	}
+}
+
+// cmtBody builds a CRLF procedure body with the given lines between BEGIN and END;.
+func cmtBody(lines ...string) string {
+	var b strings.Builder
+	b.WriteString("BEGIN\r\n")
+	for _, l := range lines {
+		b.WriteString(l + "\r\n")
+	}
+	b.WriteString("END;\r\n")
+	return b.String()
+}
+
+func runCommentRulesWith(body string, changed map[int]bool, cfg *config.Config) (string, []Diagnostic) {
+	obj := &objectfile.ObjectFile{Raw: body}
+	return applyCommentRules(body, changed, cfg, obj, 0)
+}
+
+func TestCommentsClassifierRemovesCommentedCode(t *testing.T) {
+	code := []string{
+		"  // OldVal := 1;",
+		"  // NumberArr[2] := SalesHeader.\"Job No.\";",
+		"  // IF STRPOS(Rec.\"Package Code\",'*') > 0 THEN BEGIN",
+		"  // IF GenJnlLine.Amount <= 0 THEN",
+		"  // IF NOT FADeprBook.GET(FA.\"No.\",TaxRegisterSetup.\"Tax Depreciation Book\") THEN",
+		"  // ELSE",
+		"  // END;",
+		"  // END ELSE BEGIN",
+		"  // MODIFY;",
+		"  // UpdateLineBalance;",
+		"  // SetPoints(Direction::Backward);",
+		"  // ResourceFindCost.RUN(ResCost);",
+		"  // EVALUATE(Type,GetNextParam(ParamString));",
+		"  // УдалитьГТД()",
+		"  // A.B.C(1, 2)",
+		"  // CheckLedgEntry2.SETRANGE(\"Bank Account No.\",GenJnlLine.\"Account No.\")",
+		"  // UNTIL Rec.NEXT() = 0",
+		"  // IF (_CustFilter = '')",
+		"  // THEN SQLBigText.ADDTEXT('  ,@CustomerNo = '''' ')",
+		"  // VALIDATE(\"Task ID\", 0);//STR13513",
+	}
+	in := cmtBody(code...)
+	got, diags := runCommentRules(in, nil)
+	if want := "BEGIN\r\nEND;\r\n"; got != want {
+		t.Fatalf("single-line commented code\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, fmt.Sprintf("removed %d commented-out code line(s)", len(code))) {
+		t.Errorf("expected count-%d diagnostic, got %+v", len(code), diags)
+	}
+}
+
+var commentProseLines = []string{
+	"// The OnRunPreview event expects subscriber following template: Result := <Codeunit>.RUN",
+	"// If we can't get both entries then the application is not a real application or a date compression might have been done",
+	"// If not exists then get the day after the last period of opened fiscal year",
+	`// If "Applied Amount" and Difference have the same sign, then this is an overpayment situation.`,
+	`// If "Bill-To Customer" is the same and Sales Header exists then do not consider amount in credit limit calculation`,
+	"// If comparison used <=, it messes up the calculations",
+	"// If the CRM Unit Group contains > 1 Units, fail",
+	"// If quote no. is NOT empty that means this sales header came from an existing quote",
+	`// "Start Date" passed in needs to be adjusted based on the Deferral Code's Start Date setting;`,
+	`// Example of SearchText = "Search string ''";`,
+	"// Returns FALSE if CRMSystemuser.FINDFIRST throws an exception, e.g. due to wrong credentials;",
+	"// Base the customer config template off the first customer template with currency code '' (LCY);",
+	"// IMPORTSTREAM(stream,description, mime-type,filename)",
+	"// SORTING(No.) WHERE(No=FILTER(01121212..01454545|31669966),Balance Due=FILTER(>0))",
+	"// ID1 (IDentification 1)",
+	"// becomes  ((No ge '01121212' and No le '01445544') or No eq '10000') and ((Name eq 'bob') and Name eq 'frank')",
+	"// IF (<CAPTIONAREA> = 1) <DIMCAPTIONTYPE>,<DIMCAPTIONREF>",
+	"// <DataType>   := [Integer]",
+	"// '0' -> Currency Result := Local Currency Code",
+	`// NameStartChar ::= ":" | [A-Z] | "_" | [a-z]`,
+	"// <PeriodFormula> ::= <signed integer> <formula> | blank",
+	"// Deprecated: OldVal := 1;",
+	"// LANGUAGE",
+	"// file.txt",
+	"// v1.2",
+	"// Note (see spec",
+	"// for details)",
+	"// If customer is blocked, skip this check",
+	"// Total per line",
+	"// CAL020: zero-arg calls including TODAY() get ()",
+	"// see manual (v2)",
+}
+
+func TestCommentsClassifierKeepsProseAlone(t *testing.T) {
+	for _, line := range commentProseLines {
+		in := cmtBody("  " + line)
+		got, diags := runCommentRules(in, nil)
+		if got != in {
+			t.Errorf("prose %q must stay:\n got: %q", line, got)
+		}
+		if len(diags) != 0 {
+			t.Errorf("prose %q must not produce diagnostics, got %+v", line, diags)
+		}
+	}
+}
+
+func TestCommentsClassifierKeepsAdjacentProse(t *testing.T) {
+	var lines []string
+	for _, line := range commentProseLines {
+		lines = append(lines, "  "+line)
+	}
+	in := cmtBody(lines...)
+	got, diags := runCommentRules(in, nil)
+	if got != in {
+		t.Errorf("adjacent prose run must stay intact:\n got: %s", got)
+	}
+	if len(diags) != 0 {
+		t.Errorf("adjacent prose must not produce diagnostics, got %+v", diags)
+	}
+}
+
+func TestCommentsClassifierMultiLineStatements(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  string
+		count int
+	}{
+		{
+			name: "multi-line call with explanation",
+			lines: []string{
+				"  // Keep this explanation",
+				"  // SalesLine.SETFILTER(",
+				"  // \"Document No.\",",
+				"  // '%1|%2',",
+				"  // DocNo1,",
+				"  // DocNo2);",
+				"  Do();",
+			},
+			want:  "BEGIN\r\n  // Keep this explanation\r\n  Do();\r\nEND;\r\n",
+			count: 5,
+		},
+		{
+			name: "multi-line assignment and multi-line IF",
+			lines: []string{
+				"  // Total :=",
+				"  // Amount1 +",
+				"  // Amount2;",
+				"  // IF (A = 1) AND",
+				"  // (B = 2) THEN",
+				"  Do();",
+			},
+			want:  "BEGIN\r\n  Do();\r\nEND;\r\n",
+			count: 5,
+		},
+		{
+			name: "marker pair around multi-line call",
+			lines: []string{
+				"  // LCG PSY NAV-1 01.01.2026 <<",
+				"  // SalesLine.SETFILTER(",
+				"  // DocNo2);",
+				"  // LCG PSY NAV-1 01.01.2026 >>",
+				"  Do();",
+			},
+			want:  "BEGIN\r\n  Do();\r\nEND;\r\n",
+			count: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := cmtBody(tc.lines...)
+			got, diags := runCommentRules(in, nil)
+			if got != tc.want {
+				t.Fatalf("got %q\nwant %q", got, tc.want)
+			}
+			if tc.count > 0 && !hasDiag(diags, SeverityInfo, fmt.Sprintf("removed %d commented-out code line(s)", tc.count)) &&
+				!hasDiag(diags, SeverityInfo, "empty code-marker pair") {
+				t.Errorf("expected removal diagnostic, got %+v", diags)
+			}
+			again, diags2 := runCommentRules(got, nil)
+			if again != got || len(diags2) != 0 {
+				t.Errorf("second run must be a silent no-op, got %q / %+v", again, diags2)
+			}
+		})
+	}
+}
+
+func TestCommentsClassifierMultiLinePartialMode(t *testing.T) {
+	in := cmtBody(
+		"  // SalesLine.SETFILTER(",
+		"  // \"Document No.\",",
+		"  // DocNo2);",
+		"  Do();",
+	)
+	got, _ := runCommentRules(in, map[int]bool{2: true, 3: true})
+	if got != in {
+		t.Errorf("multi-line group with an unchanged line must stay:\n got: %q", got)
+	}
+	got, diags := runCommentRules(in, map[int]bool{2: true, 3: true, 4: true})
+	if want := "BEGIN\r\n  Do();\r\nEND;\r\n"; got != want {
+		t.Errorf("fully changed multi-line group must go:\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, "removed 3 commented-out code line(s)") {
+		t.Errorf("expected count-3 diagnostic, got %+v", diags)
+	}
+}
+
+func TestCommentsClassifierIdempotentAcrossRemovedLines(t *testing.T) {
+	for _, lines := range [][]string{
+		{"  // Foo(", "  // LCG PSY NAV-1 01.01.2026 <<", "  // LCG PSY NAV-1 01.01.2026 >>", "  // bar);"},
+		{"  // Foo(", "  { note }", "  // bar);"},
+	} {
+		in := cmtBody(lines...)
+		first, _ := runCommentRules(in, nil)
+		second, diags2 := runCommentRules(first, nil)
+		if second != first || len(diags2) != 0 {
+			t.Errorf("second pass must not change %q:\nfirst:  %q\nsecond: %q\ndiags:  %+v", lines, first, second, diags2)
+		}
+	}
+}
+
+func TestCommentsClassifierSelectionByPattern(t *testing.T) {
+	custom := config.Default()
+	custom.Comments.CommentedCodePattern = "(?i)^TODO-CODE"
+	in := cmtBody("  // TODO-CODE Foo();", "  // OldVal := 1;", "  // IF (A = 1)")
+	got, diags := runCommentRulesWith(in, nil, custom)
+	if want := cmtBody("  // OldVal := 1;", "  // IF (A = 1)"); got != want {
+		t.Errorf("custom commentedCodePattern must keep line matching:\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, "removed 1 commented-out code line(s)") {
+		t.Errorf("expected count-1 diagnostic, got %+v", diags)
+	}
+
+	legacy := config.Default()
+	legacy.Comments.CommentedCodePattern = config.LegacyDefaultCommentedCodePattern
+	in = cmtBody("  // Deprecated: OldVal := 1;", "  // OldVal := 1;")
+	got, _ = runCommentRulesWith(in, nil, legacy)
+	if want := cmtBody("  // Deprecated: OldVal := 1;"); got != want {
+		t.Errorf("legacy default pattern must use the new classifier:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+const classifierFixtureObject = `OBJECT Codeunit 50042 Comment Classifier
+{
+  OBJECT-PROPERTIES
+  {
+    Date=28.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Run@1(CodeP@1000 : Integer);
+    VAR
+      TotalL@1001 : Integer;
+    BEGIN
+      // Keep this explanation
+      // SalesLine.SETFILTER(
+      // "Document No.",
+      // '%1|%2',
+      // DocNo1,
+      // DocNo2);
+      // If not exists then get the day after the last period of opened fiscal year
+      // Deprecated: OldVal := 1;
+      // Total :=
+      // Amount1 +
+      // Amount2;
+      // IF (<CAPTIONAREA> = 1) <DIMCAPTIONTYPE>,<DIMCAPTIONREF>
+      IF CodeP > 0 THEN
+        TotalL := CodeP;
+      MESSAGE('%1', TotalL);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestCommentsClassifierAnalyzeFixParityAndIdempotency(t *testing.T) {
+	ws := testWorkspace(t)
+	cfg := config.Default()
+	src := []byte(classifierFixtureObject)
+
+	fixRes, err := ProcessWithOptions(src, cfg, ws, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatalf("ModeFix: %v", err)
+	}
+	out := string(fixRes.Output)
+	for _, frag := range []string{"// Keep this explanation", "// If not exists then get the day", "// Deprecated: OldVal := 1;", "// IF (<CAPTIONAREA> = 1)"} {
+		if !strings.Contains(out, frag) {
+			t.Errorf("prose or protected comment %q must survive:\n%s", frag, out)
+		}
+	}
+	for _, frag := range []string{"SETFILTER", "DocNo2", "Amount1", "Total :="} {
+		if strings.Contains(out, frag) {
+			t.Errorf("commented-out code %q must be removed:\n%s", frag, out)
+		}
+	}
+
+	analysis := analyzeMode(t, src, cfg, ws)
+	if !hasDiagForRule(analysis.Diagnostics, config.RuleCommentedCode) {
+		t.Fatalf("expected a CAL035 diagnostic in ModeAnalyze, got %+v", analysis.Diagnostics)
+	}
+	edits := collectFixEditsByRule(analysis.Diagnostics, config.RuleCommentedCode)
+	if got := ApplyTextEditsBytes(src, edits); !bytes.Equal(got, fixRes.Output) {
+		t.Fatalf("ModeAnalyze fixes differ from ModeFix:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, fixRes.Output)
+	}
+
+	second, err := ProcessWithOptions(fixRes.Output, cfg, ws, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatalf("second ModeFix: %v", err)
+	}
+	if !bytes.Equal(second.Output, fixRes.Output) {
+		t.Errorf("second ModeFix pass must be idempotent:\n%s", second.Output)
+	}
+	if hasDiagForRule(second.Diagnostics, config.RuleCommentedCode) {
+		t.Errorf("second ModeFix pass must be silent for CAL035, got %+v", second.Diagnostics)
 	}
 }
