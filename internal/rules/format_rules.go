@@ -561,7 +561,7 @@ func applyKeywordCasingForObjectWithTokens(body string, tokens []cal.Token, chan
 		// Task 1.5 (review fix 7): never uppercase declared variables/parameters/
 		// Return Value, own-table fields, object procedures or DataItems
 		// (e.g. field "Time"/UserID on the current Table must stay as declared).
-		if scope.knownName(strings.ToLower(tok.IdentName())) {
+		if scope.knownNameAt(tokens, i) {
 			continue
 		}
 		if !pascalCaseBuiltinObjects[upper] && cal.IsGlobalBuiltin(tok.Text) {

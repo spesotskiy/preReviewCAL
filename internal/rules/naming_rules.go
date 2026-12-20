@@ -8,6 +8,7 @@ import (
 	"prereviewcal/internal/diffscope"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 const navMaxIdentLen = 30
@@ -415,6 +416,15 @@ func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, _ *config.Config, f
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
+			if !proc.IsEvent && !cal.IsSystemTriggerName(proc.Name) && conflictsGlobalBuiltin(proc.Name) &&
+				proc.NameStart >= 0 && proc.NameEnd > proc.NameStart {
+				declLine := obj.LineOfOffset(obj.Code.StartOffset + proc.NameStart)
+				if us.Mode == diffscope.ModeFull || fscope == nil || fscope.LineChanged(declLine) {
+					diags = append(diags, newDiag(config.RuleIdentifierCasing, SeverityWarning, declLine, false,
+						i18n.MsgCAL012ProcBuiltinCollision, proc.Name, strings.ToUpper(proc.Name)).
+						withSpan(obj.Code.StartOffset+proc.NameStart, obj.Code.StartOffset+proc.NameEnd))
+				}
+			}
 			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
 				continue
 			}
@@ -504,12 +514,48 @@ func buildOccupiedNames(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *c
 	return s
 }
 
-func (s *localScope) canonicalName(lower string) (string, bool) {
+func callMatchesProc(tokens []cal.Token, identIdx int, proc *cal.ProcDecl, scope *localScope) bool {
+	if proc == nil {
+		return true
+	}
+	var core *semantic.Scope
+	var syms *semantic.ObjectSymbols
+	if scope != nil {
+		core = scope.ensureCore()
+		syms = scope.osym.semanticSymbols()
+	}
+	return semantic.CallMatchesProcDecl(tokens, identIdx, proc, func(argToks []cal.Token) semantic.Type {
+		return semantic.InferSimpleExprType(argToks, core, syms)
+	})
+}
+
+func (s *localScope) canonicalNameAt(tokens []cal.Token, idx int) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	tok := tokens[idx]
+	lower := strings.ToLower(tok.IdentName())
 	if v, ok := s.lookupVar(lower); ok {
+		if tok.Kind == cal.TokIdent && cal.IsGlobalBuiltin(tok.Text) {
+			next := cal.NextCode(tokens, idx+1)
+			if next != -1 && tokens[next].Kind == cal.TokLParen {
+				if s.osym != nil {
+					if p, ok := s.osym.procs[lower]; ok && callMatchesProc(tokens, idx, p, s) {
+						return p.Name, true
+					}
+				}
+				return "", false
+			}
+		}
 		return v.Name, true
 	}
-	if p, ok := s.osym.procs[lower]; ok {
-		return p.Name, true
+	if s.osym != nil {
+		if p, ok := s.osym.procs[lower]; ok {
+			if tok.Kind == cal.TokIdent && cal.IsGlobalBuiltin(tok.Text) && !callMatchesProc(tokens, idx, p, s) {
+				return "", false
+			}
+			return p.Name, true
+		}
 	}
 	return "", false
 }
@@ -591,7 +637,7 @@ func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[i
 			continue
 		}
 		curName := tok.IdentName()
-		if expected, ok := scope.canonicalName(strings.ToLower(curName)); ok && curName != expected {
+		if expected, ok := scope.canonicalNameAt(tokens, i); ok && curName != expected {
 			ed := textEdit{
 				start:   tok.Start,
 				end:     tok.End,

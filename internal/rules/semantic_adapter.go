@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"strings"
+
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/semantic"
@@ -32,6 +34,37 @@ func (s *localScope) knownName(lower string) bool {
 		return false
 	}
 	return semantic.KnownName(lower, s.vars, s.osym.semanticSymbols())
+}
+
+// knownNameAt reports whether the identifier at tokens[idx] refers to a
+// declared variable, DataItem, own-table field, or matching object procedure.
+// When an unqualified name collides with a NAV global builtin and matches only
+// an object procedure whose signature is incompatible with the call site, it
+// returns false so keyword/builtin casing rules treat the call as the builtin.
+func (s *localScope) knownNameAt(tokens []cal.Token, idx int) bool {
+	if s == nil {
+		return false
+	}
+	tok := tokens[idx]
+	lower := strings.ToLower(tok.IdentName())
+	if _, ok := s.lookupVar(lower); ok {
+		return true
+	}
+	if s.osym != nil {
+		if _, ok := s.osym.dataItems[lower]; ok {
+			return true
+		}
+		if _, ok := s.osym.ownFields[lower]; ok {
+			return true
+		}
+		if p, ok := s.osym.procs[lower]; ok {
+			if tok.Kind == cal.TokIdent && cal.IsGlobalBuiltin(tok.Text) && !callMatchesProc(tokens, idx, p, s) {
+				return false
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func buildLocalScope(params []*cal.VarDecl, retVar *cal.VarDecl, localVars *cal.VarSection, osym *objectSymbols) *localScope {

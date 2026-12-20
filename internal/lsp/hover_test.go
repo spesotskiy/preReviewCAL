@@ -794,6 +794,52 @@ func TestHoverProcedures(t *testing.T) {
 	hoverAssertNoLegacyBullets(t, hv)
 }
 
+func TestHoverBuiltinCallVsCollidingProcedure(t *testing.T) {
+	src := `OBJECT Codeunit 10 Type Helper
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Evaluate@3(VAR Variable@1000 : Variant;String@1001 : Text;Format@1002 : Text;CultureName@1003 : Text) : Boolean;
+    BEGIN
+      EXIT(TRUE);
+    END;
+
+    LOCAL PROCEDURE TryEvaluate@41();
+    VAR
+      EvaluatedTime@1008 : Time;
+      MyVar@1009 : Variant;
+    BEGIN
+      IF NOT EVALUATE(EvaluatedTime, '12:00:00') THEN
+        EXIT;
+      IF Evaluate(MyVar, '12:00:00', '', '') THEN
+        EXIT;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	srv := hoverNewServer(t, "", PositionEncodingUTF16)
+	uri := "file:///C:/work/c10-hover.txt"
+	srv.documents.Open(uri, "cal", 1, src)
+	const enc = PositionEncodingUTF16
+
+	// 2-arg EVALUATE is the system builtin, so hover must NOT show 4-param PROCEDURE Evaluate.
+	at := hoverNthIndex(t, src, "EVALUATE(EvaluatedTime", 0)
+	hoverAssertNil(t, hoverRequest(t, srv, uri, hoverPosAt(src, enc, at+2)), "2-arg builtin EVALUATE")
+
+	// 4-arg Evaluate matches PROCEDURE Evaluate and shows its signature.
+	at = hoverNthIndex(t, src, "Evaluate(MyVar", 0)
+	hv := hoverRequest(t, srv, uri, hoverPosAt(src, enc, at+2))
+	hoverAssert(t, hv, src, enc, at, at+len("Evaluate"),
+		`PROCEDURE Evaluate(VAR Variable : Variant; String : Text; Format : Text; CultureName : Text) : Boolean`,
+		"**procedure** · `Codeunit 10 \"Type Helper\"`")
+}
+
 func TestHoverObjectReferencesAndImplicitRecords(t *testing.T) {
 	dir := hoverWriteWorkspace(t)
 	srv := hoverNewServer(t, dir, PositionEncodingUTF16)

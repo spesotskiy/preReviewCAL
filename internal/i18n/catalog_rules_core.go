@@ -69,6 +69,7 @@ const (
 	MsgCAL012GlobalBuiltinTooLong   = "rule.cal012.global-builtin-too-long"
 	MsgCAL012GlobalBuiltinCollision = "rule.cal012.global-builtin-collision"
 	MsgCAL012GlobalBuiltinRenamed   = "rule.cal012.global-builtin-renamed"
+	MsgCAL012ProcBuiltinCollision   = "rule.cal012.proc-builtin-collision"
 
 	// CAL020 (call-parens).
 	MsgCAL020ExitParens  = "rule.cal020.exit-parens"
@@ -282,6 +283,10 @@ func init() {
 			RUS:        "глобальная переменная '%s' переименована в '%s': имя конфликтовало с системной функцией '%s'",
 			ProblemENU: "global variable '%[1]s' collides with system function '%[3]s' (rename to '%[2]s')",
 			ProblemRUS: "глобальная переменная '%[1]s' конфликтует с системной функцией '%[3]s' (переименовать в '%[2]s')",
+		},
+		MsgCAL012ProcBuiltinCollision: {
+			ENU: "procedure '%s' collides with system function '%s'",
+			RUS: "процедура '%s' конфликтует с системной функцией '%s'",
 		},
 
 		MsgCAL020ExitParens: {
