@@ -65,6 +65,7 @@ func WriteResult(resultDir string, res Result) (string, error) {
 	if err := os.MkdirAll(resultDir, 0o755); err != nil {
 		return "", fmt.Errorf("create compile result directory: %w", err)
 	}
+	ensureRuntimeGitIgnore(resultDir)
 	data, err := json.MarshalIndent(res, "", "  ")
 	if err != nil {
 		return "", fmt.Errorf("marshal compile result: %w", err)
@@ -75,4 +76,21 @@ func WriteResult(resultDir string, res Result) (string, error) {
 		return "", fmt.Errorf("write compile result %s: %w", path, err)
 	}
 	return path, nil
+}
+
+const runtimeGitIgnoreContent = "# Created by PreReviewCAL automatically.\n*\n"
+
+// ensureRuntimeGitIgnore writes a self-ignoring .gitignore into the parent
+// .prereviewcal directory when resultDir lives inside .prereviewcal/.
+func ensureRuntimeGitIgnore(resultDir string) {
+	parent := filepath.Dir(filepath.Clean(resultDir))
+	if filepath.Base(parent) != ".prereviewcal" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(parent, ".gitignore"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	_, _ = f.WriteString(runtimeGitIgnoreContent)
+	_ = f.Close()
 }
