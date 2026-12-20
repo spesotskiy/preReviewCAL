@@ -137,6 +137,7 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	loader := s.configLoader
 	root := s.workspaceRoot
 	override := s.initShowFormat
+	fixScope := s.initFixScope
 	s.mu.Unlock()
 	if loader == nil {
 		loader = LoadConfigFile
@@ -150,6 +151,9 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	}
 	if override != nil {
 		loaded.LSP.ShowFormatDiagnostics = *override
+	}
+	if fixScope != nil {
+		loaded.LSP.FixScope = *fixScope
 	}
 	return loaded, nil
 }

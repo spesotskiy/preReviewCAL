@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/version"
 	"prereviewcal/internal/workspace"
 )
@@ -84,6 +85,8 @@ type Server struct {
 	configLoader     ConfigLoader
 	workspaceRoot    string
 	initShowFormat   *bool
+	initFixScope     *string
+	gitBaseLoader    func(docPath string) ([]byte, bool)
 	workDoneProgress bool
 	analyzeHook      func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
@@ -334,6 +337,7 @@ func (s *Server) initialize(msg incomingMessage) {
 	encoding := negotiatePositionEncoding(params.Capabilities)
 	root := resolveWorkspaceRoot(params)
 	showFormat := parseInitShowFormat(params.InitializationOptions)
+	fixScope := parseInitFixScope(params.InitializationOptions)
 	workDoneProgress := params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
 
 	s.mu.Lock()
@@ -343,6 +347,9 @@ func (s *Server) initialize(msg incomingMessage) {
 	}
 	if showFormat != nil {
 		s.initShowFormat = showFormat
+	}
+	if fixScope != nil {
+		s.initFixScope = fixScope
 	}
 	s.workDoneProgress = workDoneProgress
 	s.mu.Unlock()
@@ -447,6 +454,38 @@ func parseInitShowFormat(raw json.RawMessage) *bool {
 	}
 	b := *v
 	return &b
+}
+
+func parseInitFixScope(raw json.RawMessage) *string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var opts struct {
+		FixScope *string `json:"fixScope"`
+		LSP      *struct {
+			FixScope *string `json:"fixScope"`
+		} `json:"lsp"`
+	}
+	if err := json.Unmarshal(trimmed, &opts); err != nil {
+		return nil
+	}
+	v := opts.FixScope
+	if v == nil && opts.LSP != nil {
+		v = opts.LSP.FixScope
+	}
+	if v == nil {
+		return nil
+	}
+	scope := strings.ToLower(strings.TrimSpace(*v))
+	switch scope {
+	case "":
+		return &scope
+	case config.LSPFixScopeDiff, config.LSPFixScopeFile:
+		return &scope
+	default:
+		return nil
+	}
 }
 
 // negotiatePositionEncoding picks UTF-8 when the client offers it and

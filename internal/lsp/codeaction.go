@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/rules"
 )
 
@@ -19,6 +20,11 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	if p.TextDocument.URI == "" {
 		return []CodeAction{}, nil
 	}
+	wantQuick := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
+	wantExtract := onlyAllowsKind(p.Context.Only, CodeActionKindRefactorExtract)
+	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
+	wantCompile := onlyAllowsKind(p.Context.Only, CodeActionKindFinsqlCompile)
+	onlyFixAll := wantFixAll && !wantQuick && !wantExtract && !wantCompile
 	// Retry a bounded number of times if the document changes while a
 	// synchronous fallback analysis is running: stale-version edits must never
 	// be returned for a newer buffer.
@@ -31,13 +37,31 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 			return []CodeAction{}, nil
 		}
 		enc := s.PositionEncoding()
+		var diffFixAllDiags []rules.Diagnostic
+		hasDiffFixAll := false
+		if wantFixAll {
+			loaded := s.resolveLoadedConfig(snap)
+			diffFixAllDiags, _, hasDiffFixAll = s.fixAllDiffDiagnostics(snap, loaded)
+		}
+		if onlyFixAll && hasDiffFixAll {
+			actions := make([]CodeAction, 0, 1)
+			if action, ok := fixAllAction(snap, diffFixAllDiags, enc); ok {
+				actions = append(actions, action)
+			}
+			cur, exists := s.documents.Get(snap.URI)
+			if !exists {
+				return []CodeAction{}, nil
+			}
+			if cur.Version != snap.Version || cur.Text != snap.Text {
+				continue
+			}
+			return actions, nil
+		}
 		raw, cfg, showFormat, ok := s.codeActionAnalysis(snap, enc)
 		if !ok {
 			continue
 		}
-		actions := buildCodeActions(snap, p, raw, cfg, showFormat, enc)
-		wantQuick := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
-		wantExtract := onlyAllowsKind(p.Context.Only, CodeActionKindRefactorExtract)
+		actions := buildCodeActions(snap, p, raw, cfg, showFormat, enc, diffFixAllDiags, hasDiffFixAll)
 		if wantQuick || wantExtract {
 			if doc, docOK := s.semanticForURI(snap.URI); docOK && doc != nil && doc.Version == snap.Version {
 				if wantQuick {
@@ -66,6 +90,103 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	return []CodeAction{}, nil
 }
 
+// fixAllDiffDiagnostics runs the diff-scoped analysis used by
+// source.fixAll.prereviewcal. It returns active=false when fixScope is "file"
+// or when no Git HEAD baseline exists for the document (new/untracked file,
+// outside Git, untitled buffer, repository without commits), in which case the
+// caller keeps the full-file behavior.
+func (s *Server) fixAllDiffDiagnostics(snap DocumentSnapshot, loaded LoadedConfig) (diags []rules.Diagnostic, cfg *config.Config, active bool) {
+	if loaded.LSP.EffectiveFixScope() != config.LSPFixScopeDiff {
+		return nil, nil, false
+	}
+	base, ok := s.gitBaseForSnapshot(snap, loaded.Config)
+	if !ok {
+		return nil, nil, false
+	}
+	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
+	fixCfg, wsIdx := s.fixAllDiffConfig(loaded, matchPath)
+	res, err := rules.ProcessDiffWithOptions(
+		base,
+		[]byte(snap.Text),
+		fixCfg,
+		wsIdx,
+		rules.ProcessOptions{Mode: rules.ModeAnalyze, FilePath: matchPath},
+	)
+	if err != nil {
+		s.log.Debug("lsp diff fixAll analysis skipped for unparseable document", "uri", snap.URI, "err", err)
+		return nil, fixCfg, true
+	}
+	return res.Diagnostics, fixCfg, true
+}
+
+// fixAllDiffConfig builds the effective per-file config for diff-scoped
+// fixAll without mutating the loaded configuration. Formatting rules are
+// disabled unless showFormatDiagnostics is enabled, and workspace-scoped rules
+// are disabled when no workspace index is available (matching EffectiveConfig).
+func (s *Server) fixAllDiffConfig(loaded LoadedConfig, matchPath string) (*config.Config, *objectfile.WorkspaceIndex) {
+	base := loaded.Config
+	if base == nil {
+		base = config.Default()
+	}
+	perFile := base.ForFile(matchPath)
+	out := *perFile
+	out.Rules = make(map[string]config.RuleConfig, len(perFile.Rules))
+	for code, rc := range perFile.Rules {
+		out.Rules[code] = rc
+	}
+	disable := func(code string) {
+		if _, ok := out.Rules[code]; ok {
+			out.SetRuleEnabled(code, false)
+		}
+	}
+	var wsIdx *objectfile.WorkspaceIndex
+	if st := s.WorkspaceStore(); st != nil {
+		if wsSnap := st.Snapshot(); wsSnap != nil {
+			wsIdx = wsSnap.WorkspaceIndex()
+		}
+	}
+	if wsIdx == nil {
+		for _, meta := range config.AllRuleMeta() {
+			if meta.Scope == config.ScopeWorkspace {
+				disable(meta.ID)
+			}
+		}
+	}
+	if !loaded.LSP.ShowFormatDiagnostics {
+		for _, meta := range config.AllRuleMeta() {
+			if meta.Category == config.CategoryFormat {
+				disable(meta.ID)
+			}
+		}
+	}
+	return &out, wsIdx
+}
+
+func fixAllAction(snap DocumentSnapshot, diags []rules.Diagnostic, enc PositionEncoding) (CodeAction, bool) {
+	edits := rules.CollectFixAllEdits(len(snap.Text), diags)
+	if len(edits) == 0 {
+		return CodeAction{}, false
+	}
+	conv := snap.Converter(enc)
+	lspEdits := make([]TextEdit, 0, len(edits))
+	for _, ed := range edits {
+		lspEdits = append(lspEdits, TextEdit{
+			Range: Range{
+				Start: conv.OffsetToPosition(ed.Start),
+				End:   conv.OffsetToPosition(ed.End),
+			},
+			NewText: ed.NewText,
+		})
+	}
+	return CodeAction{
+		Title: fixAllTitle,
+		Kind:  CodeActionKindSourceFixAllPreReviewCAL,
+		Edit: &WorkspaceEdit{
+			Changes: map[string][]TextEdit{snap.URI: lspEdits},
+		},
+	}, true
+}
+
 // codeActionAnalysis returns raw diagnostics and effective config for snap. It
 // uses the per-version cache when available, otherwise runs a synchronous
 // ModeAnalyze pass. ok is false when the snapshot became stale while computing.
@@ -82,7 +203,7 @@ func (s *Server) codeActionAnalysis(snap DocumentSnapshot, enc PositionEncoding)
 	return analysis.raw, analysis.cfg, analysis.showFormat, true
 }
 
-func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Diagnostic, cfg *config.Config, showFormat bool, enc PositionEncoding) []CodeAction {
+func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Diagnostic, cfg *config.Config, showFormat bool, enc PositionEncoding, diffFixAllDiags []rules.Diagnostic, hasDiffFixAll bool) []CodeAction {
 	actions := make([]CodeAction, 0)
 	wantQuickFix := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
 	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
@@ -143,25 +264,12 @@ func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Dia
 	}
 
 	if wantFixAll {
-		edits := rules.CollectFixAllEdits(textLen, raw)
-		if len(edits) > 0 {
-			lspEdits := make([]TextEdit, 0, len(edits))
-			for _, ed := range edits {
-				lspEdits = append(lspEdits, TextEdit{
-					Range: Range{
-						Start: conv.OffsetToPosition(ed.Start),
-						End:   conv.OffsetToPosition(ed.End),
-					},
-					NewText: ed.NewText,
-				})
-			}
-			actions = append(actions, CodeAction{
-				Title: fixAllTitle,
-				Kind:  CodeActionKindSourceFixAllPreReviewCAL,
-				Edit: &WorkspaceEdit{
-					Changes: map[string][]TextEdit{snap.URI: lspEdits},
-				},
-			})
+		fixAllDiags := raw
+		if hasDiffFixAll {
+			fixAllDiags = diffFixAllDiags
+		}
+		if action, ok := fixAllAction(snap, fixAllDiags, enc); ok {
+			actions = append(actions, action)
 		}
 	}
 

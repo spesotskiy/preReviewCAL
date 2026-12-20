@@ -106,7 +106,11 @@ func formattingTestServer(t *testing.T, uri, text string, enc PositionEncoding, 
 	s.registerFormatting()
 	s.encoding = enc
 	s.SetConfigLoader(func(string, string) (LoadedConfig, error) {
-		return LoadedConfig{Config: cfg, LSP: config.DefaultLSP()}, nil
+		lspCfg := config.DefaultLSP()
+		if cfg != nil {
+			lspCfg = cfg.LSP
+		}
+		return LoadedConfig{Config: cfg, LSP: lspCfg}, nil
 	})
 	s.Documents().Open(uri, "cal", 1, text)
 	return s
@@ -262,7 +266,12 @@ func TestFormattingMatchesFormatOnlyRules(t *testing.T) {
 			for _, enc := range formattingEncodings {
 				t.Run(fx.name+"/"+v.name+"/"+string(enc), func(t *testing.T) {
 					uri := PathToFileURI(fx.path)
-					s := formattingDefaultServer(t, uri, v.text, enc)
+					// The fixtures live inside this Git repository, so use explicit
+					// file scope here to compare whole-file formatting against the
+					// format-only rule pipeline.
+					cfg := config.Default()
+					cfg.LSP.FixScope = config.LSPFixScopeFile
+					s := formattingTestServer(t, uri, v.text, enc, cfg)
 					got := formattingApply(t, v.text, formattingEdits(t, s, uri, nil), enc)
 					want := formattingReference(t, v.text)
 					if got != want {

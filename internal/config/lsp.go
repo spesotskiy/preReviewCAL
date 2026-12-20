@@ -4,6 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
+)
+
+const (
+	// LSPFixScopeDiff limits bulk LSP actions (source.fixAll and whole-document
+	// formatting) to changes relative to Git HEAD.
+	LSPFixScopeDiff = "diff"
+	// LSPFixScopeFile applies bulk LSP actions to the whole file.
+	LSPFixScopeFile = "file"
 )
 
 // LSPConfig configures the language server behavior.
@@ -12,11 +21,23 @@ type LSPConfig struct {
 	// CategoryFormat rules (CAL030-CAL034). Formatting diagnostics are hidden
 	// by default; cleanup rules such as CAL035 remain visible either way.
 	ShowFormatDiagnostics bool `json:"showFormatDiagnostics"`
+	// FixScope selects the scope of source.fixAll and whole-document
+	// formatting: "diff" (default when empty) or "file".
+	FixScope string `json:"fixScope,omitempty"`
 }
 
 // DefaultLSP returns the default language server configuration.
 func DefaultLSP() LSPConfig {
 	return LSPConfig{}
+}
+
+// EffectiveFixScope returns the normalized bulk-action scope: "file" when
+// explicitly configured, otherwise "diff" (the default).
+func (c LSPConfig) EffectiveFixScope() string {
+	if strings.EqualFold(strings.TrimSpace(c.FixScope), LSPFixScopeFile) {
+		return LSPFixScopeFile
+	}
+	return LSPFixScopeDiff
 }
 
 // MergeLSP merges a partial JSON lsp configuration on top of base. Omitted
@@ -26,13 +47,25 @@ func MergeLSP(base LSPConfig, data []byte) (LSPConfig, error) {
 	cfg := base
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && string(trimmed) != "null" {
 		var raw struct {
-			ShowFormatDiagnostics *bool `json:"showFormatDiagnostics"`
+			ShowFormatDiagnostics *bool   `json:"showFormatDiagnostics"`
+			FixScope              *string `json:"fixScope"`
 		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return LSPConfig{}, fmt.Errorf("parse lsp config: %w", err)
 		}
 		if raw.ShowFormatDiagnostics != nil {
 			cfg.ShowFormatDiagnostics = *raw.ShowFormatDiagnostics
+		}
+		if raw.FixScope != nil {
+			scope := strings.ToLower(strings.TrimSpace(*raw.FixScope))
+			switch scope {
+			case "":
+				cfg.FixScope = ""
+			case LSPFixScopeDiff, LSPFixScopeFile:
+				cfg.FixScope = scope
+			default:
+				return LSPConfig{}, fmt.Errorf("lsp.fixScope must be %q or %q, got %q", LSPFixScopeDiff, LSPFixScopeFile, *raw.FixScope)
+			}
 		}
 	}
 	return cfg, nil
