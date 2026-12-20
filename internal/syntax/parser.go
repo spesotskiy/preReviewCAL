@@ -772,6 +772,8 @@ var sectionNameSet = map[string]bool{
 	"REQUESTPAGE":       true,
 	"LABELS":            true,
 	"ELEMENTS":          true,
+	"EVENTS":            true,
+	"ACTIONS":           true,
 	"MENUNODES":         true,
 	"MENUS":             true,
 	"CODE":              true,
@@ -1035,8 +1037,12 @@ func (p *parser) parseRawLayout(name string) *Node {
 	rawStart := p.pos
 	rawEnd, found := findRawSentinelEnd(p.raw, rawStart, sentinel)
 	if !found {
-		rawEnd = len(p.raw)
-		p.diagMissing(len(p.raw), "missing "+sentinel)
+		if closePos, ok := emptyRawLayoutClose(p.raw, rawStart); ok {
+			rawEnd = closePos
+		} else {
+			rawEnd = len(p.raw)
+			p.diagMissing(len(p.raw), "missing "+sentinel)
+		}
 	}
 	if rawEnd < rawStart {
 		rawEnd = rawStart
@@ -1058,6 +1064,26 @@ func (p *parser) parseRawLayout(name string) *Node {
 		text = p.raw[rawStart:rawEnd]
 	}
 	return &Node{Kind: KindRawLayout, Start: rawStart, End: rawEnd, Text: text, Name: name, Tokens: toks}
+}
+
+// emptyRawLayoutClose reports whether the raw layout body starting at start is
+// empty (only spaces, tabs and line breaks) and returns the offset of the
+// closing section '}'. NAV exports an unused RDLDATA/WORDLAYOUT section as
+// `{ }` without an END_OF_* sentinel.
+func emptyRawLayoutClose(raw string, start int) (int, bool) {
+	i := start
+	for i < len(raw) {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+			continue
+		case '}':
+			return i, true
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
 }
 
 func findRawSentinelEnd(raw string, start int, sentinel string) (int, bool) {
@@ -1107,14 +1133,18 @@ func isKnownPropertyName(name string) bool {
 	if knownPropertyNames[low] {
 		return true
 	}
-	if len(low) > 2 && strings.HasPrefix(low, "on") {
-		return true
-	}
-	return false
+	return isTriggerName(name)
 }
 
 func isTriggerName(name string) bool {
-	low := strings.ToLower(name)
+	low := strings.ToLower(strings.TrimSpace(name))
+	if i := strings.Index(low, "::"); i >= 0 {
+		dir := strings.TrimSpace(low[:i])
+		if dir != "export" && dir != "import" {
+			return false
+		}
+		low = strings.TrimSpace(low[i+2:])
+	}
 	return len(low) > 2 && strings.HasPrefix(low, "on")
 }
 
@@ -1270,7 +1300,33 @@ func (p *parser) parseTriggerNode(mark nodeMark, name string) (*Node, bool) {
 	return p.finishNode(KindTrigger, mark, name, children...), consumedSemi
 }
 
+// startsActionsSectionValue reports whether the property value that starts at
+// the current token is `ACTIONS { ... }` (e.g. ActionList=ACTIONS { ... }).
+func (p *parser) startsActionsSectionValue() bool {
+	tok := p.peek()
+	if !tok.IsWord("ACTIONS") {
+		return false
+	}
+	nxt, ok := p.nextTokenAfter(tok.End)
+	return ok && nxt.Kind == TokLBrace
+}
+
 func (p *parser) parsePropertyValue(mark nodeMark, name string, entryMode bool, sectionName string) (*Node, propStatus) {
+	if strings.EqualFold(name, "Description") {
+		return p.parseDescriptionValue(mark, name)
+	}
+	if p.startsActionsSectionValue() {
+		var children []*Node
+		if sec := p.parseSection(); sec != nil {
+			children = append(children, sec)
+		}
+		status := propStopped
+		if p.peek().Kind == TokSemi {
+			p.consume()
+			status = propConsumedSemi
+		}
+		return p.finishNode(KindProperty, mark, name, children...), status
+	}
 	var children []*Node
 	parenDepth := 0
 	consumedValue := false
@@ -1298,10 +1354,17 @@ func (p *parser) parsePropertyValue(mark nodeMark, name string, entryMode bool, 
 					break
 				}
 			}
+			if !consumedValue && p.curAtLineStart() && tok.Kind == TokIdent && (isKnownPropertyName(tok.Text) || isTriggerName(tok.Text)) {
+				if nxt, ok := p.nextTokenAfter(tok.End); ok && nxt.Kind == TokEQ {
+					// The property has an empty value and the next property
+					// begins on the following line without a ';'.
+					break
+				}
+			}
 			if consumedValue && p.curAtLineStart() && (p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 				break
 			}
-			if consumedValue && tok.Kind == TokIdent && prevTok.Kind != TokEQ && prevTok.Kind != TokAssign && isKnownPropertyName(tok.Text) {
+			if consumedValue && p.curAtLineStart() && tok.Kind == TokIdent && prevTok.Kind != TokEQ && prevTok.Kind != TokAssign && prevTok.Kind != TokComma && prevTok.Kind != TokLParen && isKnownPropertyName(tok.Text) {
 				if nxt, ok := p.nextTokenAfter(tok.End); ok && nxt.Kind == TokEQ {
 					p.addDiag(tok.Start, tok.End, "missing ';' before property "+tok.Text)
 					children = append(children, p.missingNode(tok.Start, ";"))
@@ -1322,15 +1385,141 @@ func (p *parser) parsePropertyValue(mark nodeMark, name string, entryMode bool, 
 		}
 	}
 	if !consumedValue {
-		tok := p.peek()
-		pos := len(p.raw)
-		if tok.Kind != TokEOF {
-			pos = tok.Start
+		// NAV 2017 exports cleared properties such as `Permissions=;` and
+		// `ToolTipML=;` as an empty value before `;` or `}`. Those are valid.
+		if status != propConsumedSemi && p.peek().Kind != TokRBrace {
+			tok := p.peek()
+			pos := len(p.raw)
+			if tok.Kind != TokEOF {
+				pos = tok.Start
+			}
+			p.diagMissing(pos, "expected property value after '='")
+			children = append(children, p.missingNode(pos, "value"))
 		}
-		p.diagMissing(pos, "expected property value after '='")
-		children = append(children, p.missingNode(pos, "value"))
 	}
 	return p.finishNode(KindProperty, mark, name, children...), status
+}
+
+// parseDescriptionValue parses the free-text Description property. Unlike
+// C/AL code and most other properties, Description is unquoted English text
+// that can contain unescaped apostrophes (e.g. "User's Yammer login ...").
+// Scanning it as raw text until ';' or '}' avoids lexing those apostrophes as
+// unclosed C/AL string literals.
+func (p *parser) parseDescriptionValue(mark nodeMark, name string) (*Node, propStatus) {
+	if p.hasCur {
+		p.pos = p.lookStart
+		p.hasCur = false
+		p.pendingTrivia = nil
+	}
+	var children []*Node
+	start := p.pos
+	if start > len(p.raw) {
+		start = len(p.raw)
+	}
+	const (
+		descStopEOF = iota
+		descStopSemi
+		descStopRBrace
+		descStopNextProp
+	)
+	stop := descStopEOF
+	nextName := ""
+	i := start
+	for i < len(p.raw) {
+		c := p.raw[i]
+		if c == ';' {
+			stop = descStopSemi
+			break
+		}
+		if c == '}' {
+			stop = descStopRBrace
+			break
+		}
+		if c == '\r' || c == '\n' {
+			j := i
+			if c == '\r' && j+1 < len(p.raw) && p.raw[j+1] == '\n' {
+				j += 2
+			} else {
+				j++
+			}
+			for j < len(p.raw) && (p.raw[j] == ' ' || p.raw[j] == '\t') {
+				j++
+			}
+			if nm, ok := p.propertyNameAtLineStart(j); ok {
+				stop = descStopNextProp
+				nextName = nm
+				break
+			}
+		}
+		i++
+	}
+	valueEnd := i
+	if valueEnd < start {
+		valueEnd = start
+	}
+	if valueEnd > start {
+		p.toks = append(p.toks, Token{Kind: TokRaw, Start: start, End: valueEnd, Text: p.raw[start:valueEnd]})
+	}
+	p.pos = valueEnd
+	p.hasCur = false
+	p.pendingTrivia = nil
+	hasValue := strings.TrimSpace(p.raw[start:valueEnd]) != ""
+	status := propStopped
+	switch stop {
+	case descStopSemi:
+		p.consume()
+		status = propConsumedSemi
+	case descStopRBrace:
+		// Leave '}' for the caller.
+	case descStopNextProp:
+		nxt, _ := nextTokenFrom(p.raw, valueEnd, p.mode, p.allowMultiline)
+		if !hasValue {
+			p.diagMissing(nxt.Start, "expected property value after '='")
+			children = append(children, p.missingNode(nxt.Start, "value"))
+		} else {
+			p.addDiag(nxt.Start, nxt.End, "missing ';' before property "+nextName)
+			children = append(children, p.missingNode(nxt.Start, ";"))
+			status = propMissingSemi
+		}
+	default:
+		if !hasValue {
+			pos := len(p.raw)
+			p.diagMissing(pos, "expected property value after '='")
+			children = append(children, p.missingNode(pos, "value"))
+		}
+	}
+	return p.finishNode(KindProperty, mark, name, children...), status
+}
+
+// propertyNameAtLineStart reports whether the tokens at pos begin a known
+// property or direction-prefixed trigger assignment (`Name=`).
+func (p *parser) propertyNameAtLineStart(pos int) (string, bool) {
+	tok, ok := nextTokenFrom(p.raw, pos, p.mode, p.allowMultiline)
+	if !ok || tok.Kind != TokIdent {
+		return "", false
+	}
+	name := tok.Text
+	end := tok.End
+	if strings.EqualFold(name, "Export") || strings.EqualFold(name, "Import") {
+		scope, ok := nextTokenFrom(p.raw, end, p.mode, p.allowMultiline)
+		if !ok || scope.Kind != TokScope || strings.ContainsAny(p.raw[end:scope.Start], "\r\n") {
+			return "", false
+		}
+		member, ok := nextTokenFrom(p.raw, scope.End, p.mode, p.allowMultiline)
+		if !ok || member.Kind != TokIdent || strings.ContainsAny(p.raw[scope.End:member.Start], "\r\n") {
+			return "", false
+		}
+		name = strings.TrimSpace(p.raw[tok.Start:member.End])
+		end = member.End
+	}
+	eq, ok := nextTokenFrom(p.raw, end, p.mode, p.allowMultiline)
+	if !ok || eq.Kind != TokEQ || strings.ContainsAny(p.raw[end:eq.Start], "\r\n") {
+		return "", false
+	}
+	if !isKnownPropertyName(name) && !isTriggerName(name) {
+		return "", false
+	}
+	return name, true
 }
 
 // ---------------------------------------------------------------------------
@@ -1400,13 +1589,48 @@ func (p *parser) parseEntry(sectionName string) *Node {
 	return p.finishNode(KindEntry, mark, "", children...)
 }
 
+// entryLeadingAssignment reports whether first starts a property/trigger
+// assignment inside an entry: either `Name=`, or a direction-prefixed XMLport
+// trigger such as `Export::OnAfterGetRecord=` / `Import::OnAfterAssignField=`.
+func (p *parser) entryLeadingAssignment(first Token) (string, bool) {
+	if first.Kind != TokIdent {
+		return "", false
+	}
+	if nxt, ok := p.nextTokenAfter(first.End); ok && nxt.Kind == TokEQ {
+		return first.Text, true
+	}
+	if strings.EqualFold(first.Text, "Export") || strings.EqualFold(first.Text, "Import") {
+		scope, ok := nextTokenFrom(p.raw, first.End, p.mode, p.allowMultiline)
+		if !ok || scope.Kind != TokScope {
+			return "", false
+		}
+		member, ok := nextTokenFrom(p.raw, scope.End, p.mode, p.allowMultiline)
+		if !ok || member.Kind != TokIdent {
+			return "", false
+		}
+		eq, ok := nextTokenFrom(p.raw, member.End, p.mode, p.allowMultiline)
+		if !ok || eq.Kind != TokEQ {
+			return "", false
+		}
+		return strings.TrimSpace(p.raw[first.Start:member.End]), true
+	}
+	return "", false
+}
+
 func (p *parser) parseEntryColumn(sectionName string, children *[]*Node, first Token) colStatus {
 	if first.Kind == TokIdent {
-		if nxt, ok := p.nextTokenAfter(first.End); ok && nxt.Kind == TokEQ {
+		if name, ok := p.entryLeadingAssignment(first); ok {
 			mark := p.markNode()
-			name := first.Text
-			p.consume() // name
-			p.consume() // '='
+			for {
+				t := p.peek()
+				if t.Kind == TokEOF || t.Kind == TokSemi || t.Kind == TokRBrace {
+					break
+				}
+				p.consume()
+				if t.Kind == TokEQ {
+					break
+				}
+			}
 			if isTriggerName(name) {
 				node, consumedSemi := p.parseTriggerNode(mark, name)
 				if node != nil {
@@ -1446,7 +1670,7 @@ func (p *parser) parseEntryColumn(sectionName string, children *[]*Node, first T
 		if p.curAtLineStart() && (tok.Kind == TokLBrace || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
 			return colStopped
 		}
-		if consumedAny && tok.Kind == TokIdent && prev.Kind != TokEQ && prev.Kind != TokAssign {
+		if consumedAny && p.curAtLineStart() && tok.Kind == TokIdent && prev.Kind != TokEQ && prev.Kind != TokAssign && prev.Kind != TokComma && prev.Kind != TokLParen {
 			if isKnownPropertyName(tok.Text) || isTriggerName(tok.Text) {
 				if nxt, ok := p.nextTokenAfter(tok.End); ok && nxt.Kind == TokEQ {
 					p.addDiag(tok.Start, tok.End, "missing ';' before "+tok.Text)
@@ -2106,7 +2330,7 @@ func (p *parser) parseStatement() (*Node, bool) {
 		p.consume()
 		return p.finishNode(KindEmptyStmt, mark, ""), true
 	}
-	if tok.Kind == TokIdent && isExprStopWord(tok.Text) && !tok.IsWord("EXIT") && !tok.IsWord("IF") && !tok.IsWord("CASE") && !tok.IsWord("REPEAT") && !tok.IsWord("WHILE") && !tok.IsWord("FOR") && !tok.IsWord("WITH") && !tok.IsWord("BEGIN") {
+	if tok.Kind == TokIdent && isExprStopWord(tok.Text) && !tok.IsWord("EXIT") && !tok.IsWord("IF") && !tok.IsWord("CASE") && !tok.IsWord("REPEAT") && !tok.IsWord("WHILE") && !tok.IsWord("FOR") && !tok.IsWord("FOREACH") && !tok.IsWord("WITH") && !tok.IsWord("BEGIN") {
 		return nil, false
 	}
 	var node *Node
@@ -2124,6 +2348,8 @@ func (p *parser) parseStatement() (*Node, bool) {
 		node, bodyConsumedSemi = p.parseWhileStmt()
 	case tok.IsWord("FOR"):
 		node, bodyConsumedSemi = p.parseForStmt()
+	case tok.IsWord("FOREACH"):
+		node, bodyConsumedSemi = p.parseForEachStmt()
 	case tok.IsWord("WITH"):
 		node, bodyConsumedSemi = p.parseWithStmt()
 	case tok.IsWord("EXIT"):
@@ -2204,7 +2430,7 @@ func (p *parser) parseIfStmt() (*Node, bool) {
 		children = append(children, p.missingNode(pos, "statement"))
 	}
 	consumedSemi := bodySemi
-	if p.peek().IsWord("ELSE") {
+	if !consumedSemi && p.peek().IsWord("ELSE") {
 		p.consume()
 		alt, altSemi := p.parseStatement()
 		if alt != nil {
@@ -2369,6 +2595,48 @@ func (p *parser) parseForStmt() (*Node, bool) {
 	} else {
 		n := p.peek()
 		p.diagMissing(n.Start, "expected DO in FOR statement")
+		children = append(children, p.missingNode(n.Start, "DO"))
+	}
+	body, bodySemi := p.parseStatement()
+	if body != nil {
+		children = append(children, body)
+	} else {
+		bodySemi = false
+		n := p.peek()
+		pos := len(p.raw)
+		if n.Kind != TokEOF {
+			pos = n.Start
+		}
+		p.diagMissing(pos, "expected statement after DO")
+		children = append(children, p.missingNode(pos, "statement"))
+	}
+	return p.finishNode(KindForStmt, mark, "", children...), bodySemi
+}
+
+func (p *parser) parseForEachStmt() (*Node, bool) {
+	mark := p.markNode()
+	p.consume() // FOREACH
+	var children []*Node
+	tok := p.peek()
+	if tok.Kind == TokIdent || tok.Kind == TokQuotedIdent {
+		p.parseForLoopVar()
+	} else {
+		p.diagMissing(tok.Start, "expected loop variable after FOREACH")
+		children = append(children, p.missingNode(tok.Start, "variable"))
+	}
+	if p.peek().IsWord("IN") {
+		p.consume()
+	} else {
+		n := p.peek()
+		p.diagMissing(n.Start, "expected 'IN' in FOREACH statement")
+		children = append(children, p.missingNode(n.Start, "IN"))
+	}
+	children = append(children, p.parseExpr())
+	if p.peek().IsWord("DO") {
+		p.consume()
+	} else {
+		n := p.peek()
+		p.diagMissing(n.Start, "expected 'DO' in FOREACH statement")
 		children = append(children, p.missingNode(n.Start, "DO"))
 	}
 	body, bodySemi := p.parseStatement()
@@ -2895,7 +3163,7 @@ func isBinaryOpWord(word string) bool {
 var exprStopWords = map[string]bool{
 	"THEN": true, "ELSE": true, "DO": true, "OF": true, "TO": true,
 	"DOWNTO": true, "UNTIL": true, "END": true, "BEGIN": true,
-	"REPEAT": true, "WHILE": true, "FOR": true, "WITH": true,
+	"REPEAT": true, "WHILE": true, "FOR": true, "FOREACH": true, "WITH": true,
 	"IF": true, "CASE": true, "EXIT": true, "PROCEDURE": true,
 	"LOCAL": true, "EVENT": true, "RDLDATA": true,
 	"WORDLAYOUT": true, "VAR": true,
@@ -2909,7 +3177,7 @@ var memberStopWords = map[string]bool{
 	"END": true, "THEN": true, "ELSE": true, "DO": true, "OF": true,
 	"TO": true, "DOWNTO": true, "UNTIL": true, "BEGIN": true,
 	"PROCEDURE": true, "LOCAL": true, "EVENT": true, "OBJECT": true,
-	"VAR": true, "REPEAT": true, "WHILE": true, "FOR": true, "IF": true,
+	"VAR": true, "REPEAT": true, "WHILE": true, "FOR": true, "FOREACH": true, "IF": true,
 	"CASE": true, "EXIT": true, "WITH": true,
 }
 
