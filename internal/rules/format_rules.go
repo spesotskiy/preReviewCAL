@@ -489,6 +489,10 @@ var pascalCaseBuiltinObjects = map[string]bool{
 	"CURRXMLPORT": true,
 	"DATABASE":    true,
 	"SYSTEM":      true,
+	"DEBUGGER":    true,
+	"NAVAPP":      true,
+	"PRODUCTNAME": true,
+	"SESSION":     true,
 }
 
 func applyKeywordCasing(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, ws *objectfile.WorkspaceIndex) (string, bool) {
