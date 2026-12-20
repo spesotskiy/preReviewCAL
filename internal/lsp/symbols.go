@@ -229,17 +229,17 @@ func (b *symbolBuilder) sectionSymbol(sec objectfile.Section) DocumentSymbol {
 
 // triggerNameStart returns the stripped offset of an embedded trigger's
 // "OnXxx" name, which sits immediately before '=' and the VAR/BEGIN body.
-func (b *symbolBuilder) triggerNameStart(tr objectfile.TriggerBlock) int {
+func triggerNameStart(raw string, tr objectfile.TriggerBlock) int {
 	cand := tr.StartOffset - len(tr.Name) - 1
-	if cand >= 0 && cand+len(tr.Name)+1 <= len(b.obj.Raw) &&
-		b.obj.Raw[cand:cand+len(tr.Name)] == tr.Name && b.obj.Raw[cand+len(tr.Name)] == '=' {
+	if cand >= 0 && tr.StartOffset <= len(raw) &&
+		raw[cand:tr.StartOffset-1] == tr.Name && raw[tr.StartOffset-1] == '=' {
 		return cand
 	}
 	return tr.StartOffset
 }
 
 func (b *symbolBuilder) triggerSymbol(tr objectfile.TriggerBlock) DocumentSymbol {
-	nameStart := b.triggerNameStart(tr)
+	nameStart := triggerNameStart(b.obj.Raw, tr)
 	detail := tr.SectionName
 	return b.make(tr.Name, detail, SymbolKindEvent, nameStart, tr.EndOffset, nameStart, nameStart+len(tr.Name))
 }
@@ -506,7 +506,7 @@ func (b *symbolBuilder) fieldSymbols(sec objectfile.Section) []DocumentSymbol {
 			if consumed[ti] {
 				continue
 			}
-			ns := b.triggerNameStart(tr)
+			ns := triggerNameStart(b.obj.Raw, tr)
 			if tr.StartOffset >= entryStart && tr.StartOffset < entryEnd || ns >= entryStart && ns < entryEnd {
 				sym.Children = append(sym.Children, b.triggerSymbol(tr))
 				consumed[ti] = true

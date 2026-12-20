@@ -283,6 +283,12 @@ func semTokCollect(doc *docSemantic) []semTok {
 			codeBase := unit.Start - unit.Proc.StartOffset
 			add(codeBase+unit.Proc.NameStart, codeBase+unit.Proc.NameEnd, semTokTypeFunction, semTokModDeclaration)
 		}
+		if unit.Kind == semantic.UnitTrigger {
+			// Skip the document symbol fallback to the body on malformed headers.
+			if start := triggerNameStart(doc.Raw, unit.Trigger); start < unit.Start {
+				add(start, start+len(unit.Name), semTokTypeFunction, semTokModDeclaration)
+			}
+		}
 		for _, sym := range unit.Decls {
 			if sym == nil {
 				continue

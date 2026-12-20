@@ -178,6 +178,38 @@ const COMMENT_SOURCE = `OBJECT Codeunit 1 Neg Comments
   }
 }`;
 
+const NAV_PROPERTY_SOURCE = `OBJECT Table 50200 Property Names
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+  }
+  PROPERTIES
+  {
+    OnInsert=BEGIN
+               IF Name = '' THEN
+                 ERROR('x');
+             END;
+
+    Permissions=TableData 18=rimd;
+    CaptionML=[ENU=Name,DEU=Name];
+    ToolTipML=ENU=Begin here @456;
+    SourceExpr=FORMAT("No.");
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.                 ;Code20        ;OnValidate=VAR
+                                                                  Tmp@1000 : TEMPORARY Record 18;
+                                                                BEGIN
+                                                                  IF "No." = '' THEN
+                                                                    Description := 'OnValidate=BEGIN';
+                                                                END;
+                                                                 }
+    { 2   ;   ;Name                ;Text50        ;OptionString=Title Case,Trim;
+                                                   Editable=No }
+  }
+}`;
+
 const IDENTIFIER_SOURCE = `OBJECT Codeunit 2 Neg Identifiers
 {
   CODE
@@ -199,7 +231,7 @@ describe('C/AL TextMate grammar', () => {
     it('highlights the OBJECT header', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       expectToken(doc, 0, 'OBJECT', 'keyword.other.object.cal');
-      expectToken(doc, 0, 'Codeunit', 'storage.type.object.cal');
+      expectToken(doc, 0, 'Codeunit', 'keyword.other.applicationobject.cal');
       expectToken(doc, 0, '50100', 'constant.numeric.object-id.cal');
       expectToken(doc, 0, 'All Rules Combined', 'entity.name.type.object.cal');
     });
@@ -225,10 +257,10 @@ describe('C/AL TextMate grammar', () => {
     it('highlights the CODEUNIT.RUN(CODEUNIT::...) call', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, 'CODEUNIT.RUN(CODEUNIT::"Sales-Post",SalesHeader)');
-      expectToken(doc, line, 'CODEUNIT', 'support.class.cal', 0);
+      expectToken(doc, line, 'CODEUNIT', 'keyword.other.applicationobject.cal', 0);
       expectToken(doc, line, 'RUN', 'entity.name.function.cal');
       expectToken(doc, line, '::', 'keyword.operator.cal');
-      expectToken(doc, line, 'CODEUNIT', 'support.class.cal', 1);
+      expectToken(doc, line, 'CODEUNIT', 'keyword.other.applicationobject.cal', 1);
       expectToken(doc, line, '"Sales-Post"', 'variable.other.quoted.cal');
       assert.deepEqual(
         tokenAt(doc, line, 'RUN').scopes,
@@ -239,9 +271,12 @@ describe('C/AL TextMate grammar', () => {
     it('highlights the EventSubscriber attribute and its arguments', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, '[EventSubscriber(');
-      const attribute = expectToken(doc, line, '[EventSubscriber', 'support.other.attribute.cal');
-      assert.equal(attribute.start, doc.lines[line].indexOf('['));
-      expectToken(doc, line, 'Codeunit', 'support.class.cal');
+      const bracket = expectToken(doc, line, '[', 'punctuation.section.brackets.cal');
+      assert.equal(bracket.start, doc.lines[line].indexOf('['));
+      expectToken(doc, line, 'EventSubscriber', 'entity.other.attribute.cal');
+      expectToken(doc, line, ']', 'punctuation.section.brackets.cal');
+      expectToken(doc, line, '(', 'punctuation.section.parens.cal');
+      expectToken(doc, line, 'Codeunit', 'keyword.other.applicationobject.cal');
       expectToken(doc, line, '1', 'constant.numeric.cal');
       expectToken(doc, line, "''", 'string.quoted.single.cal');
       expectToken(doc, line, 'false', 'constant.language.boolean.cal');
@@ -250,19 +285,19 @@ describe('C/AL TextMate grammar', () => {
     it('highlights the LOCAL PROCEDURE OnBeforeCompanyOpen declaration', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, 'LOCAL PROCEDURE OnBeforeCompanyOpen');
-      const local = expectToken(doc, line, 'LOCAL', 'storage.modifier.cal');
+      const local = expectToken(doc, line, 'LOCAL', 'keyword.control.cal');
       assert.equal(local.start, doc.lines[line].indexOf('LOCAL'));
-      expectToken(doc, line, 'PROCEDURE', 'storage.type.function.cal');
+      expectToken(doc, line, 'PROCEDURE', 'keyword.control.cal');
       expectToken(doc, line, 'OnBeforeCompanyOpen', 'entity.name.function.cal');
       expectToken(doc, line, 'Cust', 'variable.other.declaration.cal');
-      expectToken(doc, line, 'Record', 'storage.type.cal');
+      expectToken(doc, line, 'Record', 'keyword.other.builtintypes.cal');
       expectToken(doc, line, '18', 'constant.numeric.cal');
     });
 
     it('highlights TextConst and keeps its string literal intact', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, 'TextConst');
-      expectToken(doc, line, 'TextConst', 'storage.type.cal');
+      expectToken(doc, line, 'TextConst', 'keyword.other.builtintypes.cal');
       expectToken(doc, line, "'ENU=Do BEGIN IF it''s {x} // y'", 'string.quoted.single.cal');
     });
 
@@ -292,13 +327,13 @@ describe('C/AL TextMate grammar', () => {
     it('highlights PROCEDURE declarations with parameters and types', async () => {
       const doc = await tokenize(PROCEDURE_SOURCE);
       const line = lineNumber(doc, 'PROCEDURE ProcessEntries');
-      expectToken(doc, line, 'PROCEDURE', 'storage.type.function.cal');
+      expectToken(doc, line, 'PROCEDURE', 'keyword.control.cal');
       expectToken(doc, line, 'ProcessEntries', 'entity.name.function.cal');
       expectToken(doc, line, 'ItemNo', 'variable.other.declaration.cal');
-      expectToken(doc, line, 'Code', 'storage.type.cal');
+      expectToken(doc, line, 'Code', 'keyword.other.builtintypes.cal');
       expectToken(doc, line, 'PostingDate', 'variable.other.declaration.cal');
-      expectToken(doc, line, 'Date', 'storage.type.cal', 1);
-      expectToken(doc, line, 'Decimal', 'storage.type.cal');
+      expectToken(doc, line, 'Date', 'keyword.other.builtintypes.cal', 1);
+      expectToken(doc, line, 'Decimal', 'keyword.other.builtintypes.cal');
     });
 
     it('highlights calls but not control keywords followed by parentheses', async () => {
@@ -308,8 +343,8 @@ describe('C/AL TextMate grammar', () => {
       expectToken(doc, call, "'ITEM-01'", 'string.quoted.single.cal');
       const cond = lineNumber(doc, 'IF (ItemNo');
       expectToken(doc, cond, 'IF', 'keyword.control.cal');
-      expectToken(doc, cond, 'AND', 'keyword.operator.word.cal');
-      expectToken(doc, cond, 'NOT', 'keyword.operator.word.cal');
+      expectToken(doc, cond, 'AND', 'keyword.operators.cal');
+      expectToken(doc, cond, 'NOT', 'keyword.operators.cal');
       expectToken(doc, lineNumber(doc, "CONFIRM('Proceed?'"), 'CONFIRM', 'entity.name.function.cal');
     });
   });
@@ -352,7 +387,7 @@ describe('C/AL TextMate grammar', () => {
       expectToken(doc, content, '<Report>', 'meta.embedded.block.cal');
       expectToken(doc, lineNumber(doc, (l) => l === '  }'), '}', 'punctuation.section.block.cal');
       expectToken(doc, lineNumber(doc, '  CODE'), 'CODE', 'keyword.other.section.cal');
-      expectToken(doc, lineNumber(doc, 'PROCEDURE D'), 'PROCEDURE', 'storage.type.function.cal');
+      expectToken(doc, lineNumber(doc, 'PROCEDURE D'), 'PROCEDURE', 'keyword.control.cal');
     });
   });
 
@@ -411,6 +446,135 @@ describe('C/AL TextMate grammar', () => {
       expectPlain(doc, body, 'CodeunitTotal');
       expectPlain(doc, lineNumber(doc, 'Rec.Date := 1;'), 'Date');
       expectToken(doc, lineNumber(doc, 'ItemBEGINNING(1);'), 'ItemBEGINNING', 'entity.name.function.cal');
+    });
+  });
+
+  describe('AL 30 aligned scopes', () => {
+    it('highlights trigger names and their VAR or BEGIN bodies', async () => {
+      const doc = await tokenize(NAV_PROPERTY_SOURCE);
+      const insert = lineNumber(doc, 'OnInsert=BEGIN');
+      expectToken(doc, insert, 'OnInsert', 'entity.name.function.trigger.cal');
+      expectToken(doc, insert, 'BEGIN', 'keyword.control.cal');
+      const validate = lineNumber(doc, 'OnValidate=VAR');
+      expectToken(doc, validate, 'OnValidate', 'entity.name.function.trigger.cal');
+      expectToken(doc, validate, 'VAR', 'keyword.control.cal');
+      expectToken(doc, validate + 2, 'BEGIN', 'keyword.control.cal');
+      const mixed = await tokenize('  onRun=begin\n  end;');
+      expectToken(mixed, 0, 'onRun', 'entity.name.function.trigger.cal');
+      expectToken(mixed, 0, 'begin', 'keyword.control.cal');
+    });
+
+    it('highlights NAV property names and keeps their values protected', async () => {
+      const doc = await tokenize(NAV_PROPERTY_SOURCE);
+      const date = lineNumber(doc, 'Date=21.11.26');
+      expectToken(doc, date, 'Date', 'support.type.property-name.cal');
+      expectToken(doc, date, '21.11', 'constant.numeric.cal');
+      const perm = lineNumber(doc, 'Permissions=TableData');
+      expectToken(doc, perm, 'Permissions', 'support.type.property-name.cal');
+      expectToken(doc, perm, '18', 'constant.numeric.cal');
+      const ml = lineNumber(doc, 'CaptionML=[');
+      expectToken(doc, ml, 'CaptionML', 'support.type.property-name.cal');
+      expectToken(doc, ml, '[', 'punctuation.section.brackets.cal');
+      expectToken(doc, ml, 'ENU=Name,DEU=Name', 'string.unquoted.property.cal');
+      const option = lineNumber(doc, 'OptionString=Title');
+      expectToken(doc, option, 'OptionString', 'support.type.property-name.cal');
+      expectToken(doc, option, 'Title Case,Trim', 'string.unquoted.property.cal');
+      const editable = lineNumber(doc, 'Editable=No');
+      expectToken(doc, editable, 'Editable', 'support.type.property-name.cal');
+      expectPlain(doc, editable, 'No');
+      expectToken(doc, lineNumber(doc, 'ToolTipML='), 'ENU=Begin here @456', 'string.unquoted.property.cal');
+      expectToken(doc, lineNumber(doc, 'SourceExpr='), 'FORMAT', 'entity.name.function.cal');
+    });
+
+    it('keeps code comparisons and declarations out of property scopes', async () => {
+      const doc = await tokenize(NAV_PROPERTY_SOURCE);
+      const cond = lineNumber(doc, 'IF Name = ');
+      expectPlain(doc, cond, 'Name');
+      expectToken(doc, cond, '=', 'keyword.operator.cal');
+      const fieldCond = lineNumber(doc, 'IF "No." = ');
+      expectToken(doc, fieldCond, '"No."', 'variable.other.quoted.cal');
+      expectToken(doc, fieldCond, '=', 'keyword.operator.cal');
+      expectToken(doc, lineNumber(doc, "Description := 'OnValidate"), "'OnValidate=BEGIN'", 'string.quoted.single.cal');
+      const tmp = lineNumber(doc, 'Tmp@1000');
+      expectToken(doc, tmp, 'TEMPORARY', 'keyword.control.cal');
+      expectToken(doc, tmp, 'Record', 'keyword.other.builtintypes.cal');
+      expectToken(doc, tmp, '@1000', 'constant.other.anchor.cal');
+      expectToken(doc, tmp, '18', 'constant.numeric.cal');
+    });
+
+    it('does not treat comparisons, strings, comments or similar names inside code as properties', async () => {
+      const doc = await tokenize(`OnRun=VAR
+  Editable@1000 : Boolean;
+BEGIN
+  IF Editable = TRUE THEN
+    Msg := 'Editable=No;OnRun=BEGIN';
+  // Caption=Yes
+  { Hidden=TRUE }
+  Editable := TRUE;
+  EditableNo := Editable + 1;
+  OnRunner := 1;
+  OnTotal := 1;
+END;`);
+      const cond = lineNumber(doc, 'IF Editable = TRUE');
+      expectPlain(doc, cond, 'Editable');
+      expectToken(doc, cond, '=', 'keyword.operator.cal');
+      expectToken(doc, cond, 'TRUE', 'constant.language.boolean.cal');
+      expectToken(doc, lineNumber(doc, "Msg := 'Editable=No"), "'Editable=No;OnRun=BEGIN'", 'string.quoted.single.cal');
+      expectToken(doc, lineNumber(doc, '// Caption=Yes'), '// Caption=Yes', 'comment.line.double-slash.cal');
+      expectToken(doc, lineNumber(doc, '{ Hidden=TRUE }'), 'Hidden', 'comment.block.cal');
+      const declaration = lineNumber(doc, 'Editable@1000');
+      expectToken(doc, declaration, 'Boolean', 'keyword.other.builtintypes.cal');
+      expectToken(doc, declaration, '@1000', 'constant.other.anchor.cal');
+      const assign = lineNumber(doc, 'Editable := TRUE');
+      expectPlain(doc, assign, 'Editable');
+      expectToken(doc, assign, ':=', 'keyword.operator.cal');
+      expectPlain(doc, lineNumber(doc, 'EditableNo := '), 'EditableNo');
+      expectPlain(doc, lineNumber(doc, 'OnRunner := 1'), 'OnRunner');
+      expectPlain(doc, lineNumber(doc, 'OnTotal := 1'), 'OnTotal');
+    });
+
+    it('highlights control, operator, builtin and array tokens with the AL 30 scopes', async () => {
+      const doc = await tokenize(`PROCEDURE Ops@1(Items@1000 : ARRAY [2] OF Integer);
+BEGIN
+  IF (Items[1] IN [1,2]) AND NOT (Items[2] = 0) XOR TRUE THEN
+    Items[1] := 7 DIV 2 MOD 3;
+END;`);
+      const proc = lineNumber(doc, 'PROCEDURE Ops');
+      expectToken(doc, proc, 'ARRAY', 'keyword.control.cal');
+      expectToken(doc, proc, 'OF', 'keyword.control.cal');
+      expectToken(doc, proc, 'Integer', 'keyword.other.builtintypes.cal');
+      expectToken(doc, proc, '(', 'punctuation.section.parens.cal', 0);
+      const cond = lineNumber(doc, 'IF (Items[1] IN');
+      expectToken(doc, cond, 'IN', 'keyword.control.cal');
+      expectToken(doc, cond, '[', 'punctuation.section.brackets.cal', 0);
+      expectToken(doc, cond, 'AND', 'keyword.operators.cal');
+      expectToken(doc, cond, 'NOT', 'keyword.operators.cal');
+      expectToken(doc, cond, 'XOR', 'keyword.operators.cal');
+      expectToken(doc, cond, 'TRUE', 'constant.language.boolean.cal');
+      const assign = lineNumber(doc, 'Items[1] := 7');
+      expectToken(doc, assign, 'DIV', 'keyword.operators.cal');
+      expectToken(doc, assign, 'MOD', 'keyword.operators.cal');
+    });
+
+    it('colors only the anchor, leaving numbers, literals and comments alone', async () => {
+      const doc = await tokenize("PROCEDURE P@1(Cust@1000 : Record 18);\nMESSAGE('@2'); // @3\n{ @4 }");
+      const scope = 'constant.other.anchor.cal';
+      const anchors = doc.tokens.flat().filter(t => t.scope === scope);
+      assert.deepEqual(anchors.map(t => t.text), ['@1', '@1000']);
+      expectToken(doc, 0, '18', 'constant.numeric.cal');
+      expectToken(doc, 1, '@2', 'string.quoted.single.cal');
+      expectToken(doc, 1, '@3', 'comment.line.double-slash.cal');
+      expectToken(doc, 2, '@4', 'comment.block.cal');
+
+      const defaults = require('../package.json').contributes.configurationDefaults['editor.tokenColorCustomizations'];
+      for (const [rules, color] of [
+        [defaults, '#BF5787'],
+        [defaults['[*Dark*][Default High Contrast]'], '#FF91B8'],
+        [defaults['[*Light*]'], '#A52660'],
+      ]) {
+        const rule = rules.textMateRules.find(r => r.scope === scope);
+        assert.equal(rule.settings.foreground, color);
+      }
     });
   });
 });

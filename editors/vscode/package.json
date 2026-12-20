@@ -2,7 +2,7 @@
   "name": "prereviewcal",
   "displayName": "PreReviewCAL (C/AL for NAV 2017)",
   "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql).",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "spesotskiy",
   "private": true,
   "repository": {
@@ -46,6 +46,23 @@
         "path": "./syntaxes/cal.tmLanguage.json"
       }
     ],
+    "configurationDefaults": {
+      "editor.tokenColorCustomizations": {
+        "textMateRules": [
+          { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#BF5787" } }
+        ],
+        "[*Dark*][Default High Contrast]": {
+          "textMateRules": [
+            { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#FF91B8" } }
+          ]
+        },
+        "[*Light*]": {
+          "textMateRules": [
+            { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#A52660" } }
+          ]
+        }
+      }
+    },
     "configuration": {
       "title": "PreReviewCAL",
       "properties": {

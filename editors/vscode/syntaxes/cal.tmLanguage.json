@@ -15,7 +15,7 @@
       "match": "^(OBJECT)\\s+(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\\s+(\\d+)\\s+(.+?)\\s*$",
       "captures": {
         "1": { "name": "keyword.other.object.cal" },
-        "2": { "name": "storage.type.object.cal" },
+        "2": { "name": "keyword.other.applicationobject.cal" },
         "3": { "name": "constant.numeric.object-id.cal" },
         "4": { "name": "entity.name.type.object.cal" }
       }
@@ -54,8 +54,16 @@
     },
     "code": {
       "patterns": [
-        { "include": "#line-comment" },
+        { "include": "#property-trigger" },
         { "include": "#property-text" },
+        { "include": "#property-inline-text" },
+        { "include": "#property-name" },
+        { "include": "#statement" }
+      ]
+    },
+    "statement": {
+      "patterns": [
+        { "include": "#line-comment" },
         { "include": "#attribute" },
         { "include": "#code-block" },
         { "include": "#block-comment" },
@@ -71,23 +79,38 @@
         { "include": "#type" },
         { "include": "#declaration-name" },
         { "include": "#call" },
+        { "include": "#punctuation-brackets" },
         { "include": "#operator" }
       ]
     },
+    "property-trigger": {
+      "match": "(?i)\\bOn\\w+(?=\\s*=\\s*(?:(?:BEGIN|VAR)\\b|$))",
+      "name": "entity.name.function.trigger.cal"
+    },
     "property-text": {
-      "patterns": [
-        {
-          "begin": "(?i)\\b\\w+ML\\s*=\\s*\\[",
-          "end": "\\](?=\\s*(?:;|\\}|$))",
-          "contentName": "string.unquoted.property.cal"
-        },
-        {
-          "match": "(?i)\\bOptionString\\s*=([^;}\\n]*)",
-          "captures": {
-            "1": { "name": "string.unquoted.property.cal" }
-          }
-        }
-      ]
+      "begin": "(?i)\\b(\\w+ML)\\s*(=)\\s*(\\[)",
+      "beginCaptures": {
+        "1": { "name": "support.type.property-name.cal" },
+        "2": { "name": "keyword.operator.cal" },
+        "3": { "name": "punctuation.section.brackets.cal" }
+      },
+      "end": "(\\])(?=\\s*(?:;|\\}|$))",
+      "endCaptures": {
+        "1": { "name": "punctuation.section.brackets.cal" }
+      },
+      "contentName": "string.unquoted.property.cal"
+    },
+    "property-inline-text": {
+      "match": "(?i)\\b(\\w+ML|OptionString|Caption|Description|ToolTip|Version List)\\s*(=)([^;}\\n]*)",
+      "captures": {
+        "1": { "name": "support.type.property-name.cal" },
+        "2": { "name": "keyword.operator.cal" },
+        "3": { "name": "string.unquoted.property.cal" }
+      }
+    },
+    "property-name": {
+      "match": "(?:^|(?<=[\\s;{]))[A-Za-z]\\w*(?=\\s*=)",
+      "name": "support.type.property-name.cal"
     },
     "code-block": {
       "begin": "(?i)(?<!\\.)\\b(BEGIN|CASE)\\b",
@@ -100,7 +123,7 @@
       },
       "name": "meta.block.cal",
       "patterns": [
-        { "include": "#code" }
+        { "include": "#statement" }
       ]
     },
     "line-comment": {
@@ -115,8 +138,8 @@
     "procedure-declaration": {
       "match": "(?i)(?:\\b(LOCAL)\\s+)?\\b(PROCEDURE)\\s+([A-Za-z_]\\w*)",
       "captures": {
-        "1": { "name": "storage.modifier.cal" },
-        "2": { "name": "storage.type.function.cal" },
+        "1": { "name": "keyword.control.cal" },
+        "2": { "name": "keyword.control.cal" },
         "3": { "name": "entity.name.function.cal" }
       }
     },
@@ -129,20 +152,34 @@
       "name": "entity.name.function.cal"
     },
     "attribute": {
-      "begin": "(?i)\\[\\s*(EventSubscriber|IntegrationEvent|BusinessEvent|Integration|Business|TryFunction|Test)\\b",
+      "begin": "(?i)(\\[)\\s*(EventSubscriber|IntegrationEvent|BusinessEvent|Integration|Business|TryFunction|Test)\\b",
       "beginCaptures": {
-        "0": { "name": "support.other.attribute.cal" }
+        "1": { "name": "punctuation.section.brackets.cal" },
+        "2": { "name": "entity.other.attribute.cal" }
       },
       "end": "\\]",
       "endCaptures": {
-        "0": { "name": "support.other.attribute.cal" }
+        "0": { "name": "punctuation.section.brackets.cal" }
       },
       "name": "meta.attribute.cal",
       "patterns": [
         { "include": "#string" },
         { "include": "#number" },
         { "include": "#object-kind" },
-        { "include": "#boolean" }
+        { "include": "#boolean" },
+        { "include": "#punctuation-brackets" }
+      ]
+    },
+    "punctuation-brackets": {
+      "patterns": [
+        {
+          "match": "[\\[\\]]",
+          "name": "punctuation.section.brackets.cal"
+        },
+        {
+          "match": "[()]",
+          "name": "punctuation.section.parens.cal"
+        }
       ]
     },
     "string": {
@@ -162,12 +199,12 @@
       "name": "constant.numeric.cal"
     },
     "keyword": {
-      "match": "(?i)\\b(?:BEGIN|END|IF|THEN|ELSE|CASE|OF|REPEAT|UNTIL|WHILE|FOR|TO|DOWNTO|DO|WITH|EXIT|VAR|PROCEDURE|LOCAL|EVENT|TEMPORARY|ARRAY)\\b",
+      "match": "(?i)(?<!\\.)\\b(?:BEGIN|END|IF|THEN|ELSE|CASE|OF|REPEAT|UNTIL|WHILE|FOR|FOREACH|TO|DOWNTO|DO|WITH|EXIT|BREAK|ASSERTERROR|VAR|PROCEDURE|LOCAL|EVENT|TEMPORARY|ARRAY|IN|INDATASET|RUNONCLIENT|SECURITYFILTERING|WITHEVENTS)\\b",
       "name": "keyword.control.cal"
     },
     "operator-word": {
-      "match": "(?i)\\b(?:AND|OR|XOR|NOT|DIV|MOD|IN)\\b",
-      "name": "keyword.operator.word.cal"
+      "match": "(?i)\\b(?:AND|OR|XOR|NOT|DIV|MOD)\\b",
+      "name": "keyword.operators.cal"
     },
     "boolean": {
       "match": "(?i)\\b(?:TRUE|FALSE)\\b",
@@ -175,11 +212,11 @@
     },
     "object-kind": {
       "match": "(?i)(?<!\\.)\\b(Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)\\b(?=\\s*(?:::|\\.)|\\s*,\\s*\\d|\\s+\\d)",
-      "name": "support.class.cal"
+      "name": "keyword.other.applicationobject.cal"
     },
     "type": {
       "match": "(?i)(?<!\\.)\\b(?:BigInteger|Boolean|Byte|Char|Code|Date|DateTime|Decimal|Dialog|DotNet|Duration|File|FieldRef|Guid|InStream|Integer|OutStream|Option|Record|RecordRef|Text|TextConst|Time|Variant)\\b(?![ \\t]*:?=)",
-      "name": "storage.type.cal"
+      "name": "keyword.other.builtintypes.cal"
     },
     "operator": {
       "match": ":=|::|<>|<=|>=|\\.\\.|[-+*/=<>]",
