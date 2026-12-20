@@ -754,3 +754,51 @@ func TestSemanticTokensAndInlayHintsOverServe(t *testing.T) {
 	c.notify("exit", nil)
 	_ = c.waitExit()
 }
+
+const semTokNewBuiltinsSrc = `OBJECT Codeunit 50160 New Builtins
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE P@1();
+    VAR
+      IntL@1000 : Integer;
+      DTValL@1001 : DateTime;
+      UserSecurityIdL@1002 : GUID;
+      InL@1003 : InStream;
+      OutL@1004 : OutStream;
+    BEGIN
+      IntL := GLOBALLANGUAGE;
+      IntL := WINDOWSLANGUAGE;
+      UserSecurityIdL := USERSECURITYID;
+      IF ISNULL(UserSecurityIdL) THEN;
+      COPYSTREAM(InL, OutL);
+      DTValL := ROUNDDATETIME(DTValL, 1000);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestSemanticTokensNewBuiltinsDefaultLibrary(t *testing.T) {
+	const uri = "file:///semtok-new-builtins.txt"
+	const src = semTokNewBuiltinsSrc
+	s := semTokServer(t, uri, src, nil, "")
+	_, toks := semTokFull(t, s, uri)
+
+	for _, name := range []string{
+		"GLOBALLANGUAGE", "WINDOWSLANGUAGE", "USERSECURITYID",
+		"ISNULL", "COPYSTREAM", "ROUNDDATETIME",
+	} {
+		semTokExpectToken(t, toks, src, name, 0, semTokTestTypeFunction, semTokTestModDefaultLibrary)
+	}
+
+	// Declared user variable: variable token, no defaultLibrary modifier.
+	semTokExpectToken(t, toks, src, "UserSecurityIdL", 0, semTokTestTypeVariable, semTokTestModDeclaration)
+	semTokExpectToken(t, toks, src, "UserSecurityIdL", 1, semTokTestTypeVariable, 0)
+	semTokExpectToken(t, toks, src, "UserSecurityIdL", 2, semTokTestTypeVariable, 0)
+}

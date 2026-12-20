@@ -1,6 +1,7 @@
 package semantic
 
 import (
+	"strings"
 	"testing"
 
 	"prereviewcal/internal/cal"
@@ -193,5 +194,155 @@ func TestBindDisambiguatesProcCollidingWithBuiltin(t *testing.T) {
 	r = refAt("WorkDate(D)")
 	if r.Builtin || r.Symbol == nil || r.Symbol.Name != "WorkDate" {
 		t.Fatalf("WorkDate(D) = (builtin=%v, sym=%+v), want PROCEDURE WorkDate", r.Builtin, r.Symbol)
+	}
+}
+
+func TestBuiltinReturnTypesAndBindForNewGlobals(t *testing.T) {
+	// Exhaustive builtinReturnType mapping for the new NAV 2017 globals.
+	wantTypes := map[string]string{
+		"GLOBALLANGUAGE": "Integer", "WINDOWSLANGUAGE": "Integer", "SERVICEINSTANCEID": "Integer",
+		"USERSECURITYID": "GUID",
+		"VARIANT2DATE":   "Date",
+		"VARIANT2TIME":   "Time",
+		"ROUNDDATETIME":  "DateTime",
+		"TENANTID":       "Text", "CONTEXTURL": "Text", "COMMANDLINE": "Text",
+		"OSVERSION": "Text", "GETDEFAULTTABLECONNECTION": "Text", "ENCRYPT": "Text", "DECRYPT": "Text",
+		"ISNULL": "Boolean", "ISSERVICETIER": "Boolean", "ISSESSIONACTIVE": "Boolean",
+		"CANLOADTYPE": "Boolean", "CREATE": "Boolean", "BINDSUBSCRIPTION": "Boolean",
+		"UNBINDSUBSCRIPTION": "Boolean", "HASTABLECONNECTION": "Boolean",
+		"ENCRYPTIONENABLED": "Boolean", "ENCRYPTIONKEYEXISTS": "Boolean",
+		"GETDOTNETTYPE": "DotNet",
+	}
+	for name, want := range wantTypes {
+		if got := builtinReturnType(name); got.BaseType != want {
+			t.Errorf("builtinReturnType(%q) = %+v, want BaseType %q", name, got, want)
+		}
+		if got := builtinReturnType(strings.ToLower(name)); got.BaseType != want {
+			t.Errorf("builtinReturnType(lower(%q)) = %+v, want BaseType %q", name, got, want)
+		}
+	}
+
+	// Lightweight inference covers both bare zero-arg and call forms.
+	inferCases := []struct {
+		expr string
+		want string
+	}{
+		{"GLOBALLANGUAGE", "Integer"},
+		{"GLOBALLANGUAGE(1033)", "Integer"},
+		{"WINDOWSLANGUAGE", "Integer"},
+		{"USERSECURITYID", "GUID"},
+		{"ISNULL(DotNetVar)", "Boolean"},
+		{"ROUNDDATETIME(DTValL, 1000)", "DateTime"},
+		{"SERVICEINSTANCEID", "Integer"},
+		{"ENCRYPT('a')", "Text"},
+	}
+	for _, tc := range inferCases {
+		raw := cal.Lex(tc.expr)
+		toks := significantSlice(raw, 0, len(raw))
+		if got := InferSimpleExprType(toks, nil, nil); got.BaseType != tc.want {
+			t.Errorf("InferSimpleExprType(%q) = %+v, want BaseType %q", tc.expr, got, tc.want)
+		}
+	}
+
+	src := `OBJECT Codeunit 50311 New Builtins Test
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE DoWork@1();
+    VAR
+      IntL@1000 : Integer;
+      GuidL@1001 : GUID;
+      TextL@1002 : Text;
+      BoolL@1003 : Boolean;
+      DTValL@1004 : DateTime;
+      DotNetVar@1005 : Variant;
+      GlobalLanguageL@1006 : Integer;
+    BEGIN
+      IntL := GLOBALLANGUAGE;
+      IntL := GLOBALLANGUAGE(1033);
+      IntL := WINDOWSLANGUAGE;
+      GuidL := USERSECURITYID;
+      IntL := SERVICEINSTANCEID;
+      BoolL := ISNULL(DotNetVar);
+      DTValL := ROUNDDATETIME(DTValL, 1000);
+      TextL := ENCRYPT('a');
+      GlobalLanguageL := GlobalLanguageL + 1;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	obj, err := objectfile.Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	m := Bind(obj, nil)
+
+	refAt := func(needle string) *Reference {
+		idx := strings.Index(src, needle)
+		if idx < 0 {
+			t.Fatalf("needle %q not found", needle)
+		}
+		ref := m.ReferenceAt(idx + 1)
+		if ref == nil {
+			t.Fatalf("ReferenceAt(%q) = nil", needle)
+		}
+		return ref
+	}
+
+	// Bare zero-arg builtins: Builtin=true, Symbol=nil.
+	for _, needle := range []string{
+		"GLOBALLANGUAGE;", "WINDOWSLANGUAGE;", "USERSECURITYID;", "SERVICEINSTANCEID;",
+	} {
+		r := refAt(needle)
+		if !r.Builtin || r.Symbol != nil {
+			t.Errorf("%q = (builtin=%v, sym=%+v), want builtin with nil symbol", needle, r.Builtin, r.Symbol)
+		}
+	}
+
+	// Call forms: Builtin=true, Symbol=nil, and binder-reported return type.
+	callCases := []struct {
+		needle string
+		want   string
+	}{
+		{"GLOBALLANGUAGE(1033)", "Integer"},
+		{"ISNULL(DotNetVar)", "Boolean"},
+		{"ROUNDDATETIME(DTValL", "DateTime"},
+		{"ENCRYPT('a')", "Text"},
+	}
+	for _, tc := range callCases {
+		r := refAt(tc.needle)
+		if !r.Builtin || r.Symbol != nil {
+			t.Errorf("%q = (builtin=%v, sym=%+v), want builtin with nil symbol", tc.needle, r.Builtin, r.Symbol)
+		}
+		if r.Type.BaseType != tc.want {
+			t.Errorf("%q type = %+v, want BaseType %q", tc.needle, r.Type, tc.want)
+		}
+	}
+
+	// User variable with a similar name must resolve to its symbol, not builtin.
+	foundLocal := false
+	for _, r := range m.References {
+		if r == nil || !strings.EqualFold(r.Name, "GlobalLanguageL") {
+			continue
+		}
+		foundLocal = true
+		if r.Builtin {
+			t.Errorf("GlobalLanguageL ref = builtin, want user symbol (ref %+v)", r)
+		}
+		if r.Symbol == nil || r.Symbol.Name != "GlobalLanguageL" {
+			t.Errorf("GlobalLanguageL ref symbol = %+v, want GlobalLanguageL", r.Symbol)
+		}
+		if r.Symbol != nil && r.Type.BaseType != "Integer" {
+			t.Errorf("GlobalLanguageL ref type = %+v, want Integer", r.Type)
+		}
+	}
+	if !foundLocal {
+		t.Fatal("no GlobalLanguageL references found")
 	}
 }
