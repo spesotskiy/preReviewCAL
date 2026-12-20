@@ -267,6 +267,9 @@ func (s *Server) runTier2(ctx context.Context, docSnap DocumentSnapshot, wsSnap 
 	}
 	matchPath := MatchPathForFile(docSnap.Path, loaded.ConfigDir)
 	wsCfg := WorkspaceOnlyConfig(cfg, matchPath)
+	if cfg.IsRuleEnabledForFile(config.RuleTempPrefix, matchPath) && rules.TempPrefixMayNeedWorkspace(docSnap.Text) {
+		wsCfg.SetRuleEnabled(config.RuleTempPrefix, true)
+	}
 	res, err := rules.ProcessWithOptions(
 		[]byte(docSnap.Text),
 		wsCfg,

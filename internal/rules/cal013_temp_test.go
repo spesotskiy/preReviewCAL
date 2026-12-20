@@ -505,23 +505,228 @@ func TestCAL013NegativeNameLengthBoundary(t *testing.T) {
 	t13WantDiag(t, diags[1], SeverityWarning, t13Line(src, r+"@1001"), false, i18n.MsgCAL013TooLong)
 }
 
-func TestCAL013NegativeWithBlockIsAmbiguous(t *testing.T) {
-	src := t13Codeunit(`    PROCEDURE WithBlock@1();
+// ReverseVATRU uses two temporary records before an unrelated WITH.
+const t13ReverseVAT = `    LOCAL PROCEDURE ReverseVATRU@1210000();
     VAR
-      CustL@1000 : TEMPORARY Record 18;
+      VATEntry2@1210002 : TEMPORARY Record 254;
+      DtldCustLedgEntry2@1210001 : TEMPORARY Record 379;
+      NewVATEntry@1001 : Record 254;
     BEGIN
-      WITH CustL DO BEGIN
-        INIT;
+      VATEntry2.RESET;
+      VATEntry2.DELETEALL;
+      DtldCustLedgEntry2.RESET;
+      DtldCustLedgEntry2.DELETEALL;
+      WITH NewVATEntry DO BEGIN
+        Base := -Base;
       END;
     END;
 
-`)
-	got, diags := t13Run(t, src, config.Default(), diffscope.FullFileScope())
-	t13WantText(t, got, src)
-	if len(diags) != 1 {
-		t.Fatalf("want exactly 1 WITH warning, got %+v", diags)
+`
+
+func t13Table(t *testing.T, id int, field string) *objectfile.WorkspaceIndex {
+	t.Helper()
+	src := fmt.Sprintf(`OBJECT Table %d Test
+{
+  FIELDS
+  {
+    { 1 ; ; %s ; Integer }
+  }
+}
+`, id, field)
+	ws := objectfile.NewWorkspaceIndex(t.TempDir(), config.Default().FileNaming)
+	ws.RegisterObject(t13Parse(t, src))
+	return ws
+}
+
+func TestCAL013WithReverseVATRU(t *testing.T) {
+	src := t13Codeunit(t13ReverseVAT)
+	// Codeunit 17 also has TableNo=81. Only the implicit record needs a
+	// schema here, since neither variable occurs inside WITH NewVATEntry.
+	withTable := strings.Replace(src, "  PROPERTIES\n  {", "  PROPERTIES\n  {\n    TableNo=81;", 1)
+	for _, tc := range []struct {
+		name, src string
+		ws        *objectfile.WorkspaceIndex
+	}{
+		{"standalone", src, nil},
+		{"TableNo", withTable, t13Table(t, 81, "Line No.")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := onlyRuleConfig(config.RuleTempPrefix)
+			got, err := Process([]byte(tc.src), cfg, tc.ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := analyzeMode(t, []byte(tc.src), cfg, tc.ws)
+			if len(got.Diagnostics) != 2 || len(res.Diagnostics) != 2 {
+				t.Fatalf("want two CAL013 diagnostics in each mode, got %+v / %+v", got.Diagnostics, res.Diagnostics)
+			}
+			var all []TextEdit
+			want := tc.src
+			for i, name := range []string{"VATEntry2", "DtldCustLedgEntry2"} {
+				t13WantDiag(t, got.Diagnostics[i], SeverityInfo, t13Line(tc.src, name+"@"), true, i18n.MsgCAL013Renamed)
+				d := res.Diagnostics[i]
+				if d.MessageKey != i18n.MsgCAL013Renamed || tc.src[d.Start:d.End] != name || len(d.Fixes) != 1 || len(d.Fixes[0].Edits) != 3 {
+					t.Fatalf("want declaration and two uses of %s, got %+v", name, d)
+				}
+				edits := d.Fixes[0].Edits
+				t13WantText(t, string(ApplyTextEditsBytes([]byte(tc.src), edits)), strings.ReplaceAll(tc.src, name, "Temp"+name))
+				all = append(all, edits...)
+				want = strings.ReplaceAll(want, name, "Temp"+name)
+			}
+			t13WantText(t, string(got.Output), want)
+			t13WantText(t, string(ApplyTextEditsBytes([]byte(tc.src), all)), want)
+			again, err := Process(got.Output, cfg, tc.ws)
+			if err != nil || again.Changed || len(again.Diagnostics) != 0 {
+				t.Fatalf("second run: %+v, %v", again, err)
+			}
+		})
 	}
-	t13WantDiag(t, diags[0], SeverityWarning, t13Line(src, "CustL@1000"), false, i18n.MsgCAL013WithBlock)
+}
+
+func TestCAL013WithImplicitRecordGuard(t *testing.T) {
+	src := strings.Replace(t13Codeunit(t13ReverseVAT), "  PROPERTIES\n  {", "  PROPERTIES\n  {\n    TableNo=81;", 1)
+	for _, ws := range []*objectfile.WorkspaceIndex{nil, t13Table(t, 81, "TempVATEntry2"), t13Table(t, 81, "VATEntry2")} {
+		res := analyzeMode(t, []byte(src), onlyRuleConfig(config.RuleTempPrefix), ws)
+		if len(res.Diagnostics) != 2 || len(res.Diagnostics[0].Fixes) != 0 {
+			t.Fatalf("unsafe implicit record rename: %+v", res.Diagnostics)
+		}
+		t13WantDiag(t, res.Diagnostics[0], SeverityWarning, t13Line(src, "VATEntry2@"), false, i18n.MsgCAL013ImplicitRec)
+	}
+}
+
+func TestCAL013WithMixedSafeAndAmbiguous(t *testing.T) {
+	src := t13Codeunit(strings.Replace(t13ReverseVAT, "-Base", "DtldCustLedgEntry2.Amount", 1))
+	want := strings.ReplaceAll(src, "VATEntry2", "TempVATEntry2")
+	got, ds := t13Run(t, src, config.Default(), diffscope.FullFileScope())
+	t13WantText(t, got, want)
+	res := analyzeMode(t, []byte(src), onlyRuleConfig(config.RuleTempPrefix), nil)
+	if len(ds) != 2 || len(res.Diagnostics) != 2 || len(res.Diagnostics[0].Fixes) != 1 || len(res.Diagnostics[1].Fixes) != 0 {
+		t.Fatalf("want fix only for VATEntry2, got %+v / %+v", ds, res.Diagnostics)
+	}
+	t13WantDiag(t, ds[0], SeverityInfo, t13Line(src, "VATEntry2@"), true, i18n.MsgCAL013Renamed)
+	t13WantDiag(t, ds[1], SeverityWarning, t13Line(src, "DtldCustLedgEntry2@"), false, i18n.MsgCAL013WithBlock)
+	t13WantText(t, string(ApplyTextEditsBytes([]byte(src), res.Diagnostics[0].Fixes[0].Edits)), want)
+}
+
+func TestCAL013WithScopes(t *testing.T) {
+	cfg := onlyRuleConfig(config.RuleTempPrefix)
+	known := t13Table(t, 254, "Base")
+	duplicate := t13Table(t, 254, "Base")
+	duplicate.RegisterObject(t13Parse(t, "OBJECT Table 254 Another\n{\n  FIELDS\n  {\n    { 1 ; ; Base ; Integer }\n  }\n}\n"))
+	method := objectfile.NewWorkspaceIndex(t.TempDir(), cfg.FileNaming)
+	method.RegisterObject(t13Parse(t, `OBJECT Table 254 Test
+{
+  CODE
+  {
+    PROCEDURE TempCustL@1();
+    BEGIN
+    END;
+  }
+}
+`))
+	for _, tc := range []struct {
+		name, stmt string
+		ws         *objectfile.WorkspaceIndex
+		safe       bool
+	}{
+		{"receiver", "WITH CustL DO BEGIN INIT; END;", nil, true},
+		{"after single statement", "WITH Other DO Base := 1; CustL.INIT;", nil, true},
+		{"nested unrelated", "WITH Other DO BEGIN WITH Outer DO Base := 1; END;", nil, true},
+		{"known", "WITH Other DO Base := CustL.Base;", known, true},
+		{"unrelated field", "WITH Other DO INIT;", t13Table(t, 254, "TempCustL"), true},
+		{"unknown", "WITH Other DO Base := CustL.Base;", nil, false},
+		{"unknown outer", "WITH Outer DO WITH Other DO CustL.INIT;", known, false},
+		{"duplicate table ID", "WITH Other DO CustL.INIT;", duplicate, false},
+		{"method", "WITH Other DO CustL.INIT;", method, false},
+		{"old field", "WITH Other DO CustL.INIT;", t13Table(t, 254, "CUSTL"), false},
+		{"new field", "WITH Other DO CustL.INIT;", t13Table(t, 254, "tempcustl"), false},
+		{"capture", "WITH Other DO Base := TempCustL;", known, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := t13Codeunit(fmt.Sprintf(`    PROCEDURE Check@1();
+    VAR
+      CustL@1000 : TEMPORARY Record 18;
+      Other@1001 : Record 254;
+      Outer@1002 : Record 379;
+    BEGIN
+      CustL.RESET;
+      %s
+    END;
+`, tc.stmt))
+			got, err := Process([]byte(src), cfg, tc.ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Diagnostics) != 1 {
+				t.Fatalf("want one CAL013, got %+v", got.Diagnostics)
+			}
+			line := t13Line(src, "CustL@")
+			if tc.safe {
+				t13WantText(t, string(got.Output), strings.ReplaceAll(src, "CustL", "TempCustL"))
+				t13WantDiag(t, got.Diagnostics[0], SeverityInfo, line, true, i18n.MsgCAL013Renamed)
+			} else {
+				t13WantText(t, string(got.Output), src)
+				t13WantDiag(t, got.Diagnostics[0], SeverityWarning, line, false, i18n.MsgCAL013WithBlock)
+			}
+		})
+	}
+}
+
+func TestCAL013WithTriggerExcludesFieldArgumentsAndMembers(t *testing.T) {
+	src := strings.Replace(t13TriggerIn, "RecL@1000", "Other@1001 : Record 254;\n            RecL@1000", 1)
+	src = strings.Replace(src, "RecL.INSERT;", `WITH Other DO BEGIN
+              // RecL stays in comments
+              MESSAGE('RecL');
+              SETRANGE(RecL, 1);
+              Other.SETRANGE(RecL, 1);
+              Other.RecL := 1;
+            END;
+            WITH RecL DO BEGIN
+              INIT;
+            END;`, 1)
+	want := strings.NewReplacer("RecL@", "TempRecL@", "RecL.", "TempRecL.", "WITH RecL DO", "WITH TempRecL DO").Replace(src)
+	got, err := Process([]byte(src), onlyRuleConfig(config.RuleTempPrefix), t13Table(t, 254, "RecL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t13WantText(t, string(got.Output), want)
+}
+
+func TestCAL013WithUserProcedureArgumentIsNotAField(t *testing.T) {
+	src := t13Codeunit(`    PROCEDURE Check@1();
+    VAR
+      Buffer@1000 : TEMPORARY Record 18;
+      Other@1001 : Record 254;
+    BEGIN
+      WITH Other DO SetRange(Buffer);
+    END;
+
+    LOCAL PROCEDURE SetRange@2(VAR Input@1 : Record 18);
+    BEGIN
+    END;
+`)
+	got, err := Process([]byte(src), onlyRuleConfig(config.RuleTempPrefix), t13Table(t, 254, "Base"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t13WantText(t, string(got.Output), strings.ReplaceAll(src, "Buffer", "TempBuffer"))
+}
+
+func TestCAL013WithQuotedLocalQuickFix(t *testing.T) {
+	src := t13Codeunit(`    PROCEDURE Check@1();
+    VAR
+      "VAT ""Entry"""@1000 : TEMPORARY Record 254;
+      Other@1001 : Record 254;
+    BEGIN
+      WITH Other DO SETRANGE(Base, "VAT ""Entry""".Base);
+    END;
+`)
+	res := analyzeMode(t, []byte(src), onlyRuleConfig(config.RuleTempPrefix), t13Table(t, 254, "Base"))
+	if len(res.Diagnostics) != 1 || len(res.Diagnostics[0].Fixes) != 1 {
+		t.Fatalf("want one CAL013 fix, got %+v", res.Diagnostics)
+	}
+	got := ApplyTextEditsBytes([]byte(src), res.Diagnostics[0].Fixes[0].Edits)
+	t13WantText(t, string(got), strings.ReplaceAll(src, `"VAT `, `"TempVAT `))
 }
 
 // Member names and field arguments are never bound to the local record, while
@@ -639,8 +844,7 @@ func TestCAL013NegativePrefixDetectionAndArrays(t *testing.T) {
 	t13WantDiag(t, diags[0], SeverityInfo, t13Line(src, "TemplateRec@1000"), true, i18n.MsgCAL013Renamed)
 }
 
-// The implicit Rec of a Page's SourceTable may already own a field with the
-// target name, which this pass cannot check, so the rename is warning-only.
+// Without the SourceTable schema an implicit Rec field cannot be ruled out.
 func TestCAL013NegativeImplicitSourceTableIsAmbiguous(t *testing.T) {
 	src := `OBJECT Page 50132 CAL013 Implicit
 {

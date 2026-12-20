@@ -38,12 +38,12 @@ func init() {
 			RUS: "временная запись '%s' не переименована: '%s' конфликтует с существующим именем или системной функцией",
 		},
 		MsgCAL013WithBlock: {
-			ENU: "temporary record '%s' not renamed: WITH block makes references ambiguous",
-			RUS: "временная запись '%s' не переименована: блок WITH делает ссылки неоднозначными",
+			ENU: "temporary record '%s' not renamed: cannot verify that references inside WITH would keep their meaning",
+			RUS: "временная запись '%s' не переименована: не удалось подтвердить, что ссылки внутри WITH сохранят свой смысл",
 		},
 		MsgCAL013ImplicitRec: {
-			ENU: "temporary record '%s' not renamed: implicit Rec of SourceTable may already have a field '%s'",
-			RUS: "временная запись '%s' не переименована: неявный Rec исходной таблицы может содержать поле '%s'",
+			ENU: "temporary record '%s' not renamed: renaming to '%s' may conflict with the implicit Rec",
+			RUS: "временная запись '%s' не переименована: при переименовании в '%s' возможен конфликт с неявным Rec",
 		},
 		MsgCAL013PartialDiff: {
 			ENU: "temporary record '%s' should be renamed to '%s' but is not renamed in partial diff mode",
