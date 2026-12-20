@@ -226,6 +226,41 @@ const IDENTIFIER_SOURCE = `OBJECT Codeunit 2 Neg Identifiers
   }
 }`;
 
+const KEYS_SOURCE = `OBJECT Table 91 User Setup
+{
+  FIELDS
+  {
+    { 1   ;   ;User ID             ;Code50        }
+  }
+  KEYS
+  {
+    {    ;User ID                                 ;Clustered=Yes }
+    {    ;Salespers./Purch. Code                   }
+  }
+  FIELDGROUPS
+  {
+  }
+  CODE
+  {
+    PROCEDURE Check@1();
+    VAR
+      Msg@1000 : Code[20];
+    BEGIN
+    END;
+  }
+}`;
+
+const COMPOSITE_KEY_SOURCE = `  KEYS
+  {
+    {    ;Code,Posting Date,Entry No./Line No.    ;SumIndexFields=Amount;
+                                                   Clustered=Yes }
+  }`;
+
+function expectKeyField(doc, line, text) {
+  expectToken(doc, line, text, 'meta.key-fields.cal');
+  expectPlain(doc, line, text);
+}
+
 describe('C/AL TextMate grammar', () => {
   describe('object header and structure', () => {
     it('highlights the OBJECT header', async () => {
@@ -575,6 +610,77 @@ END;`);
         const rule = rules.textMateRules.find(r => r.scope === scope);
         assert.equal(rule.settings.foreground, color);
       }
+    });
+  });
+
+  describe('table KEYS entries', () => {
+    it('keeps Salespers./Purch. Code in one neutral token', async () => {
+      const doc = await tokenize(KEYS_SOURCE);
+      expectKeyField(doc, lineNumber(doc, '{    ;Salespers./Purch. Code'), 'Salespers./Purch. Code');
+      const first = lineNumber(doc, '{    ;User ID');
+      expectKeyField(doc, first, 'User ID');
+      expectToken(doc, first, 'Clustered', 'support.type.property-name.cal');
+    });
+
+    it('handles disabled and wrapped keys without consuming the next entry', async () => {
+      const doc = await tokenize(`  KEYS
+  {
+    { No ;Account No.,
+          Posting Date
+    }
+    {    ;Location Code }
+  }`);
+      expectKeyField(doc, 2, 'Account No.');
+      expectKeyField(doc, 3, 'Posting Date');
+      expectToken(doc, 4, '}', 'punctuation.section.block.cal');
+      expectKeyField(doc, 5, 'Location Code');
+    });
+
+    it('leaves an empty KEYS section before CODE', async () => {
+      const doc = await tokenize('  KEYS\n  {\n  }\n  CODE\n  {\n    VAR\n      Value@1 : Code[10];\n  }');
+      expectToken(doc, 3, 'CODE', 'keyword.other.section.cal');
+      expectToken(doc, 6, 'Code', 'keyword.other.builtintypes.cal');
+    });
+
+    it('checks every field of a composite key with Code, Date, spaces and punctuation', async () => {
+      const doc = await tokenize(COMPOSITE_KEY_SOURCE);
+      const line = lineNumber(doc, '{    ;Code,Posting Date');
+      for (const name of ['Code', 'Posting Date', 'Entry No./Line No.']) {
+        expectKeyField(doc, line, name);
+      }
+    });
+
+    it('keeps properties after the second ; of a KEYS entry, including multi-line ones', async () => {
+      const doc = await tokenize(COMPOSITE_KEY_SOURCE);
+      const first = lineNumber(doc, 'SumIndexFields=Amount');
+      expectToken(doc, first, 'SumIndexFields', 'support.type.property-name.cal');
+      expectToken(doc, first, '=', 'keyword.operator.cal');
+      expectPlain(doc, first, 'Amount');
+      const next = lineNumber(doc, 'Clustered=Yes');
+      expectToken(doc, next, 'Clustered', 'support.type.property-name.cal');
+      expectToken(doc, next, '=', 'keyword.operator.cal');
+      expectPlain(doc, next, 'Yes');
+      expectToken(doc, next, '}', 'punctuation.section.block.cal');
+    });
+
+    it('keeps KEYS and FIELDGROUPS headers, braces and the empty FIELDGROUPS section as before', async () => {
+      const doc = await tokenize(KEYS_SOURCE);
+      const keys = lineNumber(doc, '  KEYS');
+      expectToken(doc, keys, 'KEYS', 'keyword.other.section.cal');
+      expectToken(doc, keys + 1, '{', 'punctuation.section.block.cal');
+      const groups = lineNumber(doc, '  FIELDGROUPS');
+      expectToken(doc, groups, 'FIELDGROUPS', 'keyword.other.section.cal');
+      expectToken(doc, groups - 1, '}', 'punctuation.section.block.cal');
+      expectToken(doc, groups + 1, '{', 'punctuation.section.block.cal');
+      expectToken(doc, groups + 2, '}', 'punctuation.section.block.cal');
+      expectToken(doc, lineNumber(doc, '  CODE'), 'CODE', 'keyword.other.section.cal');
+    });
+
+    it('keeps Code as a type in CODE and FIELDS names outside key-field scopes', async () => {
+      const doc = await tokenize(KEYS_SOURCE);
+      expectToken(doc, lineNumber(doc, 'Msg@1000 : Code[20]'), 'Code', 'keyword.other.builtintypes.cal');
+      expectToken(doc, lineNumber(doc, '  FIELDS'), 'FIELDS', 'keyword.other.section.cal');
+      expectPlain(doc, lineNumber(doc, '{ 1   ;'), 'User ID');
     });
   });
 });
