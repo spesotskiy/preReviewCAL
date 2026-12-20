@@ -229,6 +229,44 @@ const hoverEncodingSrc = `OBJECT Codeunit 50132 Hover Encoding
 }
 `
 
+const hoverOptionVarsSrc = `OBJECT Codeunit 50140 Hover Option Vars
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      LastDocType@1025 : ' ,Payment,Invoice,Credit Memo,Finance Charge Memo,Reminder';
+      KindG@1026 : ' ,"Dates, Days",,It''s,Итог,';
+      ConfirmG@1027 : TextConst 'ENU=Yes, no;RUS=Да, нет';
+      CodeG@1028 : Code[20];
+      RecG@1029 : Record 18;
+      BareG@1030 : Option;
+      CurrencyField@1031 : ARRAY [8] OF 'LCY,FCY';
+      Amounts@1032 : ARRAY [8] OF Decimal;
+      ExplicitG@1033 : Option 'No,Yes';
+
+    PROCEDURE RunDoc@1(VAR DocTypeP@1000 : ' ,Payment,Invoice,Credit Memo,Finance Charge Memo,Reminder') Result@1002 : 'Pass,Fail';
+    VAR
+      LocalTypeL@1001 : ' ,Payment,Invoice,Credit Memo,Finance Charge Memo,Reminder';
+    BEGIN
+      LocalTypeL := LastDocType;
+      DocTypeP := LocalTypeL;
+      MESSAGE('Привет'); KindG := 1;
+      Result := 0;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverLastDocTypeList = "- Option values:\n  - `0 = (empty)`\n  - `1 = Payment`\n  - `2 = Invoice`\n  - `3 = Credit Memo`\n  - `4 = Finance Charge Memo`\n  - `5 = Reminder`"
+
+const hoverKindGList = "- Option values:\n  - `0 = (empty)`\n  - `1 = Dates, Days`\n  - `2 = (empty)`\n  - `3 = It's`\n  - `4 = Итог`\n  - `5 = (empty)`"
+
 func hoverWriteWorkspace(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -638,6 +676,80 @@ func TestHoverOptionValues(t *testing.T) {
 		"**option value** · `Table 50125 \"Hover Item\"`", `"Old Status"::Open = 1`, "- `0 = (empty)`", "- `1 = Open`", "- `2 = Released`")
 	hoverAssertOccurrences(t, hv, `"Old Status"::Open`, 1)
 	hoverAssertNoLegacyBullets(t, hv)
+}
+
+func TestHoverOptionVariables(t *testing.T) {
+	const text = hoverOptionVarsSrc
+	const uri = "file:///C:/work/hover-option-vars.txt"
+	dir := hoverWriteWorkspace(t)
+	for _, enc := range []PositionEncoding{PositionEncodingUTF16, PositionEncodingUTF8} {
+		srv := hoverNewServer(t, dir, enc)
+		srv.documents.Open(uri, "cal", 1, text)
+		for _, tc := range []struct {
+			name, header, label, details string
+			uses                         int
+		}{
+			{"LastDocType", "LastDocType@1025 : Option", "**global var**", hoverLastDocTypeList, 2},
+			{"LocalTypeL", "LocalTypeL@1001 : Option", "**local var** · `RunDoc`", hoverLastDocTypeList, 3},
+			{"DocTypeP", "VAR DocTypeP@1000 : Option", "**VAR parameter** · `RunDoc`", hoverLastDocTypeList, 2},
+			{"Result", "Result@1002 : Option", "**return value** · `RunDoc`", "- Option values:\n  - `0 = Pass`\n  - `1 = Fail`", 2},
+			{"KindG", "KindG@1026 : Option", "**global var**", hoverKindGList, 2},
+			{"CurrencyField", "CurrencyField@1031 : ARRAY [8] OF Option", "**global var**", "- Option values:\n  - `0 = LCY`\n  - `1 = FCY`", 1},
+			{"Amounts", "Amounts@1032 : ARRAY [8] OF Decimal", "**global var**", "", 1},
+			{"ConfirmG", "ConfirmG@1027 : TextConst", "**global var**", "TextConst entries:\n- `ENU`: Yes, no\n- `RUS`: Да, нет", 1},
+			{"CodeG", "CodeG@1028 : Code[20]", "**global var**", "", 1},
+			{"RecG", "RecG@1029 : Record 18 \"Customer\"", "**global var**", "", 1},
+			{"BareG", "BareG@1030 : Option", "**global var**", "", 1},
+			{"ExplicitG", "ExplicitG@1033 : Option", "**global var**", "- Option values:\n  - `0 = No`\n  - `1 = Yes`", 1},
+		} {
+			t.Run(string(enc)+"/"+tc.name, func(t *testing.T) {
+				want := "```cal\n" + tc.header + "\n```\n" + tc.label
+				if tc.details != "" {
+					want += "\n\n" + tc.details
+				}
+				for n := 0; n < tc.uses; n++ {
+					start := hoverNthIndex(t, text, tc.name, n)
+					end := start + len(tc.name)
+					check := func(offset int) {
+						t.Helper()
+						hv := hoverRequest(t, srv, uri, hoverPosAt(text, enc, offset))
+						hoverAssert(t, hv, text, enc, start, end)
+						if hv.Contents.Value != want {
+							t.Fatalf("hover at byte %d = %q, want %q", offset, hv.Contents.Value, want)
+						}
+					}
+					check(start + 1)
+					if n > 0 {
+						check(end)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestHoverXMLportOptionAfterEvents(t *testing.T) {
+	const text = `OBJECT XMLport 1600 Sales Invoice
+{
+  EVENTS
+  {
+  }
+  CODE
+  {
+    VAR
+      ProcessedDocType@1008 : 'Sale,Service';
+    BEGIN
+    END.
+  }
+}
+`
+	const uri = "file:///C:/work/x1600.txt"
+	const enc = PositionEncodingUTF16
+	srv := hoverNewServer(t, t.TempDir(), enc)
+	srv.documents.Open(uri, "cal", 1, text)
+	at := hoverNthIndex(t, text, "ProcessedDocType", 0)
+	hoverCheckVar(t, srv, uri, text, enc, hoverPosAt(text, enc, at+1), at, at+len("ProcessedDocType"),
+		"global var", " : Option", "ProcessedDocType@1008 : Option", "- Option values:\n  - `0 = Sale`\n  - `1 = Service`")
 }
 
 func TestHoverProcedures(t *testing.T) {
