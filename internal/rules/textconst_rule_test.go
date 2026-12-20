@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/diffscope"
+	"prereviewcal/internal/i18n"
 )
 
 func tcObject(procs string) string {
@@ -564,6 +566,240 @@ func TestLocalTextConstNameConflictWarns(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected CAL004 warning, got %+v", res.Diagnostics)
+	}
+}
+
+// cal006SpanCodeFixture has a global VAR with a Cyrillic TextConst, then a
+// procedure whose first string token (an empty literal) is a comparison operand
+// and must not anchor the CAL006 span; the first lifted literal is the ERROR text below.
+const cal006SpanCodeFixture = `OBJECT Codeunit 50200 CAL006 First Literal
+{
+  OBJECT-PROPERTIES
+  {
+    Date=20.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      CompanyNameL@1000 : TextConst 'ENU=Company name;RUS=Название компании';
+
+    PROCEDURE Initialize@1(CodeP@1001 : Code[20]);
+    BEGIN
+      IF CodeP = '' THEN
+        ERROR('Company code is required');
+      MESSAGE('Initialize the company %1', CodeP);
+      MESSAGE(CompanyNameL);
+      ERROR('Company setup failed here');
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal006SpanTriggerFixture = `OBJECT Codeunit 50201 CAL006 Trigger Literal
+{
+  OBJECT-PROPERTIES
+  {
+    Date=20.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=BEGIN
+            MESSAGE('Run the batch job now');
+          END;
+
+  }
+  CODE
+  {
+    PROCEDURE Helper@1();
+    BEGIN
+      ERROR('Helper failed badly');
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+var cal006SpanEOLs = []struct{ name, eol string }{{"LF", "\n"}, {"CRLF", "\r\n"}}
+
+// requireCAL006Literal asserts that the single CAL006 summary diagnostic spans
+// exactly wantLit (quotes included) on its own 1-based source line and reports
+// wantCount lifted literals.
+func requireCAL006Literal(t *testing.T, input []byte, res *Result, wantLit string, wantCount int) Diagnostic {
+	t.Helper()
+	src := string(input)
+	if n := strings.Count(src, wantLit); n != 1 {
+		t.Fatalf("fixture literal %s occurs %d times, want 1", wantLit, n)
+	}
+	ds := diagsByRule(res.Diagnostics, config.RuleHardcodedTextConst)
+	if len(ds) != 1 {
+		t.Fatalf("CAL006 diagnostics = %d, want 1: %+v", len(ds), res.Diagnostics)
+	}
+	d := ds[0]
+	if d.Severity != SeverityInfo || d.MessageKey != i18n.MsgCAL006LiteralsLifted {
+		t.Fatalf("CAL006 summary severity=%v key=%q, want info %q", d.Severity, d.MessageKey, i18n.MsgCAL006LiteralsLifted)
+	}
+	if len(d.MessageArgs) == 0 || d.MessageArgs[0] != wantCount {
+		t.Fatalf("CAL006 MessageArgs = %v, want %d lifted literals", d.MessageArgs, wantCount)
+	}
+	wantStart := strings.Index(src, wantLit)
+	if !d.HasRange() || d.End > len(src) {
+		t.Fatalf("CAL006 has no valid byte range: %+v", d)
+	}
+	if got := src[d.Start:d.End]; d.Start != wantStart || got != wantLit {
+		t.Fatalf("CAL006 span [%d,%d) = %q, want [%d,%d) = %q", d.Start, d.End, got, wantStart, wantStart+len(wantLit), wantLit)
+	}
+	wantLine := 1 + strings.Count(src[:wantStart], "\n")
+	if d.Line != wantLine || d.SourceLine() != wantLine {
+		t.Fatalf("CAL006 line = %d (source %d), want %d", d.Line, d.SourceLine(), wantLine)
+	}
+	return d
+}
+
+func TestTextConstSpanStartsAtFirstLiftedLiteral(t *testing.T) {
+	ws := testWorkspace(t)
+	cfg := config.Default()
+	const lit = "'Company code is required'"
+	for _, eol := range cal006SpanEOLs {
+		input := []byte(strings.ReplaceAll(cal006SpanCodeFixture, "\n", eol.eol))
+		t.Run(eol.name+"/ModeFix", func(t *testing.T) {
+			res, err := Process(input, cfg, ws)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			requireCAL006Literal(t, input, res, lit, 3)
+		})
+		t.Run(eol.name+"/ModeAnalyze", func(t *testing.T) {
+			requireCAL006Literal(t, input, analyzeMode(t, input, cfg, ws), lit, 3)
+		})
+	}
+}
+
+func TestTextConstSpanTriggerLiteralBeforeCode(t *testing.T) {
+	ws := testWorkspace(t)
+	cfg := config.Default()
+	const lit = "'Run the batch job now'"
+	for _, eol := range cal006SpanEOLs {
+		input := []byte(strings.ReplaceAll(cal006SpanTriggerFixture, "\n", eol.eol))
+		t.Run(eol.name+"/ModeFix", func(t *testing.T) {
+			res, err := Process(input, cfg, ws)
+			if err != nil {
+				t.Fatalf("Process: %v", err)
+			}
+			requireCAL006Literal(t, input, res, lit, 2)
+		})
+		t.Run(eol.name+"/ModeAnalyze", func(t *testing.T) {
+			requireCAL006Literal(t, input, analyzeMode(t, input, cfg, ws), lit, 2)
+		})
+	}
+}
+
+func TestTextConstSpanNoDiagnosticForTechnicalLiterals(t *testing.T) {
+	src := `OBJECT Codeunit 50202 CAL006 Technical Only
+{
+  OBJECT-PROPERTIES
+  {
+    Date=20.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      CompanyNameL@1000 : TextConst 'ENU=Company name;RUS=Название компании';
+
+    PROCEDURE FilterStatus@1(StatusP@1001 : Code[10]) ResultL@1002 : Boolean;
+    VAR
+      HdrL@1003 : Record 36;
+    BEGIN
+      CASE StatusP OF
+        'OPEN':
+          ResultL := TRUE;
+      END;
+      HdrL.SETRANGE(Status, 'OPEN');
+      HdrL.SETRANGE("No.", 'Series prefix');
+      IF StatusP = 'OPEN' THEN
+        ResultL := FALSE;
+      MESSAGE(CompanyNameL);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	ws := testWorkspace(t)
+	cfg := config.Default()
+	res, err := Process([]byte(src), cfg, ws)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if got := diagsByRule(res.Diagnostics, config.RuleHardcodedTextConst); len(got) != 0 {
+		t.Fatalf("technical literals and global TextConst must not produce CAL006: %+v", got)
+	}
+	if strings.Contains(string(res.Output), "TextConst1") {
+		t.Fatalf("no new TextConst declaration expected:\n%s", string(res.Output))
+	}
+	if res := analyzeMode(t, []byte(src), cfg, ws); len(diagsByRule(res.Diagnostics, config.RuleHardcodedTextConst)) != 0 {
+		t.Fatalf("ModeAnalyze: technical literals must not produce CAL006: %+v", res.Diagnostics)
+	}
+}
+
+func TestTextConstSpanDisabledRuleNoDiagnostic(t *testing.T) {
+	cfg, err := config.Parse([]byte(`{"rules":{"CAL006":{"enabled":false}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Process([]byte(cal006SpanCodeFixture), cfg, testWorkspace(t))
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	if got := diagsByRule(res.Diagnostics, config.RuleHardcodedTextConst); len(got) != 0 {
+		t.Fatalf("disabled CAL006 must not report: %+v", got)
+	}
+	if out := string(res.Output); !strings.Contains(out, "'Company code is required'") {
+		t.Fatalf("disabled CAL006 must not lift literals:\n%s", out)
+	}
+}
+
+func TestTextConstSpanDiffSkipModeNoDiagnostic(t *testing.T) {
+	base := cal006SpanCodeFixture
+	cur := strings.Replace(base, "    END;\n\n    BEGIN\n",
+		"    END;\n\n    PROCEDURE Added@2();\n    BEGIN\n    END;\n\n    BEGIN\n", 1)
+	if cur == base {
+		t.Fatal("fixture edit did not apply")
+	}
+	cfg := config.Default()
+	fs, err := diffscope.Build([]byte(base), []byte(cur), cfg.Diff.MaxOldFunctionLines)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if us := fs.ProcScope(fs.CurrentObject().CodeSection().Procedures[0]); us.Mode != diffscope.ModeSkip {
+		t.Fatalf("precondition: untouched Initialize must be ModeSkip, got %v", us.Mode)
+	}
+	res, err := ProcessDiff([]byte(base), []byte(cur), cfg, testWorkspace(t))
+	if err != nil {
+		t.Fatalf("ProcessDiff: %v", err)
+	}
+	if got := diagsByRule(res.Diagnostics, config.RuleHardcodedTextConst); len(got) != 0 {
+		t.Fatalf("ModeSkip procedure with literals must not report CAL006: %+v", got)
 	}
 }
 

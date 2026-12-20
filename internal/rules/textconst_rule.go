@@ -264,6 +264,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 
 	var spanEdits []objectfile.SpanEdit
 	var codeEdits []textEdit
+	firstStart, firstEnd := -1, -1
 
 	// Embedded triggers.
 	for _, tr := range obj.Triggers {
@@ -281,9 +282,14 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 			changed = us.ChangedBodyLines(body)
 		}
 		for _, ed := range liftBody(body, changed) {
+			start := tr.StartOffset + td.BodyStart + ed.start
+			end := tr.StartOffset + td.BodyStart + ed.end
+			if firstStart < 0 || start < firstStart {
+				firstStart, firstEnd = start, end
+			}
 			spanEdits = append(spanEdits, objectfile.SpanEdit{
-				Start:   tr.StartOffset + td.BodyStart + ed.start,
-				End:     tr.StartOffset + td.BodyStart + ed.end,
+				Start:   start,
+				End:     end,
 				NewText: ed.newText,
 			})
 		}
@@ -304,6 +310,11 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 			changed = us.ChangedBodyLines(body)
 		}
 		for _, ed := range liftBody(body, changed) {
+			start := obj.Code.StartOffset + proc.BodyStart + ed.start
+			end := obj.Code.StartOffset + proc.BodyStart + ed.end
+			if firstStart < 0 || start < firstStart {
+				firstStart, firstEnd = start, end
+			}
 			codeEdits = append(codeEdits, textEdit{
 				start:   proc.BodyStart + ed.start,
 				end:     proc.BodyStart + ed.end,
@@ -337,10 +348,14 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	}
 	spanEdits = sortAndFilterSpanEdits(spanEdits)
 
+	diagLine := obj.LineOfOffset(obj.Code.StartOffset)
+	if firstStart >= 0 {
+		diagLine = obj.LineOfOffset(firstStart)
+	}
 	diags := []Diagnostic{newDiag(config.RuleHardcodedTextConst, SeverityInfo,
-		obj.LineOfOffset(obj.Code.StartOffset), true,
+		diagLine, true,
 		i18n.MsgCAL006LiteralsLifted, nReplaced, len(declLines)).
-		withSpan(obj.Code.StartOffset, obj.Code.StartOffset+len(obj.Code.Raw))}
+		withSpan(firstStart, firstEnd)}
 	return spanEdits, diags
 }
 
