@@ -5,6 +5,7 @@
   "version": "0.2.3",
   "publisher": "spesotskiy",
   "private": true,
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "https://github.com/spesotskiy/preReviewCAL"
@@ -125,8 +126,8 @@
     "compile": "tsc -p ./",
     "test": "npm run compile && node --test",
     "watch": "tsc -watch -p ./",
-    "vscode:prepublish": "npm run compile",
-    "package": "vsce package"
+    "vscode:prepublish": "tsc -p ./ --noEmit && node bundle.cjs",
+    "package": "vsce package --no-dependencies"
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
@@ -135,6 +136,7 @@
     "@types/node": "^20.0.0",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^3.0.0",
+    "esbuild": "0.28.2",
     "typescript": "^5.5.0",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.4.1"
