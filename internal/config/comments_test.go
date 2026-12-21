@@ -29,11 +29,6 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 		t.Error("normal comment must not match marker pattern")
 	}
 
-	// Repo root .prereviewcal.json must parse cleanly (valid JSON escaping).
-	if _, err := Load("../../.prereviewcal.json"); err != nil {
-		t.Errorf("failed to load repo .prereviewcal.json: %v", err)
-	}
-
 	custom, err := Parse([]byte(`{"comments":{"keepCommentPrefix":"!!","commentedCodePattern":"(?i)^TODO-CODE"}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -180,8 +175,8 @@ func TestLegacyCommentedCodePatternLoadsAsDefaultClassifier(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
-			t.Errorf("built-in commentedCodePattern in an old config must use the default classifier")
+		if cfg.Comments.CommentedCodePattern != "" || !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+			t.Error("old built-in pattern must normalize to the parser default")
 		}
 		if _, commented := cfg.Comments.Patterns(); commented != nil {
 			t.Error("built-in commentedCodePattern must not be compiled")

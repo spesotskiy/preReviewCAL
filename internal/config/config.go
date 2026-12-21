@@ -337,12 +337,8 @@ const (
 	// commentBodyRE is the optional statement after THEN / DO that closes a
 	// control header: nothing, BEGIN, EXIT, an assignment or a call.
 	commentBodyRE = `(?:\s+(?:BEGIN\b|EXIT\b|` + commentChainRE + `\s*:=|` + commentCallRE + `)[^;]*)?\s*;?\s*$`
-	// Built-in value recognized by UsesDefaultCommentedCodeClassifier. It is never
-	// compiled or matched at runtime: the default CAL035 classifier is the syntax
-	// parser (see internal/rules). The text stays so that configs carrying it
-	// keep using the parser. As a line-anchored approximation it matches an
-	// assignment at the start, a structural keyword line, a control header that is
-	// complete as code, a THEN/ELSE followed by code, or a statement call.
+	// DefaultCommentedCodePattern is a compatibility sentinel for existing
+	// configs. Keep its exact spelling so they continue to use the parser.
 	DefaultCommentedCodePattern = `(?i)^(?:` +
 		commentChainRE + `(?:\[[^\]]*\])?\s*(?::=|[-+*/]=)` + `|` +
 		`(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT)(?:\s+(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT))*\s*;?\s*$` + `|` +
@@ -392,11 +388,7 @@ func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 // unset or one of the built-in values (current or legacy default). Those configs
 // use the parser-based CAL035 classifier; a custom regex keeps line-by-line matching.
 func (cc CommentsConfig) UsesDefaultCommentedCodeClassifier() bool {
-	return isBuiltinCommentedCodePattern(cc.CommentedCodePattern)
-}
-
-func isBuiltinCommentedCodePattern(p string) bool {
-	switch p {
+	switch cc.CommentedCodePattern {
 	case "", DefaultCommentedCodePattern, LegacyDefaultCommentedCodePattern:
 		return true
 	}
@@ -555,7 +547,6 @@ func Default() *Config {
 		MaxLineLength: DefaultMaxLineLength,
 		Comments: CommentsConfig{
 			CodeMarkerPattern: DefaultCodeMarkerPattern,
-			// CommentedCodePattern stays empty: the syntax parser is the default classifier.
 			KeepCommentPrefix: DefaultKeepCommentPrefix,
 		},
 		TextConst: TextConstConfig{
@@ -697,7 +688,7 @@ func Parse(data []byte) (*Config, error) {
 			}
 			cfg.Comments.CodeMarkerPattern = raw.Comments.CodeMarkerPattern
 		}
-		if !isBuiltinCommentedCodePattern(raw.Comments.CommentedCodePattern) {
+		if !raw.Comments.UsesDefaultCommentedCodeClassifier() {
 			if _, err := regexp.Compile(raw.Comments.CommentedCodePattern); err != nil {
 				return nil, fmt.Errorf("comments.commentedCodePattern: invalid regexp: %w", err)
 			}

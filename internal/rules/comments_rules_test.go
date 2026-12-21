@@ -699,8 +699,9 @@ func TestCommentsClassifierSingleLineCodeTable(t *testing.T) {
 		if want := cmtBody("  Do();"); got != want {
 			t.Errorf("commented code %q must be removed:\n got: %q\nwant: %q", line, got, want)
 		}
-		if len(diags) == 0 {
-			t.Errorf("commented code %q must produce a CAL035 diagnostic", line)
+		if len(diags) != 1 || diags[0].Rule != config.RuleCommentedCode || diags[0].Line != 2 ||
+			!hasDiag(diags, SeverityInfo, "removed 1 commented-out code line(s)") {
+			t.Errorf("commented code %q: want one CAL035 diagnostic on line 2, got %+v", line, diags)
 		}
 	}
 }
