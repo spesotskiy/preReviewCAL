@@ -1495,14 +1495,14 @@ OBJECT Table 50117 Unbracketed ML
 {
   PROPERTIES
   {
-    CaptionML=ENU=Inline Caption;
+    CaptionML=ENU=Inline Caption {Locked};
     ToolTipML=[ENU=Tip];
   }
   FIELDS
   {
     { 1 ; ;Entry No. ;Integer ;CaptionML=ENU=Entry No. }
     { 2 ; ;Description ;Text50 ;ToolTipML=ENU=Begin here @456;OptionString=ENU=One }
-    { 3 ; ;Quoted ;Text50 ;CaptionML=ENU="Quoted ; } text" tail }
+    { 3 ; ;XML ;Text50 ;CaptionML=ENU="Quoted ; } text" tail }
   }
   KEYS
   {

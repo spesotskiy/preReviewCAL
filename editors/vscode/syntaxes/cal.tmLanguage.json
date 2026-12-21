@@ -153,7 +153,8 @@
       },
       "contentName": "string.unquoted.property.cal",
       "patterns": [
-        { "include": "#property-text-quoted-value" }
+        { "include": "#property-text-quoted-value" },
+        { "match": "\"(?:\"\"|[^\"\\n])*\"|\\[[^\\[\\];\\n]*\\]", "name": "string.unquoted.property.cal" }
       ]
     },
     "property-text-plain-entry": {
@@ -173,7 +174,7 @@
       ]
     },
     "property-inline-ml": {
-      "match": "\\b(\\w+(?i:ML))\\s*(=)(?:\\s*((?:[A-Z]{3}|@@@))(=))?((?:\\{[^};\\n]*\\}|[^;}\\n])*)",
+      "match": "\\b(\\w+(?i:ML))\\s*(=)(?:\\s*((?:[A-Z]{3}|@@@))(=))?((?:\"(?:\"\"|[^\"\\n])*\"|\\{[^};\\n]*\\}|[^;}\\n])*)",
       "captures": {
         "1": { "name": "support.type.property-name.cal" },
         "2": { "name": "keyword.operator.cal" },

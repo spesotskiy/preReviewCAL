@@ -200,6 +200,8 @@ module.exports = grammar({
     version_list_keyword: $ => token(prec(1, ci('Version List'))),
 
     metadata_value: $ => repeat1(choice(
+      // A column named XML is still an identifier when no '=' follows.
+      alias($.ml_property_name, $.identifier),
       $._value_atom,
       $._bare_punctuation,
     )),

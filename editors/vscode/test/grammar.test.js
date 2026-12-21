@@ -839,7 +839,7 @@ END;`);
       assert.deepEqual(languageCodes(doc), ['@@@', 'ENU', 'RUS']);
     });
 
-    it('opens a quoted value only directly after the entry =', async () => {
+    it('keeps embedded and trailing quotes from hiding the next delimiter', async () => {
       const text = await tokenize(`OBJECT Codeunit 50403 Mid Quotes
 {
   CODE
@@ -870,7 +870,8 @@ END;`);
 }`);
       const caption = lineNumber(ml, 'CaptionML=[');
       expectDarkColor(ml, caption, 'ENU', LANGUAGE_CODE);
-      expectDarkColor(ml, caption, 'Say "x"', PROPERTY_STRING);
+      expectDarkColor(ml, caption, 'Say ', PROPERTY_STRING);
+      expectDarkColor(ml, caption, '"x"', PROPERTY_STRING);
       expectDarkColor(ml, caption, ';', ENTRY_SEPARATOR);
       expectDarkColor(ml, caption, 'DEU', LANGUAGE_CODE);
       expectDarkColor(ml, caption, 'Ja"', PROPERTY_STRING);
@@ -1007,6 +1008,25 @@ END;`);
       expectDarkColor(doc, locked, '=', OPERATOR, 1);
       expectDarkColor(doc, locked, '{Locked}', PROPERTY_STRING);
       assert.deepEqual(languageCodes(doc), ['ENU', 'ENU', '@@@']);
+    });
+
+    it('keeps quoted delimiters and embedded codes in *ML text', async () => {
+      const doc = await tokenize(`OBJECT Table 50421 Quoted
+{
+  PROPERTIES
+  {
+    CaptionML=ENU="Read;ToolTipML=RUS=foo } ""ok""";Description=Done;
+    ToolTipML=[ENU=Open "a;b] = c;RUS=fake" here;DEU=Text];
+    OptionCaptionML=[ENU=[None];RUS=Нет];
+  }
+}`);
+      const inline = lineNumber(doc, 'CaptionML=ENU=');
+      expectDarkColor(doc, inline, 'RUS', PROPERTY_STRING);
+      expectDarkColor(doc, inline, '}', PROPERTY_STRING);
+      expectDarkColor(doc, inline, 'Description', PROPERTY_NAME);
+      expectDarkColor(doc, lineNumber(doc, 'ToolTipML=['), 'RUS', PROPERTY_STRING);
+      expectDarkColor(doc, lineNumber(doc, 'OptionCaptionML=['), '[None]', PROPERTY_STRING);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'ENU', 'DEU', 'ENU', 'RUS']);
     });
 
     it('does not highlight language codes in ordinary strings', async () => {

@@ -529,6 +529,7 @@ static bool scan_ml_inline_text(TSLexer *lexer, int prefix_len,
                                 bool allow_open_bracket) {
   bool started = prefix_len > 0;
   bool in_quotes = false;
+  int brace_depth = 0;
 
   if (!started) {
     int32_t ch = lexer->lookahead;
@@ -567,8 +568,15 @@ static bool scan_ml_inline_text(TSLexer *lexer, int prefix_len,
       continue;
     }
 
-    if (ch == ';' || ch == '}') {
+    // Keep annotations such as {Locked} in the value, but leave the
+    // enclosing metadata entry's closing brace for the parser.
+    if (ch == ';' || (ch == '}' && brace_depth == 0)) {
       break;
+    }
+    if (ch == '{') {
+      brace_depth++;
+    } else if (ch == '}') {
+      brace_depth--;
     }
     if (ch == '"') {
       in_quotes = true;
