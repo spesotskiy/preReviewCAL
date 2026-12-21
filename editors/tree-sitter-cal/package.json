@@ -8,7 +8,7 @@
     "navision",
     "parser"
   ],
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "main": "bindings/node",
   "scripts": {
     "generate": "tree-sitter generate --abi 14",
