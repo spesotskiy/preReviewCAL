@@ -53,10 +53,12 @@ func parsePairedMarkerLine(text string, markerRE *regexp.Regexp) (tag string, is
 //  1. Standalone block comments {...} (own single line or multi-line) are removed.
 //     Inline block comments (sharing a line with code, e.g. FALSE {OzonOnly}) stay
 //     byte-for-byte; the content/indentation inside any {...} is never analyzed.
-//  2. Pure "//" comment lines matching comments.commentedCodePattern are removed.
-//     The pattern is tested against the code candidate produced by
-//     stripInnerLineComment, so commented-out code with a trailing nested
-//     comment (e.g. "// Do(); //STR13513") is still recognized. Lines matching
+//  2. Pure "//" comment lines that hold commented-out code are removed. By
+//     default the syntax parser classifies them (multi-line statements included);
+//     a custom comments.commentedCodePattern is instead matched line by line
+//     against the code candidate produced by stripInnerLineComment, so commented-out
+//     code with a trailing nested comment (e.g. "// Do(); //STR13513") is still
+//     recognized. Lines matching
 //     comments.codeMarkerPattern (change markers like
 //     "// LCG PSY NAV-46641 23.11.2026 <<") are always kept; lines whose text
 //     starts with comments.keepCommentPrefix ("// - ...") are always kept;
@@ -176,7 +178,7 @@ func attachCAL035Fixes(diags []Diagnostic, edits []TextEdit) []Diagnostic {
 
 // stripInnerLineComment (task 5A) trims a nested "//..." tail off the text of
 // a "//" comment line, e.g. 'Do(); //STR13513 ANTONB 18.05.2020 ...' becomes
-// 'Do();', so commentedCodePattern can still see the trailing ';' / call.
+// 'Do();', so the commented-code classifier can still see the trailing ';' / call.
 // String literals '...' (with '' escapes) and "..." (with "" escapes) are
 // respected: "//" inside quotes never cuts. A "//" immediately preceded by
 // ':' (http://, https:// URLs) is NOT treated as an inner comment start; the
@@ -242,11 +244,11 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 		return body, nil, nil, nil
 	}
 	markerRE, commentedRE := cfg.Comments.Patterns()
-	if markerRE == nil || commentedRE == nil {
+	useClassifier := cfg.Comments.UsesDefaultCommentedCodeClassifier()
+	if markerRE == nil || (!useClassifier && commentedRE == nil) {
 		return body, nil, nil, nil
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
-	useClassifier := cfg.Comments.UsesDefaultCommentedCodeClassifier()
 
 	lines := splitLinesKeepEOL(body)
 	lineStart := make([]int, len(lines)+1)

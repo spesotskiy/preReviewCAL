@@ -337,14 +337,12 @@ const (
 	// commentBodyRE is the optional statement after THEN / DO that closes a
 	// control header: nothing, BEGIN, EXIT, an assignment or a call.
 	commentBodyRE = `(?:\s+(?:BEGIN\b|EXIT\b|` + commentChainRE + `\s*:=|` + commentCallRE + `)[^;]*)?\s*;?\s*$`
-	// Coarse, line-anchored approximation of the default CAL035 classifier. The
-	// default rule is decided by the syntax parser (see internal/rules), so this
-	// pattern is only consulted for documentation and tests. It matches an
-	// assignment at the start, a structural keyword line (BEGIN, END, ELSE, THEN,
-	// EXIT, ...), a control header (IF/WHILE/WITH/FOR/CASE/UNTIL) that is complete
-	// as code, a THEN/ELSE followed by code, or a statement call with or without
-	// a trailing ';'. Prose with ':=' in the middle, '::=', '<Tag> := ...' and
-	// 'Word: ...;' never match.
+	// Built-in value recognized by UsesDefaultCommentedCodeClassifier. It is never
+	// compiled or matched at runtime: the default CAL035 classifier is the syntax
+	// parser (see internal/rules). The text stays so that configs carrying it
+	// keep using the parser. As a line-anchored approximation it matches an
+	// assignment at the start, a structural keyword line, a control header that is
+	// complete as code, a THEN/ELSE followed by code, or a statement call.
 	DefaultCommentedCodePattern = `(?i)^(?:` +
 		commentChainRE + `(?:\[[^\]]*\])?\s*(?::=|[-+*/]=)` + `|` +
 		`(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT)(?:\s+(?:BEGIN|END|REPEAT|ELSE|THEN|EXIT))*\s*;?\s*$` + `|` +
@@ -360,30 +358,45 @@ const (
 		commentCallRE + `\s*;?\s*$` +
 		`)`
 	// LegacyDefaultCommentedCodePattern is the classifier shipped before the
-	// parser-based CAL035 check. Configs that still carry it get the new default
-	// classifier (see UsesDefaultCommentedCodeClassifier).
+	// parser-based CAL035 check. It is never compiled either; configs that still
+	// carry it get the parser classifier (see UsesDefaultCommentedCodeClassifier).
 	LegacyDefaultCommentedCodePattern = `(?i)(:=|;\s*$|^(IF\b.*\bTHEN\b|IF\b\s+(\(|NOT\b|[\p{L}_"][^;]*(=|<>|<|>|\.))|FOR\b.*\bDO\b|WHILE\b.*\bDO\b|WITH\b.*\bDO\b|CASE\b.*\bOF\b|UNTIL\b.*(=|<>|<|>|\()|(BEGIN|END|REPEAT|ELSE|THEN|EXIT)(\s+(BEGIN|ELSE))*\s*;?$|(THEN|ELSE)\s+(([\p{L}_][\p{L}\p{N}_"]*(\.[\p{L}\p{N}_"]+)*\s*\()|(BEGIN|IF|EXIT|WITH|CASE|FOR|WHILE|REPEAT)\b))|^[\p{L}_][\p{L}\p{N}_]*(\.[\p{L}\p{N}_"]+)*\s*\(.*\)\s*;?$)`
 	DefaultKeepCommentPrefix          = "-"
 )
 
 // CommentsConfig configures the CAL035 commented-code rule (task 6.3).
+//
+// CommentedCodePattern is optional. When it is unset or holds a built-in value
+// (see UsesDefaultCommentedCodeClassifier), the syntax parser classifies
+// commented-out code. Any other value is a custom line-by-line regexp.
 type CommentsConfig struct {
 	CodeMarkerPattern    string `json:"codeMarkerPattern"`
-	CommentedCodePattern string `json:"commentedCodePattern"`
+	CommentedCodePattern string `json:"commentedCodePattern,omitempty"`
 	KeepCommentPrefix    string `json:"keepCommentPrefix"`
 }
 
+// Patterns compiles the code-marker regexp and the custom commented-code regexp.
+// The second value is nil for the built-in parser classifier, which is not
+// compiled, and for an invalid custom pattern; use
+// UsesDefaultCommentedCodeClassifier to tell these cases apart.
 func (cc CommentsConfig) Patterns() (marker, commented *regexp.Regexp) {
 	marker, _ = compileRegexpCached(cc.CodeMarkerPattern)
+	if cc.UsesDefaultCommentedCodeClassifier() {
+		return marker, nil
+	}
 	commented, _ = compileRegexpCached(cc.CommentedCodePattern)
 	return
 }
 
-// UsesDefaultCommentedCodeClassifier reports whether commentedCodePattern is the
-// built-in one (unset, current default or legacy default). Those configs use
-// the parser-based CAL035 classifier; a custom regex keeps line-by-line matching.
+// UsesDefaultCommentedCodeClassifier reports whether commentedCodePattern is
+// unset or one of the built-in values (current or legacy default). Those configs
+// use the parser-based CAL035 classifier; a custom regex keeps line-by-line matching.
 func (cc CommentsConfig) UsesDefaultCommentedCodeClassifier() bool {
-	switch cc.CommentedCodePattern {
+	return isBuiltinCommentedCodePattern(cc.CommentedCodePattern)
+}
+
+func isBuiltinCommentedCodePattern(p string) bool {
+	switch p {
 	case "", DefaultCommentedCodePattern, LegacyDefaultCommentedCodePattern:
 		return true
 	}
@@ -541,9 +554,9 @@ func Default() *Config {
 		Language:      DefaultLanguage,
 		MaxLineLength: DefaultMaxLineLength,
 		Comments: CommentsConfig{
-			CodeMarkerPattern:    DefaultCodeMarkerPattern,
-			CommentedCodePattern: DefaultCommentedCodePattern,
-			KeepCommentPrefix:    DefaultKeepCommentPrefix,
+			CodeMarkerPattern: DefaultCodeMarkerPattern,
+			// CommentedCodePattern stays empty: the syntax parser is the default classifier.
+			KeepCommentPrefix: DefaultKeepCommentPrefix,
 		},
 		TextConst: TextConstConfig{
 			Languages:         append([]string{}, DefaultTextConst().Languages...),
@@ -684,7 +697,7 @@ func Parse(data []byte) (*Config, error) {
 			}
 			cfg.Comments.CodeMarkerPattern = raw.Comments.CodeMarkerPattern
 		}
-		if raw.Comments.CommentedCodePattern != "" {
+		if !isBuiltinCommentedCodePattern(raw.Comments.CommentedCodePattern) {
 			if _, err := regexp.Compile(raw.Comments.CommentedCodePattern); err != nil {
 				return nil, fmt.Errorf("comments.commentedCodePattern: invalid regexp: %w", err)
 			}

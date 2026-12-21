@@ -525,6 +525,13 @@ var commentProseLines = []string{
 	"// Total per line",
 	"// CAL020: zero-arg calls including TODAY() get ()",
 	"// see manual (v2)",
+	"// see manual for details",
+	"// total amount (net)",
+	"// For backward compatibility",
+	"// With this flag enabled",
+	"// Case when order is empty",
+	"// Begin processing orders",
+	"// 'SalesHeader' т.к. переиспользуется JSON структура запроса 'GTD_REVERT'",
 }
 
 func TestCommentsClassifierKeepsProseAlone(t *testing.T) {
@@ -672,6 +679,109 @@ func TestCommentsClassifierSelectionByPattern(t *testing.T) {
 	got, _ = runCommentRulesWith(in, nil, legacy)
 	if want := cmtBody("  // Deprecated: OldVal := 1;"); got != want {
 		t.Errorf("legacy default pattern must use the new classifier:\n got: %q\nwant: %q", got, want)
+	}
+}
+
+func TestCommentsClassifierSingleLineCodeTable(t *testing.T) {
+	for _, line := range []string{
+		"OldVal := 1;",
+		"IF Cond THEN",
+		"DoCleanup();",
+		"EXIT;",
+		"Rec.FINDFIRST();",
+		"УдалитьГТД()",
+		"A.B.C(1, 2)",
+		"UNTIL Rec.NEXT() = 0",
+		"END ELSE BEGIN",
+	} {
+		in := cmtBody("  // "+line, "  Do();")
+		got, diags := runCommentRules(in, nil)
+		if want := cmtBody("  Do();"); got != want {
+			t.Errorf("commented code %q must be removed:\n got: %q\nwant: %q", line, got, want)
+		}
+		if len(diags) == 0 {
+			t.Errorf("commented code %q must produce a CAL035 diagnostic", line)
+		}
+	}
+}
+
+func TestCommentsParserVersusCustomPatternExact(t *testing.T) {
+	in := cmtBody(
+		"  // SalesLine.SETFILTER(",
+		"  // \"Document No.\",",
+		"  // DocNo2);",
+		"  Do();",
+		"  // OldVal := 1;",
+	)
+	got, diags := runCommentRulesWith(in, nil, config.Default())
+	if want := "BEGIN\r\n  Do();\r\nEND;\r\n"; got != want {
+		t.Errorf("parser must remove the multi-line call and the assignment:\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, "removed 4 commented-out code line(s)") {
+		t.Errorf("expected count-4 diagnostic, got %+v", diags)
+	}
+
+	custom := config.Default()
+	custom.Comments.CommentedCodePattern = `(?i)^SalesLine\.SETFILTER\(`
+	want := cmtBody("  // \"Document No.\",", "  // DocNo2);", "  Do();", "  // OldVal := 1;")
+	got, diags = runCommentRulesWith(in, nil, custom)
+	if got != want {
+		t.Errorf("custom pattern must match only the line it covers:\n got: %q\nwant: %q", got, want)
+	}
+	if !hasDiag(diags, SeverityInfo, "removed 1 commented-out code line(s)") {
+		t.Errorf("expected count-1 diagnostic, got %+v", diags)
+	}
+	again, diags2 := runCommentRulesWith(got, nil, custom)
+	if again != got || len(diags2) != 0 {
+		t.Errorf("second custom pass must be a silent no-op, got %q / %+v", again, diags2)
+	}
+}
+
+func TestCommentsBuiltinClassifierValuesUseParser(t *testing.T) {
+	in := cmtBody("  // SalesLine.SETFILTER(", "  // DocNo2);", "  Do();")
+	want := "BEGIN\r\n  Do();\r\nEND;\r\n"
+	for _, pattern := range []string{"", config.DefaultCommentedCodePattern, config.LegacyDefaultCommentedCodePattern} {
+		cfg := config.Default()
+		cfg.Comments.CommentedCodePattern = pattern
+		if got, _ := runCommentRulesWith(in, nil, cfg); got != want {
+			t.Errorf("built-in commentedCodePattern %.20q must use the parser:\n got: %q\nwant: %q", pattern, got, want)
+		}
+	}
+}
+
+func TestCommentsFalsePositiveGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"prose", []string{"  // Total per line", "  // If not exists then get the day after the last period", "  // For backward compatibility"}},
+		{"url", []string{"  // See https://intranet.example/Rec.FINDFIRST();", "  // https://example.com/docs/Doc.SETRANGE(No, 1);", "  // Rec.GET(https://example.com/a);"}},
+		{"protected", []string{"  // - OldVal := 1;", "  //- DoCleanup();", "  // - IF Cond THEN"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := cmtBody(append(tc.lines, "  Do();")...)
+			got, diags := runCommentRules(in, nil)
+			if got != in {
+				t.Errorf("%s comments must stay:\n got: %q\nwant: %q", tc.name, got, in)
+			}
+			if len(diags) != 0 {
+				t.Errorf("%s comments must not produce diagnostics, got %+v", tc.name, diags)
+			}
+			again, diags2 := runCommentRules(got, nil)
+			if again != got || len(diags2) != 0 {
+				t.Errorf("second run must be a silent no-op, got %q / %+v", again, diags2)
+			}
+		})
+	}
+}
+
+func TestCommentsInvalidCustomPatternRemovesNothing(t *testing.T) {
+	broken := config.Default()
+	broken.Comments.CommentedCodePattern = "(["
+	in := cmtBody("  // OldVal := 1;", "  // SalesLine.SETFILTER(", "  // DocNo2);", "  Do();")
+	got, diags := runCommentRulesWith(in, nil, broken)
+	if got != in || len(diags) != 0 {
+		t.Errorf("invalid custom pattern must not remove anything:\n got: %q\n%+v", got, diags)
 	}
 }
 
