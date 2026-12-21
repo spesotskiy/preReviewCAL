@@ -54,6 +54,10 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: "go.mod"
+      - name: Check extension licenses against the project license
+        run: |
+          cmp ../../LICENSE LICENSE
+          cmp ../../LICENSE ../vscode/LICENSE
       - name: Install tree-sitter CLI
         run: npm ci
       - name: Run tree-sitter corpus tests
@@ -127,7 +131,7 @@ jobs:
             cd editors/vscode
             npm ci
             npm test
-            npx vsce package --out "../../dist/prereviewcal-vscode-${VERSION}.vsix"
+            npm run package -- --out "../../dist/prereviewcal-vscode-${VERSION}.vsix"
           )
       - name: Build Zed extension bundle (.zip + wasm)
         shell: bash
@@ -140,11 +144,15 @@ jobs:
           )
           rm -rf dist/zed-stage
           mkdir -p dist/zed-stage
-          cp editors/zed/extension.toml editors/zed/Cargo.toml editors/zed/README.md dist/zed-stage/
+          cp LICENSE editors/zed/extension.toml editors/zed/Cargo.toml editors/zed/README.md dist/zed-stage/
           cp -r editors/zed/src editors/zed/languages editors/zed/scripts dist/zed-stage/
           cp editors/zed/target/wasm32-wasip1/release/zed_cal.wasm dist/zed-stage/extension.wasm
           (cd dist/zed-stage && zip -r "../prereviewcal-zed-${VERSION}.zip" .)
           rm -rf dist/zed-stage
+      - name: Include license and matching source with binaries
+        run: |
+          cp LICENSE dist/LICENSE
+          git archive --format=tar.gz --prefix=preReviewCAL/ -o dist/prereviewcal-source.tar.gz HEAD
       - name: Generate checksums
         shell: bash
         run: |
@@ -152,6 +160,7 @@ jobs:
           (
             cd dist
             sha256sum \
+              LICENSE prereviewcal-source.tar.gz \
               prereviewcal.exe \
               prereviewcal-linux-amd64 \
               "prereviewcal-vscode-${VERSION}.vsix" \
@@ -163,6 +172,8 @@ jobs:
         with:
           name: prereviewcal-${{ github.sha }}
           path: |
+            dist/LICENSE
+            dist/prereviewcal-source.tar.gz
             dist/prereviewcal.exe
             dist/prereviewcal-linux-amd64
             dist/prereviewcal-vscode-*.vsix
@@ -174,6 +185,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ASSETS=(
+            dist/LICENSE
+            dist/prereviewcal-source.tar.gz
             dist/prereviewcal.exe
             dist/prereviewcal-linux-amd64
             "dist/prereviewcal-vscode-${VERSION}.vsix"

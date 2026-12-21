@@ -4,6 +4,14 @@
 
 Инструмент автоматического форматирования, очистки и статического анализа C/AL-кода (Microsoft Dynamics NAV) перед код-ревью.
 
+## Лицензия
+
+Copyright © 2026 PreReviewCAL contributors.
+
+Проект распространяется по [GNU Affero General Public License версии 3](LICENSE) (`AGPL-3.0-only`). Лицензия охватывает CLI, языковой сервер, расширения VS Code и Zed, грамматику C/AL и документацию. Программа поставляется без гарантий.
+
+Лицензии сторонних компонентов сохраняются. Заголовочные файлы Tree-sitter в `editors/tree-sitter-cal/src/tree_sitter` распространяются по [MIT](editors/tree-sitter-cal/src/tree_sitter/LICENSE). Тексты лицензий зависимостей расширения VS Code включены в VSIX в файле `out/ThirdPartyNotices.txt`.
+
 ## Содержание
 
 - [Каталог правил](#каталог-правил)

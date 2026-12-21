@@ -1,5 +1,7 @@
 # C/AL (NAV 2017) для Zed
 
+Расширение распространяется по [GNU AGPL v3](https://github.com/spesotskiy/preReviewCAL/blob/master/LICENSE) (`AGPL-3.0-only`). Текст лицензии включён в архив расширения.
+
 Языковое расширение C/AL для [Zed](https://zed.dev) на базе грамматики [`editors/tree-sitter-cal`](../tree-sitter-cal) (E5.1) и языковой сервер `prereviewcal lsp` (E6.2).
 
 Этапы: **E6.1** — подсветка, структура и редакторские функции без сервера; **E6.2** — подключение языкового сервера `prereviewcal lsp` (диагностики и заготовки под форматирование, быстрые исправления и document symbols).
@@ -167,7 +169,7 @@ editors/zed/
 ### Вариант 2: напрямую
 
 1. `zed: install dev extension` → выберите папку `editors/zed` этого репозитория. Zed соберёт Rust-часть из `src/` и `Cargo.toml`.
-2. Zed возьмёт грамматику из `[grammars.cal]`: `repository = https://github.com/spesotskiy/preReviewCAL`, `rev = 57b8ae5eba9c80e1a593ddef2c2e2ffd3f924916`. Этот коммит уже есть на GitHub; при локальных правках в грамматике используйте вариант 1.
+2. Zed возьмёт грамматику из `[grammars.cal]`: `repository = https://github.com/spesotskiy/preReviewCAL`, ревизия указана в поле `rev`. Если этого коммита ещё нет на GitHub, используйте вариант 1.
 
 ## Сборка Rust-части вручную
 

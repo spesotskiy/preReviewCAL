@@ -5,7 +5,7 @@
 # so the dev copy points the grammar at this local repository (file:/// URL) and pins
 # it to the current HEAD SHA. languages/, extension.toml, Cargo.toml and src/ (the Rust
 # LSP client, built by Zed on install; needs rustup) are copied into -OutDir; nothing
-# tracked by git is modified. With -GrammarOnly only languages/ and extension.toml are
+# tracked by git is modified. With -GrammarOnly only LICENSE, languages/ and extension.toml are
 # copied and the [language_servers.prereviewcal] section is removed, so no Rust is needed.
 #
 # Compatible with Windows PowerShell 5.1 and PowerShell 7+.
@@ -107,6 +107,7 @@ New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 $outLanguages = Join-Path $OutDir 'languages'
 New-Item -ItemType Directory -Path $outLanguages -Force | Out-Null
+Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $OutDir -Force
 Copy-Item -LiteralPath $langSource -Destination $outLanguages -Recurse -Force
 
 if (-not $GrammarOnly) {
