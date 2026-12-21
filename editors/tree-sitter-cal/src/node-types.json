@@ -494,10 +494,6 @@
         {
           "type": "string_literal",
           "named": true
-        },
-        {
-          "type": "textconst_string",
-          "named": true
         }
       ]
     }
@@ -1147,6 +1143,10 @@
           "named": true
         },
         {
+          "type": "ml_property",
+          "named": true
+        },
+        {
           "type": "property",
           "named": true
         },
@@ -1193,6 +1193,10 @@
           "named": true
         },
         {
+          "type": "ml_property",
+          "named": true
+        },
+        {
           "type": "property",
           "named": true
         },
@@ -1234,12 +1238,154 @@
         {
           "type": "string_literal",
           "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "ml_bracket_entry",
+    "named": true,
+    "fields": {
+      "language": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "ml_language_code",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "ml_bracket_text",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "ml_bracket_value",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "ml_bracket_entry",
+          "named": true
         },
         {
-          "type": "textconst_string",
+          "type": "ml_bracket_text",
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "ml_entry",
+    "named": true,
+    "fields": {
+      "language": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "ml_language_code",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "textconst_value",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "ml_inline_entry",
+    "named": true,
+    "fields": {
+      "language": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "ml_language_code",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "ml_inline_text",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "ml_inline_value",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "ml_inline_entry",
+          "named": true
+        },
+        {
+          "type": "ml_inline_text",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "ml_property",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "ml_property_name",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "ml_bracket_value",
+            "named": true
+          },
+          {
+            "type": "ml_inline_value",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1759,10 +1905,6 @@
         {
           "type": "string_literal",
           "named": true
-        },
-        {
-          "type": "textconst_string",
-          "named": true
         }
       ]
     }
@@ -2023,6 +2165,25 @@
     }
   },
   {
+    "type": "textconst_string",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "ml_entry",
+          "named": true
+        },
+        {
+          "type": "textconst_value",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "trigger",
     "named": true,
     "fields": {
@@ -2084,6 +2245,10 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "kw_textconst",
             "named": true
           },
           {
@@ -2479,6 +2644,10 @@
     }
   },
   {
+    "type": "'",
+    "named": false
+  },
+  {
     "type": "(",
     "named": false
   },
@@ -2760,6 +2929,10 @@
     "named": true
   },
   {
+    "type": "kw_textconst",
+    "named": true
+  },
+  {
     "type": "kw_then",
     "named": true
   },
@@ -2813,6 +2986,22 @@
     "named": true
   },
   {
+    "type": "ml_bracket_text",
+    "named": true
+  },
+  {
+    "type": "ml_inline_text",
+    "named": true
+  },
+  {
+    "type": "ml_language_code",
+    "named": true
+  },
+  {
+    "type": "ml_property_name",
+    "named": true
+  },
+  {
     "type": "number",
     "named": true
   },
@@ -2837,7 +3026,7 @@
     "named": true
   },
   {
-    "type": "textconst_string",
+    "type": "textconst_value",
     "named": true
   },
   {

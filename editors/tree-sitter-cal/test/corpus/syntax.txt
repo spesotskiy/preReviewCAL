@@ -62,8 +62,14 @@ OBJECT Codeunit 50110 Lexical Test
           (identifier)
           (number)
           (type_ref
-            (identifier)
-            (string_literal))))
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))))))
       (procedure_declaration
         (kw_procedure)
         (identifier)
@@ -969,10 +975,15 @@ OBJECT Table 50113 Trigger Test
           (identifier))
         (metadata_value
           (identifier))
-        (property
-          (identifier)
-          (property_value
-            (bracket_value)))
+        (ml_property
+          (ml_property_name)
+          (ml_bracket_value
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))))
         (brace_close))
       (brace_close))
     (metadata_section
@@ -1045,8 +1056,14 @@ OBJECT Codeunit 50114 Юникод Тест
           (identifier)
           (number)
           (type_ref
-            (identifier)
-            (textconst_string))))
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))))))
       (procedure_declaration
         (kw_procedure)
         (identifier)
@@ -1150,6 +1167,634 @@ OBJECT Codeunit 50115 Multiline Comment Test
         (block
           (kw_begin)
           (block_comment)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Structured TextConst values: single-line, multiline, escapes and fallbacks
+================================================================================
+OBJECT Codeunit 50115 TextConst Variants
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      Empty@1000 : TextConst '';
+      EmptyValue@1001 : TextConst 'ENU=;RUS=Привет';
+      Escaped@1002 : TextConst 'RUS=Значение ''%1''';
+      Quoted@1003 : TextConst 'ENU="Value; with = sign; RUS=fake";RUS=Реал';
+      Locked@1004 : TextConst '@@@={Locked};ENU=Open // not a comment';
+      Comments@1005 : TextConst 'ENU=Do BEGIN IF it''s {x} // y';
+      Multiline@1006 : TextConst 'ENU=Hello ''world'';
+        RUS=Привет {мир} BEGIN END';
+      Plain@1007 : TextConst 'Plain text ABC=1';
+      Spaced@1008 : TextConst 'ENU is English';
+      MidValue@1009 : TextConst 'ENU=Set ABC=123';
+    PROCEDURE Check@1();
+    VAR
+      Local@1010 : TextConst 'ENU=Local';
+    BEGIN
+      MESSAGE('ENU=test;RUS=тест');
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (var_section
+        (kw_var)
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string)))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (textconst_value))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (textconst_value))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))))))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (var_section
+          (kw_var)
+          (variable_declaration
+            (identifier)
+            (number)
+            (type_ref
+              (kw_textconst)
+              (textconst_string
+                (ml_entry
+                  (ml_language_code)
+                  (textconst_value))))))
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (argument_list
+                  (string_literal)))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Bracketed *ML metadata properties with language entries and escapes
+================================================================================
+OBJECT Table 50116 ML Metadata
+{
+  PROPERTIES
+  {
+    CaptionML=[ENU=Custom Entry;RUS=Пользовательская запись];
+    ToolTipML=[ENU=Item No.;RUS=Номер];
+    OptionCaptionML=[ENU=Opt1,Opt2;RUS=Опц1,Опц2;@@@=Locked];
+    InstructionalTextML=[ENU=Open "a;b] = c;RUS=fake" here;RUS=Текст];
+    OptionString=ENU=One;
+  }
+  FIELDS
+  {
+    { 1 ; ;Entry No. ;Integer ;CaptionML=[ENU=Item No.;RUS=Номер] }
+    { 2 ; ;Item ;Text50 ;CaptionML=[ENU=Item [1] value;RUS=Значение [2]] }
+  }
+  KEYS
+  {
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_table))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (property
+        (identifier)
+        (property_value
+          (identifier)
+          (identifier)))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier)
+          (identifier))
+        (metadata_value
+          (identifier))
+        (ml_property
+          (ml_property_name)
+          (ml_bracket_value
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))))
+        (brace_close))
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier))
+        (metadata_value
+          (identifier))
+        (ml_property
+          (ml_property_name)
+          (ml_bracket_value
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))))
+        (brace_close))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Unbracketed single-line *ML metadata properties
+================================================================================
+OBJECT Table 50117 Unbracketed ML
+{
+  PROPERTIES
+  {
+    CaptionML=ENU=Inline Caption {Locked};
+    ToolTipML=[ENU=Tip];
+  }
+  FIELDS
+  {
+    { 1 ; ;Entry No. ;Integer ;CaptionML=ENU=Entry No. }
+    { 2 ; ;Description ;Text50 ;ToolTipML=ENU=Begin here @456;OptionString=ENU=One }
+    { 3 ; ;XML ;Text50 ;CaptionML=ENU="Quoted ; } text" tail }
+  }
+  KEYS
+  {
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_table))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (ml_property
+        (ml_property_name)
+        (ml_inline_value
+          (ml_inline_entry
+            (ml_language_code)
+            (ml_inline_text))))
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier)
+          (identifier))
+        (metadata_value
+          (identifier))
+        (ml_property
+          (ml_property_name)
+          (ml_inline_value
+            (ml_inline_entry
+              (ml_language_code)
+              (ml_inline_text))))
+        (brace_close))
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier))
+        (metadata_value
+          (identifier))
+        (ml_property
+          (ml_property_name)
+          (ml_inline_value
+            (ml_inline_entry
+              (ml_language_code)
+              (ml_inline_text))))
+        (property
+          (identifier)
+          (property_value
+            (identifier)
+            (identifier)))
+        (brace_close))
+      (metadata_entry
+        (brace_open)
+        (metadata_value
+          (number))
+        (metadata_value
+          (identifier))
+        (metadata_value
+          (identifier))
+        (ml_property
+          (ml_property_name)
+          (ml_inline_value
+            (ml_inline_entry
+              (ml_language_code)
+              (ml_inline_text))))
+        (brace_close))
+      (brace_close))
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+================================================================================
+Negative: ordinary strings and non-ML properties stay plain
+================================================================================
+OBJECT Codeunit 50118 Negative ML Strings
+{
+  PROPERTIES
+  {
+    OptionString=ENU=One;
+  }
+  CODE
+  {
+    VAR
+      Plain@1000 : TextConst 'Plain ABC=1';
+      Mid@1001 : TextConst 'ENU=Set ABC=123';
+    PROCEDURE Check@1();
+    BEGIN
+      MESSAGE('ENU=test;RUS=тест');
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (property
+        (identifier)
+        (property_value
+          (identifier)
+          (identifier)))
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (var_section
+        (kw_var)
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (textconst_value))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))))))
+      (procedure_declaration
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (block
+          (kw_begin)
+          (statement
+            (expression_statement
+              (postfix_expression
+                (identifier)
+                (argument_list
+                  (string_literal)))))
+          (kw_end)))
+      (documentation_block
+        (block
+          (kw_begin)
+          (kw_end)))
+      (brace_close))
+    (brace_close)))
+
+
+================================================================================
+TextConst and *ML edge cases (leading quotes, spaces, multiline keywords, inline brackets)
+================================================================================
+OBJECT Table 50119 ML Edge Cases
+{
+  PROPERTIES
+  {
+    CaptionML=[ENU=Hello; ];
+    ToolTipML=ENU=[None];
+  }
+  CODE
+  {
+    VAR
+      LeadQuote@1000 : TextConst 'ENU=''%1'' must not be empty.;RUS=''%1'' пусто';
+      SpaceOnly@1001 : TextConst ' ';
+      SpaceVal@1002 : TextConst 'ENU= ';
+      TrailingSpace@1003 : TextConst 'ENU=Hello; ';
+      BeginLine@1004 : TextConst 'ENU=Hello;
+        BEGIN is a word';
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_table))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
+      (ml_property
+        (ml_property_name)
+        (ml_inline_value
+          (ml_inline_entry
+            (ml_language_code)
+            (ml_inline_text))))
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (var_section
+        (kw_var)
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string)))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value)))))
+        (variable_declaration
+          (identifier)
+          (number)
+          (type_ref
+            (kw_textconst)
+            (textconst_string
+              (ml_entry
+                (ml_language_code)
+                (textconst_value))
+              (textconst_value)))))
+      (documentation_block
+        (block
+          (kw_begin)
           (kw_end)))
       (brace_close))
     (brace_close)))

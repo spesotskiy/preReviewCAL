@@ -484,3 +484,63 @@ OBJECT Codeunit 50126 Quoted Ident
           (kw_end)))
       (brace_close))
     (brace_close)))
+
+================================================================================
+Unclosed TextConst in live editing recovers at a structural boundary
+================================================================================
+OBJECT Codeunit 50119 Recovery TextConst
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE BrokenOne@1();
+    VAR
+      X@1000 : TextConst 'ENU=Hello;
+    BEGIN
+      EXIT;
+    END;
+    BEGIN
+    END.
+  }
+}
+--------------------------------------------------------------------------------
+
+(source_file
+  (object
+    (kw_object)
+    (object_type
+      (kw_codeunit))
+    (number)
+    (object_name)
+    (brace_open)
+    (metadata_section
+      (metadata_section_name)
+      (brace_open)
+      (brace_close))
+    (code_section
+      (kw_code)
+      (brace_open)
+      (ERROR
+        (kw_procedure)
+        (identifier)
+        (number)
+        (parameter_list)
+        (kw_var)
+        (identifier)
+        (number)
+        (kw_textconst)
+        (ml_entry
+          (ml_language_code)
+          (textconst_value))
+        (ERROR
+          (identifier)
+          (kw_exit))
+        (ERROR
+          (identifier))
+        (identifier)
+        (kw_end)
+        (recovery_anchor))
+      (brace_close))
+    (brace_close)))

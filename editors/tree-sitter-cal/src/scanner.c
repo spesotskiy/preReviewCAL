@@ -13,6 +13,11 @@
  *   2: brace_close
  *   3: rdl_content
  *   4: wordlayout_content
+ *   5: recovery_anchor
+ *   6: ml_language_code
+ *   7: textconst_value
+ *   8: ml_bracket_text
+ *   9: ml_inline_text
  *
  * Structural braces take priority over nested { ... } block comments whenever
  * the parser is actually expecting a structural brace. That lets '{' be a
@@ -27,6 +32,11 @@ enum TokenType {
   RDL_CONTENT = 3,
   WORDLAYOUT_CONTENT = 4,
   RECOVERY_ANCHOR = 5,
+  ML_LANGUAGE_CODE = 6,
+  TEXTCONST_VALUE = 7,
+  ML_BRACKET_TEXT = 8,
+  ML_INLINE_TEXT = 9,
+  TOKEN_COUNT = 10,
 };
 
 void *tree_sitter_cal_external_scanner_create(void) {
@@ -268,9 +278,142 @@ static bool is_space(int32_t ch) {
          ch == '\f' || ch == '\v';
 }
 
+static bool is_structural_recovery_word(const char *word) {
+  static const char *const words[] = {
+      "OBJECT",   "PROPERTIES", "FIELDS",     "KEYS",         "FIELDGROUPS",
+      "CONTROLS", "DATASET",    "ELEMENTS",   "REQUESTPAGE",  "LABELS",
+      "MENUNODES", "MENUS",     "CODE",       "RDLDATA",      "WORDLAYOUT",
+      "BEGIN",    "END",        "PROCEDURE",  "LOCAL",        "EVENT",
+      "VAR",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+    if (strcmp(word, words[i]) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Only one value form is valid at a time. In the all-valid error
+ * recovery state, leave the input for the ordinary structural tokens. */
+static enum TokenType ml_value_type(const bool *valid_symbols) {
+  bool all_valid = true;
+  for (int i = 0; i < TOKEN_COUNT; i++) {
+    if (!valid_symbols[i]) {
+      all_valid = false;
+      break;
+    }
+  }
+  if (all_valid) return TOKEN_COUNT;
+  if (valid_symbols[TEXTCONST_VALUE]) return TEXTCONST_VALUE;
+  if (valid_symbols[ML_BRACKET_TEXT]) return ML_BRACKET_TEXT;
+  if (valid_symbols[ML_INLINE_TEXT]) return ML_INLINE_TEXT;
+  return TOKEN_COUNT;
+}
+
+/* Leave unquoted separators and closing delimiters to the grammar.
+ * TextConst escapes apostrophes with ''. Properties can nest [1] inside
+ * brackets or include {Locked} before the enclosing field's closing }. */
+static bool scan_ml_value(TSLexer *lexer, enum TokenType type, bool started) {
+  const bool textconst = type == TEXTCONST_VALUE;
+  const bool inline_ml = type == ML_INLINE_TEXT;
+  const int32_t open = inline_ml ? '{' : '[';
+  const int32_t close = inline_ml ? '}' : ']';
+  bool quoted = false;
+  int depth = 0;
+
+  while (!is_eof(lexer) && lexer->lookahead != 0) {
+    int32_t ch = lexer->lookahead;
+    if (inline_ml && (ch == '\r' || ch == '\n')) break;
+    if (!quoted && ch == ';') break;
+
+    if (textconst && ch == '\'') {
+      lexer->mark_end(lexer);
+      advance_char(lexer);
+      if (lexer->lookahead != '\'') {
+        lexer->result_symbol = type;
+        return started;
+      }
+      advance_char(lexer);  /* Escaped apostrophe. */
+    } else if (ch == '"' && (quoted || !textconst || !started)) {
+      /* Only a leading " opens a quoted TextConst value. */
+      advance_char(lexer);
+      if (quoted && lexer->lookahead == '"') {
+        advance_char(lexer);  /* Escaped double quote. */
+      } else {
+        quoted = !quoted;
+      }
+    } else {
+      if (!textconst && !quoted) {
+        if (ch == open) {
+          depth++;
+        } else if (ch == close) {
+          if (depth == 0) break;
+          depth--;
+        }
+      }
+      advance_char(lexer);
+    }
+    started = true;
+  }
+
+  if (!started) return false;
+  lexer->mark_end(lexer);
+  lexer->result_symbol = type;
+  return true;
+}
+
+static bool scan_ml_entry(TSLexer *lexer, enum TokenType type,
+                          bool crossed_newline) {
+  /* At entry start, '[' opens the property list. After ENU= it is text. */
+  if (type == ML_INLINE_TEXT && lexer->lookahead == '[') return false;
+
+  /* Try three uppercase letters or @@@. Leave '=' to the grammar. */
+  char word[17];
+  size_t len = 0;
+  bool at_signs = lexer->lookahead == '@';
+  while (len < 3) {
+    int32_t ch = lexer->lookahead;
+    if (at_signs ? ch != '@' : (ch < 'A' || ch > 'Z')) break;
+    word[len++] = (char)ch;
+    advance_char(lexer);
+  }
+  if (len == 3 && lexer->lookahead == '=') {
+    lexer->mark_end(lexer);
+    lexer->result_symbol = ML_LANGUAGE_CODE;
+    return true;
+  }
+
+  /* Recover from an unclosed TextConst before a standalone structural
+   * keyword. The failed code probe may have read the start of the word. */
+  if (type == TEXTCONST_VALUE && crossed_newline) {
+    if (len == 0 && lexer->lookahead == '}') return false;
+    while (len < sizeof(word) - 1 && is_ident_char(lexer->lookahead)) {
+      int32_t ch = lexer->lookahead;
+      if (ch >= 'a' && ch <= 'z') ch -= 'a' - 'A';
+      word[len++] = ch < 128 ? (char)ch : '?';
+      advance_char(lexer);
+    }
+    word[len] = '\0';
+    int32_t next = lexer->lookahead;
+    bool standalone = is_eof(lexer) || next == 0 || next == '\r' ||
+                      next == '\n' || next == ';' || next == '.';
+    if (standalone && is_structural_recovery_word(word)) return false;
+  }
+
+  /* Any consumed prefix belongs to the text. */
+  return scan_ml_value(lexer, type, len != 0);
+}
+
 bool tree_sitter_cal_external_scanner_scan(void *payload, TSLexer *lexer,
                                            const bool *valid_symbols) {
   (void)payload;
+
+  enum TokenType value = ml_value_type(valid_symbols);
+  if (value != TOKEN_COUNT && !valid_symbols[ML_LANGUAGE_CODE]) {
+    /* Directly after '=', even leading spaces belong to the value. */
+    return scan_ml_value(lexer, value, false);
+  }
 
   bool crossed_newline = false;
 
@@ -284,6 +427,10 @@ bool tree_sitter_cal_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   if (is_eof(lexer) || lexer->lookahead == 0) {
     return false;
+  }
+
+  if (value != TOKEN_COUNT && scan_ml_entry(lexer, value, crossed_newline)) {
+    return true;
   }
 
   /* Recovery anchor for an unclosed BEGIN block at a line-start procedure or
