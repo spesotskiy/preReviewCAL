@@ -9,7 +9,7 @@ repository = "https://github.com/spesotskiy/preReviewCAL"
 [grammars.cal]
 repository = "https://github.com/spesotskiy/preReviewCAL"
 path = "editors/tree-sitter-cal"
-rev = "bbf3abf3c4152c4df51348671900956e4e8d131b"
+rev = "bfe56621caec9af89e6336f4bc09352e15d7a522"
 
 [language_servers.prereviewcal]
 name = "PreReviewCAL"
