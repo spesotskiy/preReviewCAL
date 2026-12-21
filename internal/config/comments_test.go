@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -12,8 +13,11 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 		t.Errorf("keepCommentPrefix default = %q", cfg.Comments.KeepCommentPrefix)
 	}
 	marker, commented := cfg.Comments.Patterns()
-	if marker == nil || commented == nil {
-		t.Fatal("default patterns must compile")
+	if marker == nil {
+		t.Fatal("default codeMarkerPattern must compile")
+	}
+	if commented != nil {
+		t.Error("default commentedCodePattern must select the parser, not compile a regexp")
 	}
 	if !marker.MatchString("    // LCG PSY NAV-46641 23.11.2026 <<") || !marker.MatchString("// LCG LEB STR26165 02.02.2022 >>") {
 		t.Error("default codeMarkerPattern must match LCG markers")
@@ -23,43 +27,6 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 	}
 	if marker.MatchString("// some normal comment") {
 		t.Error("normal comment must not match marker pattern")
-	}
-	for _, code := range []string{
-		"OldVal := 1;",
-		"IF Cond THEN",
-		"DoCleanup();",
-		"EXIT;",
-		"Rec.FINDFIRST();",
-		"УдалитьГТД()",
-		"A.B.C(1, 2)",
-		"UNTIL Rec.NEXT() = 0",
-		"END ELSE BEGIN",
-	} {
-		if !commented.MatchString(code) {
-			t.Errorf("commentedCodePattern must match %q", code)
-		}
-	}
-	for _, text := range []string{
-		"Total per line",
-		"CAL020: zero-arg calls including TODAY() get ()",
-		"see manual for details",
-		"see manual (v2)",
-		"total amount (net)",
-		"If customer is blocked, skip this check",
-		"For backward compatibility",
-		"With this flag enabled",
-		"Case when order is empty",
-		"Begin processing orders",
-		"'SalesHeader' т.к. переиспользуется JSON структура запроса 'GTD_REVERT'",
-	} {
-		if commented.MatchString(text) {
-			t.Errorf("commentedCodePattern must NOT match explanatory %q", text)
-		}
-	}
-
-	// Repo root .prereviewcal.json must parse cleanly (valid JSON escaping).
-	if _, err := Load("../../.prereviewcal.json"); err != nil {
-		t.Errorf("failed to load repo .prereviewcal.json: %v", err)
 	}
 
 	custom, err := Parse([]byte(`{"comments":{"keepCommentPrefix":"!!","commentedCodePattern":"(?i)^TODO-CODE"}}`))
@@ -81,74 +48,20 @@ func TestCommentsConfigDefaultsAndOverride(t *testing.T) {
 	}
 }
 
-func TestDefaultCommentedCodePatternSeparatesCodeFromProse(t *testing.T) {
-	_, commented := Default().Comments.Patterns()
-	if commented == nil {
-		t.Fatal("default commentedCodePattern must compile")
+func TestDefaultCommentsConfigSelectsParser(t *testing.T) {
+	cfg := Default()
+	if cfg.Comments.CommentedCodePattern != "" {
+		t.Errorf("default commentedCodePattern = %q, want empty (parser)", cfg.Comments.CommentedCodePattern)
 	}
-	for _, code := range []string{
-		"OldVal := 1;",
-		`NumberArr[2] := SalesHeader."Job No.";`,
-		"IF GenJnlLine.Amount <= 0 THEN",
-		`IF STRPOS(Rec."Package Code",'*') > 0 THEN BEGIN`,
-		`IF NOT FADeprBook.GET(FA."No.",TaxRegisterSetup."Tax Depreciation Book") THEN`,
-		"IF (_CustFilter = '')",
-		"THEN SQLBigText.ADDTEXT('  ,@CustomerNo = '''' ')",
-		"ELSE",
-		"END;",
-		"END ELSE BEGIN",
-		"MODIFY;",
-		"UpdateLineBalance;",
-		"SetPoints(Direction::Backward);",
-		"ResourceFindCost.RUN(ResCost);",
-		"EVALUATE(Type,GetNextParam(ParamString));",
-		`CheckLedgEntry2.SETRANGE("Bank Account No.",GenJnlLine."Account No.")`,
-		`VALIDATE("Task ID", 0);`,
-		"UNTIL Rec.NEXT() = 0",
-	} {
-		if !commented.MatchString(code) {
-			t.Errorf("default commentedCodePattern must match code %q", code)
-		}
+	if !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+		t.Error("default config must use the parser classifier")
 	}
-	for _, text := range []string{
-		"The OnRunPreview event expects subscriber following template: Result := <Codeunit>.RUN",
-		"If we can't get both entries then the application is not a real application",
-		"If not exists then get the day after the last period of opened fiscal year",
-		`If "Applied Amount" and Difference have the same sign, then this is an overpayment situation.`,
-		"If comparison used <=, it messes up the calculations",
-		"If the CRM Unit Group contains > 1 Units, fail",
-		"If quote no. is NOT empty that means this sales header came from an existing quote",
-		`"Start Date" passed in needs to be adjusted based on the Deferral Code's Start Date setting;`,
-		`Example of SearchText = "Search string ''";`,
-		"Returns FALSE if CRMSystemuser.FINDFIRST throws an exception, e.g. due to wrong credentials;",
-		"Base the customer config template off the first customer template with currency code '' (LCY);",
-		"IMPORTSTREAM(stream,description, mime-type,filename)",
-		"SORTING(No.) WHERE(No=FILTER(01121212..01454545|31669966),Balance Due=FILTER(>0))",
-		"ID1 (IDentification 1)",
-		"becomes  ((No ge '01121212' and No le '01445544') or No eq '10000') and ((Name eq 'bob') and Name eq 'frank')",
-		"IF (<CAPTIONAREA> = 1) <DIMCAPTIONTYPE>,<DIMCAPTIONREF>",
-		"<DataType>   := [Integer]",
-		"'0' -> Currency Result := Local Currency Code",
-		`NameStartChar ::= ":" | [A-Z] | "_" | [a-z]`,
-		"<PeriodFormula> ::= <signed integer> <formula> | blank",
-		"Deprecated: OldVal := 1;",
-		"LANGUAGE",
-		"file.txt",
-		"v1.2",
-		"Note (see spec",
-		"CAL020: zero-arg calls including TODAY() get ()",
-		"see manual (v2)",
-		"total amount (net)",
-		"see manual for details",
-		"If customer is blocked, skip this check",
-		"For backward compatibility",
-		"With this flag enabled",
-		"Case when order is empty",
-		"Begin processing orders",
-	} {
-		if commented.MatchString(text) {
-			t.Errorf("default commentedCodePattern must NOT match prose %q", text)
-		}
+	data, err := json.Marshal(cfg.Comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "commentedCodePattern") {
+		t.Errorf("default comments JSON must omit commentedCodePattern: %s", data)
 	}
 }
 
@@ -161,6 +74,7 @@ func TestCommentedCodeClassifierSelection(t *testing.T) {
 		{DefaultCommentedCodePattern, true},
 		{LegacyDefaultCommentedCodePattern, true},
 		{"(?i)^TODO-CODE", false},
+		{"(", false},
 	} {
 		cc := CommentsConfig{CommentedCodePattern: tc.pattern}
 		if got := cc.UsesDefaultCommentedCodeClassifier(); got != tc.want {
@@ -175,26 +89,97 @@ func TestCommentedCodeClassifierSelection(t *testing.T) {
 	}
 }
 
-func TestRepoConfigUsesCurrentCommentedCodePattern(t *testing.T) {
-	cfg, err := Load("../../.prereviewcal.json")
-	if err != nil {
-		t.Fatal(err)
+func TestCommentedCodePatternsCompileOnlyCustomRegexp(t *testing.T) {
+	for _, pattern := range []string{"", DefaultCommentedCodePattern, LegacyDefaultCommentedCodePattern} {
+		cc := CommentsConfig{CodeMarkerPattern: DefaultCodeMarkerPattern, CommentedCodePattern: pattern}
+		marker, commented := cc.Patterns()
+		if marker == nil || commented != nil {
+			t.Errorf("built-in value %q: marker=%v commented=%v, want marker and nil commented", pattern, marker != nil, commented != nil)
+		}
 	}
-	if cfg.Comments.CommentedCodePattern != DefaultCommentedCodePattern {
-		t.Errorf("repo .prereviewcal.json commentedCodePattern must equal DefaultCommentedCodePattern")
+
+	custom := CommentsConfig{CodeMarkerPattern: DefaultCodeMarkerPattern, CommentedCodePattern: "(?i)^TODO-CODE"}
+	if _, commented := custom.Patterns(); commented == nil || !commented.MatchString("todo-code x") {
+		t.Error("custom commentedCodePattern must compile and match line text")
+	}
+
+	broken := CommentsConfig{CodeMarkerPattern: DefaultCodeMarkerPattern, CommentedCodePattern: "(["}
+	if broken.UsesDefaultCommentedCodeClassifier() {
+		t.Error("invalid custom commentedCodePattern must not select the parser")
+	}
+	if _, commented := broken.Patterns(); commented != nil {
+		t.Error("invalid custom commentedCodePattern must not compile")
 	}
 }
 
-func TestLegacyCommentedCodePatternLoadsAsDefaultClassifier(t *testing.T) {
-	raw, err := json.Marshal(map[string]any{"comments": map[string]string{"commentedCodePattern": LegacyDefaultCommentedCodePattern}})
-	if err != nil {
-		t.Fatal(err)
+func TestParseCommentedCodePatternValidation(t *testing.T) {
+	_, err := Parse([]byte(`{"comments":{"commentedCodePattern":"(["}}`))
+	if err == nil || !strings.Contains(err.Error(), "comments.commentedCodePattern") {
+		t.Fatalf("invalid custom commentedCodePattern must fail naming its key, got %v", err)
 	}
-	cfg, err := Parse(raw)
+
+	cfg, err := Parse([]byte(`{"comments":{"commentedCodePattern":""}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
-		t.Error("legacy commentedCodePattern in an old config must use the default classifier")
+		t.Error("explicit empty commentedCodePattern must select the parser")
+	}
+
+	cfg, err = Parse([]byte(`{"comments":{"commentedCodePattern":"(?i)^TODO-CODE"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Comments.CommentedCodePattern != "(?i)^TODO-CODE" || cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+		t.Errorf("custom commentedCodePattern must be kept, got %q", cfg.Comments.CommentedCodePattern)
+	}
+	out, err := json.Marshal(cfg.Comments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), `"commentedCodePattern":"(?i)^TODO-CODE"`) {
+		t.Errorf("custom commentedCodePattern must round-trip into JSON: %s", out)
+	}
+}
+
+func TestRepoConfigOmitsCommentedCodePattern(t *testing.T) {
+	data, err := os.ReadFile("../../.prereviewcal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Comments map[string]json.RawMessage `json:"comments"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw.Comments["commentedCodePattern"]; ok {
+		t.Error("repo .prereviewcal.json must not ship commentedCodePattern; the parser is the default")
+	}
+	cfg, err := Load("../../.prereviewcal.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Comments.CommentedCodePattern != "" || !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+		t.Errorf("repo config must select the parser classifier, got %q", cfg.Comments.CommentedCodePattern)
+	}
+}
+
+func TestLegacyCommentedCodePatternLoadsAsDefaultClassifier(t *testing.T) {
+	for _, pattern := range []string{LegacyDefaultCommentedCodePattern, DefaultCommentedCodePattern} {
+		raw, err := json.Marshal(map[string]any{"comments": map[string]string{"commentedCodePattern": pattern}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Comments.CommentedCodePattern != "" || !cfg.Comments.UsesDefaultCommentedCodeClassifier() {
+			t.Error("old built-in pattern must normalize to the parser default")
+		}
+		if _, commented := cfg.Comments.Patterns(); commented != nil {
+			t.Error("built-in commentedCodePattern must not be compiled")
+		}
 	}
 }
