@@ -327,6 +327,89 @@ function buildFixtures(tmp) {
   const rdlText = [...header, ...rdlPayload, '}', ''].join('\r\n');
   const noRdlText = [...header, '}', ''].join('\r\n');
 
+  const textSyntheticText = [
+    'OBJECT Codeunit 50998 Synthetic TextConst',
+    '{',
+    '  OBJECT-PROPERTIES',
+    '  {',
+    '    Date=01.01.26;',
+    '    Time=12:00:00;',
+    '    Modified=Yes;',
+    '    Version List=SYNTH;',
+    '  }',
+    '  PROPERTIES',
+    '  {',
+    '  }',
+    '  CODE',
+    '  {',
+    '    VAR',
+    "      Msg@1000 : TextConst 'ENU=Hello;RUS=Привет;@@@=Locked';",
+    '    BEGIN',
+    '    END.',
+    '  }',
+    '}',
+    '',
+  ].join('\r\n');
+
+  const mlPropertySyntheticText = [
+    'OBJECT Table 50997 Synthetic ML Properties',
+    '{',
+    '  OBJECT-PROPERTIES',
+    '  {',
+    '    Date=01.01.26;',
+    '    Time=12:00:00;',
+    '    Modified=Yes;',
+    '    Version List=SYNTH;',
+    '  }',
+    '  PROPERTIES',
+    '  {',
+    '    CaptionML=[ENU=Custom Entry;RUS=Пользовательская запись];',
+    '    ToolTipML=ENU=Inline tip;',
+    '    OptionCaptionML=[ENU=Opt1,Opt2;RUS=Опц1,Опц2;@@@=Locked];',
+    '  }',
+    '  FIELDS',
+    '  {',
+    '    { 1 ; ;Entry No. ;Integer ;CaptionML=ENU=Entry No. }',
+    '    { 2 ; ;Description ;Text50 ;CaptionML=[ENU=Item No.;RUS=Номер] }',
+    '  }',
+    '  KEYS',
+    '  {',
+    '  }',
+    '  CODE',
+    '  {',
+    '    BEGIN',
+    '    END.',
+    '  }',
+    '}',
+    '',
+  ].join('\r\n');
+
+  const mlNegativeSyntheticText = [
+    'OBJECT Table 50996 Synthetic ML Negative',
+    '{',
+    '  PROPERTIES',
+    '  {',
+    '  }',
+    '  FIELDS',
+    '  {',
+    '    { 1 ; ;No. ;Code20 ;OptionString=ENU=One }',
+    '  }',
+    '  KEYS',
+    '  {',
+    '  }',
+    '  CODE',
+    '  {',
+    '    PROCEDURE Check@1();',
+    '    BEGIN',
+    "      MESSAGE('ENU=test;RUS=тест');",
+    '    END;',
+    '    BEGIN',
+    '    END.',
+    '  }',
+    '}',
+    '',
+  ].join('\r\n');
+
   return {
     codeunit: real('codeunit', 'all_rules_codeunit/input/c50100 - All Rules Combined.txt'),
     codeunitCase: real('codeunitCase', 'case_empty_cleanup/input/c50035 - Case Cleanup.txt'),
@@ -334,6 +417,9 @@ function buildFixtures(tmp) {
     report: real('report', 'all_rules_report/input/r50102 - Custom Report.txt'),
     rdlSynthetic: synthetic('rdlSynthetic', rdlText),
     noRdlSynthetic: synthetic('noRdlSynthetic', noRdlText),
+    mlTextSynthetic: synthetic('mlTextSynthetic', textSyntheticText),
+    mlPropertySynthetic: synthetic('mlPropertySynthetic', mlPropertySyntheticText),
+    mlNegativeSynthetic: synthetic('mlNegativeSynthetic', mlNegativeSyntheticText),
   };
 }
 
@@ -368,6 +454,18 @@ function validateQueries(tmp, treeSitter) {
 
   const caps = (scm, key) => captures.get(scm).get(key) || [];
   const count = (scm, key, name) => caps(scm, key).filter((c) => c.name === name).length;
+  const captureText = (key, c) => {
+    if (c.start[0] !== c.end[0]) return '';
+    const lines = fixtureText[key].split(/\r?\n/);
+    const line = lines[c.start[0]] || '';
+    return Buffer.from(line, 'utf8').subarray(c.start[1], c.end[1]).toString('utf8');
+  };
+  const constantTexts = (key) =>
+    caps('highlights.scm', key).filter((c) => c.name === 'constant').map((c) => captureText(key, c));
+  const constantOnLine = (key, line, text) =>
+    caps('highlights.scm', key).some(
+      (c) => c.name === 'constant' && c.start[0] === line && captureText(key, c) === text,
+    );
 
   // highlights.scm
   const hlKeys = ['codeunit', 'codeunitCase', 'table', 'report'];
@@ -375,6 +473,77 @@ function validateQueries(tmp, treeSitter) {
   for (const name of ['keyword', 'comment', 'string', 'number', 'type', 'function', 'variable', 'property', 'operator', 'punctuation.bracket', 'punctuation.delimiter']) {
     check('highlights.scm', `non-empty @${name} captures`, hlNames.has(name));
   }
+
+  // Structured language codes in TextConst and *ML metadata properties
+  const realCodeunitConstants = constantTexts('codeunit');
+  check(
+    'highlights.scm',
+    'real codeunit: TextConst ENU/RUS language codes captured as @constant',
+    realCodeunitConstants.includes('ENU') && realCodeunitConstants.includes('RUS'),
+    realCodeunitConstants.join(','),
+  );
+  const realTableConstants = constantTexts('table');
+  check(
+    'highlights.scm',
+    'real table: unbracketed CaptionML language code captured as @constant',
+    realTableConstants.includes('ENU'),
+    realTableConstants.join(','),
+  );
+
+  const textLines = fixtureText.mlTextSynthetic.split(/\r?\n/);
+  const textConstLine = textLines.findIndex((l) => l.includes(': TextConst'));
+  const textConstConstants = constantTexts('mlTextSynthetic');
+  check(
+    'highlights.scm',
+    'synthetic TextConst: ENU, RUS and @@@ captured as @constant',
+    textConstLine >= 0 &&
+      ['ENU', 'RUS', '@@@'].every((code) => constantOnLine('mlTextSynthetic', textConstLine, code)),
+    textConstConstants.join(','),
+  );
+
+  const mlPropLines = fixtureText.mlPropertySynthetic.split(/\r?\n/);
+  const bracketCaptionLine = mlPropLines.findIndex((l) => l.includes('CaptionML=[ENU=Custom Entry;RUS='));
+  const unbracketedTooltipLine = mlPropLines.findIndex((l) => l.includes('ToolTipML=ENU='));
+  const unbracketedFieldCaptionLine = mlPropLines.findIndex((l) => l.includes('CaptionML=ENU=Entry No.'));
+  const bracketFieldCaptionLine = mlPropLines.findIndex((l) => l.includes('CaptionML=[ENU=Item No.;RUS='));
+  const mlPropConstants = constantTexts('mlPropertySynthetic');
+  check(
+    'highlights.scm',
+    'synthetic bracketed CaptionML: ENU and RUS captured as @constant',
+    bracketCaptionLine >= 0 &&
+      constantOnLine('mlPropertySynthetic', bracketCaptionLine, 'ENU') &&
+      constantOnLine('mlPropertySynthetic', bracketCaptionLine, 'RUS'),
+    mlPropConstants.join(','),
+  );
+  check(
+    'highlights.scm',
+    'synthetic bracketed OptionCaptionML: ENU, RUS and @@@ captured as @constant',
+    mlPropConstants.includes('@@@'),
+    mlPropConstants.join(','),
+  );
+  check(
+    'highlights.scm',
+    'synthetic unbracketed *ML properties: ENU captured as @constant',
+    unbracketedTooltipLine >= 0 &&
+      constantOnLine('mlPropertySynthetic', unbracketedTooltipLine, 'ENU') &&
+      unbracketedFieldCaptionLine >= 0 &&
+      constantOnLine('mlPropertySynthetic', unbracketedFieldCaptionLine, 'ENU'),
+    mlPropConstants.join(','),
+  );
+  check(
+    'highlights.scm',
+    'synthetic bracketed field CaptionML: ENU and RUS captured as @constant',
+    bracketFieldCaptionLine >= 0 &&
+      constantOnLine('mlPropertySynthetic', bracketFieldCaptionLine, 'ENU') &&
+      constantOnLine('mlPropertySynthetic', bracketFieldCaptionLine, 'RUS'),
+    mlPropConstants.join(','),
+  );
+  check(
+    'highlights.scm',
+    'negative: MESSAGE string and OptionString=ENU=One produce zero @constant captures',
+    count('highlights.scm', 'mlNegativeSynthetic', 'constant') === 0,
+    String(count('highlights.scm', 'mlNegativeSynthetic', 'constant')),
+  );
 
   // outline.scm
   check('outline.scm', 'codeunit: @item and @name captured', count('outline.scm', 'codeunit', 'item') > 0 && count('outline.scm', 'codeunit', 'name') > 0);

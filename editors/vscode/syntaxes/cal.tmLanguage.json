@@ -91,6 +91,7 @@
       "patterns": [
         { "include": "#property-trigger" },
         { "include": "#property-text" },
+        { "include": "#property-inline-ml" },
         { "include": "#property-inline-text" },
         { "include": "#property-name" },
         { "include": "#statement" }
@@ -103,6 +104,7 @@
         { "include": "#code-block" },
         { "include": "#block-comment" },
         { "include": "#procedure-declaration" },
+        { "include": "#text-const" },
         { "include": "#string" },
         { "include": "#quoted-identifier" },
         { "include": "#anchor" },
@@ -133,10 +135,55 @@
       "endCaptures": {
         "1": { "name": "punctuation.section.brackets.cal" }
       },
+      "contentName": "string.unquoted.property.cal",
+      "patterns": [
+        { "include": "#property-text-entry" },
+        { "include": "#property-text-plain-entry" }
+      ]
+    },
+    "property-text-entry": {
+      "begin": "\\s*((?:[A-Z]{3}|@@@))(=)",
+      "beginCaptures": {
+        "1": { "name": "variable.other.language-code.cal" },
+        "2": { "name": "keyword.operator.cal" }
+      },
+      "end": "(;)|(?=\\](?=\\s*(?:;|\\}|$)))",
+      "endCaptures": {
+        "1": { "name": "punctuation.separator.language-entry.cal" }
+      },
+      "contentName": "string.unquoted.property.cal",
+      "patterns": [
+        { "include": "#property-text-quoted-value" }
+      ]
+    },
+    "property-text-plain-entry": {
+      "begin": "(?=[^;\\s\\]])",
+      "end": "(;)|(?=\\](?=\\s*(?:;|\\}|$)))",
+      "endCaptures": {
+        "1": { "name": "punctuation.separator.language-entry.cal" }
+      },
       "contentName": "string.unquoted.property.cal"
     },
+    "property-text-quoted-value": {
+      "begin": "\\G\"",
+      "end": "\"(?!\")",
+      "name": "string.unquoted.property.cal",
+      "patterns": [
+        { "match": "\"\"", "name": "string.unquoted.property.cal" }
+      ]
+    },
+    "property-inline-ml": {
+      "match": "\\b(\\w+(?i:ML))\\s*(=)(?:\\s*((?:[A-Z]{3}|@@@))(=))?((?:\\{[^};\\n]*\\}|[^;}\\n])*)",
+      "captures": {
+        "1": { "name": "support.type.property-name.cal" },
+        "2": { "name": "keyword.operator.cal" },
+        "3": { "name": "variable.other.language-code.cal" },
+        "4": { "name": "keyword.operator.cal" },
+        "5": { "name": "string.unquoted.property.cal" }
+      }
+    },
     "property-inline-text": {
-      "match": "(?i)\\b(\\w+ML|OptionString|Caption|Description|ToolTip|Version List)\\s*(=)([^;}\\n]*)",
+      "match": "(?i)\\b(OptionString|Caption|Description|ToolTip|Version List)\\s*(=)([^;}\\n]*)",
       "captures": {
         "1": { "name": "support.type.property-name.cal" },
         "2": { "name": "keyword.operator.cal" },
@@ -220,6 +267,57 @@
     "string": {
       "match": "'(?:[^']|'')*'",
       "name": "string.quoted.single.cal"
+    },
+    "text-const": {
+      "begin": "(?i)(?<!\\.)\\b(TextConst)\\b\\s*(')",
+      "beginCaptures": {
+        "1": { "name": "keyword.other.builtintypes.cal" },
+        "2": { "name": "string.quoted.single.cal" }
+      },
+      "end": "'(?!')",
+      "endCaptures": {
+        "0": { "name": "string.quoted.single.cal" }
+      },
+      "contentName": "string.quoted.single.cal",
+      "patterns": [
+        { "include": "#text-const-entry" },
+        { "include": "#text-const-plain-entry" }
+      ]
+    },
+    "text-const-entry": {
+      "begin": "\\s*((?:[A-Z]{3}|@@@))(=)",
+      "beginCaptures": {
+        "1": { "name": "variable.other.language-code.cal" },
+        "2": { "name": "keyword.operator.cal" }
+      },
+      "end": "(;)|(?='(?!'))",
+      "endCaptures": {
+        "1": { "name": "punctuation.separator.language-entry.cal" }
+      },
+      "contentName": "string.quoted.single.cal",
+      "patterns": [
+        { "include": "#text-const-quoted-value" },
+        { "match": "''", "name": "string.quoted.single.cal" }
+      ]
+    },
+    "text-const-plain-entry": {
+      "begin": "(?=''|[^';\\s])",
+      "end": "(;)|(?='(?!'))",
+      "endCaptures": {
+        "1": { "name": "punctuation.separator.language-entry.cal" }
+      },
+      "contentName": "string.quoted.single.cal",
+      "patterns": [
+        { "match": "''", "name": "string.quoted.single.cal" }
+      ]
+    },
+    "text-const-quoted-value": {
+      "begin": "\\G\"",
+      "end": "\"(?!\")|(?='(?!'))",
+      "name": "string.quoted.single.cal",
+      "patterns": [
+        { "match": "\"\"|''", "name": "string.quoted.single.cal" }
+      ]
     },
     "quoted-identifier": {
       "match": "\"(?:[^\"]|\"\")*\"",

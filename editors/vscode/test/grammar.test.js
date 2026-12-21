@@ -269,6 +269,44 @@ function expectKeyField(doc, line, text) {
   expectPlain(doc, line, text);
 }
 
+const LANGUAGE_CODE = 'variable.other.language-code.cal';
+const ENTRY_SEPARATOR = 'punctuation.separator.language-entry.cal';
+const OPERATOR = 'keyword.operator.cal';
+const STRING = 'string.quoted.single.cal';
+const PROPERTY_STRING = 'string.unquoted.property.cal';
+const PROPERTY_NAME = 'support.type.property-name.cal';
+const BRACKETS = 'punctuation.section.brackets.cal';
+const BLOCK = 'punctuation.section.block.cal';
+const LANGUAGE_COLORS = {
+  [LANGUAGE_CODE]: '#4FC1FF',
+  [OPERATOR]: '#D4D4D4',
+  [ENTRY_SEPARATOR]: '#D4D4D4',
+  [BRACKETS]: '#D4D4D4',
+  [BLOCK]: '#D4D4D4',
+  [STRING]: '#CE9178',
+  [PROPERTY_STRING]: '#CE9178',
+  [PROPERTY_NAME]: '#9CDCFE',
+};
+
+function expectDarkColor(doc, line, text, scope, occurrence = 0) {
+  const token = expectToken(doc, line, text, scope, occurrence);
+  const dark = require('../package.json').contributes.configurationDefaults['editor.tokenColorCustomizations']['[*Dark*]'];
+  const rule = findRule(dark, scope);
+  assert.ok(rule, `missing [*Dark*] rule for ${scope}`);
+  assert.equal(rule.settings.foreground, LANGUAGE_COLORS[scope], `Dark+ color for "${text}" on line ${line + 1}`);
+  return token;
+}
+
+function languageCodes(doc) {
+  return doc.tokens.flat().filter((token) => token.scopes.includes(LANGUAGE_CODE)).map((token) => token.text);
+}
+
+function tokenStartingAt(doc, line, col) {
+  const token = doc.tokens[line].find((t) => t.start === col);
+  assert.ok(token, `no token starts at column ${col} on line ${line + 1}`);
+  return token;
+}
+
 describe('C/AL TextMate grammar', () => {
   describe('object header and structure', () => {
     it('highlights the OBJECT header', async () => {
@@ -341,7 +379,11 @@ describe('C/AL TextMate grammar', () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, 'TextConst');
       expectToken(doc, line, 'TextConst', 'keyword.other.builtintypes.cal');
-      expectToken(doc, line, "'ENU=Do BEGIN IF it''s {x} // y'", 'string.quoted.single.cal');
+      expectToken(doc, line, 'ENU', LANGUAGE_CODE);
+      expectToken(doc, line, '=', OPERATOR);
+      expectToken(doc, line, 'Do BEGIN IF it', STRING);
+      expectToken(doc, line, "''", STRING);
+      expectToken(doc, line, 's {x} // y', STRING);
     });
 
     it('treats a { comment inside BEGIN...END as a comment, not as code', async () => {
@@ -518,14 +560,19 @@ describe('C/AL TextMate grammar', () => {
       const ml = lineNumber(doc, 'CaptionML=[');
       expectToken(doc, ml, 'CaptionML', 'support.type.property-name.cal');
       expectToken(doc, ml, '[', 'punctuation.section.brackets.cal');
-      expectToken(doc, ml, 'ENU=Name,DEU=Name', 'string.unquoted.property.cal');
+      expectToken(doc, ml, 'ENU', LANGUAGE_CODE);
+      expectToken(doc, ml, '=', OPERATOR, 1);
+      expectToken(doc, ml, 'Name,DEU=Name', PROPERTY_STRING);
       const option = lineNumber(doc, 'OptionString=Title');
       expectToken(doc, option, 'OptionString', 'support.type.property-name.cal');
       expectToken(doc, option, 'Title Case,Trim', 'string.unquoted.property.cal');
       const editable = lineNumber(doc, 'Editable=No');
       expectToken(doc, editable, 'Editable', 'support.type.property-name.cal');
       expectPlain(doc, editable, 'No');
-      expectToken(doc, lineNumber(doc, 'ToolTipML='), 'ENU=Begin here @456', 'string.unquoted.property.cal');
+      const tip = lineNumber(doc, 'ToolTipML=');
+      expectToken(doc, tip, 'ENU', LANGUAGE_CODE);
+      expectToken(doc, tip, '=', OPERATOR, 1);
+      expectToken(doc, tip, 'Begin here @456', PROPERTY_STRING);
       expectToken(doc, lineNumber(doc, 'SourceExpr='), 'FORMAT', 'entity.name.function.cal');
     });
 
@@ -671,7 +718,8 @@ END;`);
         [decl, 'ResidualRoundingErr', 'variable.other.declaration.cal', '#9CDCFE'],
         [decl, '@1008', 'constant.other.anchor.cal', '#707880'],
         [decl, 'TextConst', 'keyword.other.builtintypes.cal', '#569CD6'],
-        [decl, "'ENU=Residual'", 'string.quoted.single.cal', '#CE9178'],
+        [decl, 'ENU', 'variable.other.language-code.cal', '#4FC1FF'],
+        [decl, '=', 'keyword.operator.cal', '#D4D4D4'],
         [decl, '// Post VAT', 'comment.line.double-slash.cal', '#6A9955'],
         [lineNumber(doc, 'IF UseCurrFactorOnly'), 'IF', 'keyword.control.cal', '#C586C0'],
         [lineNumber(doc, 'Counter := Counter + 1'), '1', 'constant.numeric.cal', '#B5CEA8'],
@@ -681,6 +729,7 @@ END;`);
         assert.ok(rule, `missing [*Dark*] rule for ${token.scope}`);
         assert.equal(rule.settings.foreground, color, `Dark+ color for "${text}" on line ${line + 1}`);
       }
+      expectDarkColor(doc, decl, 'Residual', 'string.quoted.single.cal', 1);
     });
 
     it('keeps string and comment colors on embedded @123', async () => {
@@ -709,6 +758,383 @@ END;`);
         'type:cal': '#4EC9B0',
         'keyword:cal': '#569CD6',
       });
+    });
+  });
+
+  describe('language codes in TextConst and *ML properties', () => {
+    it('highlights every language entry of a single-line TextConst', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50400 Single Line
+{
+  CODE
+  {
+    PROCEDURE Single@1();
+    VAR
+      Msg@1000 : TextConst '@@@=%1 = Doc No.;ENU=Proceed with %1?;RUS=Продолжить для %1?';
+    BEGIN
+    END;
+  }
+}`);
+      const line = lineNumber(doc, 'TextConst');
+      expectToken(doc, line, 'TextConst', 'keyword.other.builtintypes.cal');
+      expectDarkColor(doc, line, '@@@', LANGUAGE_CODE);
+      expectDarkColor(doc, line, '=', OPERATOR, 0);
+      expectDarkColor(doc, line, '%1 = Doc No.', STRING);
+      expectToken(doc, line, '=', STRING, 1);
+      expectDarkColor(doc, line, ';', ENTRY_SEPARATOR, 0);
+      expectDarkColor(doc, line, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, line, '=', OPERATOR, 2);
+      expectDarkColor(doc, line, 'Proceed with %1?', STRING);
+      expectDarkColor(doc, line, ';', ENTRY_SEPARATOR, 1);
+      expectDarkColor(doc, line, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, line, '=', OPERATOR, 3);
+      expectDarkColor(doc, line, 'Продолжить для %1?', STRING);
+      assert.deepEqual(languageCodes(doc), ['@@@', 'ENU', 'RUS']);
+    });
+
+    it('keeps multiline TextConst values as strings, including quoted ; = RUS= and escapes', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50401 Multiline
+{
+  CODE
+  {
+    PROCEDURE Multi@1();
+    VAR
+      Msg@1000 : TextConst '@@@={Locked};
+        ENU="Value; with = sign; RUS=fake; ""q"" and ''s''";
+        RUS=Значение ''%1''';
+    BEGIN
+    END;
+  }
+}`);
+      const first = lineNumber(doc, "TextConst '@@@");
+      expectDarkColor(doc, first, '@@@', LANGUAGE_CODE);
+      expectDarkColor(doc, first, '=', OPERATOR);
+      expectDarkColor(doc, first, '{Locked}', STRING);
+      expectDarkColor(doc, first, ';', ENTRY_SEPARATOR);
+
+      const quoted = lineNumber(doc, 'ENU="Value');
+      expectDarkColor(doc, quoted, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, quoted, '=', OPERATOR, 0);
+      expectDarkColor(doc, quoted, 'Value; with = sign; RUS=fake; ', STRING);
+      expectToken(doc, quoted, '=', STRING, 1);
+      expectToken(doc, quoted, '=', STRING, 2);
+      expectToken(doc, quoted, 'RUS', STRING);
+      expectToken(doc, quoted, 'fake', STRING);
+      expectDarkColor(doc, quoted, '""', STRING, 0);
+      expectDarkColor(doc, quoted, '""', STRING, 1);
+      expectDarkColor(doc, quoted, "''", STRING, 0);
+      expectDarkColor(doc, quoted, "''", STRING, 1);
+      expectDarkColor(doc, quoted, ';', STRING, 0);
+      expectDarkColor(doc, quoted, ';', STRING, 1);
+      expectDarkColor(doc, quoted, ';', STRING, 2);
+      expectDarkColor(doc, quoted, ';', ENTRY_SEPARATOR, 3);
+
+      const last = lineNumber(doc, 'RUS=Значение');
+      expectDarkColor(doc, last, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, last, '=', OPERATOR);
+      expectDarkColor(doc, last, 'Значение ', STRING);
+      expectDarkColor(doc, last, '%1', STRING);
+      assert.equal(tokenStartingAt(doc, last, doc.lines[last].lastIndexOf("'")).scope, STRING);
+      const outside = tokenStartingAt(doc, last, doc.lines[last].lastIndexOf(';'));
+      assert.ok(!outside.scopes.includes(STRING), `statement ; after the literal is inside a string: [${outside.scopes}]`);
+      assert.deepEqual(languageCodes(doc), ['@@@', 'ENU', 'RUS']);
+    });
+
+    it('opens a quoted value only directly after the entry =', async () => {
+      const text = await tokenize(`OBJECT Codeunit 50403 Mid Quotes
+{
+  CODE
+  {
+    PROCEDURE Quotes@1();
+    VAR
+      Msg@1000 : TextConst 'ENU=Say "x";RUS=Ok"';
+    BEGIN
+    END;
+  }
+}`);
+      const line = lineNumber(text, 'TextConst');
+      expectDarkColor(text, line, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(text, line, '=', OPERATOR, 0);
+      expectDarkColor(text, line, 'Say "x"', STRING);
+      expectDarkColor(text, line, ';', ENTRY_SEPARATOR);
+      expectDarkColor(text, line, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(text, line, '=', OPERATOR, 1);
+      expectDarkColor(text, line, 'Ok"', STRING);
+      assert.deepEqual(languageCodes(text), ['ENU', 'RUS']);
+
+      const ml = await tokenize(`OBJECT Table 50411 Mid Quotes ML
+{
+  PROPERTIES
+  {
+    CaptionML=[ENU=Say "x";DEU=Ja"];
+  }
+}`);
+      const caption = lineNumber(ml, 'CaptionML=[');
+      expectDarkColor(ml, caption, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(ml, caption, 'Say "x"', PROPERTY_STRING);
+      expectDarkColor(ml, caption, ';', ENTRY_SEPARATOR);
+      expectDarkColor(ml, caption, 'DEU', LANGUAGE_CODE);
+      expectDarkColor(ml, caption, 'Ja"', PROPERTY_STRING);
+      assert.deepEqual(languageCodes(ml), ['ENU', 'DEU']);
+    });
+
+    it('handles case-insensitive keyword, empty literal and empty entry', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50402 Edge Cases
+{
+  CODE
+  {
+    PROCEDURE Edge@1();
+    VAR
+      Lower@1000 : textconst 'ENU=ok';
+      Empty@1001 : TextConst '';
+      Gap@1002 : TextConst 'ENU=;RUS=Привет';
+      LeadQuote@1003 : TextConst 'ENU=''%1'' must not be empty.;RUS=''%1'' пусто';
+    BEGIN
+    END;
+  }
+}`);
+      const lower = lineNumber(doc, 'Lower@1000');
+      expectToken(doc, lower, 'textconst', 'keyword.other.builtintypes.cal');
+      expectDarkColor(doc, lower, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, lower, '=', OPERATOR);
+      expectDarkColor(doc, lower, 'ok', STRING);
+
+      const empty = lineNumber(doc, 'Empty@1001');
+      expectToken(doc, empty, 'TextConst', 'keyword.other.builtintypes.cal');
+      expectDarkColor(doc, empty, "'", STRING, 0);
+      expectDarkColor(doc, empty, "'", STRING, 1);
+
+      const gap = lineNumber(doc, 'Gap@1002');
+      expectDarkColor(doc, gap, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, gap, '=', OPERATOR, 0);
+      expectDarkColor(doc, gap, ';', ENTRY_SEPARATOR, 0);
+      expectDarkColor(doc, gap, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, gap, '=', OPERATOR, 1);
+      expectDarkColor(doc, gap, 'Привет', STRING);
+
+      const leadQuote = lineNumber(doc, 'LeadQuote@1003');
+      expectDarkColor(doc, leadQuote, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, leadQuote, '=', OPERATOR, 0);
+      expectDarkColor(doc, leadQuote, "''", STRING, 0);
+      expectDarkColor(doc, leadQuote, '%1', STRING, 0);
+      expectDarkColor(doc, leadQuote, ';', ENTRY_SEPARATOR, 0);
+      expectDarkColor(doc, leadQuote, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, leadQuote, '=', OPERATOR, 1);
+      expectDarkColor(doc, leadQuote, ' пусто', STRING);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'ENU', 'RUS', 'ENU', 'RUS']);
+    });
+
+    it('highlights bracketed *ML properties with multiline, comma and quoted values', async () => {
+      const doc = await tokenize(`OBJECT Table 50410 Bracketed ML
+{
+  PROPERTIES
+  {
+    CaptionML=[ENU="Entry; ""x"" = ] RUS=fake";DEU=Nr.];
+    ToolTipML=[ENU=Begin case;
+               DEU=Anfang];
+    OptionCaptionML=[ENU=Title Case,Trim;RUS=Регистр,Обрезать];
+  }
+}`);
+      const caption = lineNumber(doc, 'CaptionML=[');
+      expectDarkColor(doc, caption, 'CaptionML', PROPERTY_NAME);
+      expectDarkColor(doc, caption, '[', BRACKETS);
+      expectDarkColor(doc, caption, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, caption, '=', OPERATOR, 1);
+      expectDarkColor(doc, caption, 'Entry; ', PROPERTY_STRING);
+      expectDarkColor(doc, caption, ';', ENTRY_SEPARATOR, 1);
+      expectDarkColor(doc, caption, '""', PROPERTY_STRING, 0);
+      expectDarkColor(doc, caption, 'x', PROPERTY_STRING);
+      expectDarkColor(doc, caption, ']', PROPERTY_STRING, 0);
+      expectToken(doc, caption, '=', PROPERTY_STRING, 2);
+      expectDarkColor(doc, caption, 'RUS', PROPERTY_STRING);
+      expectDarkColor(doc, caption, 'fake', PROPERTY_STRING);
+      expectDarkColor(doc, caption, 'DEU', LANGUAGE_CODE);
+      expectDarkColor(doc, caption, '=', OPERATOR, 4);
+      expectDarkColor(doc, caption, 'Nr.', PROPERTY_STRING);
+      expectDarkColor(doc, caption, ']', BRACKETS, 1);
+
+      const tip = lineNumber(doc, 'ToolTipML=[');
+      expectDarkColor(doc, tip, 'ToolTipML', PROPERTY_NAME);
+      expectDarkColor(doc, tip, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, tip, '=', OPERATOR, 1);
+      expectDarkColor(doc, tip, 'Begin case', PROPERTY_STRING);
+      expectDarkColor(doc, tip, ';', ENTRY_SEPARATOR);
+      const tipLast = lineNumber(doc, 'DEU=Anfang');
+      expectDarkColor(doc, tipLast, 'DEU', LANGUAGE_CODE);
+      expectDarkColor(doc, tipLast, '=', OPERATOR);
+      expectDarkColor(doc, tipLast, 'Anfang', PROPERTY_STRING);
+      expectDarkColor(doc, tipLast, ']', BRACKETS);
+
+      const option = lineNumber(doc, 'OptionCaptionML=[');
+      expectDarkColor(doc, option, 'OptionCaptionML', PROPERTY_NAME);
+      expectDarkColor(doc, option, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, option, 'Title Case,Trim', PROPERTY_STRING);
+      expectDarkColor(doc, option, ';', ENTRY_SEPARATOR);
+      expectDarkColor(doc, option, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, option, 'Регистр,Обрезать', PROPERTY_STRING);
+      expectDarkColor(doc, option, ']', BRACKETS);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'DEU', 'ENU', 'DEU', 'ENU', 'RUS']);
+    });
+
+    it('highlights unbracketed single-line *ML values and keeps the field brace and separator outside', async () => {
+      const doc = await tokenize(`OBJECT Table 50420 Unbracketed ML
+{
+  FIELDS
+  {
+    { 1   ;   ;No.                 ;Code20        ;CaptionML=ENU=Entry No. }
+  }
+  PROPERTIES
+  {
+    ToolTipML=ENU=Begin here @456;
+    CaptionML=@@@={Locked};
+  }
+}`);
+      const field = lineNumber(doc, 'CaptionML=ENU=Entry No.');
+      expectDarkColor(doc, field, 'CaptionML', PROPERTY_NAME);
+      expectDarkColor(doc, field, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, field, '=', OPERATOR, 1);
+      expectDarkColor(doc, field, 'Entry No.', PROPERTY_STRING);
+      expectDarkColor(doc, field, '}', BLOCK);
+
+      const tip = lineNumber(doc, 'ToolTipML=ENU=');
+      expectDarkColor(doc, tip, 'ToolTipML', PROPERTY_NAME);
+      expectDarkColor(doc, tip, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, tip, '=', OPERATOR, 1);
+      expectDarkColor(doc, tip, 'Begin here @456', PROPERTY_STRING);
+      expectDarkColor(doc, tip, '@456', PROPERTY_STRING);
+
+      const locked = lineNumber(doc, 'CaptionML=@@@');
+      expectDarkColor(doc, locked, '@@@', LANGUAGE_CODE);
+      expectDarkColor(doc, locked, '=', OPERATOR, 1);
+      expectDarkColor(doc, locked, '{Locked}', PROPERTY_STRING);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'ENU', '@@@']);
+    });
+
+    it('does not highlight language codes in ordinary strings', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50430 Neg Strings
+{
+  CODE
+  {
+    PROCEDURE Neg@1();
+    VAR
+      Msg@1000 : Text;
+    BEGIN
+      MESSAGE('ENU=test;RUS=тест');
+      Msg := '@@@=1;ENU=2';
+      MESSAGE('TextConst ''ENU=test''');
+    END;
+  }
+}`);
+      expectToken(doc, lineNumber(doc, "MESSAGE('ENU=test"), "'ENU=test;RUS=тест'", STRING);
+      expectToken(doc, lineNumber(doc, "Msg := '@@@"), "'@@@=1;ENU=2'", STRING);
+      expectToken(doc, lineNumber(doc, "MESSAGE('TextConst"), "'TextConst ''ENU=test'''", STRING);
+      assert.deepEqual(languageCodes(doc), []);
+    });
+
+    it('does not highlight language codes in comments', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50431 Neg Comments
+{
+  CODE
+  {
+    PROCEDURE Neg@1();
+    BEGIN
+      // TextConst 'ENU=test'
+      { TextConst 'ENU=test' }
+    END;
+  }
+}`);
+      const lineComment = lineNumber(doc, '// TextConst');
+      expectToken(doc, lineComment, "// TextConst 'ENU=test'", 'comment.line.double-slash.cal');
+      const blockComment = lineNumber(doc, '{ TextConst');
+      expectToken(doc, blockComment, '{', 'comment.block.cal');
+      expectToken(doc, blockComment, 'ENU', 'comment.block.cal');
+      assert.deepEqual(languageCodes(doc), []);
+    });
+
+    it('keeps fake codes inside a TextConst value, including continuation lines and uncoded text', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50440 Fake Codes
+{
+  CODE
+  {
+    PROCEDURE Fake@1();
+    VAR
+      Msg@1000 : TextConst 'ENU=Set ABC=123
+        DEF=456;RUS=Ok';
+      Plain@1001 : TextConst 'Plain text ABC=1';
+    BEGIN
+    END;
+  }
+}`);
+      const first = lineNumber(doc, "TextConst 'ENU=Set");
+      expectDarkColor(doc, first, 'ENU', LANGUAGE_CODE);
+      expectDarkColor(doc, first, '=', OPERATOR, 0);
+      expectDarkColor(doc, first, 'Set ABC=123', STRING);
+      expectToken(doc, first, '=', STRING, 1);
+
+      const continuation = lineNumber(doc, 'DEF=456');
+      expectDarkColor(doc, continuation, 'DEF=456', STRING);
+      expectDarkColor(doc, continuation, ';', ENTRY_SEPARATOR);
+      expectDarkColor(doc, continuation, 'RUS', LANGUAGE_CODE);
+      expectDarkColor(doc, continuation, '=', OPERATOR, 1);
+      expectDarkColor(doc, continuation, 'Ok', STRING);
+
+      const plain = lineNumber(doc, 'Plain@1001');
+      expectDarkColor(doc, plain, 'Plain text ABC=1', STRING);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'RUS']);
+    });
+
+    it('keeps fake codes inside bracketed *ML values', async () => {
+      const doc = await tokenize(`OBJECT Table 50441 Fake ML
+{
+  PROPERTIES
+  {
+    CaptionML=[Plain ABC=1];
+    OptionCaptionML=[ENU=case begin,@456;RUS=Ок];
+  }
+}`);
+      const plain = lineNumber(doc, 'CaptionML=[Plain');
+      expectDarkColor(doc, plain, 'Plain ABC=1', PROPERTY_STRING);
+      const option = lineNumber(doc, 'OptionCaptionML=[');
+      expectDarkColor(doc, option, 'case begin,@456', PROPERTY_STRING);
+      assert.deepEqual(languageCodes(doc), ['ENU', 'RUS']);
+    });
+
+    it('does not highlight language codes in non-ML properties', async () => {
+      const doc = await tokenize(`OBJECT Table 50450 Plain Properties
+{
+  PROPERTIES
+  {
+    OptionString=ENU=One,RUS=Two;
+    Caption=ENU=Plain;
+  }
+}`);
+      const option = lineNumber(doc, 'OptionString=');
+      expectDarkColor(doc, option, 'OptionString', PROPERTY_NAME);
+      expectDarkColor(doc, option, 'ENU=One,RUS=Two', PROPERTY_STRING);
+      const caption = lineNumber(doc, 'Caption=');
+      expectDarkColor(doc, caption, 'Caption', PROPERTY_NAME);
+      expectDarkColor(doc, caption, 'ENU=Plain', PROPERTY_STRING);
+      assert.deepEqual(languageCodes(doc), []);
+    });
+
+    it('does not treat TextConst assignments or members as declarations', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50460 Identifiers
+{
+  CODE
+  {
+    PROCEDURE Ids@1();
+    BEGIN
+      Rec.TextConst := 'ENU=1';
+      TextConst := 'ENU=1';
+    END;
+  }
+}`);
+      const member = lineNumber(doc, (l) => l.trim().startsWith('Rec.TextConst'));
+      expectPlain(doc, member, 'TextConst');
+      expectDarkColor(doc, member, "'ENU=1'", STRING);
+      const assign = lineNumber(doc, (l) => l.trim().startsWith('TextConst :='));
+      expectPlain(doc, assign, 'TextConst');
+      expectDarkColor(doc, assign, "'ENU=1'", STRING);
+      assert.deepEqual(languageCodes(doc), []);
     });
   });
 

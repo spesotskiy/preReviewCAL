@@ -13,6 +13,11 @@
  *   2: brace_close
  *   3: rdl_content
  *   4: wordlayout_content
+ *   5: recovery_anchor
+ *   6: ml_language_code
+ *   7: textconst_value
+ *   8: ml_bracket_text
+ *   9: ml_inline_text
  *
  * Structural braces take priority over nested { ... } block comments whenever
  * the parser is actually expecting a structural brace. That lets '{' be a
@@ -27,6 +32,11 @@ enum TokenType {
   RDL_CONTENT = 3,
   WORDLAYOUT_CONTENT = 4,
   RECOVERY_ANCHOR = 5,
+  ML_LANGUAGE_CODE = 6,
+  TEXTCONST_VALUE = 7,
+  ML_BRACKET_TEXT = 8,
+  ML_INLINE_TEXT = 9,
+  TOKEN_COUNT = 10,
 };
 
 void *tree_sitter_cal_external_scanner_create(void) {
@@ -268,9 +278,342 @@ static bool is_space(int32_t ch) {
          ch == '\f' || ch == '\v';
 }
 
+/*
+ * Match a language code (three uppercase ASCII letters or "@@@") immediately
+ * followed by '='. '=' is NOT consumed; the grammar matches it as an immediate
+ * delimiter. Leading whitespace/newlines at the entry start have already been
+ * skipped with skip=true by the caller. On failure *consumed_prefix reports
+ * how many characters were tentatively consumed (1..3) so a value scanner can
+ * continue from the current position and still include them in its token.
+ */
+static bool try_language_code(TSLexer *lexer, int *consumed_prefix,
+                              char *consumed_chars) {
+  int consumed = 0;
+  bool matched = false;
+
+  if (lexer->lookahead == '@') {
+    advance_char(lexer);
+    consumed_chars[consumed] = '@';
+    consumed++;
+    if (lexer->lookahead == '@') {
+      advance_char(lexer);
+      consumed_chars[consumed] = '@';
+      consumed++;
+      if (lexer->lookahead == '@') {
+        advance_char(lexer);
+        consumed_chars[consumed] = '@';
+        consumed++;
+        lexer->mark_end(lexer);
+        matched = (lexer->lookahead == '=');
+      }
+    }
+  } else {
+    for (int i = 0; i < 3; i++) {
+      int32_t ch = lexer->lookahead;
+      if (!(ch >= 'A' && ch <= 'Z')) {
+        break;
+      }
+      advance_char(lexer);
+      consumed_chars[consumed] = (char)ch;
+      consumed++;
+    }
+    if (consumed == 3) {
+      lexer->mark_end(lexer);
+      matched = (lexer->lookahead == '=');
+    }
+  }
+
+  *consumed_prefix = consumed;
+  return matched;
+}
+
+static bool is_structural_recovery_word(const char *word) {
+  static const char *const words[] = {
+      "OBJECT",   "PROPERTIES", "FIELDS",     "KEYS",         "FIELDGROUPS",
+      "CONTROLS", "DATASET",    "ELEMENTS",   "REQUESTPAGE",  "LABELS",
+      "MENUNODES", "MENUS",     "CODE",       "RDLDATA",      "WORDLAYOUT",
+      "BEGIN",    "END",        "PROCEDURE",  "LOCAL",        "EVENT",
+      "VAR",
+  };
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+    if (strcmp(word, words[i]) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/*
+ * Scan a TextConst value. Comments ({...}, //...), '=', ';', newlines, braces
+ * etc. inside the value are literal text. An unescaped single quote or ';'
+ * terminates the token and is left for the grammar. A value starting with '"'
+ * treats ';', '=', ']', comments and fake language codes inside the quotes as
+ * literal content (with "" and '' escapes) until the closing '"'.
+ */
+static bool scan_textconst_value(TSLexer *lexer, int prefix_len) {
+  bool started = prefix_len > 0;
+  bool in_quotes = false;
+
+  if (!started) {
+    int32_t ch = lexer->lookahead;
+    if (ch == 0 || ch == ';') {
+      return false;
+    }
+    if (ch == '\'') {
+      lexer->mark_end(lexer);
+      advance_char(lexer);
+      if (lexer->lookahead == '\'') {
+        advance_char(lexer);
+        started = true;
+      } else {
+        return false;
+      }
+    } else if (ch == '"') {
+      in_quotes = true;
+      advance_char(lexer);
+      started = true;
+    }
+  }
+
+  for (;;) {
+    if (is_eof(lexer) || lexer->lookahead == 0) {
+      break;
+    }
+    int32_t ch = lexer->lookahead;
+
+    if (in_quotes) {
+      if (ch == '"') {
+        advance_char(lexer);
+        if (lexer->lookahead == '"') {
+          advance_char(lexer);
+        } else {
+          in_quotes = false;
+        }
+        started = true;
+        continue;
+      }
+      if (ch == '\'') {
+        lexer->mark_end(lexer);
+        advance_char(lexer);
+        if (lexer->lookahead == '\'') {
+          advance_char(lexer);
+          started = true;
+          continue;
+        }
+        lexer->result_symbol = TEXTCONST_VALUE;
+        return true;
+      }
+      advance_char(lexer);
+      started = true;
+      continue;
+    }
+
+    if (ch == ';') {
+      break;
+    }
+    if (ch == '\'') {
+      if (!started) {
+        return false;
+      }
+      lexer->mark_end(lexer);
+      advance_char(lexer);
+      if (lexer->lookahead == '\'') {
+        advance_char(lexer);
+        started = true;
+        continue;
+      }
+      lexer->result_symbol = TEXTCONST_VALUE;
+      return true;
+    }
+
+    advance_char(lexer);
+    started = true;
+  }
+
+  if (!started) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = TEXTCONST_VALUE;
+  return true;
+}
+
+/*
+ * Scan text inside a bracketed *ML property value ([...]). Stops before an
+ * unquoted ';' or the outer ']' (leaving the delimiter for the grammar).
+ * Double-quoted text treats ';', '=', ']' as literal content ("" escapes),
+ * commas are ordinary text, and nested [...] in unquoted text is tracked so
+ * a "[1]" inside the value cannot close the outer bracket early.
+ */
+static bool scan_ml_bracket_text(TSLexer *lexer, int prefix_len) {
+  bool started = prefix_len > 0;
+  bool in_quotes = false;
+  int depth = 0;
+
+  if (!started) {
+    int32_t ch = lexer->lookahead;
+    if (ch == 0 || ch == ';' || ch == ']') {
+      return false;
+    }
+    if (ch == '"') {
+      in_quotes = true;
+      advance_char(lexer);
+      started = true;
+    }
+  }
+
+  for (;;) {
+    if (is_eof(lexer) || lexer->lookahead == 0) {
+      break;
+    }
+    int32_t ch = lexer->lookahead;
+
+    if (in_quotes) {
+      if (ch == '"') {
+        advance_char(lexer);
+        if (lexer->lookahead == '"') {
+          advance_char(lexer);
+        } else {
+          in_quotes = false;
+        }
+      } else {
+        advance_char(lexer);
+      }
+      started = true;
+      continue;
+    }
+
+    if (ch == ';') {
+      break;
+    }
+    if (ch == ']') {
+      if (depth > 0) {
+        depth--;
+        advance_char(lexer);
+        started = true;
+        continue;
+      }
+      break;
+    }
+    if (ch == '[') {
+      depth++;
+      advance_char(lexer);
+      started = true;
+      continue;
+    }
+    if (ch == '"') {
+      in_quotes = true;
+      advance_char(lexer);
+      started = true;
+      continue;
+    }
+
+    advance_char(lexer);
+    started = true;
+  }
+
+  if (!started) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = ML_BRACKET_TEXT;
+  return true;
+}
+
+/*
+ * Scan an unbracketed, single-line *ML value (e.g. CaptionML=ENU=Item No. }).
+ * Stops before ';', '}', '\r' or '\n' so the outer entry/property terminator
+ * is not consumed. Double-quoted text allows ';' and '}' inside ("" escapes).
+ */
+static bool scan_ml_inline_text(TSLexer *lexer, int prefix_len,
+                                bool allow_open_bracket) {
+  bool started = prefix_len > 0;
+  bool in_quotes = false;
+
+  if (!started) {
+    int32_t ch = lexer->lookahead;
+    if (ch == 0 || ch == ';' || ch == '}' || ch == '\r' || ch == '\n' ||
+        (!allow_open_bracket && ch == '[')) {
+      return false;
+    }
+    if (ch == '"') {
+      in_quotes = true;
+      advance_char(lexer);
+      started = true;
+    }
+  }
+
+  for (;;) {
+    if (is_eof(lexer) || lexer->lookahead == 0) {
+      break;
+    }
+    int32_t ch = lexer->lookahead;
+    if (ch == '\r' || ch == '\n') {
+      break;
+    }
+
+    if (in_quotes) {
+      if (ch == '"') {
+        advance_char(lexer);
+        if (lexer->lookahead == '"') {
+          advance_char(lexer);
+        } else {
+          in_quotes = false;
+        }
+      } else {
+        advance_char(lexer);
+      }
+      started = true;
+      continue;
+    }
+
+    if (ch == ';' || ch == '}') {
+      break;
+    }
+    if (ch == '"') {
+      in_quotes = true;
+      advance_char(lexer);
+      started = true;
+      continue;
+    }
+
+    advance_char(lexer);
+    started = true;
+  }
+
+  if (!started) {
+    return false;
+  }
+  lexer->mark_end(lexer);
+  lexer->result_symbol = ML_INLINE_TEXT;
+  return true;
+}
+
 bool tree_sitter_cal_external_scanner_scan(void *payload, TSLexer *lexer,
                                            const bool *valid_symbols) {
   (void)payload;
+
+  bool all_valid = true;
+  for (int i = 0; i < TOKEN_COUNT; i++) {
+    if (!valid_symbols[i]) {
+      all_valid = false;
+      break;
+    }
+  }
+
+  /* When scanning a value directly after '=' (ML_LANGUAGE_CODE is not valid),
+   * preserve leading spaces as part of the value (e.g. TextConst 'ENU= '). */
+  if (!all_valid && !valid_symbols[ML_LANGUAGE_CODE]) {
+    if (valid_symbols[TEXTCONST_VALUE]) {
+      return scan_textconst_value(lexer, 0);
+    }
+    if (valid_symbols[ML_BRACKET_TEXT]) {
+      return scan_ml_bracket_text(lexer, 0);
+    }
+    if (valid_symbols[ML_INLINE_TEXT]) {
+      return scan_ml_inline_text(lexer, 0, true);
+    }
+  }
 
   bool crossed_newline = false;
 
@@ -284,6 +627,72 @@ bool tree_sitter_cal_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   if (is_eof(lexer) || lexer->lookahead == 0) {
     return false;
+  }
+
+  /* Language codes and structured TextConst / *ML string content. Skipped in
+   * the all-valid error-recovery state so ordinary tokens are not misread. */
+  if (!all_valid) {
+    int prefix_consumed = 0;
+    char prefix_chars[4] = {0, 0, 0, 0};
+    if (valid_symbols[ML_LANGUAGE_CODE]) {
+      if (try_language_code(lexer, &prefix_consumed, prefix_chars)) {
+        lexer->result_symbol = ML_LANGUAGE_CODE;
+        return true;
+      }
+      /*
+       * Live-editing recovery for an unclosed TextConst: when a segment
+       * starts on a new line and the next token is a standalone structural
+       * keyword or the closing '}' of an entry, do not swallow the rest of
+       * the file as TextConst text. Returning false lets tree-sitter report
+       * a missing quote and resume parsing at that structural boundary.
+       */
+      if (crossed_newline && valid_symbols[TEXTCONST_VALUE]) {
+        if (prefix_consumed == 0 && lexer->lookahead == '}') {
+          return false;
+        }
+        char word[17];
+        int word_len = 0;
+        for (int i = 0; i < prefix_consumed && word_len < 16; i++) {
+          int32_t c = (unsigned char)prefix_chars[i];
+          if (c >= 'a' && c <= 'z') {
+            c = c - 'a' + 'A';
+          }
+          word[word_len++] = (char)c;
+        }
+        while (word_len < 16 && !is_eof(lexer) && lexer->lookahead != 0 &&
+               is_ident_char(lexer->lookahead)) {
+          int32_t c = lexer->lookahead;
+          if (c >= 'a' && c <= 'z') {
+            c = c - 'a' + 'A';
+          }
+          word[word_len++] = (c < 128) ? (char)c : '?';
+          advance_char(lexer);
+          prefix_consumed++;
+        }
+        word[word_len] = '\0';
+        int32_t after = lexer->lookahead;
+        bool standalone = is_eof(lexer) || after == 0 || after == '\r' ||
+                          after == '\n' || after == ';' || after == '.';
+        if (word_len > 0 && standalone && is_structural_recovery_word(word)) {
+          return false;
+        }
+      }
+    }
+    if (valid_symbols[TEXTCONST_VALUE]) {
+      if (scan_textconst_value(lexer, prefix_consumed)) {
+        return true;
+      }
+    }
+    if (valid_symbols[ML_BRACKET_TEXT]) {
+      if (scan_ml_bracket_text(lexer, prefix_consumed)) {
+        return true;
+      }
+    }
+    if (valid_symbols[ML_INLINE_TEXT]) {
+      if (scan_ml_inline_text(lexer, prefix_consumed, false)) {
+        return true;
+      }
+    }
   }
 
   /* Recovery anchor for an unclosed BEGIN block at a line-start procedure or

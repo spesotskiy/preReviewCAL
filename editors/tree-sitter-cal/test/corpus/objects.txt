@@ -77,10 +77,15 @@ OBJECT Table 50100 Custom Entry
     (metadata_section
       (metadata_section_name)
       (brace_open)
-      (property
-        (identifier)
-        (property_value
-          (bracket_value)))
+      (ml_property
+        (ml_property_name)
+        (ml_bracket_value
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))
+          (ml_bracket_entry
+            (ml_language_code)
+            (ml_bracket_text))))
       (trigger
         (identifier)
         (trigger_body
@@ -140,10 +145,15 @@ OBJECT Table 50100 Custom Entry
                         (identifier)
                         (member_access))))))
               (kw_end))))
-        (property
-          (identifier)
-          (property_value
-            (bracket_value)))
+        (ml_property
+          (ml_property_name)
+          (ml_bracket_value
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))
+            (ml_bracket_entry
+              (ml_language_code)
+              (ml_bracket_text))))
         (brace_close))
       (brace_close))
     (metadata_section

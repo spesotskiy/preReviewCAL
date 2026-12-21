@@ -8,6 +8,10 @@
 (block_comment) @comment
 (string_literal) @string
 (textconst_string) @string
+(textconst_value) @string
+(ml_bracket_text) @string
+(ml_inline_text) @string
+(ml_language_code) @constant
 (number) @number
 (boolean) @boolean
 (quoted_identifier) @variable
@@ -44,12 +48,14 @@
 
 (type_ref name: (identifier) @type)
 (type_ref name: (quoted_identifier) @type)
+(kw_textconst) @type
 (object_type) @type
 
 (attribute name: (identifier) @attribute)
 
 (property name: (identifier) @property)
 (property name: (version_list_keyword) @property)
+(ml_property name: (ml_property_name) @property)
 
 (procedure_declaration name: (identifier) @function)
 (trigger name: (identifier) @function)

@@ -53,6 +53,10 @@ module.exports = grammar({
     $.rdl_content,
     $.wordlayout_content,
     $.recovery_anchor,
+    $.ml_language_code,
+    $.textconst_value,
+    $.ml_bracket_text,
+    $.ml_inline_text,
   ],
 
   word: $ => $.identifier,
@@ -99,11 +103,11 @@ module.exports = grammar({
       field('name', $.metadata_section_name),
       $.brace_open,
       repeat(choice(
-        seq(optional(choice($.property, $.trigger)), ';'),
+        seq(optional(choice($.property, $.ml_property, $.trigger)), ';'),
         $.metadata_section,
         $.metadata_entry,
       )),
-      optional(choice($.property, $.trigger)),
+      optional(choice($.property, $.ml_property, $.trigger)),
       $.brace_close,
     ),
 
@@ -132,6 +136,7 @@ module.exports = grammar({
     _entry_item: $ => choice(
       $.trigger,
       $.property,
+      $.ml_property,
       $.metadata_value,
     ),
 
@@ -139,6 +144,46 @@ module.exports = grammar({
       field('name', choice($.identifier, $.version_list_keyword)),
       '=',
       field('value', $.property_value),
+    ),
+
+    ml_property_name: $ => token(prec(1, /[A-Za-z_][A-Za-z0-9_]*[Mm][Ll]/)),
+
+    ml_property: $ => seq(
+      field('name', $.ml_property_name),
+      '=',
+      field('value', choice($.ml_bracket_value, $.ml_inline_value)),
+    ),
+
+    ml_bracket_value: $ => seq(
+      '[',
+      optional(seq(
+        $._ml_bracket_segment,
+        repeat(seq(token.immediate(';'), optional($._ml_bracket_segment))),
+      )),
+      optional(token.immediate(/[ \t]+/)),
+      token.immediate(']'),
+    ),
+
+    _ml_bracket_segment: $ => choice(
+      $.ml_bracket_entry,
+      $.ml_bracket_text,
+    ),
+
+    ml_bracket_entry: $ => seq(
+      field('language', $.ml_language_code),
+      token.immediate('='),
+      optional(field('value', $.ml_bracket_text)),
+    ),
+
+    ml_inline_value: $ => choice(
+      $.ml_inline_entry,
+      $.ml_inline_text,
+    ),
+
+    ml_inline_entry: $ => seq(
+      field('language', $.ml_language_code),
+      token.immediate('='),
+      optional(field('value', $.ml_inline_text)),
     ),
 
     trigger: $ => seq(
@@ -168,7 +213,6 @@ module.exports = grammar({
     _value_atom: $ => choice(
       $.string_literal,
       $.quoted_identifier,
-      $.textconst_string,
       $.number,
       $.identifier,
       $.bracket_value,
@@ -189,7 +233,6 @@ module.exports = grammar({
       repeat(choice(
         $.string_literal,
         $.quoted_identifier,
-        $.textconst_string,
         $.number,
         $.identifier,
         $.bracket_value,
@@ -361,6 +404,7 @@ module.exports = grammar({
       repeat($._type_modifier),
       choice(
         $.array_type,
+        seq(field('name', $.kw_textconst), optional($.textconst_string)),
         seq($._simple_type, repeat($._type_modifier)),
       ),
     ),
@@ -405,7 +449,6 @@ module.exports = grammar({
         seq('[', $.number, ']'),
         $.number,
         $.string_literal,
-        $.textconst_string,
         $.quoted_identifier,
       )),
     ),
@@ -646,7 +689,26 @@ module.exports = grammar({
     // one line as a single-line token for live-editing error recovery.
     string_literal: $ => /'(?:''|[^'\r\n])*'?/,
 
-    textconst_string: $ => /'(?:''|[^'])*'/,
+    textconst_string: $ => seq(
+      "'",
+      optional(seq(
+        $._textconst_segment,
+        repeat(seq(token.immediate(';'), optional($._textconst_segment))),
+      )),
+      optional(token.immediate(/[ \t]+/)),
+      token.immediate("'"),
+    ),
+
+    _textconst_segment: $ => choice(
+      $.ml_entry,
+      $.textconst_value,
+    ),
+
+    ml_entry: $ => seq(
+      field('language', $.ml_language_code),
+      token.immediate('='),
+      optional(field('value', $.textconst_value)),
+    ),
 
     quoted_identifier: $ => /"(?:""|[^"\r\n])*"?/,
 
@@ -707,6 +769,7 @@ module.exports = grammar({
     kw_runonclient: $ => keyword('RUNONCLIENT'),
     kw_securityfiltering: $ => keyword('SECURITYFILTERING'),
     kw_temporary: $ => keyword('TEMPORARY'),
+    kw_textconst: $ => keyword('TEXTCONST'),
     kw_var: $ => keyword('VAR'),
     kw_withevents: $ => keyword('WITHEVENTS'),
   },
