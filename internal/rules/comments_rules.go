@@ -2,7 +2,6 @@ package rules
 
 import (
 	"regexp"
-	"sort"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -86,44 +85,24 @@ func runCommentedCodeAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
-		stepOut, removedLines, removals, diagsA := removeCommentedCodeDetailed(body, changed, cfg, obj, fileBaseOffset)
-		aEdits := make([]textEdit, 0, len(removals))
-		for _, r := range removals {
-			aEdits = append(aEdits, textEdit{start: r.start, end: r.end, newText: ""})
+		// Both passes can use the original coordinates: removing standalone
+		// comments changes neither executable tokens nor protected markers.
+		_, _, edits, diags := removeCommentedCodeDetailed(body, changed, cfg, obj, fileBaseOffset)
+		absolute := func(ed textEdit) TextEdit {
+			return TextEdit{Start: fileBaseOffset + ed.start, End: fileBaseOffset + ed.end}
 		}
-		nextChanged := remapChangedLines(changed, removedLines)
-		_, bEdits, diagsB := removeEmptyMarkerPairsDetailed(stepOut, nextChanged, cfg, obj, fileBaseOffset)
-		if len(diagsB) > 0 && len(removedLines) > 0 {
-			lines := splitLinesKeepEOL(body)
-			origOfOut := make([]int, 0, len(lines))
-			for ln := 1; ln <= len(lines); ln++ {
-				if !removedLines[ln] {
-					origOfOut = append(origOfOut, ln)
-				}
+		for i, d := range diags {
+			title := "Remove commented-out code"
+			if d.MessageKey == i18n.MsgCAL035RemovedBlockComments {
+				title = "Remove standalone block comment"
 			}
-			baseLine := obj.LineOfOffset(fileBaseOffset)
-			for i := range diagsB {
-				rel := diagsB[i].Line - baseLine + 1
-				if rel >= 1 && rel <= len(origOfOut) {
-					newLine := baseLine + origOfOut[rel-1] - 1
-					diagsB[i].Line = newLine
-					if s, e := rawLineSpanInRaw(obj.Raw, newLine); s >= 0 && e > s {
-						diagsB[i].Start, diagsB[i].End = s, e
-					}
-				}
-			}
+			all = append(all, attachDiagnosticFix(d, title, absolute(edits[i])))
 		}
-		finalEdits := composeTextEdits(body, aEdits, bEdits)
-		abs := make([]TextEdit, len(finalEdits))
-		for i, ed := range finalEdits {
-			abs[i] = TextEdit{
-				Start:   fileBaseOffset + ed.start,
-				End:     fileBaseOffset + ed.end,
-				NewText: ed.newText,
-			}
+		_, markers, pairs := removeEmptyMarkerPairsDetailed(body, changed, cfg, obj, fileBaseOffset)
+		for i, d := range pairs {
+			all = append(all, attachDiagnosticFix(d, "Remove empty code-marker pair",
+				absolute(markers[2*i]), absolute(markers[2*i+1])))
 		}
-		all = append(all, attachCAL035Fixes(diagsA, abs)...)
-		all = append(all, attachCAL035Fixes(diagsB, abs)...)
 	}
 
 	for _, tr := range obj.Triggers {
@@ -162,24 +141,10 @@ func runCommentedCodeAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 	return all
 }
 
-func attachCAL035Fixes(diags []Diagnostic, edits []TextEdit) []Diagnostic {
-	for i := range diags {
-		title := "Remove commented-out code"
-		switch diags[i].MessageKey {
-		case i18n.MsgCAL035RemovedBlockComments:
-			title = "Remove standalone block comment"
-		case i18n.MsgCAL035RemovedMarkerPairs:
-			title = "Remove empty code-marker pair"
-		}
-		diags[i] = attachDiagnosticFix(diags[i], title, edits...)
-	}
-	return diags
-}
-
 // stripInnerLineComment (task 5A) trims a nested "//..." tail off the text of
 // a "//" comment line, e.g. 'Do(); //STR13513 ANTONB 18.05.2020 ...' becomes
 // 'Do();', so the commented-code classifier can still see the trailing ';' / call.
-// String literals '...' (with '' escapes) and "..." (with "" escapes) are
+// String literals and quoted identifiers (including doubled quotes) are
 // respected: "//" inside quotes never cuts. A "//" immediately preceded by
 // ':' (http://, https:// URLs) is NOT treated as an inner comment start; the
 // scan continues past it and the original text is returned when nothing else
@@ -217,9 +182,26 @@ func stripInnerLineComment(s string) string {
 	return s
 }
 
-type commentedCodeRemoval struct {
-	start, end int
-	block      bool
+// Use the token boundaries rather than the first "//" on the line: that
+// text can also occur inside a multi-line block ending just before the token.
+func standaloneLineComment(body string, tok cal.Token) (string, bool) {
+	start := lineStartByte(body, tok.Start)
+	if !wsOnly(body[start:tok.Start]) || !wsOnly(body[tok.End:lineEndByte(body, tok.End)]) {
+		return "", false
+	}
+	return body[start:tok.End], true
+}
+
+// A trailing comment belongs to the block only when it closes the marker
+// immediately after "{". Never consume arbitrary prose or another change's tag.
+func matchingBlockMarker(block, tail string, markerRE *regexp.Regexp) bool {
+	first, _, _ := strings.Cut(block[1:len(block)-1], "\n")
+	tag, open, ok := parsePairedMarkerLine(strings.TrimSpace(first), markerRE)
+	if !ok || !open {
+		return false
+	}
+	endTag, endOpen, ok := parsePairedMarkerLine(strings.TrimSpace(tail), markerRE)
+	return ok && !endOpen && tag == endTag
 }
 
 // removeCommentedCode performs steps 1 & 2 of CAL035 (standalone {...} blocks
@@ -235,11 +217,11 @@ func removeCommentedCodeWithTokens(body string, tokens []cal.Token, changedLines
 	return out, removedLines, diags
 }
 
-func removeCommentedCodeDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []commentedCodeRemoval, []Diagnostic) {
+func removeCommentedCodeDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []textEdit, []Diagnostic) {
 	return removeCommentedCodeDetailedWithTokens(body, nil, changedLines, cfg, obj, fileBaseOffset)
 }
 
-func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []commentedCodeRemoval, []Diagnostic) {
+func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, map[int]bool, []textEdit, []Diagnostic) {
 	if strings.IndexByte(body, '{') == -1 && !strings.Contains(body, "//") {
 		return body, nil, nil, nil
 	}
@@ -260,22 +242,8 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 		return text
 	}
 
-	type span struct{ start, end int } // [start,end) byte ranges
-	var removals []commentedCodeRemoval
 	removedLines := map[int]bool{}
-	nBlock, nCode := 0, 0
-	firstBlockLine, firstCodeLine := 0, 0
-	firstBlockStart, firstBlockEnd := 0, 0
-	firstCodeStart, firstCodeEnd := 0, 0
-	markCode := func(ln int, tok cal.Token) {
-		removals = append(removals, commentedCodeRemoval{start: lineStart[ln-1], end: lineStart[ln]})
-		removedLines[ln] = true
-		if firstCodeLine == 0 || ln < firstCodeLine {
-			firstCodeLine = ln
-			firstCodeStart, firstCodeEnd = tok.Start, tok.End
-		}
-		nCode++
-	}
+	blocks := map[int]int{} // opening line -> closing line, inclusive
 	candidates := map[int]commentedCodeLine{}
 
 	if tokens == nil {
@@ -284,35 +252,33 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 	for _, tok := range tokens {
 		switch tok.Kind {
 		case cal.TokBlockComment:
+			// The lexer also emits a block token for an unterminated comment.
+			if !strings.HasSuffix(tok.Text, "}") || strings.Count(tok.Text, "{") != strings.Count(tok.Text, "}") {
+				continue
+			}
 			first := tok.Line
 			last := first + strings.Count(tok.Text, "\n")
-			// Standalone only: nothing but whitespace on its lines around it.
 			if !wsOnly(lineText(first)[:tok.Start-lineStart[first-1]]) {
 				continue
 			}
-			if !wsOnly(lineText(last)[tok.End-lineStart[last-1]:]) {
+			tail := lineText(last)[tok.End-lineStart[last-1]:]
+			if !wsOnly(tail) && (strings.ContainsRune(tail, '\r') || !matchingBlockMarker(tok.Text, tail, markerRE)) {
 				continue
 			}
 			if !linesAllChanged(changedLines, first, last) {
 				continue
 			}
-			removals = append(removals, commentedCodeRemoval{start: lineStart[first-1], end: lineStart[last], block: true})
+			blocks[first] = last
 			for ln := first; ln <= last; ln++ {
 				removedLines[ln] = true
 			}
-			if firstBlockLine == 0 || first < firstBlockLine {
-				firstBlockLine = first
-				firstBlockStart, firstBlockEnd = tok.Start, tok.End
-			}
-			nBlock++
 		case cal.TokLineComment:
 			ln := tok.Line
-			text := lineText(ln)
-			pos := strings.Index(text, "//")
-			if pos < 0 || !wsOnly(text[:pos]) {
+			text, ok := standaloneLineComment(body, tok)
+			if !ok {
 				continue // trailing comment on a code line: keep
 			}
-			content := strings.TrimSpace(text[pos+2:])
+			content := strings.TrimSpace(tok.Text[2:])
 			if markerRE.MatchString(text) {
 				continue // code marker: kept here, pair handling in step 3
 			}
@@ -322,7 +288,7 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 			codeCandidate := stripInnerLineComment(content)
 			if useClassifier {
 				if codeCandidate != "" && !strings.Contains(codeCandidate, "://") {
-					candidates[ln] = commentedCodeLine{ln: ln, cand: codeCandidate, tok: tok}
+					candidates[ln] = commentedCodeLine{ln: ln, cand: codeCandidate}
 				}
 				continue
 			}
@@ -330,7 +296,7 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 				continue
 			}
 			if codeCandidate != "" && !strings.Contains(codeCandidate, "://") && commentedRE.MatchString(codeCandidate) {
-				markCode(ln, tok)
+				removedLines[ln] = true
 			}
 		}
 	}
@@ -342,56 +308,47 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 		for ln := range removedLines {
 			transparent[ln] = true
 		}
-		for _, p := range emptyMarkerPairs(body, changedLines, cfg) {
+		for _, p := range emptyMarkerPairs(body, tokens, changedLines, cfg) {
 			transparent[p.openLine] = true
 			transparent[p.closeLine] = true
 		}
 		for _, run := range commentedCodeRuns(candidates, transparent, len(lines)) {
 			for _, c := range dropCommentedCodeRun(run, changedLines) {
-				markCode(c.ln, c.tok)
+				removedLines[c.ln] = true
 			}
 		}
-		sort.SliceStable(removals, func(a, b int) bool { return removals[a].start < removals[b].start })
 	}
 
-	out := body
+	// Emit one edit per diagnostic, in source order. Whole-line edits include
+	// indentation and EOL, while the visible range covers just the comment.
+	if len(removedLines) == 0 {
+		return body, removedLines, nil, nil
+	}
+	var edits []textEdit
 	var diags []Diagnostic
-	if len(removals) > 0 {
-		edits := make([]textEdit, 0, len(removals))
-		for _, r := range removals {
-			edits = append(edits, textEdit{start: r.start, end: r.end, newText: ""})
+	baseLine := obj.LineOfOffset(fileBaseOffset)
+	for first := 1; first <= len(lines); first++ {
+		if !removedLines[first] {
+			continue
 		}
-		out = applyTextEdits(body, edits)
-		baseLine := obj.LineOfOffset(fileBaseOffset)
-		if nBlock > 0 {
-			ln := baseLine
-			if firstBlockLine > 0 {
-				ln = baseLine + firstBlockLine - 1
+		last, block := blocks[first]
+		key, count := i18n.MsgCAL035RemovedBlockComments, 1
+		if !block {
+			last = first
+			for removedLines[last+1] && blocks[last+1] == 0 {
+				last++
 			}
-			spanStart, spanEnd := -1, -1
-			if firstBlockLine > 0 && firstBlockEnd > firstBlockStart {
-				spanStart, spanEnd = fileBaseOffset+firstBlockStart, fileBaseOffset+firstBlockEnd
-			}
-			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
-				ln, true,
-				i18n.MsgCAL035RemovedBlockComments, nBlock).withSpan(spanStart, spanEnd))
+			key, count = i18n.MsgCAL035RemovedCommentedCode, last-first+1
 		}
-		if nCode > 0 {
-			ln := baseLine
-			if firstCodeLine > 0 {
-				ln = baseLine + firstCodeLine - 1
-			}
-			spanStart, spanEnd := -1, -1
-			if firstCodeLine > 0 && firstCodeEnd > firstCodeStart {
-				spanStart, spanEnd = fileBaseOffset+firstCodeStart, fileBaseOffset+firstCodeEnd
-			}
-			diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
-				ln, true,
-				i18n.MsgCAL035RemovedCommentedCode, nCode).withSpan(spanStart, spanEnd))
-		}
+		start, end := lineStart[first-1], lineStart[last]
+		edits = append(edits, textEdit{start: start, end: end})
+		spanStart := end - len(strings.TrimLeft(body[start:end], " \t"))
+		spanEnd := start + len(strings.TrimRight(body[start:end], " \t\r\n"))
+		diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
+			baseLine+first-1, true, key, count).withSpan(fileBaseOffset+spanStart, fileBaseOffset+spanEnd))
+		first = last
 	}
-
-	return out, removedLines, removals, diags
+	return applyTextEdits(body, edits), removedLines, edits, diags
 }
 
 // commentedCodeLine is a pure "//" comment line that may hold commented-out code.
@@ -399,7 +356,6 @@ func removeCommentedCodeDetailedWithTokens(body string, tokens []cal.Token, chan
 type commentedCodeLine struct {
 	ln   int
 	cand string
-	tok  cal.Token
 }
 
 // maxCommentedCodeSpan bounds how many consecutive comment lines are joined when
@@ -859,7 +815,7 @@ type markerPair struct {
 // emptyMarkerPairs returns the matching marker pairs whose interior holds no code
 // and no protected comment. Step 2 never removes marker lines, code or protected
 // comments, so the pairs are the same before and after the commented-code removals.
-func emptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.Config) []markerPair {
+func emptyMarkerPairs(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config) []markerPair {
 	if !strings.Contains(body, "//") || (!strings.Contains(body, "<<") && !strings.Contains(body, ">>")) {
 		return nil
 	}
@@ -869,38 +825,35 @@ func emptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.Config
 	}
 	keepPrefix := cfg.Comments.KeepCommentPrefix
 
-	lines := splitLinesKeepEOL(body)
-
+	// Only real line-comment tokens can be markers. Scanning raw lines here
+	// would see marker-like text inside retained (including inline) blocks.
 	var markers []markerLine
 	protected := map[int]bool{}
-	for i, raw := range lines {
-		text, _ := splitLineEOL(raw)
-		trimmed := strings.TrimSpace(text)
-		if !strings.HasPrefix(trimmed, "//") || !wsOnly(text[:strings.Index(text, "//")]) {
+	codeLine := map[int]bool{}
+	if tokens == nil {
+		tokens = cal.Lex(body)
+	}
+	for _, tok := range tokens {
+		if !tok.IsTrivia() && tok.Kind != cal.TokEOF {
+			codeLine[tok.Line] = true
+		}
+		if tok.Kind != cal.TokLineComment {
 			continue
 		}
-		ln := i + 1
+		ln := tok.Line
+		text, ok := standaloneLineComment(body, tok)
+		if !ok {
+			continue
+		}
 		if markerRE.MatchString(text) {
 			if tag, isOpen, ok := parsePairedMarkerLine(text, markerRE); ok {
 				markers = append(markers, markerLine{line: ln, tag: tag, open: isOpen})
 			}
 			continue
 		}
-		content := strings.TrimSpace(trimmed[2:])
-		if keepPrefix != "" && strings.HasPrefix(content, keepPrefix) {
+		if keepPrefix != "" && strings.HasPrefix(strings.TrimSpace(tok.Text[2:]), keepPrefix) {
 			protected[ln] = true
 		}
-	}
-	if len(markers) == 0 {
-		return nil
-	}
-
-	codeLine := map[int]bool{}
-	for _, tok := range cal.Lex(body) {
-		if tok.IsTrivia() || tok.Kind == cal.TokEOF {
-			continue
-		}
-		codeLine[tok.Line] = true
 	}
 
 	var pairs []markerPair
@@ -937,7 +890,7 @@ func emptyMarkerPairs(body string, changedLines map[int]bool, cfg *config.Config
 }
 
 func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
-	pairs := emptyMarkerPairs(body, changedLines, cfg)
+	pairs := emptyMarkerPairs(body, nil, changedLines, cfg)
 	if len(pairs) == 0 {
 		return body, nil, nil
 	}
@@ -948,26 +901,21 @@ func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg 
 	}
 
 	edits := make([]textEdit, 0, 2*len(pairs))
-	firstPairLine := 0
+	diags := make([]Diagnostic, 0, len(pairs))
+	baseLine := obj.LineOfOffset(fileBaseOffset)
 	for _, p := range pairs {
 		edits = append(edits,
 			textEdit{start: lineStart[p.openLine-1], end: lineStart[p.openLine], newText: ""},
 			textEdit{start: lineStart[p.closeLine-1], end: lineStart[p.closeLine], newText: ""})
-		if firstPairLine == 0 || p.openLine < firstPairLine {
-			firstPairLine = p.openLine
-		}
+		// Highlight only the opening marker. The two markers are one atomic
+		// fix, independent of any diagnostics between them.
+		line, _ := splitLineEOL(lines[p.openLine-1])
+		start := fileBaseOffset + lineStart[p.openLine-1]
+		diags = append(diags, newDiag(config.RuleCommentedCode, SeverityInfo,
+			baseLine+p.openLine-1, true, i18n.MsgCAL035RemovedMarkerPairs, 1).
+			withSpan(start+strings.Index(line, "//"), start+len(line)))
 	}
-	out := applyTextEdits(body, edits)
-	ln := obj.LineOfOffset(fileBaseOffset)
-	if firstPairLine > 0 {
-		ln += firstPairLine - 1
-	}
-	// The caller (formatCodeBody) refines this range from the mapped original
-	// line because body offsets may have shifted after earlier cleanup passes.
-	diags := []Diagnostic{newDiag(config.RuleCommentedCode, SeverityInfo,
-		ln, true,
-		i18n.MsgCAL035RemovedMarkerPairs, len(pairs))}
-	return out, edits, diags
+	return applyTextEdits(body, edits), edits, diags
 }
 
 // rawLineSpanInRaw returns the byte range of the trimmed content of 1-based

@@ -718,8 +718,10 @@ func TestCommentsParserVersusCustomPatternExact(t *testing.T) {
 	if want := "BEGIN\r\n  Do();\r\nEND;\r\n"; got != want {
 		t.Errorf("parser must remove the multi-line call and the assignment:\n got: %q\nwant: %q", got, want)
 	}
-	if !hasDiag(diags, SeverityInfo, "removed 4 commented-out code line(s)") {
-		t.Errorf("expected count-4 diagnostic, got %+v", diags)
+	if len(diags) != 2 || diags[0].Line != 2 || diags[1].Line != 6 ||
+		!hasDiag(diags[:1], SeverityInfo, "removed 3 commented-out code line(s)") ||
+		!hasDiag(diags[1:], SeverityInfo, "removed 1 commented-out code line(s)") {
+		t.Errorf("expected separate diagnostics for the call and assignment, got %+v", diags)
 	}
 
 	custom := config.Default()
@@ -866,5 +868,75 @@ func TestCommentsClassifierAnalyzeFixParityAndIdempotency(t *testing.T) {
 	}
 	if hasDiagForRule(second.Diagnostics, config.RuleCommentedCode) {
 		t.Errorf("second ModeFix pass must be silent for CAL035, got %+v", second.Diagnostics)
+	}
+}
+
+func TestCAL035BlockMarkerBoundaries(t *testing.T) {
+	const open = "{// LCG AL CMN2125 30.05.2016 <<"
+	const close = "}// LCG AL CMN2125 30.05.2016 >>"
+	block := cmtBody("  "+open, "    // LCG MV KP342 22.12.2006 <<",
+		"    DoWork({nested} TRUE);", "    // LCG MV KP342 22.12.2006 >>", "  "+close, "  Active();")
+	for _, tc := range []struct {
+		name, input string
+		changed     map[int]bool
+	}{
+		{"different tag", strings.Replace(block, close, "}// LCG AL CMN111 30.05.2016 >>", 1), nil},
+		{"explanation", strings.Replace(block, close, "} // keep me", 1), nil},
+		{"inline before", strings.Replace(block, open, "Active(); "+open, 1), nil},
+		{"inline after", strings.Replace(block, close, "} Active();", 1), nil},
+		{"missing brace", strings.Replace(block, close, "", 1), nil},
+		{"nested unclosed", cmtBody("  {text {nested}"), nil},
+		{"marker text before closing brace", cmtBody("  {", "  // LCG AL CMN2125 30.05.2016 << } // text", "  // LCG AL CMN2125 30.05.2016 >>"), nil},
+		{"bare CR before live code", cmtBody("  //Old();\rActive();"), nil},
+		{"partial", block, map[int]bool{2: true, 3: true, 5: true, 6: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ds := runCommentRules(tc.input, tc.changed)
+			if got != tc.input || len(ds) != 0 {
+				t.Fatalf("unexpected cleanup %q / %+v", got, ds)
+			}
+		})
+	}
+	got, ds := runCommentRules(block, map[int]bool{2: true, 3: true, 4: true, 5: true, 6: true})
+	if got != cmtBody("  Active();") || len(ds) != 1 || ds[0].Line != 2 || ds[0].Start != strings.Index(block, open) || ds[0].End != strings.Index(block, close)+len(close) {
+		t.Fatalf("want one complete block, got %q / %+v", got, ds)
+	}
+}
+
+func TestCAL035IndependentMarkerPairsAndBlocks(t *testing.T) {
+	const first = "      // LCG AL CMN2125 30.05.2016 "
+	const second = "      // LCG MV KP342 22.12.2006 "
+	const blockA = "      {LCG MV CMN526 27.01.2006\n        Old();\n      }\n"
+	const blockB = "      { second }\n"
+	const code = "      //Old();\n"
+	const live = "      Active();\n"
+	const header = "OBJECT Codeunit 50100 Groups\n{\n  CODE\n  {\n    PROCEDURE A@1();\n    BEGIN\n"
+	const footer = "    END;\n  }\n}\n"
+	src := header + blockA + blockB + first + "<<\n" + code + first + ">>\n" + live + second + "<<\n" + second + ">>\n" + footer
+	cfg := onlyRuleConfig(config.RuleCommentedCode)
+	ds := analyzeMode(t, []byte(src), cfg, nil).Diagnostics
+	want := [][]string{{blockA}, {blockB}, {code}, {first + "<<\n", first + ">>\n"}, {second + "<<\n", second + ">>\n"}}
+	if len(ds) != len(want) {
+		t.Fatalf("got %d diagnostics, want %d", len(ds), len(want))
+	}
+	for i, parts := range want {
+		d := ds[i]
+		if d.Rule != config.RuleCommentedCode || len(d.Fixes) != 1 || len(d.Fixes[0].Edits) != len(parts) {
+			t.Fatalf("diagnostic %d: %+v", i, d)
+		}
+		expected := src
+		for _, part := range parts {
+			expected = strings.Replace(expected, part, "", 1)
+		}
+		if got := string(ApplyTextEditsBytes([]byte(src), d.Fixes[0].Edits)); got != expected {
+			t.Fatalf("fix %d: got %q, want %q", i, got, expected)
+		}
+	}
+	got := ApplyTextEditsBytes([]byte(src), CollectFixAllEdits(len(src), ds))
+	if string(got) != header+live+footer {
+		t.Fatalf("Fix All: %s", got)
+	}
+	if again := analyzeMode(t, got, cfg, nil).Diagnostics; len(again) != 0 {
+		t.Fatalf("second analysis: %+v", again)
 	}
 }
