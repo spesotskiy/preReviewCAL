@@ -83,7 +83,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleIdentifierCasing, Name: "identifier-casing", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 9, Scope: ScopeObject},
 	{ID: RuleTempPrefix, Name: "temp-prefix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleTextConstSuffix, Name: "textconst-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 5, Scope: ScopeObject},
-	{ID: RuleLocalVarOrder, Name: "local-var-order", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
+	{ID: RuleLocalVarOrder, Name: "local-var-order", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleCallParens, Name: "call-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 10, Scope: ScopeUnit},
 	{ID: RuleRedundantParens, Name: "redundant-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},
 	{ID: RuleRunTrigger, Name: "explicit-run-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 11, Scope: ScopeUnit},

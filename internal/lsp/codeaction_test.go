@@ -391,8 +391,7 @@ func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
 		}
 	}
 
-	// Verify the refactor rules do expose quickfixes (so their exclusion from
-	// source.fixAll is meaningful), including CAL013/CAL015 with autoFix=true.
+	// Both rules offer individual fixes even when Fix All cannot apply them.
 	quickActions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindQuickFix})
 	for _, code := range []string{config.RuleTempPrefix, config.RuleLocalVarOrder} {
 		if _, ok := findQuickFixByCode(quickActions, code); !ok {
@@ -429,17 +428,91 @@ func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
 	if !strings.Contains(applied, "CustL@1001 : TEMPORARY Record 18;") || strings.Contains(applied, "TempCustL") {
 		t.Fatalf("CAL013 refactor must be excluded from fixAll:\n%s", applied)
 	}
-	// CAL015 sorts records before scalars; fixAll must keep the original order.
-	if strings.Contains(applied, "TempCustL") ||
-		strings.Index(applied, "IntL@1000") > strings.Index(applied, "CustL@1001") ||
+	// CAL001 removes UnusedL first, so the overlapping CAL015 edit must wait.
+	if strings.Index(applied, "IntL@1000") > strings.Index(applied, "CustL@1001") ||
 		strings.Index(applied, "IntL@1000") > strings.Index(applied, "RecL@1004") {
-		t.Fatalf("CAL015 refactor must be excluded from fixAll:\n%s", applied)
+		t.Fatalf("CAL015 must be dropped when it overlaps CAL001:\n%s", applied)
 	}
 
 	c.shutdown(4)
 	c.notify("exit", nil)
 	if code := c.waitExit(); code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
+	}
+}
+
+const cal015FixAllDoc = `OBJECT Codeunit 50215 FixAll CAL015
+{
+  CODE
+  {
+    PROCEDURE Work@1();
+    VAR
+      IntL@1000 : Integer;
+      CustL@1001 : Record 18;
+    BEGIN
+      IntL := 1;
+      CustL.INIT;
+    END;
+  }
+}
+`
+
+func TestSourceFixAllCAL015(t *testing.T) {
+	for _, autoFix := range []bool{false, true} {
+		t.Run("autoFix="+strconv.FormatBool(autoFix), func(t *testing.T) {
+			cfg := config.AllDisabled()
+			cfg.SetRuleEnabled(config.RuleLocalVarOrder, true)
+			rc := cfg.Rules[config.RuleLocalVarOrder]
+			rc.AutoFix = &autoFix
+			cfg.Rules[config.RuleLocalVarOrder] = rc
+			c := startServer(t, func(s *Server) {
+				s.SetConfigLoader(lspConfigLoaderFor(cfg))
+				s.SetDebounce(0)
+			})
+			initializeServer(t, c, []string{"utf-16"}, "", nil)
+			uri := "file:///C:/work/fixall-cal015.txt"
+			p := openCodeActionDoc(t, c, uri, cal015FixAllDoc)
+			wantRange := Range{Start: Position{Line: 6, Character: 6}, End: Position{Line: 6, Character: 10}}
+			if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != config.RuleLocalVarOrder ||
+				p.Diagnostics[0].Severity != DiagnosticSeverityInformation || p.Diagnostics[0].Range != wantRange {
+				t.Fatalf("want one CAL015 information diagnostic on IntL, got %+v", p.Diagnostics)
+			}
+
+			fixAll := func(id int) []CodeAction {
+				return requestCodeAction(t, c, id, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+			}
+			actions := fixAll(2)
+			if !autoFix {
+				if len(actions) != 0 {
+					t.Fatalf("autoFix=false must not produce Fix All edits: %+v", actions)
+				}
+			} else {
+				want := TextEdit{
+					Range:   Range{Start: Position{Line: 6}, End: Position{Line: 8}},
+					NewText: "      CustL@1001 : Record 18;\n      IntL@1000 : Integer;\n",
+				}
+				if len(actions) != 1 || actions[0].Edit == nil {
+					t.Fatalf("expected one Fix All action with edits, got %+v", actions)
+				}
+				edits := actions[0].Edit.Changes[uri]
+				if len(edits) != 1 || edits[0] != want {
+					t.Fatalf("CAL015 edits = %+v, want [%+v]", edits, want)
+				}
+				applied := applyLSPEdits(t, cal015FixAllDoc, edits, PositionEncodingUTF16)
+				c.notify("textDocument/didChange", map[string]any{
+					"textDocument":   map[string]any{"uri": uri, "version": 2},
+					"contentChanges": []map[string]any{{"text": applied}},
+				})
+				if p := recvPublish(t, c); len(p.Diagnostics) != 0 || len(fixAll(3)) != 0 {
+					t.Fatalf("sorted VAR block must be clean: %+v", p.Diagnostics)
+				}
+			}
+			c.shutdown(4)
+			c.notify("exit", nil)
+			if code := c.waitExit(); code != 0 {
+				t.Fatalf("exit code = %d, want 0", code)
+			}
+		})
 	}
 }
 

@@ -240,10 +240,13 @@ func TestCategoryAndUnnecessaryInvariants(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{config.RuleNoWith, config.RuleNumericIDUniqueness} {
+	for _, id := range []string{config.RuleNoWith, config.RuleNumericIDUniqueness, config.RuleTempPrefix} {
 		if m := metaByID(t, id); m.Category != CategoryRefactor || !m.Fixable {
 			t.Errorf("%s: want CategoryRefactor and Fixable (excluded from source.fixAll), got %q fixable=%v", id, m.Category, m.Fixable)
 		}
+	}
+	if m := metaByID(t, config.RuleLocalVarOrder); m.Category != CategoryLint || m.DefaultSeverity != config.RuleSeverityInfo || !m.Fixable {
+		t.Errorf("CAL015: want CategoryLint, DefaultSeverity info and Fixable (opt-in source.fixAll), got %+v", m)
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 //
 // Only local VAR sections of CODE procedures and embedded triggers are
 // considered; global VAR sections, procedure parameters and the return
-// variable are never touched. A block is reordered (or warned about) only in
+// variable are never touched. A block is checked and reordered only in
 // diffscope.ModeFull: ModeSkip and ModePartial units are left completely
 // alone. Blocks with fewer than two declarations, with comments (// or
 // { ... }, which includes change-marker lines) inside the VAR block, or with
@@ -191,7 +191,7 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 
 	if !autoFix {
 		return nil, []Diagnostic{
-			newDiag(config.RuleLocalVarOrder, SeverityWarning, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).withSpan(spanStart, spanEnd),
+			newDiag(config.RuleLocalVarOrder, SeverityInfo, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).withSpan(spanStart, spanEnd),
 		}
 	}
 
@@ -205,7 +205,7 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 		NewText: b.String(),
 	}
 	if analyze {
-		d := newDiag(config.RuleLocalVarOrder, SeverityWarning, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).
+		d := newDiag(config.RuleLocalVarOrder, SeverityInfo, lineNum, false, i18n.MsgCAL015OutOfOrder, bad.Name).
 			withSpan(spanStart, spanEnd)
 		d = attachDiagnosticFix(d, "Sort local VAR declarations by type",
 			TextEdit{Start: edit.Start, End: edit.End, NewText: edit.NewText})

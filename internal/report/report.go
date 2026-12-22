@@ -197,7 +197,7 @@ func (b *Builder) AddFile(relPath string, sourceBytes []byte, res *rules.Result,
 				fs.FixCount++
 			} else if sev == string(rules.SeverityError) {
 				fs.ErrCount++
-			} else {
+			} else if sev == string(rules.SeverityWarning) {
 				fs.WarnCount++
 			}
 
