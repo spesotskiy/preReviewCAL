@@ -23,6 +23,7 @@ const (
 
 	// CAL031 - BEGIN/END placement.
 	MsgCAL031AdjustedBeginPlacement = "rule.cal031.adjusted-begin-placement"
+	MsgCAL031StatementAfterKeyword  = "rule.cal031.statement-after-keyword"
 	MsgCAL031FormattedInList        = "rule.cal031.formatted-in-list"
 	MsgCAL031RemovedBeginEnd        = "rule.cal031.removed-begin-end"
 
@@ -129,6 +130,12 @@ func init() {
 			RUS:        "скорректировано расположение BEGIN",
 			ProblemENU: "incorrect BEGIN placement",
 			ProblemRUS: "некорректное расположение BEGIN",
+		},
+		MsgCAL031StatementAfterKeyword: {
+			ENU:        "moved the statement after %s to the next line",
+			RUS:        "оператор после %s перенесён на следующую строку",
+			ProblemENU: "move the statement after %s to the next line",
+			ProblemRUS: "перенесите оператор после %s на следующую строку",
 		},
 		MsgCAL031FormattedInList: {
 			ENU:        "formatted multiline/long IN list",
