@@ -479,9 +479,8 @@ func parseOptionString(raw string) []string {
 	emit := func() {
 		v := strings.TrimSpace(cur.String())
 		cur.Reset()
-		if v != "" {
-			out = append(out, v)
-		}
+		// Empty members still occupy an ordinal in a NAV OptionString.
+		out = append(out, v)
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]

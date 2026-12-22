@@ -26,6 +26,7 @@
 - **Форматирование:** `textDocument/formatting` и `textDocument/rangeFormatting` (`format_on_save`), без удаления `CAL035`.
 - **Быстрые исправления и действия C/SIDE:** `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на заголовке `OBJECT`.
 - **Навигация, подсказки, рефакторинг и подсветка:** `documentSymbol` / `workspace/symbol`, `definition` / `references`, `hover`, `prepareRename` / `rename`, `completion` (включая шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `semanticTokens/full` и `range`.
+- [Подсказки для `Record.GET`](../../README.md#подсказки-для-recordget) показывают первичный ключ при наведении, активный аргумент при вводе и имена полей рядом с аргументами.
 
 ## Структура
 

@@ -159,6 +159,7 @@ type ServerCapabilities struct {
 	WorkspaceSymbolProvider         bool                   `json:"workspaceSymbolProvider,omitempty"`
 	DefinitionProvider              bool                   `json:"definitionProvider,omitempty"`
 	ReferencesProvider              bool                   `json:"referencesProvider,omitempty"`
+	SignatureHelpProvider           *SignatureHelpOptions  `json:"signatureHelpProvider,omitempty"`
 	HoverProvider                   bool                   `json:"hoverProvider,omitempty"`
 	RenameProvider                  *RenameOptions         `json:"renameProvider,omitempty"`
 	CompletionProvider              *CompletionOptions     `json:"completionProvider,omitempty"`
@@ -384,6 +385,29 @@ type HoverParams struct {
 type Hover struct {
 	Contents MarkupContent `json:"contents"`
 	Range    *Range        `json:"range,omitempty"`
+}
+
+// SignatureHelpOptions advertises the characters that update parameter hints.
+type SignatureHelpOptions struct {
+	TriggerCharacters   []string `json:"triggerCharacters"`
+	RetriggerCharacters []string `json:"retriggerCharacters,omitempty"`
+}
+
+type SignatureHelp struct {
+	Signatures      []SignatureInformation `json:"signatures"`
+	ActiveSignature int                    `json:"activeSignature"`
+	ActiveParameter int                    `json:"activeParameter"`
+}
+
+type SignatureInformation struct {
+	Label         string                 `json:"label"`
+	Documentation string                 `json:"documentation"`
+	Parameters    []ParameterInformation `json:"parameters"`
+}
+
+type ParameterInformation struct {
+	Label         string `json:"label"`
+	Documentation string `json:"documentation,omitempty"`
 }
 
 // RenameOptions is the server capability for renameProvider.

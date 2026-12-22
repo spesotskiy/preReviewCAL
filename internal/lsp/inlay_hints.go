@@ -44,8 +44,20 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 		return off >= reqStart && off <= reqEnd
 	}
 
+	var getConfigLoaded, hideGetHints bool
 	for _, ref := range doc.Model.References {
 		if ref == nil {
+			continue
+		}
+		if ref.Lower == "get" && ref.Builtin && ref.Start <= reqEnd && ref.Unit != nil && ref.Unit.BodyEnd >= reqStart {
+			if !getConfigLoaded {
+				loaded, _ := s.ResolveConfig(doc.Path)
+				hideGetHints = loaded.LSP.HideGetInlayHints
+				getConfigLoaded = true
+			}
+			if !hideGetHints {
+				hints = appendGetHints(hints, doc, ref, inRange)
+			}
 			continue
 		}
 		// Parameter-name hints for resolved procedure calls.
@@ -101,6 +113,27 @@ func (s *Server) handleInlayHint(ctx context.Context, params json.RawMessage) (a
 		hints = []InlayHint{}
 	}
 	return hints, nil
+}
+
+func appendGetHints(hints []InlayHint, doc *docSemantic, ref *semantic.Reference, inRange func(int) bool) []InlayHint {
+	key, ok := recordGetKey(ref)
+	if !ok {
+		return hints
+	}
+	tokens := ref.Unit.Significant
+	idx := sort.Search(len(tokens), func(i int) bool { return tokens[i].Start >= ref.Start })
+	for i, off := range getArgumentOffsets(tokens, idx) {
+		if i >= len(key.fields) || off < 0 || !inRange(off) {
+			continue
+		}
+		hints = append(hints, InlayHint{
+			Position:     doc.Conv.OffsetToPosition(off + doc.BOM),
+			Label:        cleanIdent(key.fields[i].Name) + ":",
+			Kind:         InlayHintKindParameter,
+			PaddingRight: true,
+		})
+	}
+	return hints
 }
 
 type inlayParam struct {

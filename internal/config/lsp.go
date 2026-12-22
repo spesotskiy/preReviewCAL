@@ -21,6 +21,8 @@ type LSPConfig struct {
 	// CategoryFormat rules (CAL030-CAL034). Formatting diagnostics are hidden
 	// by default; cleanup rules such as CAL035 remain visible either way.
 	ShowFormatDiagnostics bool `json:"showFormatDiagnostics"`
+	// HideGetInlayHints suppresses only the primary-key labels at Record.GET calls.
+	HideGetInlayHints bool `json:"hideGetInlayHints,omitempty"`
 	// FixScope selects the scope of source.fixAll and whole-document
 	// formatting: "diff" (default when empty) or "file".
 	FixScope string `json:"fixScope,omitempty"`
@@ -48,6 +50,7 @@ func MergeLSP(base LSPConfig, data []byte) (LSPConfig, error) {
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && string(trimmed) != "null" {
 		var raw struct {
 			ShowFormatDiagnostics *bool   `json:"showFormatDiagnostics"`
+			HideGetInlayHints     *bool   `json:"hideGetInlayHints"`
 			FixScope              *string `json:"fixScope"`
 		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
@@ -55,6 +58,9 @@ func MergeLSP(base LSPConfig, data []byte) (LSPConfig, error) {
 		}
 		if raw.ShowFormatDiagnostics != nil {
 			cfg.ShowFormatDiagnostics = *raw.ShowFormatDiagnostics
+		}
+		if raw.HideGetInlayHints != nil {
+			cfg.HideGetInlayHints = *raw.HideGetInlayHints
 		}
 		if raw.FixScope != nil {
 			scope := strings.ToLower(strings.TrimSpace(*raw.FixScope))
