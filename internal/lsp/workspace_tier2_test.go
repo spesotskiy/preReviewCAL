@@ -63,14 +63,20 @@ func checkTempPrefixQuickFix(t *testing.T, src string) {
 		if len(pub.Diagnostics) != 1 || pub.Diagnostics[0].Code != config.RuleTempPrefix {
 			t.Fatalf("expected one CAL013, got %+v", pub.Diagnostics)
 		}
-		actions := requestCodeAction(t, c, id, uri, pub.Diagnostics[0].Range, []string{CodeActionKindQuickFix})
+		actions := requestCodeAction(t, c, id, uri, pub.Diagnostics[0].Range, []string{CodeActionKindQuickFix, CodeActionKindSourceFixAllPreReviewCAL})
 		fix, ok := findQuickFixByCode(actions, config.RuleTempPrefix)
 		if ok != wantFix {
 			t.Fatalf("want CAL013 fix %t, got %+v for %+v", wantFix, actions, pub.Diagnostics)
 		}
+		all, hasAll := findActionByKind(actions, CodeActionKindSourceFixAllPreReviewCAL)
+		if hasAll != wantFix {
+			t.Fatalf("want CAL013 Fix All %t, got %+v", wantFix, actions)
+		}
 		if ok {
-			if got := applyLSPEdits(t, src, fix.Edit.Changes[uri], PositionEncodingUTF16); got != strings.ReplaceAll(src, "Buffer", "TempBuffer") {
-				t.Fatalf("unexpected CAL013 result:\n%s", got)
+			for _, action := range []CodeAction{fix, all} {
+				if got := applyLSPEdits(t, src, action.Edit.Changes[uri], PositionEncodingUTF16); got != strings.ReplaceAll(src, "Buffer", "TempBuffer") {
+					t.Fatalf("unexpected CAL013 %s result:\n%s", action.Kind, got)
+				}
 			}
 		}
 	}

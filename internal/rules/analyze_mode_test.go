@@ -716,7 +716,7 @@ func TestCollectFixAllEditsAtomicAndFiltering(t *testing.T) {
 			{Start: 9, End: 10, NewText: "Z"},
 		}}}},
 		{Rule: config.RuleIdentifierCasing, Fixes: []Fix{{Title: "third", Edits: []TextEdit{{Start: 0, End: 1, NewText: "Q"}}}}},
-		{Rule: config.RuleTempPrefix, Fixes: []Fix{{Title: "refactor", Edits: []TextEdit{{Start: 12, End: 13, NewText: "R"}}}}},
+		{Rule: config.RuleTextConstSuffix, Fixes: []Fix{{Title: "refactor", Edits: []TextEdit{{Start: 12, End: 13, NewText: "R"}}}}},
 		{Rule: config.RuleIndentation, Fixes: []Fix{{Title: "format", Edits: []TextEdit{{Start: 14, End: 15, NewText: "F"}}}}},
 		{Rule: config.RuleCallParens, Fixes: []Fix{{Title: "invalid", Edits: []TextEdit{
 			{Start: 16, End: 17, NewText: "I"},
@@ -747,15 +747,16 @@ func TestCollectFixAllEditsAtomicAndFiltering(t *testing.T) {
 		t.Fatalf("same-point insertion conflict must reject second proposal, got %+v", gotIns)
 	}
 
-	// CAL013 (CategoryRefactor) is excluded from source.fixAll even with autoFix.
+	// CAL013 must rename the declaration and its references together.
 	src := []byte(t13Codeunit(t13LocalIn))
 	cfg := onlyRuleConfig(config.RuleTempPrefix)
 	analysis := analyzeMode(t, src, cfg, nil)
 	if !hasNonEmptyFix(analysis.Diagnostics, config.RuleTempPrefix) {
 		t.Fatalf("test setup: expected CAL013 Fixes")
 	}
-	if all := CollectFixAllEdits(len(src), analysis.Diagnostics); len(all) != 0 {
-		t.Fatalf("CAL013 refactor fixes must be excluded from CollectFixAllEdits, got %+v", all)
+	all := CollectFixAllEdits(len(src), analysis.Diagnostics)
+	if got, want := string(ApplyTextEditsBytes(src, all)), t13Codeunit(t13LocalOut); got != want {
+		t.Fatalf("CAL013 Fix All mismatch:\n%s\nwant:\n%s", got, want)
 	}
 }
 

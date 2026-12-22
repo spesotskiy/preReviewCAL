@@ -370,7 +370,7 @@ func fixAllAutoFixConfigLoader() ConfigLoader {
 	}
 }
 
-func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
+func TestSourceFixAllAppliesSafeFixesAndSkipsOverlappingSort(t *testing.T) {
 	fullRange := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 100, Character: 0}}
 	c := startServer(t, func(s *Server) {
 		s.SetConfigLoader(fixAllAutoFixConfigLoader())
@@ -391,7 +391,7 @@ func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
 		}
 	}
 
-	// Both rules offer individual fixes even when Fix All cannot apply them.
+	// Both rules offer individual fixes before conflicts are resolved.
 	quickActions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindQuickFix})
 	for _, code := range []string{config.RuleTempPrefix, config.RuleLocalVarOrder} {
 		if _, ok := findQuickFixByCode(quickActions, code); !ok {
@@ -425,13 +425,13 @@ func TestSourceFixAllAppliesSafeFixesAndExcludesRefactor(t *testing.T) {
 	if strings.Contains(applied, "// OldVal := 1;") {
 		t.Fatalf("CAL035 fix missing from fixAll result:\n%s", applied)
 	}
-	if !strings.Contains(applied, "CustL@1001 : TEMPORARY Record 18;") || strings.Contains(applied, "TempCustL") {
-		t.Fatalf("CAL013 refactor must be excluded from fixAll:\n%s", applied)
+	if !strings.Contains(applied, "TempCustL@1001 : TEMPORARY Record 18;") || !strings.Contains(applied, "TempCustL.Name := 'Cust';") {
+		t.Fatalf("CAL013 must rename both the declaration and reference:\n%s", applied)
 	}
-	// CAL001 removes UnusedL first, so the overlapping CAL015 edit must wait.
-	if strings.Index(applied, "IntL@1000") > strings.Index(applied, "CustL@1001") ||
+	// Both CAL001 and CAL013 change the VAR block before CAL015 can sort it.
+	if strings.Index(applied, "IntL@1000") > strings.Index(applied, "TempCustL@1001") ||
 		strings.Index(applied, "IntL@1000") > strings.Index(applied, "RecL@1004") {
-		t.Fatalf("CAL015 must be dropped when it overlaps CAL001:\n%s", applied)
+		t.Fatalf("CAL015 must be dropped when it overlaps earlier fixes:\n%s", applied)
 	}
 
 	c.shutdown(4)
