@@ -10,6 +10,7 @@
 - **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`.
 - **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
 - **Навигация, подсказки и рефакторинг**: `definition`, `references`, `hover`, безопасный `prepareRename`/`rename` (лимит 30 символов, коллизии, встроенные функции), `completion` (переменные, поля, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `documentSymbol` и `workspace/symbol`.
+- [Подсказки для `Record.GET`](../../README.md#подсказки-для-recordget) показывают первичный ключ при наведении, активный аргумент при вводе и имена полей рядом с аргументами.
 - **Управление сервером**: перезапуск командой **PreReviewCAL: Restart Language Server** и автоматически при изменении настроек `prereviewcal.*`.
 
 ### Подсветка C/AL

@@ -54,7 +54,11 @@ func hoverResolveAt(doc *docSemantic, offset int) *Hover {
 				return hv
 			}
 		}
-		if ref := doc.Model.ReferenceAt(off); ref != nil && ref.Symbol != nil {
+		ref := doc.Model.ReferenceAt(off)
+		if key, ok := recordGetKey(ref); ok {
+			return hoverMakeHover(doc, key.hover(), ref.Start, ref.End)
+		}
+		if ref != nil && ref.Symbol != nil {
 			if ref.Symbol.Kind == semantic.SymSystemObject {
 				if hv := hoverObjectRefAt(doc, off); hv != nil {
 					return hv

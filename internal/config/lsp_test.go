@@ -139,3 +139,21 @@ func TestLSPFixScopeMergeAndParse(t *testing.T) {
 		t.Fatal("ParseLSP must reject non-string fixScope")
 	}
 }
+
+func TestGetInlayHintOverride(t *testing.T) {
+	cfg, err := Parse([]byte(`{"lsp":{"hideGetInlayHints":true}}`))
+	if err != nil || !cfg.LSP.HideGetInlayHints {
+		t.Fatalf("GET hints not disabled: %v / %v", cfg, err)
+	}
+	merged, err := MergeLSP(cfg.LSP, []byte(`{"fixScope":"file"}`))
+	if err != nil || !merged.HideGetInlayHints {
+		t.Fatalf("lost GET config: %v / %v", merged, err)
+	}
+	merged, err = MergeLSP(merged, []byte(`{"hideGetInlayHints":false}`))
+	if err != nil || merged.HideGetInlayHints || merged.FixScope != LSPFixScopeFile {
+		t.Fatalf("explicit false: %v / %v", merged, err)
+	}
+	if _, err := ParseLSP([]byte(`{"hideGetInlayHints":"no"}`)); err == nil {
+		t.Fatal("expected invalid hint setting to fail")
+	}
+}

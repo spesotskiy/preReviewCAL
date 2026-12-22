@@ -122,6 +122,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.registerWorkspaceHandlers()
 	s.registerNavigation()
 	s.registerHover()
+	s.HandleRequest("textDocument/signatureHelp", s.handleSignatureHelp)
 	s.registerRename()
 	s.registerCompletion()
 	s.registerInlayHints()
@@ -384,6 +385,10 @@ func (s *Server) initialize(msg incomingMessage) {
 			RenameProvider:                  &RenameOptions{PrepareProvider: true},
 			CompletionProvider: &CompletionOptions{
 				TriggerCharacters: []string{".", ":"},
+			},
+			SignatureHelpProvider: &SignatureHelpOptions{
+				TriggerCharacters:   []string{"(", ","},
+				RetriggerCharacters: []string{")"},
 			},
 			InlayHintProvider: true,
 			SemanticTokensProvider: &SemanticTokensOptions{

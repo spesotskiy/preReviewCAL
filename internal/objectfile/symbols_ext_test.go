@@ -244,3 +244,10 @@ func lineOfSubstring(raw, sub string) int {
 	}
 	return 1 + strings.Count(raw[:idx], "\n")
 }
+
+func TestOptionStringPreservesOrdinals(t *testing.T) {
+	want := []string{"", "Open", "", "Paid, closed", ""}
+	if got := parseOptionString(` ,Open,,"Paid, closed",`); !reflect.DeepEqual(got, want) {
+		t.Fatalf("option values = %#v, want %#v", got, want)
+	}
+}
