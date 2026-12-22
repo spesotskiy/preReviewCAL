@@ -2,7 +2,7 @@
 
 Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp` (этап E7.1). Вся семантика — в языковом сервере; расширение только подключает его к редактору.
 
-## Что работает (`v0.2.3`)
+## Что работает (`v0.2.5`)
 
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
 - **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
@@ -53,7 +53,7 @@
 Из готового `.vsix`:
 
 ```powershell
-code --install-extension prereviewcal-vscode-0.2.3.vsix
+code --install-extension prereviewcal-vscode-0.2.5.vsix
 ```
 
 Или в VS Code: вкладка Extensions → меню `...` → **Install from VSIX...**.
@@ -65,7 +65,7 @@ code --install-extension prereviewcal-vscode-0.2.3.vsix
 ```powershell
 npm ci
 npm test             # компиляция TypeScript и тесты расширения
-npm run package -- --out prereviewcal-vscode-0.2.3.vsix
+npm run package -- --out prereviewcal-vscode-0.2.5.vsix
 ```
 
 - `npm run package` проверяет типы и собирает клиент вместе с `vscode-languageclient` в один файл через esbuild. Модуль `vscode` предоставляет редактор. В VSIX входят тексты лицензий зависимостей (`out/ThirdPartyNotices.txt`), грамматика и настройки языка. Папка `node_modules` для запуска расширения не нужна.
@@ -112,6 +112,19 @@ editors/vscode/
 - Для включения `inlayHint` и `semanticTokens` в VS Code обычно достаточно настроек по умолчанию (`editor.semanticHighlighting.enabled: true`, `editor.inlayHints.enabled: "on"`).
 - Настройки задаются в блоке `[cal]`, чтобы не затрагивать другие языки.
 - Чтобы перезапустить сервер вручную: Ctrl+Shift+P → **PreReviewCAL: Restart Language Server**. Изменение любой настройки `prereviewcal.*` перезапускает сервер автоматически.
+
+### Ошибка `spawn prereviewcal ENOENT` в Windows
+
+VSIX содержит клиент. Для запуска сервера нужен отдельный файл `prereviewcal.exe`.
+Если путь к нему добавили после запуска VS Code, терминал и расширение могут видеть разный `PATH`.
+При пустом `prereviewcal.serverPath` расширение сначала проверяет `PATH` процесса VS Code.
+Если файл не найден, оно через Windows PowerShell читает сохранённые системный и пользовательский `PATH`.
+Повторить поиск можно командой **PreReviewCAL: Restart Language Server**.
+
+Если поиск не помог или PowerShell заблокирован, выполните в PowerShell
+`(Get-Command prereviewcal.exe -CommandType Application).Source`.
+Укажите полученный полный путь в пользовательской настройке `prereviewcal.serverPath`.
+В окне Remote SSH, WSL или контейнера сервер должен быть доступен там, где запущено расширение.
 
 ### Распознавание экспортов NAV
 
