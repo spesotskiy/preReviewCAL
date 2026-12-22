@@ -98,8 +98,9 @@ editors/vscode/
 {
   "prereviewcal.serverPath": "C:\\Tools\\prereviewcal\\prereviewcal.exe",
   "prereviewcal.logPath": "C:\\Temp\\prereviewcal-lsp.log",
-  "prereviewcal.showFormatDiagnostics": false,
+  "prereviewcal.showFormatDiagnostics": true,
   "[cal]": {
+    "editor.defaultFormatter": "spesotskiy.prereviewcal",
     "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {
       "source.fixAll.prereviewcal": "explicit"
@@ -109,6 +110,7 @@ editors/vscode/
 ```
 
 - `editor.formatOnSave` и `source.fixAll.prereviewcal` работают с сервером `prereviewcal` `v0.2.0+`.
+- За перенос операторов после `THEN` и `ELSE` отвечает форматирование (CAL031). Настройка `prereviewcal.showFormatDiagnostics` управляет только видимостью сообщений. При первом ручном сохранении после запуска расширение дополнительно запрашивает форматирование, если включён `editor.formatOnSave` в режиме `file` и не выбран другой форматтер.
 - По умолчанию [Fix All и форматирование документа](../../README.md#область-исправлений-при-сохранении) затрагивают только процедуры и триггеры, изменённые с открытия или последнего сохранения.
 - Для включения `inlayHint` и `semanticTokens` в VS Code обычно достаточно настроек по умолчанию (`editor.semanticHighlighting.enabled: true`, `editor.inlayHints.enabled: "on"`).
 - Настройки задаются в блоке `[cal]`, чтобы не затрагивать другие языки.

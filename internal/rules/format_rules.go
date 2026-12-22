@@ -350,13 +350,19 @@ func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *co
 	// 3. CAL031: BEGIN placement (same line for single-line IF/WHILE/FOR/ELSE, next line directly under IF for multi-line conditions).
 	maxLen := cfg.MaxLineLengthValue()
 	if cfg.IsRuleEnabled(config.RuleBeginPlacement) {
-		next, changed := applyBeginPlacementWithTokens(cur, getTokens(), eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize())
-		if changed {
-			ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
-			advanceBody(next)
+		before := len(diags)
+		reportSplit := func(line int, keyword string) {
 			diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
-				ln, true,
-				i18n.MsgCAL031AdjustedBeginPlacement))
+				lookupOrigLine(bodyLineMap, line), true, i18n.MsgCAL031StatementAfterKeyword, keyword))
+		}
+		next, changed := formatPlacement(cur, getTokens(), eol, getChanged(cur), maxLen, baseIndent, cfg.IndentSize(), reportSplit)
+		if changed {
+			if len(diags) == before {
+				ln := firstChangedBodyFileLine(cur, next, bodyLineMap, bodyStartLine)
+				diags = append(diags, newDiag(config.RuleBeginPlacement, SeverityInfo,
+					ln, true, i18n.MsgCAL031AdjustedBeginPlacement))
+			}
+			advanceBody(next)
 		}
 	}
 
@@ -861,11 +867,25 @@ func applyBeginPlacement(body string, eol string, changedLines map[int]bool, max
 }
 
 func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, changedLines map[int]bool, maxLen, baseIndent, indentSize int) (string, bool) {
+	return formatPlacement(body, tokens, eol, changedLines, maxLen, baseIndent, indentSize, nil)
+}
+
+func formatPlacement(body string, tokens []cal.Token, eol string, changedLines map[int]bool, maxLen, baseIndent, indentSize int, reportSplit func(int, string)) (string, bool) {
 	if tokens == nil {
 		tokens = cal.Lex(body)
 	}
 	caseColons, caseElses := classifyCaseTokens(tokens)
 	var edits []textEdit
+	splitAfter := func(idx, next int, indent, keyword string) {
+		edits = append(edits, textEdit{
+			start:   tokens[idx].End,
+			end:     firstNonWhitespaceAfter(tokens, idx, next),
+			newText: eol + indent + "  ",
+		})
+		if reportSplit != nil {
+			reportSplit(tokens[idx].Line, keyword)
+		}
+	}
 	pDepth, bDepth := 0, 0
 
 	for i := 0; i < len(tokens); i++ {
@@ -988,11 +1008,7 @@ func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, 
 				!(closerWord == "THEN" && tokens[nextIdx].Kind == cal.TokSemi) {
 				// THEN / DO must be the last word on the line (except BEGIN and comments),
 				// but ';' directly after THEN stays on the same line: IF ... THEN; (bugs-3 task 4).
-				edits = append(edits, textEdit{
-					start:   tokens[closerIdx].End,
-					end:     firstNonWhitespaceAfter(tokens, closerIdx, nextIdx),
-					newText: eol + ifIndent + "  ",
-				})
+				splitAfter(closerIdx, nextIdx, ifIndent, closerWord)
 			}
 			continue
 		}
@@ -1018,11 +1034,7 @@ func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, 
 					})
 				}
 			} else if !hasNewlineBetween(tokens, doIdx, nextIdx) && linesBothChanged(changedLines, tokens[doIdx].Line, tokens[nextIdx].Line) {
-				edits = append(edits, textEdit{
-					start:   tokens[doIdx].End,
-					end:     firstNonWhitespaceAfter(tokens, doIdx, nextIdx),
-					newText: eol + forIndent + "  ",
-				})
+				splitAfter(doIdx, nextIdx, forIndent, "DO")
 			}
 			continue
 		}
@@ -1048,11 +1060,7 @@ func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, 
 			if caseElses[i] {
 				// Task 3.2: inside CASE, BEGIN and single statements after ELSE go on the next line (+2).
 				if !hasNewlineBetween(tokens, i, nextIdx) && tokens[nextIdx].Kind != cal.TokSemi {
-					edits = append(edits, textEdit{
-						start:   tok.End,
-						end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
-						newText: eol + elseIndent + "  ",
-					})
+					splitAfter(i, nextIdx, elseIndent, "ELSE")
 				}
 			} else if tokens[nextIdx].IsWord("BEGIN") {
 				// IF ... ELSE BEGIN stays on one line.
@@ -1066,11 +1074,7 @@ func applyBeginPlacementWithTokens(body string, tokens []cal.Token, eol string, 
 				}
 			} else if !hasNewlineBetween(tokens, i, nextIdx) {
 				// Task 3.1: ELSE IF, END ELSE IF, and ELSE <stmt> move the body to the next line (+2).
-				edits = append(edits, textEdit{
-					start:   tok.End,
-					end:     firstNonWhitespaceAfter(tokens, i, nextIdx),
-					newText: eol + elseIndent + "  ",
-				})
+				splitAfter(i, nextIdx, elseIndent, "ELSE")
 			}
 			continue
 		}

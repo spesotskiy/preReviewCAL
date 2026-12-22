@@ -2,6 +2,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { LanguageClient, LanguageClientOptions } from "vscode-languageclient/node";
 import { createDocumentHandler } from "./documents";
+import { createStartupSaveHandler } from "./startupSave";
 import { configName, loadNaming } from "./projectNaming";
 import { prepareServerOptions } from "./serverOptions";
 import { resolveWindowsServerCommand } from "./windowsServer";
@@ -31,6 +32,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("prereviewcal.restartServer", () =>
       started ? restartClient() : ensureStarted()),
     vscode.workspace.onDidOpenTextDocument(onOpen),
+    vscode.workspace.onWillSaveTextDocument(
+      createStartupSaveHandler(vscode, () => client?.isRunning() === true),
+    ),
   );
   vscode.workspace.textDocuments.forEach(onOpen);
 }
