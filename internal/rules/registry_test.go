@@ -240,7 +240,7 @@ func TestCategoryAndUnnecessaryInvariants(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{config.RuleNoWith, config.RuleNumericIDUniqueness, config.RuleTempPrefix} {
+	for _, id := range []string{config.RuleNoWith, config.RuleNumericIDUniqueness, config.RuleTextConstSuffix} {
 		if m := metaByID(t, id); m.Category != CategoryRefactor || !m.Fixable {
 			t.Errorf("%s: want CategoryRefactor and Fixable (excluded from source.fixAll), got %q fixable=%v", id, m.Category, m.Fixable)
 		}

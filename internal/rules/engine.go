@@ -1414,7 +1414,7 @@ func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagn
 // CollectFixAllEdits selects fix-all proposals from diagnostics for the
 // source.fixAll.prereviewcal code action:
 //   - only diagnostics with at least one Fix are considered;
-//   - rules with CategoryFormat or CategoryRefactor (e.g. CAL013, CAL030-CAL034)
+//   - rules with CategoryFormat or CategoryRefactor (e.g. CAL014, CAL030-CAL034)
 //     are excluded;
 //   - every TextEdit must have a valid 0 <= Start <= End <= inputLen range;
 //   - a proposal is accepted atomically or rejected as a whole if any of its

@@ -212,6 +212,49 @@ func TestFixAllDiffScopeLimitsToChangedProcedureAndKeepsQuickFix(t *testing.T) {
 	}
 }
 
+func TestFixAllDiffScopeCAL013RenamesOnlyInChangedProcedure(t *testing.T) {
+	const body = `    VAR
+      CustL@1000 : TEMPORARY Record 18;
+    BEGIN
+      CustL.INIT();
+      CustL.Name := 'CustL';
+    END;
+`
+	const prefix = "OBJECT Codeunit 50313 Temp Prefix\n{\n  CODE\n  {\n" +
+		"    PROCEDURE Unchanged@1();\n" + body + "\n    PROCEDURE Changed@2();\n"
+	const suffix = "  }\n}\n"
+	repo := initDiffScopeGitRepo(t)
+	uri := PathToFileURI(commitDiffScopeFile(t, repo, "c50313 - Temp Prefix.txt", []byte(prefix+body+suffix)))
+	// Only the body changed. The existing declaration still needs the prefix.
+	changed := strings.Replace(body, "CustL.INIT();", "CustL.RESET();", 1)
+	modified := prefix + changed + suffix
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleTempPrefix, true)
+	fixAll := func(text string, autoFix bool) []CodeAction {
+		t.Helper()
+		rc := cfg.Rules[config.RuleTempPrefix]
+		rc.AutoFix = &autoFix
+		cfg.Rules[config.RuleTempPrefix] = rc
+		s := diffScopeTestServer(t, uri, text, lspConfigLoaderFor(cfg))
+		return diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	}
+	if actions := fixAll(modified, false); len(actions) != 0 {
+		t.Fatalf("autoFix=false produced edits: %+v", actions)
+	}
+	actions := fixAll(modified, true)
+	if len(actions) != 1 || actions[0].Edit == nil {
+		t.Fatalf("expected one CAL013 Fix All action, got %+v", actions)
+	}
+	got := applyLSPEdits(t, modified, actions[0].Edit.Changes[uri], PositionEncodingUTF16)
+	want := prefix + strings.NewReplacer("CustL@", "TempCustL@", "CustL.", "TempCustL.").Replace(changed) + suffix
+	if got != want {
+		t.Fatalf("CAL013 Fix All mismatch:\n%s\nwant:\n%s", got, want)
+	}
+	if actions := fixAll(got, true); len(actions) != 0 {
+		t.Fatalf("second save produced edits: %+v", actions)
+	}
+}
+
 func TestFixAllDiffScopePartialLargeOldProcedure(t *testing.T) {
 	const baseDoc = `OBJECT Codeunit 50311 Partial Scope
 {

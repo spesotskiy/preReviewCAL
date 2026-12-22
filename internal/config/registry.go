@@ -12,8 +12,8 @@ const (
 	CategoryFormat RuleCategory = "format"
 	// CategoryLint marks checks and safe style fixes that keep the code structure.
 	CategoryLint RuleCategory = "lint"
-	// CategoryRefactor marks changes that rename, move or renumber declarations
-	// or objects. source.fixAll never applies them.
+	// CategoryRefactor marks changes that require explicit review before
+	// renaming, moving or renumbering declarations or objects.
 	CategoryRefactor RuleCategory = "refactor"
 	// CategoryCleanup marks removal of dead, duplicate or commented-out code.
 	CategoryCleanup RuleCategory = "cleanup"
@@ -81,7 +81,7 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleLocalVarSuffix, Name: "local-var-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleParamSuffix, Name: "param-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleIdentifierCasing, Name: "identifier-casing", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 9, Scope: ScopeObject},
-	{ID: RuleTempPrefix, Name: "temp-prefix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
+	{ID: RuleTempPrefix, Name: "temp-prefix", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleTextConstSuffix, Name: "textconst-suffix", Category: CategoryRefactor, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 5, Scope: ScopeObject},
 	{ID: RuleLocalVarOrder, Name: "local-var-order", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 8, Scope: ScopeUnit},
 	{ID: RuleCallParens, Name: "call-parens", Category: CategoryLint, DefaultSeverity: RuleSeverityInfo, DefaultPlacement: PlacementSummary, Fixable: true, Phase: 10, Scope: ScopeUnit},
