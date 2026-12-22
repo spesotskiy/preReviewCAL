@@ -116,9 +116,11 @@ func formattingTestServer(t *testing.T, uri, text string, enc PositionEncoding, 
 	return s
 }
 
-func formattingDefaultServer(t *testing.T, uri, text string, enc PositionEncoding) *Server {
+func fullFileFormattingServer(t *testing.T, uri, text string, enc PositionEncoding) *Server {
 	t.Helper()
-	return formattingTestServer(t, uri, text, enc, config.Default())
+	cfg := config.Default()
+	cfg.LSP.FixScope = config.LSPFixScopeFile
+	return formattingTestServer(t, uri, text, enc, cfg)
 }
 
 // formattingEdits sends a formatting request (whole document when rng is nil)
@@ -266,12 +268,7 @@ func TestFormattingMatchesFormatOnlyRules(t *testing.T) {
 			for _, enc := range formattingEncodings {
 				t.Run(fx.name+"/"+v.name+"/"+string(enc), func(t *testing.T) {
 					uri := PathToFileURI(fx.path)
-					// The fixtures live inside this Git repository, so use explicit
-					// file scope here to compare whole-file formatting against the
-					// format-only rule pipeline.
-					cfg := config.Default()
-					cfg.LSP.FixScope = config.LSPFixScopeFile
-					s := formattingTestServer(t, uri, v.text, enc, cfg)
+					s := fullFileFormattingServer(t, uri, v.text, enc)
 					got := formattingApply(t, v.text, formattingEdits(t, s, uri, nil), enc)
 					want := formattingReference(t, v.text)
 					if got != want {
@@ -302,7 +299,7 @@ func TestFormattingKeepsCommentedOutCode(t *testing.T) {
 	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50200 - Commented Code.txt"))
 	for _, enc := range formattingEncodings {
 		t.Run(string(enc), func(t *testing.T) {
-			s := formattingDefaultServer(t, uri, formattingCommentedDoc, enc)
+			s := fullFileFormattingServer(t, uri, formattingCommentedDoc, enc)
 			got := formattingApply(t, formattingCommentedDoc, formattingEdits(t, s, uri, nil), enc)
 			if got == formattingCommentedDoc {
 				t.Fatal("formatting should change the indentation of the procedure")
@@ -323,7 +320,7 @@ func TestFormattingEditsAreMinimal(t *testing.T) {
 	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50400 - Many Procedures.txt"))
 	messy := formattingManyProcedures(10)
 	enc := PositionEncodingUTF8
-	s := formattingDefaultServer(t, uri, messy, enc)
+	s := fullFileFormattingServer(t, uri, messy, enc)
 	formatted := formattingApply(t, messy, formattingEdits(t, s, uri, nil), enc)
 	if formatted == messy {
 		t.Fatal("generated codeunit was not changed by formatting")
@@ -385,7 +382,7 @@ func TestRangeFormattingTouchesOnlyIntersectingUnits(t *testing.T) {
 	}
 	for _, v := range variants {
 		for _, enc := range formattingEncodings {
-			s := formattingDefaultServer(t, uri, v.text, enc)
+			s := fullFileFormattingServer(t, uri, v.text, enc)
 			whole := formattingApply(t, v.text, formattingEdits(t, s, uri, nil), enc)
 			wholeLines := strings.Split(whole, "\n")
 			lines := strings.Split(v.text, "\n")
@@ -444,7 +441,7 @@ func TestFormattingNoOpCases(t *testing.T) {
 	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50300 - Range Sample.txt"))
 	enc := PositionEncodingUTF16
 
-	s := formattingDefaultServer(t, uri, formattingRangeDoc, enc)
+	s := fullFileFormattingServer(t, uri, formattingRangeDoc, enc)
 	formatted := formattingApply(t, formattingRangeDoc, formattingEdits(t, s, uri, nil), enc)
 	s.Documents().Open(uri, "cal", 2, formatted)
 	if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
@@ -479,6 +476,7 @@ func TestFormattingRespectsDisabledFormatRule(t *testing.T) {
 	enc := PositionEncodingUTF8
 	cfg := config.Default()
 	cfg.SetRuleEnabled(config.RuleIndentation, false)
+	cfg.LSP.FixScope = config.LSPFixScopeFile
 	s := formattingTestServer(t, uri, formattingRangeDoc, enc, cfg)
 
 	got := formattingApply(t, formattingRangeDoc, formattingEdits(t, s, uri, nil), enc)
@@ -500,7 +498,7 @@ func TestFormattingEndToEndOverPipe(t *testing.T) {
 			return LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}, nil
 		})
 	})
-	res := initializeServer(t, c, []string{"utf-8", "utf-16"}, "", nil)
+	res := initializeServer(t, c, []string{"utf-8", "utf-16"}, "", map[string]any{"fixScope": "file"})
 	if res.Capabilities.PositionEncoding != PositionEncodingUTF8 {
 		t.Fatalf("positionEncoding = %q, want utf-8", res.Capabilities.PositionEncoding)
 	}

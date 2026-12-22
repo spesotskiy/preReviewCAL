@@ -56,7 +56,7 @@ func checkTempPrefixQuickFix(t *testing.T, src string) {
 		s.SetWorkspaceStore(st)
 		s.SetTier2Debounce(0)
 	})
-	initializeServer(t, c, []string{"utf-16"}, "", nil)
+	initializeServer(t, c, []string{"utf-16"}, "", map[string]any{"fixScope": "file"})
 	check := func(id int, wantFix bool) {
 		t.Helper()
 		pub := waitPublishForURI(t, c, uri)

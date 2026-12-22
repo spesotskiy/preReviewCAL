@@ -9,7 +9,7 @@ import (
 
 const (
 	// LSPFixScopeDiff limits bulk LSP actions (source.fixAll and whole-document
-	// formatting) to changes relative to Git HEAD.
+	// formatting) to units changed since didOpen or the last didSave.
 	LSPFixScopeDiff = "diff"
 	// LSPFixScopeFile applies bulk LSP actions to the whole file.
 	LSPFixScopeFile = "file"

@@ -109,6 +109,7 @@ editors/vscode/
 ```
 
 - `editor.formatOnSave` и `source.fixAll.prereviewcal` работают с сервером `prereviewcal` `v0.2.0+`.
+- По умолчанию [Fix All и форматирование документа](../../README.md#область-исправлений-при-сохранении) затрагивают только процедуры и триггеры, изменённые с открытия или последнего сохранения.
 - Для включения `inlayHint` и `semanticTokens` в VS Code обычно достаточно настроек по умолчанию (`editor.semanticHighlighting.enabled: true`, `editor.inlayHints.enabled: "on"`).
 - Настройки задаются в блоке `[cal]`, чтобы не затрагивать другие языки.
 - Чтобы перезапустить сервер вручную: Ctrl+Shift+P → **PreReviewCAL: Restart Language Server**. Изменение любой настройки `prereviewcal.*` перезапускает сервер автоматически.

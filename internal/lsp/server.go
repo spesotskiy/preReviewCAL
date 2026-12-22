@@ -86,7 +86,6 @@ type Server struct {
 	workspaceRoot    string
 	initShowFormat   *bool
 	initFixScope     *string
-	gitBaseLoader    func(docPath string) ([]byte, bool)
 	workDoneProgress bool
 	analyzeHook      func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)

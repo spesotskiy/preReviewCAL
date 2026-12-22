@@ -85,7 +85,7 @@ func invalidFormattingParams(err error) *ResponseError {
 }
 
 // computeFormatting returns the edits that format the open document uri. A nil
-// rng formats the whole document; otherwise only the procedures and triggers
+// rng respects fixScope; otherwise only the procedures and triggers
 // that intersect rng are changed. Documents that are not open, cannot be
 // parsed or need no change yield an empty, non-nil slice.
 func (s *Server) computeFormatting(ctx context.Context, uri string, rng *Range) ([]FormattingTextEdit, error) {
@@ -132,11 +132,11 @@ func (s *Server) computeFormatting(ctx context.Context, uri string, rng *Range) 
 	cfg := formattingConfig(loaded.Config, matchPath)
 	var res *rules.Result
 	if rng == nil && loaded.LSP.EffectiveFixScope() == config.LSPFixScopeDiff {
-		if base, ok := s.gitBaseForSnapshot(snap, loaded.Config); ok {
-			res, err = rules.ProcessDiffWithOptions(base, []byte(snap.Text), cfg, nil, rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath})
-		} else {
-			res, err = rules.ProcessWithOptions([]byte(snap.Text), cfg, nil, rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath})
+		if !snap.hasComparableChanges() {
+			return edits, nil
 		}
+		res, err = rules.ProcessDiffWithOptions([]byte(snap.savedText), []byte(snap.Text), cfg, nil,
+			rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath, RequireBaseline: true})
 	} else {
 		res, err = rules.ProcessWithOptions([]byte(snap.Text), cfg, nil, rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath})
 	}
@@ -153,6 +153,10 @@ func (s *Server) computeFormatting(ctx context.Context, uri string, rng *Range) 
 	out, ok := formattingLineEdits(snap.Text, string(res.Output), spans, conv)
 	if !ok {
 		s.log.Error("lsp formatting edits failed verification", "uri", snap.URI)
+		return edits, nil
+	}
+	cur, exists := s.DocumentSnapshot(uri)
+	if !exists || !cur.sameRevision(snap) {
 		return edits, nil
 	}
 	return out, nil

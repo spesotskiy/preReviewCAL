@@ -166,6 +166,35 @@ func diffScopeUnusedModifiedDoc() string {
 		"      UsedB := 'B';\n      MESSAGE('B2');", 1)
 }
 
+func changeDiffScopeDoc(t *testing.T, s *Server, uri, text string, version int) {
+	t.Helper()
+	if _, err := s.Documents().Change(uri, version, []TextDocumentContentChangeEvent{{Text: text}}, PositionEncodingUTF16); err != nil {
+		t.Fatalf("change document: %v", err)
+	}
+}
+
+func diffScopeAssertFixAll(t *testing.T, s *Server, uri, text, want string) {
+	t.Helper()
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	if len(actions) != 1 || actions[0].Edit == nil {
+		t.Fatalf("fixAll actions = %+v, want 1 with edits", actions)
+	}
+	got := applyLSPEdits(t, text, actions[0].Edit.Changes[uri], PositionEncodingUTF16)
+	if got != want {
+		t.Fatalf("fixAll applied result mismatch:\n--- got ---\n%s\n--- want ---\n%s", got, want)
+	}
+}
+
+func assertNoSaveEdits(t *testing.T, s *Server, uri string) {
+	t.Helper()
+	if actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 0 {
+		t.Fatalf("unexpected Fix All: %+v", actions)
+	}
+	if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
+		t.Fatalf("unexpected formatting: %+v", edits)
+	}
+}
+
 func TestFixAllDiffScopeLimitsToChangedProcedureAndKeepsQuickFix(t *testing.T) {
 	repo := initDiffScopeGitRepo(t)
 	rel := "c50310 - Diff FixAll.txt"
@@ -176,7 +205,8 @@ func TestFixAllDiffScopeLimitsToChangedProcedureAndKeepsQuickFix(t *testing.T) {
 		t.Fatal("test setup: missing unused local lines")
 	}
 
-	s := diffScopeTestServer(t, uri, modified, lspConfigLoaderFor(config.Default()))
+	s := diffScopeTestServer(t, uri, diffScopeUnusedBaseDoc, lspConfigLoaderFor(config.Default()))
+	changeDiffScopeDoc(t, s, uri, modified, 2)
 	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
 	if len(actions) != 1 {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
@@ -224,7 +254,8 @@ func TestFixAllDiffScopeCAL013RenamesOnlyInChangedProcedure(t *testing.T) {
 		"    PROCEDURE Unchanged@1();\n" + body + "\n    PROCEDURE Changed@2();\n"
 	const suffix = "  }\n}\n"
 	repo := initDiffScopeGitRepo(t)
-	uri := PathToFileURI(commitDiffScopeFile(t, repo, "c50313 - Temp Prefix.txt", []byte(prefix+body+suffix)))
+	baseText := prefix + body + suffix
+	uri := PathToFileURI(commitDiffScopeFile(t, repo, "c50313 - Temp Prefix.txt", []byte(baseText)))
 	// Only the body changed. The existing declaration still needs the prefix.
 	changed := strings.Replace(body, "CustL.INIT();", "CustL.RESET();", 1)
 	modified := prefix + changed + suffix
@@ -235,7 +266,8 @@ func TestFixAllDiffScopeCAL013RenamesOnlyInChangedProcedure(t *testing.T) {
 		rc := cfg.Rules[config.RuleTempPrefix]
 		rc.AutoFix = &autoFix
 		cfg.Rules[config.RuleTempPrefix] = rc
-		s := diffScopeTestServer(t, uri, text, lspConfigLoaderFor(cfg))
+		s := diffScopeTestServer(t, uri, baseText, lspConfigLoaderFor(cfg))
+		changeDiffScopeDoc(t, s, uri, text, 2)
 		return diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
 	}
 	if actions := fixAll(modified, false); len(actions) != 0 {
@@ -293,7 +325,8 @@ func TestFixAllDiffScopePartialLargeOldProcedure(t *testing.T) {
 	cfg := config.AllDisabled()
 	cfg.SetRuleEnabled(config.RuleCommentedCode, true)
 	cfg.Diff.MaxOldFunctionLines = 5
-	s := diffScopeTestServer(t, uri, modified, lspConfigLoaderFor(cfg))
+	s := diffScopeTestServer(t, uri, baseDoc, lspConfigLoaderFor(cfg))
+	changeDiffScopeDoc(t, s, uri, modified, 2)
 	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
@@ -308,104 +341,81 @@ func TestFixAllDiffScopePartialLargeOldProcedure(t *testing.T) {
 	}
 }
 
-func TestFixAllAndFormatNoOpForUnchangedFileInGit(t *testing.T) {
-	const doc = `OBJECT Codeunit 50312 Unchanged Legacy
-{
-  CODE
-  {
-    PROCEDURE Legacy@1();
-    VAR
-      UsedL@1000 : Integer;
-      UnusedL@1001 : Integer;
-    BEGIN
-      UsedL:=1;;
-    END;
-  }
+// Both procedures need cleanup and formatting, even before the first change.
+var saveScopeDoc = strings.ReplaceAll(diffScopeUnusedBaseDoc, " := ", ":=")
+
+func checkOnlyProcBChanged(t *testing.T, s *Server, uri, before string, version int) {
+	t.Helper()
+	modified := strings.Replace(before, "UsedB:='B';", "UsedB:='B2';", 1)
+	changeDiffScopeDoc(t, s, uri, modified, version)
+	diffScopeAssertFixAll(t, s, uri, modified, strings.Replace(modified, diffScopeUnusedLineB, "", 1))
+	want := strings.Replace(modified, "UsedB:='B2';", "UsedB := 'B2';", 1)
+	got := formattingApply(t, modified, formattingEdits(t, s, uri, nil), PositionEncodingUTF16)
+	if got != want || got == modified {
+		t.Fatalf("formatting must change only ProcB:\n%s\nwant:\n%s", got, want)
+	}
 }
-`
+
+func TestFixAllAndFormatDiffScopeUsesOpenText(t *testing.T) {
 	repo := initDiffScopeGitRepo(t)
-	rel := "c50312 - Unchanged Legacy.txt"
-	path := commitDiffScopeFile(t, repo, rel, []byte(doc))
-	uri := PathToFileURI(path)
-
-	// Premise: file scope does produce fixes and formatting edits for the
-	// same buffer, so the empty diff-scope results below are meaningful.
-	fullCfg := config.Default()
-	fullCfg.LSP.FixScope = config.LSPFixScopeFile
-	fullSrv := diffScopeTestServer(t, uri, doc, lspConfigLoaderFor(fullCfg))
-	if actions := diffScopeCodeActions(t, fullSrv, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 1 {
-		t.Fatalf("premise: file-scope fixAll actions = %+v, want 1", actions)
+	// Both procedures already differ from HEAD when the editor opens the file.
+	tracked := commitDiffScopeFile(t, repo, "c50310 - Diff FixAll.txt", []byte(diffScopeUnusedBaseDoc))
+	untracked := filepath.Join(repo, "untracked.txt")
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	for _, path := range []string{untracked, outside} {
+		if err := os.WriteFile(path, []byte(saveScopeDoc), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if edits := formattingEdits(t, fullSrv, uri, nil); len(edits) == 0 {
-		t.Fatal("premise: file-scope formatting returned no edits")
-	}
-
-	s := diffScopeTestServer(t, uri, doc, lspConfigLoaderFor(config.Default()))
-	if actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 0 {
-		t.Fatalf("unchanged file fixAll actions = %+v, want 0", actions)
-	}
-	if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
-		t.Fatalf("unchanged file formatting edits = %+v, want 0", edits)
-	}
-}
-
-func TestFixAllAndFormatFullFileForUntrackedOutsideGitAndUntitled(t *testing.T) {
-	const doc = `OBJECT Codeunit 50313 Full File
-{
-  CODE
-  {
-    PROCEDURE Run@1();
-    VAR
-      UsedL@1000 : Integer;
-      UnusedL@1001 : Text[50];
-    BEGIN
-      UsedL:=1;;
-    END;
-  }
-}
-`
-	const unusedLine = "      UnusedL@1001 : Text[50];\n"
-	repo := initDiffScopeGitRepo(t)
-	commitDiffScopeFile(t, repo, "c50000 - Existing.txt", []byte("OBJECT Codeunit 50000 Existing\n{\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n"))
-
-	untrackedPath := filepath.Join(repo, "c50313 - Full File.txt")
-	if err := os.WriteFile(untrackedPath, []byte(doc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	outsidePath := filepath.Join(t.TempDir(), "c50313 - Outside.txt")
-	if err := os.WriteFile(outsidePath, []byte(doc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	cases := []struct {
-		name string
-		uri  string
-	}{
-		{"untracked", PathToFileURI(untrackedPath)},
-		{"outside git", PathToFileURI(outsidePath)},
-		{"untitled", "untitled:Untitled-1"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := diffScopeTestServer(t, tc.uri, doc, lspConfigLoaderFor(config.Default()))
-			actions := diffScopeCodeActions(t, s, tc.uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
-			if len(actions) != 1 || actions[0].Edit == nil {
-				t.Fatalf("fixAll actions = %+v, want 1", actions)
-			}
-			gotFix := applyLSPEdits(t, doc, actions[0].Edit.Changes[tc.uri], PositionEncodingUTF16)
-			wantFix := strings.Replace(doc, unusedLine, "", 1)
-			if gotFix != wantFix {
-				t.Fatalf("full-file fixAll mismatch:\n--- got ---\n%s\n--- want ---\n%s", gotFix, wantFix)
-			}
-			gotFmt := formattingApply(t, doc, formattingEdits(t, s, tc.uri, nil), PositionEncodingUTF16)
-			wantFmt := formattingReference(t, doc)
-			if gotFmt != wantFmt {
-				t.Fatalf("full-file formatting mismatch:\n--- got ---\n%q\n--- want ---\n%q", gotFmt, wantFmt)
-			}
-			if gotFmt == doc {
-				t.Fatal("full-file formatting did not change the messy document")
-			}
+	for name, uri := range map[string]string{
+		"tracked": PathToFileURI(tracked), "untracked": PathToFileURI(untracked),
+		"outside git": PathToFileURI(outside), "untitled": "untitled:Untitled-1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := diffScopeTestServer(t, uri, saveScopeDoc, lspConfigLoaderFor(config.Default()))
+			assertNoSaveEdits(t, s, uri)
+			checkOnlyProcBChanged(t, s, uri, saveScopeDoc, 2)
+			s.Documents().Close(uri)
+			s.Documents().Open(uri, "cal", 1, diffScopeUnusedBaseDoc)
+			assertNoSaveEdits(t, s, uri)
 		})
+	}
+}
+
+func TestFixAllAndFormatDiffScopeAfterSave(t *testing.T) {
+	const uri = "untitled:Save"
+	for _, withText := range []bool{false, true} {
+		name := "without text"
+		if withText {
+			name = "with text"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := diffScopeTestServer(t, uri, saveScopeDoc, lspConfigLoaderFor(config.Default()))
+			saved := strings.Replace(saveScopeDoc, "'A'", "'A2'", 1)
+			changeDiffScopeDoc(t, s, uri, saved, 2)
+			diffScopeAssertFixAll(t, s, uri, saved, strings.Replace(saved, diffScopeUnusedLineA, "", 1))
+			var text *string
+			if withText {
+				// The editor may have applied other edits while saving.
+				saved = strings.Replace(saved, "'A2'", "'A3'", 1)
+				text = &saved
+			}
+			snap, ok := s.Documents().Save(uri, text)
+			if !ok || snap.Text != saved {
+				t.Fatalf("unexpected saved document: %+v", snap)
+			}
+			assertNoSaveEdits(t, s, uri)
+			checkOnlyProcBChanged(t, s, uri, saved, 3)
+		})
+	}
+}
+
+func TestFixAllAndFormatDiffScopeSkipsUnparseableBase(t *testing.T) {
+	const uri = "untitled:BrokenBase"
+	for _, base := range []string{"", "not a NAV object\n{\n}\n", "OBJECT Codeunit 50310 Broken\n{\n  CODE\n  {\n    PROCEDURE Broken@1();\n    BEGIN\n      MESSAGE('unterminated"} {
+		s := diffScopeTestServer(t, uri, base, lspConfigLoaderFor(config.Default()))
+		changeDiffScopeDoc(t, s, uri, saveScopeDoc, 2)
+		assertNoSaveEdits(t, s, uri)
 	}
 }
 
@@ -496,7 +506,8 @@ func TestFormattingDiffScopeAndRangeFormattingInGitRepo(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.Diff.MaxOldFunctionLines = 5
-	s := diffScopeTestServer(t, uri, modified, lspConfigLoaderFor(cfg))
+	s := diffScopeTestServer(t, uri, baseDoc, lspConfigLoaderFor(cfg))
+	changeDiffScopeDoc(t, s, uri, modified, 2)
 	got := formattingApply(t, modified, formattingEdits(t, s, uri, nil), PositionEncodingUTF16)
 	want := strings.Replace(modified, "      MESSAGE('%1',2);", "      MESSAGE('%1', 2);", 1)
 	want = strings.Replace(want, "      MESSAGE('%1',TotalC+1);", "      MESSAGE('%1', TotalC + 1);", 1)
@@ -577,13 +588,15 @@ func TestFixAllDiffScopeWorkspaceRule(t *testing.T) {
 
 	// Without a WorkspaceStore, workspace-scoped CAL024 is disabled and there
 	// is no fixAll action.
-	noWS := diffScopeTestServer(t, uri, modified, loader)
+	noWS := diffScopeTestServer(t, uri, baseDoc, loader)
+	changeDiffScopeDoc(t, noWS, uri, modified, 2)
 	if actions := diffScopeCodeActions(t, noWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 0 {
 		t.Fatalf("without WorkspaceStore fixAll actions = %+v, want 0", actions)
 	}
 
 	st := inlayStore(t, map[string]string{"p21 - Customer Card.txt": pageSrc})
-	withWS := diffScopeTestServer(t, uri, modified, loader)
+	withWS := diffScopeTestServer(t, uri, baseDoc, loader)
+	changeDiffScopeDoc(t, withWS, uri, modified, 2)
 	withWS.SetWorkspaceStore(st)
 	actions := diffScopeCodeActions(t, withWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
 	if len(actions) != 1 || actions[0].Edit == nil {
@@ -639,7 +652,8 @@ func TestFixAllDiffScopeCP866Baseline(t *testing.T) {
 
 	s := NewServer(io.Discard, nil)
 	s.SetWorkspaceRoot(repo)
-	s.Documents().Open(uri, "cal", 1, modified)
+	s.Documents().Open(uri, "cal", 1, baseDoc)
+	changeDiffScopeDoc(t, s, uri, modified, 2)
 	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)

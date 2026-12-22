@@ -220,6 +220,9 @@ type ProcessOptions struct {
 	// Scope is a pre-built diff scope. nil = full-file scope for Process* and
 	// a scope built from (base, input) for ProcessDiff*.
 	Scope *diffscope.FileScope
+	// RequireBaseline makes ProcessDiffWithOptions skip edits and diagnostics
+	// when the base cannot be compared. CLI callers treat these files as new.
+	RequireBaseline bool
 	// Renumber carries an optional CAL040 object-ID renumber decision from
 	// internal/uniqueness.Plan.
 	Renumber *uniqueness.Action
@@ -270,6 +273,9 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 			return nil, err
 		}
 		cur = fscope.CurrentObject()
+	}
+	if opts.RequireBaseline && !fscope.Enabled {
+		return &Result{Output: input}, nil
 	}
 	if opts.Mode == ModeAnalyze {
 		if opts.AnalyzeCache != nil {
@@ -1414,8 +1420,7 @@ func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagn
 // CollectFixAllEdits selects fix-all proposals from diagnostics for the
 // source.fixAll.prereviewcal code action:
 //   - only diagnostics with at least one Fix are considered;
-//   - rules with CategoryFormat or CategoryRefactor (e.g. CAL014, CAL030-CAL034)
-//     are excluded;
+//   - formatting, refactoring and removal of globals (CAL002) are excluded;
 //   - every TextEdit must have a valid 0 <= Start <= End <= inputLen range;
 //   - a proposal is accepted atomically or rejected as a whole if any of its
 //     edits overlaps an already selected edit (or another edit in the same
@@ -1441,7 +1446,7 @@ func CollectFixAllEdits(inputLen int, diags []Diagnostic) []TextEdit {
 		return ed.Start >= 0 && ed.End >= ed.Start && ed.End <= inputLen
 	}
 	for _, d := range diags {
-		if len(d.Fixes) == 0 {
+		if len(d.Fixes) == 0 || d.Rule == config.RuleUnusedGlobalVar {
 			continue
 		}
 		meta, ok := config.LookupRuleMeta(d.Rule)

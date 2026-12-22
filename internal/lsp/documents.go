@@ -3,6 +3,7 @@ package lsp
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 
 	"prereviewcal/internal/textpos"
@@ -15,8 +16,23 @@ type DocumentSnapshot struct {
 	LanguageID string
 	Version    int
 	Text       string
+	// savedText is the editor buffer at didOpen or the last didSave.
+	// Capture it with Text: a save can advance it without changing Version.
+	savedText string
 	// Index is the cached line index for Text. It is safe for concurrent use.
 	Index *textpos.LineIndex
+}
+
+// The NAV parser recovers sections even from truncated objects. Without
+// the closing brace, a restored tail could look like all-new procedures.
+func (d DocumentSnapshot) hasComparableChanges() bool {
+	return d.Text != d.savedText &&
+		strings.HasSuffix(strings.TrimSpace(d.savedText), "}") &&
+		strings.HasSuffix(strings.TrimSpace(d.Text), "}")
+}
+
+func (d DocumentSnapshot) sameRevision(other DocumentSnapshot) bool {
+	return d.Version == other.Version && d.Text == other.Text && d.savedText == other.savedText
 }
 
 // LineIndex returns the cached line index for the snapshot text.
@@ -38,6 +54,7 @@ type storedDocument struct {
 	languageID string
 	version    int
 	text       string
+	savedText  string
 	index      *textpos.LineIndex
 }
 
@@ -48,6 +65,7 @@ func (d *storedDocument) snapshot() DocumentSnapshot {
 		LanguageID: d.languageID,
 		Version:    d.version,
 		Text:       d.text,
+		savedText:  d.savedText,
 		Index:      d.index,
 	}
 }
@@ -84,13 +102,15 @@ func (s *DocumentStore) Open(uri, langID string, version int, text string) Docum
 		languageID: langID,
 		version:    version,
 		text:       text,
+		savedText:  text,
 		index:      textpos.NewLineIndex(text),
 	}
+	snap := doc.snapshot()
 	s.mu.Lock()
 	s.ensureMapLocked()
 	s.docs[key] = doc
 	s.mu.Unlock()
-	return doc.snapshot()
+	return snap
 }
 
 // Change applies contentChanges sequentially to the open document at uri and
@@ -154,6 +174,7 @@ func (s *DocumentStore) Save(uri string, text *string) (DocumentSnapshot, bool) 
 		doc.text = *text
 		doc.index = textpos.NewLineIndex(*text)
 	}
+	doc.savedText = doc.text
 	return doc.snapshot(), true
 }
 
