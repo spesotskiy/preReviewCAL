@@ -121,19 +121,19 @@ const t15BaseOut = `    PROCEDURE Calc@1();
 
 `
 
-func TestCAL015BaseExampleWarningWithoutFix(t *testing.T) {
+func TestCAL015BaseExampleInfoWithoutFix(t *testing.T) {
 	src := t15Codeunit(t15BaseIn)
 	got, edits, diags := t15Run(t, src, false, diffscope.FullFileScope())
 	t15WantText(t, got, src)
 	if len(edits) != 0 {
-		t.Fatalf("warning mode must produce 0 edits, got %+v", edits)
+		t.Fatalf("info mode must produce 0 edits, got %+v", edits)
 	}
 	if len(diags) != 1 {
 		t.Fatalf("want exactly 1 diagnostic, got %d: %+v", len(diags), diags)
 	}
 	d := diags[0]
 	line := t15Line(src, "IntL@1000")
-	t15WantDiag(t, d, SeverityWarning, line, false, i18n.MsgCAL015OutOfOrder)
+	t15WantDiag(t, d, SeverityInfo, line, false, i18n.MsgCAL015OutOfOrder)
 
 	wantStart := strings.Index(src, "IntL@1000")
 	if d.Start != wantStart || d.End != wantStart+len("IntL") {
@@ -535,13 +535,13 @@ func TestCAL015CyrillicTextConstAndCommentAboveVar(t *testing.T) {
 `
 	src := t15Codeunit(in)
 
-	// Warning mode: exact byte span of the first declaration name.
+	// Info mode (autoFix off): exact byte span of the first declaration name.
 	_, edits, diags := t15Run(t, src, false, diffscope.FullFileScope())
 	if len(edits) != 0 || len(diags) != 1 {
-		t.Fatalf("want 0 edits + 1 warning, edits=%+v diags=%+v", edits, diags)
+		t.Fatalf("want 0 edits + 1 info diagnostic, edits=%+v diags=%+v", edits, diags)
 	}
 	d := diags[0]
-	t15WantDiag(t, d, SeverityWarning, t15Line(src, "IntL@1000"), false, i18n.MsgCAL015OutOfOrder)
+	t15WantDiag(t, d, SeverityInfo, t15Line(src, "IntL@1000"), false, i18n.MsgCAL015OutOfOrder)
 	wantStart := strings.Index(src, "IntL@1000")
 	if d.Start != wantStart || d.End != wantStart+len("IntL") || src[d.Start:d.End] != "IntL" {
 		t.Fatalf("span=[%d,%d) %q, want [%d,%d) IntL", d.Start, d.End, src[d.Start:d.End], wantStart, wantStart+len("IntL"))

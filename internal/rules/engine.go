@@ -154,6 +154,8 @@ func (d Diagnostic) Format(lang string) string {
 		statusKey = i18n.UICLIStatusFixedWarn
 	case d.Fixed:
 		statusKey = i18n.UICLIStatusFixed
+	case d.Severity == SeverityInfo:
+		statusKey = i18n.UISevInfo
 	case d.Severity == SeverityError:
 		statusKey = i18n.UICLIStatusError
 	}
@@ -171,6 +173,8 @@ func (d Diagnostic) FormatProblem(lang string) string {
 		statusKey = i18n.UICLIStatusFixableWarn
 	case d.Fixed:
 		statusKey = i18n.UICLIStatusFixable
+	case d.Severity == SeverityInfo:
+		statusKey = i18n.UISevInfo
 	case d.Severity == SeverityError:
 		statusKey = i18n.UICLIStatusError
 	}

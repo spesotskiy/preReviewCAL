@@ -49,7 +49,7 @@ func TestEngineCAL015AndCAL070FixAndAnalyzeModes(t *testing.T) {
 		"",
 	}, "\r\n")
 
-	// 1. Default config: CAL015 warns (autoFix=false), CAL070 warns; file unchanged.
+	// With autoFix off, CAL015 is informational and CAL070 remains a warning.
 	cfg := config.AllDisabled()
 	cfg.SetRuleEnabled(config.RuleLocalVarOrder, true)
 	cfg.SetRuleEnabled(config.RuleFlowFieldAssign, true)
@@ -65,7 +65,7 @@ func TestEngineCAL015AndCAL070FixAndAnalyzeModes(t *testing.T) {
 		switch d.Rule {
 		case config.RuleLocalVarOrder:
 			got15++
-			if d.Fixed || d.Severity != SeverityWarning || !d.HasRange() {
+			if d.Fixed || d.Severity != SeverityInfo || !d.HasRange() {
 				t.Errorf("CAL015 default diag = %+v", d)
 			}
 		case config.RuleFlowFieldAssign:
@@ -79,8 +79,7 @@ func TestEngineCAL015AndCAL070FixAndAnalyzeModes(t *testing.T) {
 		t.Fatalf("got CAL015=%d CAL070=%d, want 1 and 1", got15, got70)
 	}
 
-	// 2. ModeAnalyze with CAL015 autoFix=true: attaches Fix, excluded from CollectFixAllEdits (CategoryRefactor),
-	//    and applying the individual Fix matches ModeFix output byte-for-byte.
+	// With autoFix on, both Quick Fix and Fix All must match ModeFix.
 	yes := true
 	rc := cfg.Rules[config.RuleLocalVarOrder]
 	rc.AutoFix = &yes
@@ -96,6 +95,9 @@ func TestEngineCAL015AndCAL070FixAndAnalyzeModes(t *testing.T) {
 	var cal015FixEdits []TextEdit
 	for _, d := range analyzeRes.Diagnostics {
 		if d.Rule == config.RuleLocalVarOrder {
+			if d.Fixed || d.Severity != SeverityInfo || !d.HasRange() {
+				t.Errorf("CAL015 ModeAnalyze diag = %+v", d)
+			}
 			if len(d.Fixes) != 1 {
 				t.Fatalf("CAL015 ModeAnalyze with autoFix=true: got %d fixes, want 1", len(d.Fixes))
 			}
@@ -105,8 +107,9 @@ func TestEngineCAL015AndCAL070FixAndAnalyzeModes(t *testing.T) {
 			t.Errorf("CAL070 is read-only and must not attach Fixes: %+v", d.Fixes)
 		}
 	}
-	if len(CollectFixAllEdits(len(src), analyzeRes.Diagnostics)) != 0 {
-		t.Errorf("CAL015 (CategoryRefactor) must be excluded from CollectFixAllEdits")
+	edits := CollectFixAllEdits(len(src), analyzeRes.Diagnostics)
+	if len(edits) != 1 || len(cal015FixEdits) != 1 || edits[0] != cal015FixEdits[0] {
+		t.Fatalf("Fix All edits = %+v, want the CAL015 fix %+v", edits, cal015FixEdits)
 	}
 
 	fixRes, err := Process([]byte(src), cfg, nil)
