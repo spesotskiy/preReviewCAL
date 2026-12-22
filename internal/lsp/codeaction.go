@@ -41,7 +41,10 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 		hasDiffFixAll := false
 		if wantFixAll {
 			loaded := s.resolveLoadedConfig(snap)
-			diffFixAllDiags, _, hasDiffFixAll = s.fixAllDiffDiagnostics(snap, loaded)
+			hasDiffFixAll = loaded.LSP.EffectiveFixScope() == config.LSPFixScopeDiff
+			if hasDiffFixAll {
+				diffFixAllDiags = s.fixAllDiffDiagnostics(snap, loaded)
+			}
 		}
 		if onlyFixAll && hasDiffFixAll {
 			actions := make([]CodeAction, 0, 1)
@@ -52,7 +55,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 			if !exists {
 				return []CodeAction{}, nil
 			}
-			if cur.Version != snap.Version || cur.Text != snap.Text {
+			if !cur.sameRevision(snap) {
 				continue
 			}
 			return actions, nil
@@ -82,7 +85,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 		if !ok {
 			return []CodeAction{}, nil
 		}
-		if cur.Version != snap.Version || cur.Text != snap.Text {
+		if !cur.sameRevision(snap) {
 			continue
 		}
 		return actions, nil
@@ -90,33 +93,25 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	return []CodeAction{}, nil
 }
 
-// fixAllDiffDiagnostics runs the diff-scoped analysis used by
-// source.fixAll.prereviewcal. It returns active=false when fixScope is "file"
-// or when no Git HEAD baseline exists for the document (new/untracked file,
-// outside Git, untitled buffer, repository without commits), in which case the
-// caller keeps the full-file behavior.
-func (s *Server) fixAllDiffDiagnostics(snap DocumentSnapshot, loaded LoadedConfig) (diags []rules.Diagnostic, cfg *config.Config, active bool) {
-	if loaded.LSP.EffectiveFixScope() != config.LSPFixScopeDiff {
-		return nil, nil, false
-	}
-	base, ok := s.gitBaseForSnapshot(snap, loaded.Config)
-	if !ok {
-		return nil, nil, false
+// Keep Fix All separate from the full-document diagnostics used by Quick Fix.
+func (s *Server) fixAllDiffDiagnostics(snap DocumentSnapshot, loaded LoadedConfig) []rules.Diagnostic {
+	if !snap.hasComparableChanges() {
+		return nil
 	}
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
 	fixCfg, wsIdx := s.fixAllDiffConfig(loaded, matchPath)
 	res, err := rules.ProcessDiffWithOptions(
-		base,
+		[]byte(snap.savedText),
 		[]byte(snap.Text),
 		fixCfg,
 		wsIdx,
-		rules.ProcessOptions{Mode: rules.ModeAnalyze, FilePath: matchPath},
+		rules.ProcessOptions{Mode: rules.ModeAnalyze, FilePath: matchPath, RequireBaseline: true},
 	)
 	if err != nil {
 		s.log.Debug("lsp diff fixAll analysis skipped for unparseable document", "uri", snap.URI, "err", err)
-		return nil, fixCfg, true
+		return nil
 	}
-	return res.Diagnostics, fixCfg, true
+	return res.Diagnostics
 }
 
 // fixAllDiffConfig builds the effective per-file config for diff-scoped

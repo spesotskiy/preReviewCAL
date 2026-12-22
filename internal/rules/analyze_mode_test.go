@@ -711,7 +711,7 @@ func TestCollectFixAllEditsAtomicAndFiltering(t *testing.T) {
 	inputLen := 20
 	diags := []Diagnostic{
 		{Rule: config.RuleUnusedLocalVar, Fixes: []Fix{{Title: "first", Edits: []TextEdit{{Start: 2, End: 5, NewText: "X"}}}}},
-		{Rule: config.RuleUnusedGlobalVar, Fixes: []Fix{{Title: "conflict", Edits: []TextEdit{
+		{Rule: config.RuleUnusedLocalVar, Fixes: []Fix{{Title: "conflict", Edits: []TextEdit{
 			{Start: 4, End: 7, NewText: "Y"},
 			{Start: 9, End: 10, NewText: "Z"},
 		}}}},

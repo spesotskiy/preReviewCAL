@@ -153,6 +153,24 @@ func openCodeActionDoc(t *testing.T, c *testClient, uri, text string) PublishDia
 	return recvPublish(t, c)
 }
 
+// editCodeActionDoc simulates a change in the procedure containing before.
+func editCodeActionDoc(t *testing.T, c *testClient, uri, text, before, after string) PublishDiagnosticsParams {
+	t.Helper()
+	base := strings.Replace(text, before, after, 1)
+	if base == text {
+		t.Fatalf("test setup: %q not found in document", before)
+	}
+	c.notify("textDocument/didOpen", map[string]any{
+		"textDocument": map[string]any{"uri": uri, "languageId": "cal", "version": 0, "text": base},
+	})
+	recvPublish(t, c)
+	c.notify("textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": 1},
+		"contentChanges": []map[string]any{{"text": text}},
+	})
+	return recvPublish(t, c)
+}
+
 const cal020QuickFixDoc = `OBJECT Codeunit 50200 QuickFix
 {
   CODE
@@ -378,7 +396,7 @@ func TestSourceFixAllAppliesSafeFixesAndSkipsOverlappingSort(t *testing.T) {
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
 	uri := "file:///C:/work/fixall.txt"
-	p := openCodeActionDoc(t, c, uri, fixAllDoc)
+	p := editCodeActionDoc(t, c, uri, fixAllDoc, "IntL := 1;", "IntL := 0;")
 	for _, code := range []string{
 		config.RuleCallParens,
 		config.RuleUnusedLocalVar,
@@ -471,7 +489,7 @@ func TestSourceFixAllCAL015(t *testing.T) {
 			})
 			initializeServer(t, c, []string{"utf-16"}, "", nil)
 			uri := "file:///C:/work/fixall-cal015.txt"
-			p := openCodeActionDoc(t, c, uri, cal015FixAllDoc)
+			p := editCodeActionDoc(t, c, uri, cal015FixAllDoc, "IntL := 1;", "IntL := 0;")
 			wantRange := Range{Start: Position{Line: 6, Character: 6}, End: Position{Line: 6, Character: 10}}
 			if len(p.Diagnostics) != 1 || p.Diagnostics[0].Code != config.RuleLocalVarOrder ||
 				p.Diagnostics[0].Severity != DiagnosticSeverityInformation || p.Diagnostics[0].Range != wantRange {
@@ -546,7 +564,7 @@ func TestSourceFixAllExcludesDisabledRules(t *testing.T) {
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
 	uri := "file:///C:/work/fixall-disabled.txt"
-	p := openCodeActionDoc(t, c, uri, doc)
+	p := editCodeActionDoc(t, c, uri, doc, "xl := 1;", "xl := 0;")
 	if !hasCode(p.Diagnostics, config.RuleIdentifierCasing) {
 		t.Fatalf("test setup: missing CAL012 in %+v", p.Diagnostics)
 	}
@@ -580,7 +598,8 @@ func TestSourceFixAllDropsOverlappingProposalsAtomically(t *testing.T) {
 		s.SetConfigLoader(onlyRulesConfigLoader())
 		s.SetDebounce(0)
 	})
-	initializeServer(t, c, []string{"utf-16"}, "", nil)
+	// Use the full-file analysis cache populated by SetTier2Result below.
+	initializeServer(t, c, []string{"utf-16"}, "", map[string]any{"fixScope": "file"})
 	uri := "file:///C:/work/fixall-overlap.txt"
 	openCodeActionDoc(t, c, uri, incrementalDoc)
 
@@ -704,7 +723,7 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 	})
 	initializeServer(t, c, []string{"utf-16"}, "", nil)
 	uri := "file:///C:/work/only.txt"
-	openCodeActionDoc(t, c, uri, cal020QuickFixDoc)
+	editCodeActionDoc(t, c, uri, cal020QuickFixDoc, "RecL.RESET;", "RecL.INIT;")
 
 	all := requestCodeAction(t, c, 2, uri, fullRange, nil)
 	if _, ok := findActionByKind(all, CodeActionKindQuickFix); !ok {
