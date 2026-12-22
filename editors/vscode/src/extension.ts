@@ -4,6 +4,7 @@ import type { LanguageClient, LanguageClientOptions } from "vscode-languageclien
 import { createDocumentHandler } from "./documents";
 import { configName, loadNaming } from "./projectNaming";
 import { prepareServerOptions } from "./serverOptions";
+import { resolveWindowsServerCommand } from "./windowsServer";
 
 const configSection = "prereviewcal";
 const defaultServerCommand = "prereviewcal";
@@ -123,7 +124,8 @@ async function startClient(): Promise<void> {
 async function createClient(): Promise<LanguageClient> {
   const { LanguageClient } = await import("vscode-languageclient/node");
   const config = vscode.workspace.getConfiguration(configSection);
-  const serverCommand = (config.get<string>("serverPath") ?? "").trim() || defaultServerCommand;
+  const command = (config.get<string>("serverPath") ?? "").trim() || defaultServerCommand;
+  const serverCommand = process.platform === "win32" ? await resolveWindowsServerCommand(command) : command;
   const logPath = config.get<string>("logPath") ?? "";
   // The extension's default must not mask changes to .prereviewcal.json.
   // An explicit false is still an override.
