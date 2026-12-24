@@ -17,6 +17,7 @@ func TestParseCodeSnippetCleanStatements(t *testing.T) {
 		{"SetPoints(Direction::Backward);", []Kind{KindCallStmt}},
 		{"A.B.C(1, 2)", []Kind{KindCallStmt}},
 		{"EXIT;", []Kind{KindExitStmt}},
+		{"ASSERTERROR PayrollLedgerEntry.MODIFY;", []Kind{KindAssertErrorStmt}},
 		{"IF GenJnlLine.Amount <= 0 THEN EXIT;", []Kind{KindIfStmt}},
 		{"Total :=\n  Amount1 +\n  Amount2;", []Kind{KindAssignStmt}},
 		{"BEGIN END;", []Kind{KindBlock}},

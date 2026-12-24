@@ -39,6 +39,7 @@ const (
 	KindForStmt
 	KindWithStmt
 	KindExitStmt
+	KindAssertErrorStmt
 	KindAssignStmt
 	KindCallStmt
 	KindEmptyStmt
@@ -68,9 +69,10 @@ var kindNames = map[Kind]string{
 	KindRepeatStmt:   "RepeatStmt",
 	KindWhileStmt:    "WhileStmt",
 	KindForStmt:      "ForStmt",
-	KindWithStmt:     "WithStmt",
-	KindExitStmt:     "ExitStmt",
-	KindAssignStmt:   "AssignStmt",
+	KindWithStmt:        "WithStmt",
+	KindExitStmt:        "ExitStmt",
+	KindAssertErrorStmt: "AssertErrorStmt",
+	KindAssignStmt:      "AssignStmt",
 	KindCallStmt:     "CallStmt",
 	KindEmptyStmt:    "EmptyStmt",
 	KindExpr:         "Expr",
