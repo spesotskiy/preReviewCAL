@@ -249,3 +249,91 @@ func TestRecordGetProtocol(t *testing.T) {
 		t.Fatalf("exit: %d", code)
 	}
 }
+
+const getRecordLinkTable = `OBJECT Table 50072 Record Link
+{
+  FIELDS
+  {
+    { 1 ; ;Link ID ;Integer }
+    { 2 ; ;Record ID ;RecordID }
+  }
+  KEYS
+  {
+    { ;Link ID ;Clustered=Yes }
+  }
+}
+`
+
+// Each GET here takes a single RecordID argument (Record.GET(RecordID) overload).
+const getRecordIDCaller = `OBJECT Codeunit 50122 GET RecordID
+{
+  CODE
+  {
+    VAR
+      SalesLine@1 : Record 37;
+      OtherLine@2 : Record 37;
+      RR@3 : RecordRef;
+      RecIDVar@4 : RecordID;
+      RecIDArr@5 : ARRAY [10] OF RecordID;
+      RecLink@6 : Record 50072;
+
+    PROCEDURE Probe@1();
+    BEGIN
+      SalesLine.GET(OtherLine.RECORDID);
+      SalesLine.GET(OtherLine.RECORDID());
+      SalesLine.GET(RR.RECORDID);
+      SalesLine.GET(RecIDVar);
+      SalesLine.GET(RecIDArr[1]);
+      SalesLine.GET(RecLink."Record ID");
+      SalesLine.GET(GetRecID());
+    END;
+
+    LOCAL PROCEDURE GetRecID@2() : RecordID;
+    BEGIN
+    END;
+  }
+}
+`
+
+const getRecordIDMixed = `OBJECT Codeunit 50123 GET RecordID Mixed
+{
+  CODE
+  {
+    VAR
+      SalesLine@1 : Record 37;
+      OtherLine@2 : Record 37;
+
+    PROCEDURE Probe@1();
+    BEGIN
+      SalesLine.GET(1, 'DOC', 10000);
+      SalesLine.GET(OtherLine.RECORDID, 'DOC');
+      SalesLine.GET(1);
+    END;
+  }
+}
+`
+
+func TestRecordGetRecordIDOverloadHasNoPrimaryKeyHints(t *testing.T) {
+	st := inlayStore(t, map[string]string{"t37.txt": getTable, "t50072.txt": getRecordLinkTable})
+	s := inlayServer(t, getURI, getRecordIDCaller, st)
+	if got := inlayHints(t, s, getURI, inlayFullRange(getRecordIDCaller)); len(got) != 0 {
+		t.Fatalf("GET(RecordID) must not show primary-key name hints: %+v", got)
+	}
+}
+
+func TestRecordGetRecordIDOverloadKeepsOtherHints(t *testing.T) {
+	st := inlayStore(t, map[string]string{"t37.txt": getTable, "t50072.txt": getRecordLinkTable})
+	src := getRecordIDMixed
+	s := inlayServer(t, getURI, src, st)
+	want := []InlayHint{
+		inlayParamHint(inlayPos(t, src, "1, 'DOC'", 0), "Document Type:"),
+		inlayParamHint(inlayPos(t, src, "'DOC', 10000", 0), "Document No.:"),
+		inlayParamHint(inlayPos(t, src, "10000", 0), "Line No.:"),
+		inlayParamHint(inlayPos(t, src, "OtherLine.RECORDID", 0), "Document Type:"),
+		inlayParamHint(inlayPos(t, src, "'DOC');", 0), "Document No.:"),
+		inlayParamHint(inlayPos(t, src, "1);", 0), "Document Type:"),
+	}
+	if got := inlayHints(t, s, getURI, inlayFullRange(src)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("hints: %+v want %+v", got, want)
+	}
+}

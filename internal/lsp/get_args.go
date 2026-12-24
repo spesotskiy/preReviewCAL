@@ -183,12 +183,30 @@ func getStartsAssignment(tokens []cal.Token, i int) bool {
 // of each argument of the GET call at getIndex, -1 for empty arguments, and
 // nil for GET() or an unclosed/invalid call.
 func getArgumentOffsets(tokens []cal.Token, getIndex int) []int {
+	ranges := getArgumentRanges(tokens, getIndex)
+	if ranges == nil {
+		return nil
+	}
+	offsets := make([]int, len(ranges))
+	for i, r := range ranges {
+		offsets[i] = -1
+		if r[0] < r[1] {
+			offsets[i] = tokens[r[0]].Start
+		}
+	}
+	return offsets
+}
+
+// getArgumentRanges returns the [start, end) token-index range of each argument
+// of the GET call at getIndex (end is the index of the closing ',' or ')'), and
+// nil for GET() or an unclosed/invalid call. Empty arguments have start == end.
+func getArgumentRanges(tokens []cal.Token, getIndex int) [][2]int {
 	if getIndex < 0 || getIndex >= len(tokens)-1 || !tokens[getIndex].IsWord("GET") || tokens[getIndex+1].Kind != cal.TokLParen {
 		return nil
 	}
-	var offsets []int
+	var ranges [][2]int
 	var nested []cal.TokenKind
-	argStart := -1
+	argStart := getIndex + 2
 	for i := getIndex + 2; i < len(tokens); i++ {
 		t := tokens[i]
 		if getBreaksCall(tokens, i) {
@@ -197,17 +215,14 @@ func getArgumentOffsets(tokens []cal.Token, getIndex int) []int {
 		if len(nested) == 0 {
 			switch t.Kind {
 			case cal.TokComma:
-				offsets = append(offsets, argStart)
-				argStart = -1
+				ranges = append(ranges, [2]int{argStart, i})
+				argStart = i + 1
 				continue
 			case cal.TokRParen:
-				if len(offsets) == 0 && argStart < 0 {
+				if len(ranges) == 0 && argStart == i {
 					return nil
 				}
-				return append(offsets, argStart)
-			}
-			if argStart < 0 {
-				argStart = t.Start
+				return append(ranges, [2]int{argStart, i})
 			}
 		}
 		switch t.Kind {

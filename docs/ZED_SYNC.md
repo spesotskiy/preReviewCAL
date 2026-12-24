@@ -35,3 +35,4 @@
 - [ ] (`f9cb3c0`, PR #92) Проверить сохранение файла в Zed сразу после открытия, пока `prereviewcal lsp` ещё инициализируется (в VS Code для этого добавлен `editors/vscode/src/startupSave.ts`).
 - [ ] (`f0f23df`, PR #93) Проверить отображение подсказок первичного ключа `Record.GET` (hover, signature help, inlay hints) в интерфейсе Zed.
 - [ ] (`t3/scope-reference-search-workspace-folder`) Проверить изоляцию multi-root `workspaceFolders`, границу `.prereviewcal.json` / `symbolsDir` и пропуск скрытых каталогов (`.cline`, `.git`, `.prereviewcal`) при открытии нескольких папок в Zed.
+- [ ] (`t3/cal063-recordid-get`) Проверить, что на одноаргументном `Record.GET(RecordID)` в Zed не показывается ложная inlay-подсказка первого поля первичного ключа.

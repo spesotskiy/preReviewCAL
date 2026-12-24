@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -9,6 +10,7 @@ import (
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 // CAL063 (AL LC0075 port, check-only): Record.GET(...) must receive exactly the
@@ -91,6 +93,10 @@ func checkRecordGetArgsInBody(b *recordBodyAnalysis) []Diagnostic {
 		}
 
 		args := cal063ArgRanges(tokens, lpIdx, rpIdx)
+		// Record.GET(RecordID) loads the record by its RecordID for any key shape.
+		if len(args) == 1 && cal063IsRecordIDArg(tokens, args[0][0], args[0][1], obj, ws, scope, osym, ctx) {
+			continue
+		}
 		tableLabel := cal063TableLabel(schema)
 		pkDesc := cal063PKDescription(pk)
 		switch {
@@ -331,4 +337,203 @@ func cal063TypeCompatible(argType, pkType string) bool {
 		return true
 	}
 	return false
+}
+
+// RecordIDArgContext is the lexical context used to decide whether a single
+// Record.GET argument is a RecordID value. Rules and the LSP inlay-hint layer
+// build it from the same semantic model, so both classify arguments alike.
+type RecordIDArgContext struct {
+	Obj        *objectfile.ObjectFile
+	WS         *objectfile.WorkspaceIndex
+	Scope      *semantic.Scope
+	Symbols    *semantic.ObjectSymbols
+	WithActive bool
+	WithSchema *objectfile.TableSchema
+}
+
+// IsRecordIDArg reports whether tokens[start:end] is a statically RecordID-typed
+// expression: RecordRef/Record RECORDID (with or without parentheses), a bare
+// RECORDID inside WITH or on an own Rec, a RecordID variable or array element,
+// a RecordID field of a Record, or a procedure returning RecordID. Any other
+// shape, and any unresolvable receiver, returns false.
+func (c RecordIDArgContext) IsRecordIDArg(tokens []cal.Token, start, end int) bool {
+	if c.Symbols == nil {
+		return false
+	}
+	code := cal063CodeTokens(tokens, start, end)
+	for len(code) >= 2 && tokens[code[0]].Kind == cal.TokLParen && matchCloseParen(tokens, code[0]) == code[len(code)-1] {
+		code = code[1 : len(code)-1]
+	}
+	if len(code) == 0 {
+		return false
+	}
+	switch tokens[code[len(code)-1]].Kind {
+	case cal.TokRParen:
+		return c.callIsRecordID(tokens, code)
+	case cal.TokRBracket:
+		return c.indexedVarIsRecordID(tokens, code)
+	case cal.TokIdent, cal.TokQuotedIdent:
+		return c.nameIsRecordID(tokens, code)
+	}
+	return false
+}
+
+// nameIsRecordID handles an argument ending in a plain name: a bare identifier
+// or a Receiver.Name member access without call parentheses.
+func (c RecordIDArgContext) nameIsRecordID(tokens []cal.Token, code []int) bool {
+	name := tokens[code[len(code)-1]]
+	if len(code) == 1 {
+		return c.bareNameIsRecordID(name)
+	}
+	dot := len(code) - 2
+	if tokens[code[dot]].Kind != cal.TokDot {
+		return false
+	}
+	baseType, subtypeID, ok := c.receiverInfo(tokens, code[:dot])
+	if !ok {
+		return false
+	}
+	if isRecordIDBuiltin(name) {
+		return baseType == "Record" || baseType == "RecordRef"
+	}
+	if !strings.EqualFold(baseType, "Record") || subtypeID <= 0 {
+		return false
+	}
+	schema := semantic.LookupTableSchema(c.Obj, c.WS, subtypeID)
+	return cal063IsRecordIDField(schema.Field(name.IdentName()))
+}
+
+// callIsRecordID handles an argument ending in a call: RECORDID() or a
+// procedure call, optionally qualified by a receiver.
+func (c RecordIDArgContext) callIsRecordID(tokens []cal.Token, code []int) bool {
+	rp := code[len(code)-1]
+	lp := matchOpenBack(tokens, rp, cal.TokLParen, cal.TokRParen)
+	k := sort.SearchInts(code, lp)
+	if lp < 0 || k >= len(code) || code[k] != lp || k == 0 {
+		return false
+	}
+	callee := tokens[code[k-1]]
+	if !cal063IsIdentTok(callee) {
+		return false
+	}
+	noArgs := k == len(code)-2
+	if k == 1 {
+		if isRecordIDBuiltin(callee) {
+			return noArgs && (c.WithActive || c.Symbols.HasOwnRecord())
+		}
+		sig, ok := c.Symbols.ProcSignatures[strings.ToLower(callee.IdentName())]
+		return ok && sig != nil && strings.EqualFold(sig.ReturnType.BaseType, "RecordID")
+	}
+	dot := k - 2
+	if tokens[code[dot]].Kind != cal.TokDot {
+		return false
+	}
+	baseType, subtypeID, ok := c.receiverInfo(tokens, code[:dot])
+	if !ok {
+		return false
+	}
+	if isRecordIDBuiltin(callee) {
+		return noArgs && (strings.EqualFold(baseType, "Record") || strings.EqualFold(baseType, "RecordRef"))
+	}
+	schema := semantic.LookupObjectSchema(c.Obj, c.WS, baseType, subtypeID)
+	if schema == nil {
+		return false
+	}
+	sig, ok := schema.ProcSignatures[strings.ToLower(callee.IdentName())]
+	if !ok {
+		return false
+	}
+	retType, _ := objectfile.ParseFieldDataType(sig.ReturnType)
+	return strings.EqualFold(retType, "RecordID")
+}
+
+// indexedVarIsRecordID handles an array element Name[...] of a RecordID array.
+func (c RecordIDArgContext) indexedVarIsRecordID(tokens []cal.Token, code []int) bool {
+	if len(code) < 4 || !cal063IsIdentTok(tokens[code[0]]) || tokens[code[1]].Kind != cal.TokLBracket {
+		return false
+	}
+	if matchOpenBack(tokens, code[len(code)-1], cal.TokLBracket, cal.TokRBracket) != code[1] {
+		return false
+	}
+	return cal063IsRecordIDVar(c.Scope.LookupVar(strings.ToLower(tokens[code[0]].IdentName())), true)
+}
+
+// bareNameIsRecordID resolves an unqualified name: a declared variable first,
+// then the RECORDID builtin, the WITH target's fields and own Rec fields.
+func (c RecordIDArgContext) bareNameIsRecordID(tok cal.Token) bool {
+	if sym := c.Scope.LookupVar(strings.ToLower(tok.IdentName())); sym != nil {
+		return cal063IsRecordIDVar(sym, false)
+	}
+	if isRecordIDBuiltin(tok) {
+		return c.WithActive || c.Symbols.HasOwnRecord()
+	}
+	if c.WithActive {
+		return c.WithSchema != nil && cal063IsRecordIDField(c.WithSchema.Field(tok.IdentName()))
+	}
+	if c.Symbols.HasOwnRecord() {
+		if sym := c.Symbols.LookupOwnField(strings.ToLower(tok.IdentName())); sym != nil {
+			return strings.EqualFold(sym.Type.BaseType, "RecordID")
+		}
+	}
+	return false
+}
+
+// receiverInfo resolves the receiver of a member access. Only a plain
+// identifier or an indexed identifier Name[...] that starts the argument is
+// accepted; chained receivers are rejected by semantic.DirectReceiverInfo.
+func (c RecordIDArgContext) receiverInfo(tokens []cal.Token, recv []int) (string, int, bool) {
+	m := len(recv)
+	if m == 0 || !cal063IsIdentTok(tokens[recv[0]]) {
+		return "", 0, false
+	}
+	if m > 1 && (m < 4 || tokens[recv[1]].Kind != cal.TokLBracket || tokens[recv[m-1]].Kind != cal.TokRBracket ||
+		matchOpenBack(tokens, recv[m-1], cal.TokLBracket, cal.TokRBracket) != recv[1]) {
+		return "", 0, false
+	}
+	return semantic.DirectReceiverInfo(tokens, recv[m-1], c.Scope, c.Symbols)
+}
+
+// cal063IsRecordIDArg classifies one GET argument for the rules engine.
+func cal063IsRecordIDArg(tokens []cal.Token, start, end int, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, scope *localScope, osym *objectSymbols, ctx withRecordContext) bool {
+	return RecordIDArgContext{
+		Obj:        obj,
+		WS:         ws,
+		Scope:      scope.ensureCore(),
+		Symbols:    osym.semanticSymbols(),
+		WithActive: ctx.active,
+		WithSchema: ctx.schema,
+	}.IsRecordIDArg(tokens, start, end)
+}
+
+func cal063CodeTokens(tokens []cal.Token, start, end int) []int {
+	var code []int
+	for i := start; i < end && i < len(tokens); i++ {
+		if !tokens[i].IsTrivia() {
+			code = append(code, i)
+		}
+	}
+	return code
+}
+
+// isRecordIDBuiltin reports whether tok is the unquoted RECORDID builtin.
+func isRecordIDBuiltin(tok cal.Token) bool {
+	return tok.Kind == cal.TokIdent && strings.EqualFold(tok.Text, "RECORDID")
+}
+
+func cal063IsRecordIDField(tf *objectfile.TableField) bool {
+	return tf != nil && strings.EqualFold(tf.BaseType, "RecordID")
+}
+
+// cal063IsRecordIDVar reports whether a variable's declared type is RecordID,
+// either scalar (indexed == false) or as an ARRAY element (indexed == true).
+func cal063IsRecordIDVar(sym *semantic.Symbol, indexed bool) bool {
+	if sym == nil || sym.Decl == nil {
+		return false
+	}
+	text := strings.TrimSpace(sym.Decl.TypeText)
+	isArray := len(text) >= len("ARRAY") && strings.EqualFold(text[:len("ARRAY")], "ARRAY")
+	if isArray != indexed {
+		return false
+	}
+	return strings.EqualFold(semantic.ParseTypeText(text, nil, nil).BaseType, "RecordID")
 }
