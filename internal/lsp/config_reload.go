@@ -144,11 +144,14 @@ func (s *Server) reloadExplicitStore(snaps []DocumentSnapshot) {
 	s.syncFinsqlWatchDirs()
 }
 
-// reloadWorkspaceEntries rebuilds every project store from the current config
-// files, preserving each open document's unsaved overlay in its own store.
+// reloadWorkspaceEntries refreshes project stores from the current config
+// files, reusing stores whose inventory settings did not change and preserving
+// each open document's unsaved overlay in its own store.
 func (s *Server) reloadWorkspaceEntries(snaps []DocumentSnapshot) {
 	s.mu.Lock()
 	folders := append([]string(nil), s.workspaceFolders...)
+	oldWorkspaces := maps.Clone(s.workspaces)
+	oldOverlays := maps.Clone(s.overlayStores)
 	s.mu.Unlock()
 
 	type rootPlan struct {
@@ -201,11 +204,29 @@ func (s *Server) reloadWorkspaceEntries(snaps []DocumentSnapshot) {
 	newEntries := make(map[string]*workspaceEntry, len(order))
 	for _, key := range order {
 		plan := plans[key]
+		nextCfg := workspaceSettingsFrom(plan.root, plan.loaded)
+		if existing := oldWorkspaces[key]; existing != nil && existing.store != nil && existing.config.equal(nextCfg) {
+			keepURIs := make(map[string]bool, len(snapsByRoot[key]))
+			for _, snap := range snapsByRoot[key] {
+				uriKey := CanonicalURI(snap.URI)
+				keepURIs[uriKey] = true
+				if oldOverlays[uriKey] != existing.store {
+					existing.store.SetOverlay(uriKey, snap.Path, snap.Text)
+				}
+			}
+			for uriKey, prevStore := range oldOverlays {
+				if prevStore == existing.store && !keepURIs[uriKey] {
+					existing.store.RemoveOverlay(uriKey)
+				}
+			}
+			newEntries[key] = existing
+			continue
+		}
 		st := s.buildWorkspaceStore(plan.root, plan.loaded, snapsByRoot[key])
 		newEntries[key] = &workspaceEntry{
 			root:   plan.root,
 			store:  st,
-			config: workspaceSettingsFrom(plan.root, plan.loaded),
+			config: nextCfg,
 		}
 	}
 	newOverlays := make(map[string]*workspace.Store, len(snaps))
