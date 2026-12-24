@@ -15,6 +15,7 @@ const (
 	MsgCAL013ParamNotRenamed  = "rule.cal013.param-not-renamed"
 	MsgCAL013GlobalNotRenamed = "rule.cal013.global-not-renamed"
 	MsgCAL013NonTempPrefix    = "rule.cal013.non-temp-prefix"
+	MsgCAL013AddTemporaryFix  = "rule.cal013.fix-add-temporary"
 )
 
 func init() {
@@ -60,6 +61,10 @@ func init() {
 		MsgCAL013NonTempPrefix: {
 			ENU: "record '%s' has the Temp prefix but is not TEMPORARY",
 			RUS: "запись '%s' имеет префикс Temp, но не объявлена как TEMPORARY",
+		},
+		MsgCAL013AddTemporaryFix: {
+			ENU: "Add TEMPORARY modifier",
+			RUS: "Добавить модификатор TEMPORARY",
 		},
 	})
 }

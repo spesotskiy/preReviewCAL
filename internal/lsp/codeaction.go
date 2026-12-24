@@ -249,7 +249,7 @@ func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Dia
 					Title:       fix.Title,
 					Kind:        CodeActionKindQuickFix,
 					Diagnostics: []LSPDiagnostic{lspDiag},
-					IsPreferred: len(d.Fixes) == 1,
+					IsPreferred: !fix.ManualOnly && len(d.Fixes) == 1,
 					Edit: &WorkspaceEdit{
 						Changes: map[string][]TextEdit{snap.URI: edits},
 					},

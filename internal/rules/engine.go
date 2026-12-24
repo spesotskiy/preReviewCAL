@@ -39,6 +39,9 @@ type TextEdit struct {
 type Fix struct {
 	Title string
 	Edits []TextEdit
+	// ManualOnly marks a proposal offered only as an explicit Quick Fix
+	// (Ctrl+.). It is excluded from CollectFixAllEdits (source.fixAll).
+	ManualOnly bool
 }
 
 // ProcessMode selects the processing pipeline behavior.
@@ -1031,6 +1034,17 @@ func attachDiagnosticFix(d Diagnostic, title string, edits ...TextEdit) Diagnost
 	return d
 }
 
+// attachManualDiagnosticFix is attachDiagnosticFix for a proposal that is only
+// offered as an explicit Quick Fix and never applied by source.fixAll.
+func attachManualDiagnosticFix(d Diagnostic, title string, edits ...TextEdit) Diagnostic {
+	d.Fixed = false
+	if len(edits) == 0 {
+		return d
+	}
+	d.Fixes = append(d.Fixes, Fix{Title: title, Edits: edits, ManualOnly: true})
+	return d
+}
+
 // spanEditsAsTextEdits converts internal SpanEdits into exported TextEdits.
 func spanEditsAsTextEdits(edits ...objectfile.SpanEdit) []TextEdit {
 	if len(edits) == 0 {
@@ -1420,6 +1434,7 @@ func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagn
 // CollectFixAllEdits selects fix-all proposals from diagnostics for the
 // source.fixAll.prereviewcal code action:
 //   - only diagnostics with at least one Fix are considered;
+//   - manual-only proposals (Fix.ManualOnly) are never selected;
 //   - formatting, refactoring and removal of globals (CAL002) are excluded;
 //   - every TextEdit must have a valid 0 <= Start <= End <= inputLen range;
 //   - a proposal is accepted atomically or rejected as a whole if any of its
@@ -1454,7 +1469,7 @@ func CollectFixAllEdits(inputLen int, diags []Diagnostic) []TextEdit {
 			continue
 		}
 		for _, fix := range d.Fixes {
-			if len(fix.Edits) == 0 {
+			if fix.ManualOnly || len(fix.Edits) == 0 {
 				continue
 			}
 			valid := true

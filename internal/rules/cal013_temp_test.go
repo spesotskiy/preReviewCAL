@@ -294,9 +294,9 @@ func TestCAL013DiffModeRespectsPartialAndSkip(t *testing.T) {
 
     PROCEDURE Fresh@3();
     VAR
-      TmpL@1000 : TEMPORARY Record 18;
+      ItemL@1000 : TEMPORARY Record 18;
     BEGIN
-      TmpL.INIT;
+      ItemL.INIT;
     END;
 
 `)
@@ -325,9 +325,9 @@ func TestCAL013DiffModeRespectsPartialAndSkip(t *testing.T) {
 
     PROCEDURE Fresh@3();
     VAR
-      TempTmpL@1000 : TEMPORARY Record 18;
+      TempItemL@1000 : TEMPORARY Record 18;
     BEGIN
-      TempTmpL.INIT;
+      TempItemL.INIT;
     END;
 
 `)
@@ -343,7 +343,7 @@ func TestCAL013DiffModeRespectsPartialAndSkip(t *testing.T) {
 			t.Fatalf("want 2 diagnostics (partial warning + fresh rename), got %d: %+v", len(diags), diags)
 		}
 		t13WantDiag(t, diags[0], SeverityWarning, t13Line(current, "NewRecL@1001"), false, i18n.MsgCAL013PartialDiff)
-		t13WantDiag(t, diags[1], SeverityInfo, t13Line(current, "TmpL@1000"), true, i18n.MsgCAL013Renamed)
+		t13WantDiag(t, diags[1], SeverityInfo, t13Line(current, "ItemL@1000"), true, i18n.MsgCAL013Renamed)
 	})
 
 	t.Run("unlimited maxOldFunctionLines transforms old procedure", func(t *testing.T) {
@@ -377,9 +377,9 @@ func TestCAL013DiffModeRespectsPartialAndSkip(t *testing.T) {
 
     PROCEDURE Fresh@3();
     VAR
-      TempTmpL@1000 : TEMPORARY Record 18;
+      TempItemL@1000 : TEMPORARY Record 18;
     BEGIN
-      TempTmpL.INIT;
+      TempItemL.INIT;
     END;
 
 `)
@@ -943,5 +943,265 @@ func TestCAL013LowerCaseName(t *testing.T) {
 	}
 	if again, ds := t13Run(t, got, cfg, nil); again != got || len(ds) != 0 {
 		t.Fatalf("second run: %s %+v", again, ds)
+	}
+}
+
+// A Temp or Tmp marker is a whole word at the start or at the end of the name,
+// including the position before the L and P suffixes. None of these TEMPORARY
+// records is renamed or reported.
+func TestCAL013MarkerAtStartOrEndIsAccepted(t *testing.T) {
+	src := t13Codeunit(`    VAR
+      TmpGlob@1100 : TEMPORARY Record 18;
+
+    PROCEDURE Markers@1(VAR RecTempP@1000 : TEMPORARY Record 18; VAR RecTmpP@1001 : TEMPORARY Record 18);
+    VAR
+      RecTemp@1002 : TEMPORARY Record 18;
+      RecTempL@1003 : TEMPORARY Record 18;
+      RecTmp@1004 : TEMPORARY Record 18;
+      RecTmpL@1005 : TEMPORARY Record 18;
+      TmpRec@1006 : TEMPORARY Record 18;
+      TmpBlob@1007 : TEMPORARY Record 18;
+      Temp_Rec@1008 : TEMPORARY Record 18;
+      Rec_Tmp@1009 : TEMPORARY Record 18;
+      CUSTTEMP@1010 : TEMPORARY Record 18;
+      CUSTTMP@1011 : TEMPORARY Record 18;
+    BEGIN
+    END;
+
+`)
+	got, diags := t13Run(t, src, config.Default(), diffscope.FullFileScope())
+	t13WantText(t, got, src)
+	if len(diags) != 0 {
+		t.Fatalf("want no diagnostics, got %+v", diags)
+	}
+	res := analyzeMode(t, []byte(src), onlyRuleConfig(config.RuleTempPrefix), nil)
+	if len(res.Diagnostics) != 0 {
+		t.Fatalf("ModeAnalyze: want no diagnostics, got %+v", res.Diagnostics)
+	}
+}
+
+// Words that only resemble the marker are not markers: a TEMPORARY record with
+// such a name is renamed exactly like an unmarked temporary record.
+func TestCAL013LookalikeNamesAreNotMarkers(t *testing.T) {
+	names := []string{"Attempt", "AttemptL", "ContempL", "Template", "Temporary", "Tmpl", "Tmplate"}
+	var in, out strings.Builder
+	for i, name := range names {
+		fmt.Fprintf(&in, "      %s@%d : TEMPORARY Record 18;\n", name, 1000+i)
+		fmt.Fprintf(&out, "      Temp%s@%d : TEMPORARY Record 18;\n", name, 1000+i)
+	}
+	head := "    PROCEDURE Lookalikes@1();\n    VAR\n"
+	tail := "    BEGIN\n    END;\n\n"
+	src := t13Codeunit(head + in.String() + tail)
+	want := t13Codeunit(head + out.String() + tail)
+
+	got, diags := t13Run(t, src, config.Default(), diffscope.FullFileScope())
+	t13WantText(t, got, want)
+	if len(diags) != len(names) {
+		t.Fatalf("want one rename per lookalike, got %+v", diags)
+	}
+	res := analyzeMode(t, []byte(src), onlyRuleConfig(config.RuleTempPrefix), nil)
+	if len(res.Diagnostics) != len(names) {
+		t.Fatalf("ModeAnalyze: want one rename per lookalike, got %+v", res.Diagnostics)
+	}
+	for i, name := range names {
+		t13WantDiag(t, diags[i], SeverityInfo, t13Line(src, name+"@"), true, i18n.MsgCAL013Renamed)
+		d := res.Diagnostics[i]
+		if d.MessageKey != i18n.MsgCAL013Renamed || len(d.Fixes) != 1 || len(d.Fixes[0].Edits) != 1 || d.Fixes[0].ManualOnly {
+			t.Fatalf("ModeAnalyze %s: want one automatic rename fix, got %+v", name, d)
+		}
+		t13WantText(t, string(ApplyTextEditsBytes([]byte(src), d.Fixes[0].Edits)), strings.Replace(src, name+"@", "Temp"+name+"@", 1))
+	}
+}
+
+// Non-TEMPORARY records with a Temp/Tmp marker: the warning is kept, the CLI
+// fix never changes the text, and the analysis offers the TEMPORARY modifier as
+// a manual Quick Fix with an exact insertion point.
+var t13NonTempDecls = []string{
+	"TempParamP@1000 : Record 18",
+	"TempBlob@1001 : Record 99008535",
+	"RecTemp@1002 : Record 18",
+	"RecTmpL@1003 : Record 18",
+	"TempGlob@1004 : Record 18",
+}
+
+const t13NonTempBody = `    VAR
+      TempGlob@1004 : Record 18;
+
+    PROCEDURE Calc@1(VAR TempParamP@1000 : Record 18);
+    VAR
+      TempBlob@1001 : Record 99008535;
+      RecTemp@1002 : Record 18;
+      RecTmpL@1003 : Record 18;
+    BEGIN
+    END;
+
+`
+
+func TestCAL013NonTempMarkerOffersManualTemporaryFix(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	titles := map[string]string{
+		"rus": "Добавить модификатор TEMPORARY",
+		"enu": "Add TEMPORARY modifier",
+	}
+	var pairs []string
+	for _, decl := range t13NonTempDecls {
+		pairs = append(pairs, decl, strings.Replace(decl, "Record", "TEMPORARY Record", 1))
+	}
+	wantBody := strings.NewReplacer(pairs...).Replace(t13Codeunit(t13NonTempBody))
+
+	for _, lang := range []string{"rus", "enu"} {
+		for _, prefix := range []string{"", bom} {
+			t.Run(fmt.Sprintf("%s/bom=%t", lang, prefix != ""), func(t *testing.T) {
+				cfg := onlyRuleConfig(config.RuleTempPrefix)
+				cfg.Language = lang
+				src := prefix + t13Codeunit(t13NonTempBody)
+
+				res := analyzeMode(t, []byte(src), cfg, nil)
+				if len(res.Diagnostics) != len(t13NonTempDecls) {
+					t.Fatalf("want %d warnings, got %+v", len(t13NonTempDecls), res.Diagnostics)
+				}
+				var all []TextEdit
+				for i, decl := range t13NonTempDecls {
+					d := res.Diagnostics[i]
+					t13WantDiag(t, d, SeverityWarning, t13Line(src, decl), false, i18n.MsgCAL013NonTempPrefix)
+					if len(d.Fixes) != 1 || !d.Fixes[0].ManualOnly || d.Fixes[0].Title != titles[lang] || len(d.Fixes[0].Edits) != 1 {
+						t.Fatalf("%s: want one manual fix %q, got %+v", decl, titles[lang], d.Fixes)
+					}
+					pos := strings.Index(src, decl) + strings.Index(decl, "Record")
+					if ed := d.Fixes[0].Edits[0]; ed != (TextEdit{Start: pos, End: pos, NewText: "TEMPORARY "}) {
+						t.Fatalf("%s: edit = %+v, want insertion at %d", decl, ed, pos)
+					}
+					all = append(all, d.Fixes[0].Edits[0])
+				}
+				t13WantText(t, string(ApplyTextEditsBytes([]byte(src), all)), prefix+wantBody)
+
+				if fixAll := CollectFixAllEdits(len(src), res.Diagnostics); len(fixAll) != 0 {
+					t.Fatalf("source.fixAll must not apply manual fixes: %+v", fixAll)
+				}
+				if again := analyzeMode(t, ApplyTextEditsBytes([]byte(src), all), cfg, nil); len(again.Diagnostics) != 0 {
+					t.Fatalf("after the Quick Fix CAL013 must be silent, got %+v", again.Diagnostics)
+				}
+
+				fixRes, err := Process([]byte(src), cfg, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if prefix == "" && fixRes.Changed {
+					t.Fatal("CLI fix must not add TEMPORARY")
+				}
+				t13WantText(t, string(fixRes.Output), strings.TrimPrefix(src, bom))
+				if len(fixRes.Diagnostics) != len(t13NonTempDecls) {
+					t.Fatalf("CLI fix: want %d warnings, got %+v", len(t13NonTempDecls), fixRes.Diagnostics)
+				}
+				for i, d := range fixRes.Diagnostics {
+					t13WantDiag(t, d, SeverityWarning, t13Line(src, t13NonTempDecls[i]), false, i18n.MsgCAL013NonTempPrefix)
+					if len(d.Fixes) != 0 {
+						t.Fatalf("CLI fix diagnostics must carry no fixes, got %+v", d.Fixes)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCAL013ManualFixOfferedWithAutoFixDisabled(t *testing.T) {
+	off := false
+	cfg := ruleConfigWithAutoFix(config.RuleTempPrefix, &off)
+	res := analyzeMode(t, []byte(t13Codeunit(t13NonTempBody)), cfg, nil)
+	if len(res.Diagnostics) != len(t13NonTempDecls) {
+		t.Fatalf("want %d warnings, got %+v", len(t13NonTempDecls), res.Diagnostics)
+	}
+	for _, d := range res.Diagnostics {
+		if len(d.Fixes) != 1 || !d.Fixes[0].ManualOnly {
+			t.Fatalf("autoFix=false must still offer the manual fix: %+v", d)
+		}
+	}
+}
+
+const t13TriggerTempIn = `OBJECT Codeunit 50134 CAL013 Trigger Marker
+{
+  OBJECT-PROPERTIES
+  {
+    Date=18.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=VAR
+            TempRecL@1000 : Record 18;
+          BEGIN
+            TempRecL.INIT;
+          END;
+
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+func TestCAL013NonTempTriggerLocalOffersManualFix(t *testing.T) {
+	cfg := onlyRuleConfig(config.RuleTempPrefix)
+	res := analyzeMode(t, []byte(t13TriggerTempIn), cfg, nil)
+	if len(res.Diagnostics) != 1 {
+		t.Fatalf("want one warning, got %+v", res.Diagnostics)
+	}
+	d := res.Diagnostics[0]
+	t13WantDiag(t, d, SeverityWarning, t13Line(t13TriggerTempIn, "TempRecL@1000"), false, i18n.MsgCAL013NonTempPrefix)
+	if len(d.Fixes) != 1 || !d.Fixes[0].ManualOnly {
+		t.Fatalf("want one manual fix, got %+v", d.Fixes)
+	}
+	applied := ApplyTextEditsBytes([]byte(t13TriggerTempIn), d.Fixes[0].Edits)
+	t13WantText(t, string(applied), strings.Replace(t13TriggerTempIn, "TempRecL@1000 : Record 18;", "TempRecL@1000 : TEMPORARY Record 18;", 1))
+	if fixAll := CollectFixAllEdits(len(t13TriggerTempIn), res.Diagnostics); len(fixAll) != 0 {
+		t.Fatalf("source.fixAll must not apply the trigger fix: %+v", fixAll)
+	}
+	if again := analyzeMode(t, applied, cfg, nil); len(again.Diagnostics) != 0 {
+		t.Fatalf("after the Quick Fix trigger must be silent, got %+v", again.Diagnostics)
+	}
+}
+
+// The incremental analysis cache rebuilds diagnostics for units it reuses; the
+// manual flag must survive that path, or source.fixAll would apply it.
+func TestCAL013ManualFixSurvivesAnalyzeCache(t *testing.T) {
+	cfg := onlyRuleConfig(config.RuleTempPrefix)
+	cache := NewAnalyzeCache()
+	base := t13Codeunit(t13NonTempBody)
+	requireAnalyzeParity(t, "cold", base, cfg, nil, cache, 1)
+
+	shifted := strings.Replace(base, "    PROCEDURE Calc@1", "    // moved\n    PROCEDURE Calc@1", 1)
+	res := requireAnalyzeParity(t, "shifted", shifted, cfg, nil, cache, 1)
+	if len(res.Diagnostics) != len(t13NonTempDecls) {
+		t.Fatalf("want %d warnings, got %+v", len(t13NonTempDecls), res.Diagnostics)
+	}
+	for _, d := range res.Diagnostics {
+		if len(d.Fixes) != 1 || !d.Fixes[0].ManualOnly {
+			t.Fatalf("cached diagnostic lost ManualOnly: %+v", d.Fixes)
+		}
+	}
+	if fixAll := CollectFixAllEdits(len(shifted), res.Diagnostics); len(fixAll) != 0 {
+		t.Fatalf("source.fixAll must not apply cached manual fixes: %+v", fixAll)
+	}
+}
+
+func TestCollectFixAllEditsSkipsManualOnlyFix(t *testing.T) {
+	src := "abcdef"
+	manual := Diagnostic{Rule: config.RuleTempPrefix, Fixes: []Fix{{
+		Title: "manual", ManualOnly: true, Edits: []TextEdit{{Start: 0, End: 0, NewText: "X"}},
+	}}}
+	auto := Diagnostic{Rule: config.RuleTempPrefix, Fixes: []Fix{{
+		Title: "auto", Edits: []TextEdit{{Start: 2, End: 3, NewText: "Y"}},
+	}}}
+	if got := CollectFixAllEdits(len(src), []Diagnostic{manual}); len(got) != 0 {
+		t.Fatalf("manual-only fix must not be collected: %+v", got)
+	}
+	want := TextEdit{Start: 2, End: 3, NewText: "Y"}
+	got := CollectFixAllEdits(len(src), []Diagnostic{manual, auto})
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("CollectFixAllEdits = %+v, want [%+v]", got, want)
 	}
 }
