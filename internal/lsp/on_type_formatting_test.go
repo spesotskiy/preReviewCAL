@@ -663,3 +663,83 @@ func BenchmarkOnTypeFormattingSpace(b *testing.B) {
 		}
 	})
 }
+
+func TestOnTypeFormattingUnclosedTriggerAndZeroArgRecordID(t *testing.T) {
+	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50602 - OnType Unclosed.txt"))
+
+	t.Run("zero-arg recordid rparen", func(t *testing.T) {
+		line := "      dest.GET(cust.recordid)"
+		text := onTypeDoc(onTypeBody(line), "\n")
+		s := newOnTypeServer(uri, text, PositionEncodingUTF16, config.Default())
+		pos := onTypeCursor(t, text, line, PositionEncodingUTF16)
+		wantText := onTypeDoc(onTypeBody("      dest.GET(cust.RECORDID)"), "\n")
+		want := []FormattingTextEdit{onTypeEdit(onTypeBodyLine, 20, 28, "RECORDID")}
+		onTypeCheck(t, s, uri, text, PositionEncodingUTF16, pos, ")", want, wantText)
+	})
+
+	tableDoc := func(body string) string {
+		return `OBJECT Table 50602 OnType Unclosed Validate
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No. ;Code20 ;
+` + body + `    }
+  }
+  KEYS
+  {
+    {    ;No.                                 ;Clustered=Yes }
+  }
+  CODE
+  {
+  }
+}
+`
+	}
+
+	t.Run("unclosed OnValidate newline", func(t *testing.T) {
+		text := tableDoc(`      OnValidate=BEGIN
+        IF TRUE THEN
+          begin
+
+`)
+		s := newOnTypeServer(uri, text, PositionEncodingUTF16, config.Default())
+		pos := onTypeCursor(t, text, "          begin\n", PositionEncodingUTF16)
+		wantText := tableDoc(`      OnValidate=BEGIN
+        IF TRUE THEN
+          BEGIN
+            
+`)
+		want := []FormattingTextEdit{
+			onTypeEdit(17, 10, 15, "BEGIN"),
+			onTypeEdit(18, 0, 0, "            "),
+		}
+		onTypeCheck(t, s, uri, text, PositionEncodingUTF16, pos, "\n", want, wantText)
+	})
+
+	t.Run("unclosed OnValidate space", func(t *testing.T) {
+		text := tableDoc(`      OnValidate=BEGIN
+        IF TRUE THEN
+          BEGIN
+            if 
+`)
+		s := newOnTypeServer(uri, text, PositionEncodingUTF16, config.Default())
+		pos := onTypeCursor(t, text, "            if ", PositionEncodingUTF16)
+		wantText := tableDoc(`      OnValidate=BEGIN
+        IF TRUE THEN
+          BEGIN
+            IF 
+`)
+		want := []FormattingTextEdit{onTypeEdit(18, 12, 14, "IF")}
+		onTypeCheck(t, s, uri, text, PositionEncodingUTF16, pos, " ", want, wantText)
+	})
+}

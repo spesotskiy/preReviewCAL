@@ -985,3 +985,108 @@ func TestCompCompletionServeEndToEnd(t *testing.T) {
 		t.Fatalf("server exit = %d, want 0", code)
 	}
 }
+
+const compKeywordFlagDecl = "Flag@1000 : Boolean;"
+
+// compKeywordDoc places stmt (which carries the '|' cursor marker) as the only
+// statement of a procedure that declares decl as its single local variable.
+func compKeywordDoc(decl, stmt string) string {
+	return `OBJECT Codeunit 50040 Keyword Demo
+{
+  CODE
+  {
+    PROCEDURE Go@1();
+    VAR
+      ` + decl + `
+    BEGIN
+      ` + stmt + `
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+}
+
+func compKeywordCompletion(t *testing.T, cfg *config.Config, decl, stmt string) CompletionList {
+	t.Helper()
+	s := compNewDirectServer(t, PositionEncodingUTF16, compTestWorkspaceStore(t))
+	if cfg != nil {
+		s.SetConfigLoader(lspConfigLoaderFor(cfg))
+	}
+	return compCompleteDoc(t, s, "file:///C:/work/keyword_format_on_type.txt", compKeywordDoc(decl, stmt), PositionEncodingUTF16)
+}
+
+func TestCompFormatOnTypeOmitsExactKeyword(t *testing.T) {
+	for _, prefix := range []string{
+		"then", "Then", "THEN",
+		"begin", "Begin", "BEGIN",
+		"else", "Else", "ELSE",
+		"end", "End", "END",
+		"repeat", "Repeat", "REPEAT",
+	} {
+		t.Run(prefix, func(t *testing.T) {
+			list := compKeywordCompletion(t, nil, compKeywordFlagDecl, prefix+"|")
+			if len(list.Items) != 0 {
+				t.Fatalf("items for %q = %v, want none", prefix, compLabels(list.Items))
+			}
+		})
+	}
+}
+
+func TestCompFormatOnTypeExplicitTrueOmitsExactKeyword(t *testing.T) {
+	on := true
+	cfg := config.Default()
+	cfg.LSP.FormatOnType = &on
+	list := compKeywordCompletion(t, cfg, compKeywordFlagDecl, "then|")
+	if len(list.Items) != 0 {
+		t.Fatalf("items for explicit formatOnType=true = %v, want none", compLabels(list.Items))
+	}
+}
+
+func TestCompFormatOnTypeKeepsLongerKeywordMatches(t *testing.T) {
+	list := compKeywordCompletion(t, nil, compKeywordFlagDecl, "for|")
+	compRequireItem(t, list.Items, "FOREACH", CompletionItemKindKeyword, "Statement keyword", "FOREACH")
+	compRequireAbsent(t, list.Items, "FOR")
+
+	list = compKeywordCompletion(t, nil, compKeywordFlagDecl, "do|")
+	compRequireItem(t, list.Items, "DOWNTO", CompletionItemKindKeyword, "Statement keyword", "DOWNTO")
+	compRequireAbsent(t, list.Items, "DO")
+
+	list = compKeywordCompletion(t, nil, "ThenFlag@1000 : Boolean;", "then|")
+	compRequireItem(t, list.Items, "ThenFlag", CompletionItemKindVariable, "Local Boolean", "ThenFlag")
+	compRequireAbsent(t, list.Items, "THEN")
+}
+
+func TestCompFormatOnTypeKeepsIncompleteAndEmptyPrefixes(t *testing.T) {
+	for _, tc := range []struct{ prefix, label string }{
+		{"th", "THEN"},
+		{"beg", "BEGIN"},
+		{"els", "ELSE"},
+	} {
+		list := compKeywordCompletion(t, nil, compKeywordFlagDecl, tc.prefix+"|")
+		compRequireItem(t, list.Items, tc.label, CompletionItemKindKeyword, "Statement keyword", tc.label)
+	}
+
+	list := compKeywordCompletion(t, nil, compKeywordFlagDecl, "|")
+	for _, label := range []string{"IF", "THEN", "BEGIN"} {
+		compRequireItem(t, list.Items, label, CompletionItemKindKeyword, "Statement keyword", label)
+	}
+}
+
+func TestCompFormatOnTypeDisabledKeepsExactKeyword(t *testing.T) {
+	off := false
+	cfg := config.Default()
+	cfg.LSP.FormatOnType = &off
+	list := compKeywordCompletion(t, cfg, compKeywordFlagDecl, "then|")
+	compRequireItem(t, list.Items, "THEN", CompletionItemKindKeyword, "Statement keyword", "THEN")
+}
+
+func TestCompFormatOnTypeKeepsExactNonKeywordMatches(t *testing.T) {
+	list := compKeywordCompletion(t, nil, "CountL@1001 : Integer;", "countl|")
+	compRequireItem(t, list.Items, "CountL", CompletionItemKindVariable, "Local Integer", "CountL")
+
+	list = compKeywordCompletion(t, nil, compKeywordFlagDecl, "message|")
+	compRequireItem(t, list.Items, "MESSAGE", CompletionItemKindFunction, "Built-in function", "MESSAGE")
+}
