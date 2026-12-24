@@ -205,6 +205,9 @@ func (st *Store) NotifyFileChanged(path string) (*Snapshot, []ObjectKey) {
 	if !st.naming.IsObjectFile(path) {
 		return st.snap.Load(), nil
 	}
+	if dirIndex, relPath := st.locateLocked(path); dirIndex < len(st.dirs) && hasHiddenDirSegment(relPath) {
+		return st.snap.Load(), nil
+	}
 	pk := pathKey(path)
 	old := st.diskFiles[pk]
 	data, err := os.ReadFile(path)
@@ -244,6 +247,23 @@ func (st *Store) NotifyFileChanged(path string) (*Snapshot, []ObjectKey) {
 	}
 	touched = append(touched, entry.Key)
 	return st.rebuildLocked(touched...)
+}
+
+// TracksPath reports whether path lies inside one of the loaded directories
+// and outside their hidden subdirectories, i.e. whether a disk event for it can
+// change this store. It does not check the file extension or existence.
+func (st *Store) TracksPath(path string) bool {
+	if st == nil || strings.TrimSpace(path) == "" {
+		return false
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	if len(st.dirs) == 0 {
+		return false
+	}
+	dirIndex, relPath := st.locateLocked(path)
+	return dirIndex < len(st.dirs) && !hasHiddenDirSegment(relPath)
 }
 
 // NotifyFileDeleted removes a watched disk file from the workspace; duplicate
@@ -448,6 +468,9 @@ func collectObjectFiles(dir string, naming config.FileNamingConfig) []string {
 	}
 	var found []pathWithRel
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() && path != dir && isHiddenDirName(d.Name()) {
+			return filepath.SkipDir
+		}
 		if err != nil || d == nil {
 			return nil
 		}
@@ -500,6 +523,24 @@ func (st *Store) locateLocked(path string) (int, string) {
 		}
 	}
 	return len(st.dirs), filepath.ToSlash(filepath.Base(abs))
+}
+
+// hasHiddenDirSegment reports whether any directory segment of a slash-separated
+// relative path (the file name itself excluded) is a hidden directory.
+func hasHiddenDirSegment(relPath string) bool {
+	segments := strings.Split(filepath.ToSlash(relPath), "/")
+	for _, seg := range segments[:len(segments)-1] {
+		if isHiddenDirName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+// isHiddenDirName reports whether a directory name marks a hidden or tooling
+// directory (.git, .cline, .vscode, ...). "." and ".." are not hidden.
+func isHiddenDirName(name string) bool {
+	return len(name) > 1 && name[0] == '.' && name != ".."
 }
 
 func overlayMapKey(uri, path string) string {

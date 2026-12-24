@@ -181,6 +181,9 @@ func discoverCachedFiles(naming config.FileNamingConfig, dirs []string) []cached
 		}
 		var local []cachedDiscovery
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if d != nil && d.IsDir() && path != dir && isHiddenDirName(d.Name()) {
+				return filepath.SkipDir
+			}
 			if err != nil || d == nil || d.IsDir() {
 				return nil
 			}
