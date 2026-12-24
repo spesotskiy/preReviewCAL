@@ -173,6 +173,9 @@ func cal063ArgType(tokens []cal.Token, start, end int, obj *objectfile.ObjectFil
 	if len(code) == 0 {
 		return "", 0, false
 	}
+	if cal063IsRecordIDArg(tokens, start, end, obj, ws, scope, osym, withCtx) {
+		return "RecordID", 0, true
+	}
 
 	switch len(code) {
 	case 1:

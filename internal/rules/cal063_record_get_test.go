@@ -797,3 +797,93 @@ func TestCAL063RecordIDUnqualifiedOnOwnRec(t *testing.T) {
 		t.Errorf("bare RECORDID and RecordID own field on an own Rec must not be flagged, got %+v", diags)
 	}
 }
+
+func TestCAL063RecordIDTypeMismatchInMultiArgGet(t *testing.T) {
+	const vatPostingSetupTable = `OBJECT Table 325 VAT Posting Setup
+{
+  FIELDS
+  {
+    { 1   ;   ;VAT Bus. Posting Group ;Code10      }
+    { 2   ;   ;VAT Prod. Posting Group;Code10      }
+  }
+  KEYS
+  {
+    {    ;VAT Bus. Posting Group,VAT Prod. Posting Group ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	const compositeRecordIDKeyTable = `OBJECT Table 50077 CAL063 RecordID Composite Key
+{
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer       }
+    { 2   ;   ;Target Ref          ;RecordID      }
+  }
+  KEYS
+  {
+    {    ;Entry No.,Target Ref                     ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	const src = `OBJECT Codeunit 50078 CAL063 Multi Arg RecordID
+{
+  CODE
+  {
+    VAR
+      VATPostingSetup@1000 : Record 325;
+      Vend@1001 : Record 50071;
+      RecIDL@1002 : RecordID;
+      RecLinkL@1003 : Record 50072;
+      CompRef@1004 : Record 50077;
+
+    PROCEDURE Run@1();
+    BEGIN
+      VATPostingSetup.GET(Vend.RECORDID, Vend.RECORDID);
+      VATPostingSetup.GET('', Vend.RECORDID);
+      VATPostingSetup.GET(RecIDL, 'NORM');
+      VATPostingSetup.GET('DOM', RecLinkL."Record ID");
+      VATPostingSetup.GET(Vend.RECORDID);
+      CompRef.GET(1, Vend.RECORDID);
+      CompRef.GET(1, RecIDL);
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	ws := cal063WorkspaceWith(t, vatPostingSetupTable, cal063SingleKeyTable, cal063RecordLinkTable, compositeRecordIDKeyTable)
+	res, err := Process([]byte(src), cal063Config(), ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	diags := cal063Diags(res.Diagnostics)
+	if len(diags) != 5 {
+		t.Fatalf("expected 5 CAL063 type-mismatch diagnostics, got %d: %+v", len(diags), diags)
+	}
+	lineBoth := mustLineOf(t, src, "VATPostingSetup.GET(Vend.RECORDID, Vend.RECORDID);")
+	expectCAL063Msg(t, res, lineBoth, typeMsg(1, "VAT Bus. Posting Group", "VAT Posting Setup", "RecordID", "Code"))
+	expectCAL063Msg(t, res, lineBoth, typeMsg(2, "VAT Prod. Posting Group", "VAT Posting Setup", "RecordID", "Code"))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "VATPostingSetup.GET('', Vend.RECORDID);"),
+		typeMsg(2, "VAT Prod. Posting Group", "VAT Posting Setup", "RecordID", "Code"))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "VATPostingSetup.GET(RecIDL, 'NORM');"),
+		typeMsg(1, "VAT Bus. Posting Group", "VAT Posting Setup", "RecordID", "Code"))
+	expectCAL063Msg(t, res, mustLineOf(t, src, `VATPostingSetup.GET('DOM', RecLinkL."Record ID");`),
+		typeMsg(2, "VAT Prod. Posting Group", "VAT Posting Setup", "RecordID", "Code"))
+
+	// Single-arg Record.GET(RecordID) overload and composite PK with an actual RecordID field stay valid.
+	expectNoCAL063At(t, res, mustLineOf(t, src, "VATPostingSetup.GET(Vend.RECORDID);"))
+	expectNoCAL063At(t, res, mustLineOf(t, src, "CompRef.GET(1, Vend.RECORDID);"))
+	expectNoCAL063At(t, res, mustLineOf(t, src, "CompRef.GET(1, RecIDL);"))
+}
