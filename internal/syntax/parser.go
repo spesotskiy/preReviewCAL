@@ -2330,7 +2330,7 @@ func (p *parser) parseStatement() (*Node, bool) {
 		p.consume()
 		return p.finishNode(KindEmptyStmt, mark, ""), true
 	}
-	if tok.Kind == TokIdent && isExprStopWord(tok.Text) && !tok.IsWord("EXIT") && !tok.IsWord("IF") && !tok.IsWord("CASE") && !tok.IsWord("REPEAT") && !tok.IsWord("WHILE") && !tok.IsWord("FOR") && !tok.IsWord("FOREACH") && !tok.IsWord("WITH") && !tok.IsWord("BEGIN") {
+	if tok.Kind == TokIdent && isExprStopWord(tok.Text) && !tok.IsWord("EXIT") && !tok.IsWord("ASSERTERROR") && !tok.IsWord("IF") && !tok.IsWord("CASE") && !tok.IsWord("REPEAT") && !tok.IsWord("WHILE") && !tok.IsWord("FOR") && !tok.IsWord("FOREACH") && !tok.IsWord("WITH") && !tok.IsWord("BEGIN") {
 		return nil, false
 	}
 	var node *Node
@@ -2354,6 +2354,8 @@ func (p *parser) parseStatement() (*Node, bool) {
 		node, bodyConsumedSemi = p.parseWithStmt()
 	case tok.IsWord("EXIT"):
 		node = p.parseExitStmt()
+	case tok.IsWord("ASSERTERROR"):
+		node, bodyConsumedSemi = p.parseAssertErrorStmt()
 	default:
 		// parseExpr leaves delimiters to its caller. A stray delimiter
 		// cannot start a statement: return control to block/loop recovery
@@ -2683,6 +2685,21 @@ func (p *parser) parseExitStmt() *Node {
 		}
 	}
 	return p.finishNode(KindExitStmt, mark, "", children...)
+}
+
+func (p *parser) parseAssertErrorStmt() (*Node, bool) {
+	mark := p.markNode()
+	p.consume() // ASSERTERROR
+	body, bodySemi := p.parseStatement()
+	if body == nil {
+		pos := len(p.raw)
+		if n := p.peek(); n.Kind != TokEOF {
+			pos = n.Start
+		}
+		p.diagMissing(pos, "expected statement after ASSERTERROR")
+		body = p.missingNode(pos, "statement")
+	}
+	return p.finishNode(KindAssertErrorStmt, mark, "", body), bodySemi
 }
 
 func (p *parser) parseCaseStmt() *Node {
@@ -3128,7 +3145,7 @@ var exprStopWords = map[string]bool{
 	"THEN": true, "ELSE": true, "DO": true, "OF": true, "TO": true,
 	"DOWNTO": true, "UNTIL": true, "END": true, "BEGIN": true,
 	"REPEAT": true, "WHILE": true, "FOR": true, "FOREACH": true, "WITH": true,
-	"IF": true, "CASE": true, "EXIT": true, "PROCEDURE": true,
+	"IF": true, "CASE": true, "EXIT": true, "ASSERTERROR": true, "PROCEDURE": true,
 	"LOCAL": true, "EVENT": true, "RDLDATA": true,
 	"WORDLAYOUT": true, "VAR": true,
 }
@@ -3142,7 +3159,7 @@ var memberStopWords = map[string]bool{
 	"TO": true, "DOWNTO": true, "UNTIL": true, "BEGIN": true,
 	"PROCEDURE": true, "LOCAL": true, "EVENT": true, "OBJECT": true,
 	"VAR": true, "REPEAT": true, "WHILE": true, "FOR": true, "FOREACH": true, "IF": true,
-	"CASE": true, "EXIT": true, "WITH": true,
+	"CASE": true, "EXIT": true, "ASSERTERROR": true, "WITH": true,
 }
 
 func isMemberStopWord(word string) bool {

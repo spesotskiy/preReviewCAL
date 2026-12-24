@@ -619,7 +619,7 @@ func isStatementCommentedCode(s string) bool {
 	}
 	for _, st := range stmts {
 		switch st.Kind {
-		case syntax.KindAssignStmt, syntax.KindExitStmt, syntax.KindIfStmt, syntax.KindForStmt,
+		case syntax.KindAssignStmt, syntax.KindExitStmt, syntax.KindAssertErrorStmt, syntax.KindIfStmt, syntax.KindForStmt,
 			syntax.KindWhileStmt, syntax.KindRepeatStmt, syntax.KindWithStmt, syntax.KindCaseStmt,
 			syntax.KindBlock:
 		case syntax.KindCallStmt:

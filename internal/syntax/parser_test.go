@@ -871,3 +871,68 @@ func TestStatementRecoveryAtDelimiters(t *testing.T) {
 		})
 	}
 }
+
+func TestAssertErrorStatement(t *testing.T) {
+	const prefix = "OBJECT Codeunit 50502 AssertError Test\r\n{\r\n  CODE\r\n  {\r\n    PROCEDURE P@1();\r\n    BEGIN\r\n      "
+	const suffix = "\r\n    END;\r\n  }\r\n}\r\n"
+
+	valid := []struct {
+		name string
+		body string
+	}{
+		{"call without parens", "ASSERTERROR PayrollLedgerEntry.MODIFY;"},
+		{"call without trailing semi before end", "ASSERTERROR PayrollLedgerEntry.MODIFY"},
+		{"call with args", "ASSERTERROR DoSomething(1, 2);"},
+		{"compound block", "ASSERTERROR BEGIN\r\n        PayrollLedgerEntry.MODIFY;\r\n      END;"},
+		{"nested if statement", "ASSERTERROR IF Cond THEN ERROR('boom');"},
+		{"inside if branch", "IF Cond THEN ASSERTERROR PayrollLedgerEntry.MODIFY;"},
+		{"inside if else branch", "IF Cond THEN\r\n        ASSERTERROR PayrollLedgerEntry.MODIFY\r\n      ELSE\r\n        PayrollLedgerEntry.INSERT;"},
+		{"exit statement", "ASSERTERROR EXIT;"},
+		{"lowercase keyword", "asserterror PayrollLedgerEntry.MODIFY;"},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			src := prefix + tc.body + suffix
+			tree := Parse([]byte(src))
+			if tree.Render() != src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+			}
+			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) != 0 {
+				t.Fatalf("expected 0 diagnostics, got %+v", tree.Diagnostics)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{"missing statement before end", "ASSERTERROR", "expected statement after ASSERTERROR"},
+		{"invalid delimiter after asserterror", "ASSERTERROR ) ;", "expected statement after ASSERTERROR"},
+		{"missing semicolon after asserterror call", "ASSERTERROR PayrollLedgerEntry.MODIFY Foo();", "missing ';' after statement"},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			src := prefix + tc.body + suffix
+			tree := Parse([]byte(src))
+			if tree.Render() != src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+			}
+			assertTreeInvariants(t, src, tree)
+			found := false
+			for _, d := range tree.Diagnostics {
+				if d.Code != DiagCodeSyntax {
+					t.Fatalf("unexpected diagnostic code %q in %+v", d.Code, tree.Diagnostics)
+				}
+				if d.Message == tc.wantMsg {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("diagnostics %+v do not contain %q", tree.Diagnostics, tc.wantMsg)
+			}
+		})
+	}
+}
