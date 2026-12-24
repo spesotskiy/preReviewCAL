@@ -142,6 +142,7 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 	if offset > len(doc.Raw) {
 		offset = len(doc.Raw)
 	}
+	formatOnType := cfg == nil || cfg.LSP.EffectiveFormatOnType()
 	if doc.Obj == nil {
 		items := csideTemplateCompletions(doc, offset, cfg)
 		if items == nil {
@@ -154,7 +155,7 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 	// property area: inside a trigger we complete C/AL code, not properties.
 	for _, tr := range doc.Obj.Triggers {
 		if tr.StartOffset <= offset && offset < tr.EndOffset {
-			return CompletionList{Items: compCompleteCode(doc, offset, tr.StartOffset)}
+			return CompletionList{Items: compCompleteCode(doc, offset, tr.StartOffset, formatOnType)}
 		}
 	}
 
@@ -168,10 +169,10 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 		if doc.Obj.Code != nil {
 			start = doc.Obj.Code.StartOffset
 		}
-		return CompletionList{Items: compCompleteCode(doc, offset, start)}
+		return CompletionList{Items: compCompleteCode(doc, offset, start, formatOnType)}
 	case "FIELDS", "CONTROLS":
 		if trigStart, inTrigger := compOpenTriggerStart(doc.Raw, sec, offset); inTrigger {
-			return CompletionList{Items: compCompleteCode(doc, offset, trigStart)}
+			return CompletionList{Items: compCompleteCode(doc, offset, trigStart, formatOnType)}
 		}
 		if compPropertyArea(doc, sec, offset) {
 			items := compCompleteProperties(doc.Raw, offset, sec.Name)
@@ -303,7 +304,7 @@ func compBlockedAtCursor(tokens []cal.Token, offset int) bool {
 	return false
 }
 
-func compCompleteCode(doc *docSemantic, offset, regionStart int) []CompletionItem {
+func compCompleteCode(doc *docSemantic, offset, regionStart int, formatOnType bool) []CompletionItem {
 	tokens := compTokens(doc.Raw, regionStart, offset)
 	if compBlockedAtCursor(tokens, offset) {
 		return []CompletionItem{}
@@ -351,7 +352,7 @@ func compCompleteCode(doc *docSemantic, offset, regionStart int) []CompletionIte
 			return compOptionCompletions(doc, offset, scope, sig, recvIdx, prefixText)
 		}
 	}
-	return compUnqualifiedCompletions(doc, offset, scope, prefixText)
+	return compUnqualifiedCompletions(doc, offset, scope, prefixText, formatOnType)
 }
 
 func compFinish(items []CompletionItem, prefix string) []CompletionItem {
@@ -396,6 +397,23 @@ func compFinish(items []CompletionItem, prefix string) []CompletionItem {
 	}
 	if len(out) == 0 {
 		return []CompletionItem{}
+	}
+	return out
+}
+
+// compOmitExactKeywords drops keyword items whose label equals the typed prefix
+// ignoring case. With formatOnType, accepting such a suggestion on Enter would
+// replace the newline, so the keyword is not offered for a complete word.
+func compOmitExactKeywords(items []CompletionItem, prefix string) []CompletionItem {
+	if prefix == "" {
+		return items
+	}
+	out := make([]CompletionItem, 0, len(items))
+	for _, item := range items {
+		if item.Kind == CompletionItemKindKeyword && strings.EqualFold(item.Label, prefix) {
+			continue
+		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -840,7 +858,7 @@ func compObjectTypeForKeyword(word string) (string, bool) {
 	return "", false
 }
 
-func compUnqualifiedCompletions(doc *docSemantic, offset int, scope *semantic.Scope, prefix string) []CompletionItem {
+func compUnqualifiedCompletions(doc *docSemantic, offset int, scope *semantic.Scope, prefix string, formatOnType bool) []CompletionItem {
 	items := make([]CompletionItem, 0, 64)
 
 	if doc.Model != nil {
@@ -1028,7 +1046,11 @@ func compUnqualifiedCompletions(doc *docSemantic, offset int, scope *semantic.Sc
 	}
 
 	_ = offset
-	return compFinish(items, prefix)
+	out := compFinish(items, prefix)
+	if formatOnType {
+		out = compOmitExactKeywords(out, prefix)
+	}
+	return out
 }
 
 type compPropFrame struct {
