@@ -24,6 +24,7 @@
 
 - [ ] (`e827018`, PR #87) Синхронизировать версию в `editors/zed/extension.toml` и `editors/zed/README.md` (сейчас `0.2.2` против `0.2.5` в VS Code) и перепроверить актуальность `editors/zed/README.md` относительно `editors/vscode/README.md`.
 - [ ] (`a656177`, PR #87) Проверить запуск `prereviewcal.exe` из `PATH` на Windows при устаревшем окружении (в VS Code добавлен `editors/vscode/src/windowsServer.ts`); при необходимости уточнить поведение `editors/zed/src/lib.rs` или инструкцию в `editors/zed/README.md`.
+- [ ] Отразить в `editors/zed/README.md` описание on-type форматирования (`textDocument/onTypeFormatting`, `lsp.formatOnType`) и проверить настройку `format_on_type` в Zed.
 
 ---
 
@@ -36,3 +37,4 @@
 - [ ] (`f0f23df`, PR #93) Проверить отображение подсказок первичного ключа `Record.GET` (hover, signature help, inlay hints) в интерфейсе Zed.
 - [ ] (`t3/scope-reference-search-workspace-folder`) Проверить изоляцию multi-root `workspaceFolders`, границу `.prereviewcal.json` / `symbolsDir` и пропуск скрытых каталогов (`.cline`, `.git`, `.prereviewcal`) при открытии нескольких папок в Zed.
 - [ ] (`t3/cal063-recordid-get`) Проверить, что на одноаргументном `Record.GET(RecordID)` в Zed не показывается ложная inlay-подсказка первого поля первичного ключа.
+- [ ] (`t3/on-type-formatting-engine`) Проверить `textDocument/onTypeFormatting` (`CAL033`/`CAL012` по `" "`, `"("`, `")"`, `"."`, `","`, `":"` и `CAL032`/`CAL030`/`;;` по `";"` и `"\n"`) и отключение через `lsp.formatOnType: false` в Zed.

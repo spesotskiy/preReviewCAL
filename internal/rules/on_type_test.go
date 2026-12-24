@@ -1,0 +1,1515 @@
+package rules
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prereviewcal/internal/cal"
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/objectfile"
+)
+
+func onTypeConfig() *config.Config {
+	cfg := config.Default()
+	for _, code := range []string{
+		config.RuleKeywordCasing,
+		config.RuleIdentifierCasing,
+		config.RuleSpacing,
+		config.RuleIndentation,
+		config.RuleBlankLinesAndSemicols,
+	} {
+		cfg.SetRuleEnabled(code, true)
+	}
+	return cfg
+}
+
+func onTypeWorkspace(t *testing.T, cfg *config.Config) *objectfile.WorkspaceIndex {
+	t.Helper()
+	return objectfile.NewWorkspaceIndex(filepath.Join(repoRoot(t), "testdata", "symbols"), cfg.FileNaming)
+}
+
+func normalizeOnTypeEOL(s, eol string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", eol)
+}
+
+const onTypeObjectPrefix = `OBJECT Codeunit 50001 OnType Test
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+`
+
+func onTypeFullObject(bodyWithMarker, eol string) string {
+	return normalizeOnTypeEOL(onTypeObjectPrefix+bodyWithMarker+"  }\n}\n", eol)
+}
+
+const onTypeDefaultLocals = `      ItemNo@1000 : Code[20];
+      Cust@1001 : Record 18;
+      Rec@1002 : Record 32;
+      Status@1003 : Integer;
+      A@1004 : Integer;
+      B@1005 : Integer;
+      C@1006 : Integer;
+      X@1007 : Integer;
+      Y@1008 : Integer;
+      Next@1009 : Integer;
+`
+
+func onTypeDefaultProc(lines ...string) string {
+	var b strings.Builder
+	b.WriteString("    PROCEDURE MyProc@1001();\n")
+	b.WriteString("    BEGIN\n")
+	b.WriteString("    END;\n\n")
+	b.WriteString("    PROCEDURE TestProc@1000();\n")
+	b.WriteString("    VAR\n")
+	b.WriteString(onTypeDefaultLocals)
+	b.WriteString("    BEGIN\n")
+	for _, l := range lines {
+		b.WriteString(l)
+		b.WriteString("\n")
+	}
+	b.WriteString("    END;\n")
+	return b.String()
+}
+
+func insertOnTypeMarker(s, insert string) string {
+	idx := strings.Index(s, "|")
+	if idx < 0 {
+		panic("marker missing")
+	}
+	return s[:idx] + insert + s[idx+1:]
+}
+
+func adjustOnTypeCursor(offset int, edits []TextEdit) int {
+	cur := offset
+	for _, ed := range edits {
+		if ed.Start <= cur && cur <= ed.End {
+			cur = ed.Start + len(ed.NewText)
+		} else if ed.End < cur {
+			cur += len(ed.NewText) - (ed.End - ed.Start)
+		}
+	}
+	return cur
+}
+
+func validateOnTypeEdits(t *testing.T, raw string, edits []TextEdit) {
+	t.Helper()
+	prevEnd := 0
+	for i, ed := range edits {
+		if ed.Start < 0 || ed.End < ed.Start || ed.End > len(raw) {
+			t.Fatalf("edit %d has invalid range [%d,%d) for len %d", i, ed.Start, ed.End, len(raw))
+		}
+		if i > 0 && ed.Start < prevEnd {
+			t.Fatalf("edits overlap/unsorted: edit %d starts %d before previous end %d", i, ed.Start, prevEnd)
+		}
+		if ed.NewText == raw[ed.Start:ed.End] {
+			t.Fatalf("edit %d is a no-op for range [%d,%d)", i, ed.Start, ed.End)
+		}
+		prevEnd = ed.End
+	}
+}
+
+func runOnTypeBodyCase(t *testing.T, cfg *config.Config, ws *objectfile.WorkspaceIndex, eol, bodyWithMarker, ch, wantBody string) []TextEdit {
+	t.Helper()
+	fullWithMarker := onTypeFullObject(bodyWithMarker, eol)
+	markerIdx := strings.Index(fullWithMarker, "|")
+	if markerIdx < 0 {
+		t.Fatal("marker missing")
+	}
+	insert := ch
+	if ch == "\n" {
+		insert = eol
+	}
+	raw := fullWithMarker[:markerIdx] + insert + fullWithMarker[markerIdx+1:]
+	want := onTypeFullObject(wantBody, eol)
+	obj, err := objectfile.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse raw: %v", err)
+	}
+	offset := markerIdx + len(insert)
+	edits := FormatOnType(obj, offset, ch, cfg, ws)
+	validateOnTypeEdits(t, raw, edits)
+	out := string(ApplyTextEditsBytes([]byte(raw), edits))
+	if out != want {
+		t.Fatalf("FormatOnType output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+	}
+	if len(edits) > 0 {
+		newOffset := adjustOnTypeCursor(offset, edits)
+		obj2, err := objectfile.Parse([]byte(out))
+		if err != nil {
+			t.Fatalf("Parse output: %v", err)
+		}
+		edits2 := FormatOnType(obj2, newOffset, ch, cfg, ws)
+		if len(edits2) != 0 {
+			t.Fatalf("not idempotent: second call returned %+v (offset %d)", edits2, newOffset)
+		}
+		out2 := string(ApplyTextEditsBytes([]byte(out), edits2))
+		if out2 != out {
+			t.Fatalf("second call changed output")
+		}
+	}
+	return edits
+}
+
+func TestFormatOnTypeTokenKeywordsAndBuiltins(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		line string
+		ch   string
+		want string
+	}{
+		{"if space", "      if|", " ", "      IF "},
+		{"if lparen", "      if|", "(", "      IF("},
+		{"while lparen", "      while|", "(", "      WHILE("},
+		{"not lparen", "      not|", "(", "      NOT("},
+		{"exit lparen", "      exit|", "(", "      EXIT("},
+		{"true comma", "      x := true|", ",", "      x := TRUE,"},
+		{"false rparen", "      x := false|", ")", "      x := FALSE)"},
+		{"else colon", "      if x then else|", ":", "      if x then ELSE:"},
+		{"message lparen", "      message|", "(", "      MESSAGE("},
+		{"strsubstno lparen", "      strsubstno|", "(", "      STRSUBSTNO("},
+		{"today space", "      x := today|", " ", "      x := TODAY "},
+		{"workdate rparen", "      x := workdate|", ")", "      x := WORKDATE)"},
+		{"Rec.setrange lparen", "      Rec.setrange|", "(", "      Rec.SETRANGE("},
+		{"Cust.findfirst lparen", "      Cust.findfirst|", "(", "      Cust.FINDFIRST("},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := onTypeDefaultProc(tc.line)
+			wantBody := onTypeDefaultProc(tc.want)
+			fullMarker := onTypeFullObject(body, "\n")
+			markerIdx := strings.Index(fullMarker, "|")
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, tc.ch, wantBody)
+			if len(edits) != 1 {
+				t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+			}
+			if edits[0].End != markerIdx {
+				t.Fatalf("edit end = %d, want trigger start %d (only the preceding token must be replaced)", edits[0].End, markerIdx)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeTokenHeaderAndVar(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+		ch   string
+		want string
+	}{
+		{
+			name: "header local",
+			body: "    local|PROCEDURE Foo@1000();\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    LOCAL PROCEDURE Foo@1000();\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "header procedure",
+			body: "    local procedure|Foo@1000();\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    local PROCEDURE Foo@1000();\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "header procedure name protected",
+			body: "    PROCEDURE local|@1000();\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    PROCEDURE local @1000();\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "header parameter name protected",
+			body: "    PROCEDURE Foo@1000(local|: Integer);\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    PROCEDURE Foo@1000(local : Integer);\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "header array type",
+			body: "    PROCEDURE Foo@1000(x : array|of Integer);\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    PROCEDURE Foo@1000(x : ARRAY of Integer);\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "header temporary",
+			body: "    PROCEDURE Foo@1000(x : temporary|);\n    BEGIN\n    END;\n",
+			ch:   " ",
+			want: "    PROCEDURE Foo@1000(x : TEMPORARY );\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "var header standalone",
+			body: "    var|\n      x : Integer;\n",
+			ch:   " ",
+			want: "    VAR \n      x : Integer;\n",
+		},
+		{
+			name: "var decl array after colon",
+			body: "    VAR\n      MyArr : array|of Integer;\n",
+			ch:   " ",
+			want: "    VAR\n      MyArr : ARRAY of Integer;\n",
+		},
+		{
+			name: "var name before colon untouched",
+			body: "    VAR\n      Code|: Integer;\n",
+			ch:   " ",
+			want: "    VAR\n      Code : Integer;\n",
+		},
+		{
+			name: "var record is not a DeclKeyword",
+			body: "    VAR\n      CustomerL : record|32;\n",
+			ch:   " ",
+			want: "    VAR\n      CustomerL : record 32;\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wantEdits := 1
+			if strings.Contains(tc.name, "name protected") || strings.Contains(tc.name, "untouched") || strings.Contains(tc.name, "not a DeclKeyword") {
+				wantEdits = 0
+			}
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, tc.want)
+			if len(edits) != wantEdits {
+				t.Fatalf("got %d edits, want %d: %+v", len(edits), wantEdits, edits)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeTokenIdentifiers(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		line string
+		ch   string
+		want string
+	}{
+		{"cust dot", "      cust|", ".", "      Cust."},
+		{"itemno space", "      x := itemno|", " ", "      x := ItemNo "},
+		{"myproc lparen", "      myproc|", "(", "      MyProc("},
+		{"arg comma", "      Foo(itemno|", ",", "      Foo(ItemNo,"},
+		{"arg rparen", "      Foo(itemno|", ")", "      Foo(ItemNo)"},
+		{"itemno colon", "      itemno|", ":", "      ItemNo:"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := onTypeDefaultProc(tc.line)
+			wantBody := onTypeDefaultProc(tc.want)
+			markerIdx := strings.Index(onTypeFullObject(body, "\n"), "|")
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, tc.ch, wantBody)
+			if len(edits) != 1 {
+				t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+			}
+			if edits[0].End != markerIdx {
+				t.Fatalf("edit end = %d, want trigger start %d", edits[0].End, markerIdx)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeSemicolonBody(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "assignment formatting",
+			body: onTypeDefaultProc("      a:=b+c|"),
+			want: onTypeDefaultProc("      A := B + C;"),
+		},
+		{
+			name: "if then assignment",
+			body: onTypeDefaultProc("      if(x) then y:=1|"),
+			want: onTypeDefaultProc("      IF (X) THEN Y := 1;"),
+		},
+		{
+			name: "call args spacing and casing",
+			body: onTypeDefaultProc("      Foo(a,b)|"),
+			want: onTypeDefaultProc("      Foo(A, B);"),
+		},
+		{
+			name: "duplicate semicolon collapse preserves blank lines",
+			body: onTypeDefaultProc("", "", "      x:=1;|", "", ""),
+			want: onTypeDefaultProc("", "", "      X := 1;", "", ""),
+		},
+		{
+			name: "end aligned under begin",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN BEGIN
+        X := 1;
+          end|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN BEGIN
+        X := 1;
+      END;
+    END;
+`,
+		},
+		{
+			name: "until aligned under repeat",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      NEXT@1000 : Integer;
+    BEGIN
+      REPEAT
+        Next := 1;
+      until next=0|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      NEXT@1000 : Integer;
+    BEGIN
+      REPEAT
+        Next := 1;
+      UNTIL NEXT = 0;
+    END;
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, ";", tc.want)
+			if len(edits) != 1 {
+				t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+			}
+			markerIdx := strings.Index(onTypeFullObject(tc.body, "\n"), "|")
+			lineStartIdx := strings.LastIndex(onTypeFullObject(tc.body, "\n")[:markerIdx], "\n") + 1
+			lineEndIdx := lineStartIdx + strings.Index(onTypeFullObject(tc.body, "\n")[lineStartIdx:], "\n")
+			if edits[0].Start < lineStartIdx || edits[0].End > lineEndIdx {
+				t.Fatalf("edit [%d,%d) escapes trigger line [%d,%d)", edits[0].Start, edits[0].End, lineStartIdx, lineEndIdx)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeSemicolonVar(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	body := "    VAR\n      MyArr : array of Integer|\n"
+	want := "    VAR\n      MyArr : ARRAY OF Integer;\n"
+	edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+	if len(edits) != 1 {
+		t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+	}
+	markerIdx := strings.Index(onTypeFullObject(body, "\n"), "|")
+	lineStartIdx := strings.LastIndex(onTypeFullObject(body, "\n")[:markerIdx], "\n") + 1
+	lineEndIdx := lineStartIdx + strings.Index(onTypeFullObject(body, "\n")[lineStartIdx:], "\n")
+	if edits[0].Start < lineStartIdx || edits[0].End > lineEndIdx {
+		t.Fatalf("edit [%d,%d) escapes VAR line [%d,%d)", edits[0].Start, edits[0].End, lineStartIdx, lineEndIdx)
+	}
+}
+
+func TestFormatOnTypeNewlineBody(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "if then",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      if x then|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN
+        
+    END;
+`,
+		},
+		{
+			name: "if then begin",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      if x then begin|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN BEGIN
+        
+    END;
+`,
+		},
+		{
+			name: "after single statement returns to if indent",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN
+        x:=1;|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN
+        X := 1;
+      
+    END;
+`,
+		},
+		{
+			name: "else aligns under if",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN
+        X := 1;
+        else|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      IF X THEN
+        X := 1;
+      ELSE
+        
+    END;
+`,
+		},
+		{
+			name: "enter mid line",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      A@1000 : Integer;
+      B@1001 : Integer;
+    BEGIN
+      a:=1;|  b:=2;
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      A@1000 : Integer;
+      B@1001 : Integer;
+    BEGIN
+      A := 1;
+      b:=2;
+    END;
+`,
+		},
+		{
+			name: "if then with trailing line comment",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Boolean;
+    BEGIN
+      if x then // check|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Boolean;
+    BEGIN
+      IF X THEN // check
+        
+    END;
+`,
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, "\n", tc.want)
+				if len(edits) != 2 {
+					t.Fatalf("got %d edits, want 2: %+v", len(edits), edits)
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeNewlineVar(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name      string
+		body      string
+		want      string
+		wantEdits int
+	}{
+		{
+			name: "var header",
+			body: `    PROCEDURE TestProc@1000();
+    var|
+    begin
+    end;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      
+    begin
+    end;
+`,
+		},
+		{
+			name: "var declaration",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      MyArr : array of Integer;|
+    begin
+    end;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      MyArr : ARRAY OF Integer;
+      
+    begin
+    end;
+`,
+			wantEdits: 2,
+		},
+		{
+			name: "textconst plus continuation",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      MyText@1000 : TextConst 'ENU=Hello ' +|
+        'RUS=Привет';
+    BEGIN
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      MyText@1000 : TextConst 'ENU=Hello ' +
+        
+        'RUS=Привет';
+    BEGIN
+    END;
+`,
+			wantEdits: 1,
+		},
+		{
+			name: "textconst quote continuation",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      MyText@1000 : TextConst 'ENU=Hello '|
+        'RUS=Привет';
+    BEGIN
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      MyText@1000 : TextConst 'ENU=Hello '
+        
+        'RUS=Привет';
+    BEGIN
+    END;
+`,
+			wantEdits: 1,
+		},
+	}
+	// var header changes both VAR and the empty curLine.
+	cases[0].wantEdits = 2
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, "\n", tc.want)
+				if len(edits) != tc.wantEdits {
+					t.Fatalf("got %d edits, want %d: %+v", len(edits), tc.wantEdits, edits)
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeTriggerContexts(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name      string
+		tpl       string
+		ch        string
+		insert    string
+		wantTpl   string
+		wantEdits int
+	}{
+		{
+			name: "space after if in trigger body",
+			tpl: `OBJECT Codeunit 50001 OnType Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=VAR
+            X@1000 : Integer;
+          BEGIN
+            if|
+          END;
+  }
+  CODE
+  {
+  }
+}
+`,
+			ch:        " ",
+			insert:    " ",
+			wantTpl:   "            IF ",
+			wantEdits: 1,
+		},
+		{
+			name: "semicolon in trigger body",
+			tpl: `OBJECT Codeunit 50001 OnType Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=VAR
+            X@1000 : Integer;
+          BEGIN
+            x:=1|
+          END;
+  }
+  CODE
+  {
+  }
+}
+`,
+			ch:        ";",
+			insert:    ";",
+			wantTpl:   "            X := 1;",
+			wantEdits: 1,
+		},
+		{
+			name: "newline in trigger body",
+			tpl: `OBJECT Codeunit 50001 OnType Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=VAR
+            X@1000 : Integer;
+          BEGIN
+            if x then|
+          END;
+  }
+  CODE
+  {
+  }
+}
+`,
+			ch:     "\n",
+			insert: "\n",
+			wantTpl: "            IF X THEN\n" +
+				"              \n",
+			wantEdits: 2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			markerIdx := strings.Index(tc.tpl, "|")
+			if markerIdx < 0 {
+				t.Fatal("marker missing")
+			}
+			raw := tc.tpl[:markerIdx] + tc.insert + tc.tpl[markerIdx+1:]
+			// Replace the marker line inside wantTpl.
+			want := tc.tpl
+			if tc.name == "newline in trigger body" {
+				// tpl has marker at end of if-line; build expected by editing the line.
+				lineStart := strings.LastIndex(want[:markerIdx], "\n") + 1
+				lineEnd := strings.Index(want[markerIdx:], "\n") + markerIdx
+				want = want[:lineStart] + tc.wantTpl + want[lineEnd+1:]
+			} else {
+				lineStart := strings.LastIndex(want[:markerIdx], "\n") + 1
+				lineEnd := strings.Index(want[markerIdx:], "\n") + markerIdx
+				want = want[:lineStart] + tc.wantTpl + want[lineEnd:]
+			}
+			obj, err := objectfile.Parse([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edits := FormatOnType(obj, markerIdx+len(tc.insert), tc.ch, cfg, ws)
+			validateOnTypeEdits(t, raw, edits)
+			if len(edits) != tc.wantEdits {
+				t.Fatalf("got %d edits, want %d: %+v", len(edits), tc.wantEdits, edits)
+			}
+			out := string(ApplyTextEditsBytes([]byte(raw), edits))
+			if out != want {
+				t.Fatalf("trigger output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeNegativeContexts(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	// String literal contexts.
+	stringBodies := []struct {
+		name string
+		body string
+		ch   string
+	}{
+		{"space in string", onTypeDefaultProc("      x := 'if|message( a:=b;';"), " "},
+		{"lparen in string", onTypeDefaultProc("      x := 'if message|a:=b;';"), "("},
+		{"semi in string", onTypeDefaultProc("      x := 'if message( a:=b|';"), ";"},
+		{"newline in string", onTypeDefaultProc("      x := 'if message( a:=b|';"), "\n"},
+	}
+	for _, tc := range stringBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			insert := tc.ch
+			if tc.ch == "\n" {
+				insert = "\n"
+			}
+			want := insertOnTypeMarker(tc.body, insert)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits inside string, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// Line comment contexts.
+	lineCommentBodies := []struct {
+		name string
+		body string
+		ch   string
+	}{
+		{"space in line comment", onTypeDefaultProc("      // if| a:=b;"), " "},
+		{"lparen in line comment", onTypeDefaultProc("      // if message|(a:=b;"), "("},
+		{"semi in line comment", onTypeDefaultProc("      // if a:=b|;"), ";"},
+		{"newline in line comment", onTypeDefaultProc("      // if a:=|b;"), "\n"},
+	}
+	for _, tc := range lineCommentBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			insert := tc.ch
+			if tc.ch == "\n" {
+				insert = "\n"
+			}
+			want := insertOnTypeMarker(tc.body, insert)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits inside line comment, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// Single-line block comment contexts.
+	blockCommentBodies := []struct {
+		name string
+		body string
+		ch   string
+	}{
+		{"space in block comment", onTypeDefaultProc("      { if| a:=b; }"), " "},
+		{"lparen in block comment", onTypeDefaultProc("      { if message|(a:=b; }"), "("},
+		{"semi in block comment", onTypeDefaultProc("      { if a:=b|; }"), ";"},
+		{"newline in block comment", onTypeDefaultProc("      { if a:=b|; }"), "\n"},
+	}
+	for _, tc := range blockCommentBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			insert := tc.ch
+			if tc.ch == "\n" {
+				insert = "\n"
+			}
+			want := insertOnTypeMarker(tc.body, insert)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits inside block comment, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// Multi-line block comment contexts.
+	multiBlock := `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      {
+        if| a:=b;
+      }
+    END;
+`
+	for _, tc := range []struct {
+		name string
+		body string
+		ch   string
+	}{
+		{"space in multiline comment", multiBlock, " "},
+		{"newline in multiline comment", strings.Replace(multiBlock, "if| a:=b;", "if a:=b|;", 1), "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			insert := tc.ch
+			if tc.ch == "\n" {
+				insert = "\n"
+			}
+			want := insertOnTypeMarker(tc.body, insert)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits inside multiline comment, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// Documentation block at the end of CODE.
+	docBody := `    PROCEDURE TestProc@1000();
+    BEGIN
+    END;
+
+    BEGIN
+    {
+      if| a:=b;
+    }
+    END.
+`
+	for _, tc := range []struct {
+		name string
+		ch   string
+	}{
+		{"space in documentation", " "},
+		{"lparen in documentation", "("},
+		{"semi in documentation", ";"},
+		{"newline in documentation", "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := docBody
+			if tc.ch == "(" {
+				body = strings.Replace(body, "if| a:=b;", "if|(a:=b;", 1)
+			}
+			if tc.ch == ";" {
+				body = strings.Replace(body, "if| a:=b;", "if a:=b|;", 1)
+			}
+			insert := tc.ch
+			if tc.ch == "\n" {
+				insert = "\n"
+			}
+			want := insertOnTypeMarker(body, insert)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, tc.ch, want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits inside documentation, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// PROPERTIES outside embedded triggers.
+	propertyObj := normalizeOnTypeEOL(`OBJECT Codeunit 50001 OnType Test
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    Caption=if| a:=b;
+  }
+  CODE
+  {
+  }
+}
+`, "\n")
+	for _, ch := range []string{" ", "(", ";", "\n"} {
+		t.Run("property "+map[string]string{" ": "space", "(": "lparen", ";": "semi", "\n": "newline"}[ch], func(t *testing.T) {
+			markerIdx := strings.Index(propertyObj, "|")
+			insert := ch
+			if ch == "\n" {
+				insert = "\n"
+			}
+			raw := propertyObj[:markerIdx] + insert + propertyObj[markerIdx+1:]
+			obj, err := objectfile.Parse([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			edits := FormatOnType(obj, markerIdx+len(insert), ch, cfg, ws)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits in PROPERTIES, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeNegativeMemberAccessAndBuiltins(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	// Rec.if / Rec.time / Rec.date. / Option::if.
+	cases := []struct {
+		name string
+		line string
+		ch   string
+		want string
+	}{
+		{"Rec.if space", "      Rec.if|", " ", "      Rec.if "},
+		{"Rec.time space", "      Rec.time|", " ", "      Rec.time "},
+		{"Rec.date dot", "      Rec.date|", ".", "      Rec.date."},
+		{"Option::if space", "      x := Option::if|", " ", "      x := Option::if "},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := onTypeDefaultProc(tc.line)
+			wantBody := onTypeDefaultProc(tc.want)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, tc.ch, wantBody)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+
+	// DotNet member calls are case-sensitive.
+	dotnetBody := `    PROCEDURE TestProc@1000();
+    VAR
+      DotNetVar@1000 : DotNet;
+    BEGIN
+      DotNetVar.count|
+    END;
+`
+	dotnetWant := strings.Replace(dotnetBody, "DotNetVar.count|", "DotNetVar.count(", 1)
+	if edits := runOnTypeBodyCase(t, cfg, ws, "\n", dotnetBody, "(", dotnetWant); len(edits) != 0 {
+		t.Fatalf("DotNet member changed: %+v", edits)
+	}
+
+	// Custom public table procedure named Update must not be uppercased.
+	tmp := t.TempDir()
+	fileName := cfg.FileNaming.FormatFilename("Table", 50001, "OnType Custom Proc") + ".txt"
+	tableSrc := normalizeOnTypeEOL(`OBJECT Table 50001 OnType Custom Proc
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Code        ;Code20         }
+  }
+  KEYS
+  {
+    {    ;Code                                ;Clustered=Yes }
+  }
+  CODE
+  {
+    PROCEDURE Update@1000();
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`, "\r\n")
+	if err := os.WriteFile(filepath.Join(tmp, fileName), []byte(tableSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	customWS := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+	customBody := `    PROCEDURE TestProc@1000();
+    VAR
+      Item@1000 : Record 50001;
+    BEGIN
+      Item.update|
+    END;
+`
+	customWant := strings.Replace(customBody, "Item.update|", "Item.update(", 1)
+	if edits := runOnTypeBodyCase(t, cfg, customWS, "\n", customBody, "(", customWant); len(edits) != 0 {
+		t.Fatalf("custom table procedure changed: %+v", edits)
+	}
+}
+
+func TestFormatOnTypeDeclaredVariablesAndFields(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	// Local variable Time (declared) must align to declaration casing, not TIME.
+	timeBody := `    PROCEDURE TestProc@1000();
+    VAR
+      Time@1000 : Time;
+    BEGIN
+      if time|
+    END;
+`
+	timeWant := strings.Replace(timeBody, "if time|", "if Time ", 1)
+	if edits := runOnTypeBodyCase(t, cfg, ws, "\n", timeBody, " ", timeWant); len(edits) != 1 {
+		t.Fatalf("declared Time casing: got %d edits, want 1", len(edits))
+	}
+	timeExactBody := `    PROCEDURE TestProc@1000();
+    VAR
+      Time@1000 : Time;
+    BEGIN
+      if Time|
+    END;
+`
+	timeExactWant := strings.Replace(timeExactBody, "if Time|", "if Time ", 1)
+	if edits := runOnTypeBodyCase(t, cfg, ws, "\n", timeExactBody, " ", timeExactWant); len(edits) != 0 {
+		t.Fatalf("declared Time already exact: got %d edits, want 0: %+v", len(edits), edits)
+	}
+
+	// Own table field Date must stay untouched (not DATE).
+	tableSrc := normalizeOnTypeEOL(`OBJECT Table 50002 OnType Date Field
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Date        ;Date           }
+  }
+  KEYS
+  {
+    {    ;Date                                ;Clustered=Yes }
+  }
+  CODE
+  {
+    PROCEDURE TestProc@1000();
+    BEGIN
+      if date|
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`, "\n")
+	markerIdx := strings.Index(tableSrc, "|")
+	raw := tableSrc[:markerIdx] + " " + tableSrc[markerIdx+1:]
+	obj, err := objectfile.Parse([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edits := FormatOnType(obj, markerIdx+1, " ", cfg, ws); len(edits) != 0 {
+		t.Fatalf("own table field Date changed: %+v", edits)
+	}
+}
+
+func TestFormatOnTypeRecordFieldArgumentProtected(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	body := onTypeDefaultProc("      Rec.SETRANGE(status|")
+	want := strings.Replace(body, "status|", "status,", 1)
+	edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ",", want)
+	if len(edits) != 0 {
+		t.Fatalf("got %d edits for record field argument, want 0: %+v", len(edits), edits)
+	}
+}
+
+func TestFormatOnTypeNoUnwantedRules(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	t.Run("CAL031 begin end preserved", func(t *testing.T) {
+		body := `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      x:=1|
+    END;
+`
+		want := `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Integer;
+    BEGIN
+      X := 1;
+    END;
+`
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1", len(edits))
+		}
+		out := onTypeFullObject(want, "\n")
+		if !strings.Contains(out, "    BEGIN\n") || !strings.Contains(out, "    END;\n") {
+			t.Fatalf("BEGIN/END changed")
+		}
+	})
+
+	t.Run("CAL035 commented code preserved", func(t *testing.T) {
+		body := onTypeDefaultProc("      // X := 1;", "      y := 2|")
+		want := onTypeDefaultProc("      // X := 1;", "      Y := 2;")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1", len(edits))
+		}
+	})
+
+	t.Run("no line wrap over 132", func(t *testing.T) {
+		long := strings.Repeat("a", 150)
+		body := onTypeDefaultProc("      x := '" + long + "'|")
+		want := onTypeDefaultProc("      X := '" + long + "';")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1", len(edits))
+		}
+	})
+
+	t.Run("CAL034 blank lines preserved", func(t *testing.T) {
+		body := onTypeDefaultProc("      X := 1;", "", "", "      x:=1|")
+		want := onTypeDefaultProc("      X := 1;", "", "", "      X := 1;")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1", len(edits))
+		}
+	})
+}
+
+func TestFormatOnTypeRuleToggles(t *testing.T) {
+	baseCfg := onTypeConfig()
+	ws := onTypeWorkspace(t, baseCfg)
+
+	t.Run("CAL033 disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleKeywordCasing, false)
+		body := onTypeDefaultProc("      if|")
+		want := onTypeDefaultProc("      if ")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, " ", want)
+		if len(edits) != 0 {
+			t.Fatalf("CAL033=false: got %d edits, want 0", len(edits))
+		}
+	})
+
+	t.Run("CAL012 disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleIdentifierCasing, false)
+		body := onTypeDefaultProc("      cust|")
+		want := onTypeDefaultProc("      cust.")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ".", want)
+		if len(edits) != 0 {
+			t.Fatalf("CAL012=false: got %d edits, want 0", len(edits))
+		}
+		// Also check semicolon path does not apply identifier casing.
+		body2 := onTypeDefaultProc("      a:=b|")
+		want2 := onTypeDefaultProc("      a := b;")
+		cfg12Off := onTypeConfig()
+		cfg12Off.SetRuleEnabled(config.RuleKeywordCasing, false)
+		cfg12Off.SetRuleEnabled(config.RuleIdentifierCasing, false)
+		edits2 := runOnTypeBodyCase(t, cfg12Off, ws, "\n", body2, ";", want2)
+		if len(edits2) == 0 {
+			t.Fatal("expected spacing/indent edit with CAL012/CAL033 off")
+		}
+	})
+
+	t.Run("CAL032 disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleSpacing, false)
+		cfg.SetRuleEnabled(config.RuleKeywordCasing, false)
+		cfg.SetRuleEnabled(config.RuleIdentifierCasing, false)
+		cfg.SetRuleEnabled(config.RuleIndentation, false)
+		body := onTypeDefaultProc("      foo(a,b|")
+		want := onTypeDefaultProc("      foo(a,b;")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 0 {
+			t.Fatalf("CAL032=false: got %d edits, want 0", len(edits))
+		}
+	})
+
+	t.Run("CAL030 disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleIndentation, false)
+		body := `    PROCEDURE TestProc@1000();
+    BEGIN
+      IF X THEN BEGIN
+        X := 1;
+          end|
+    END;
+`
+		want := `    PROCEDURE TestProc@1000();
+    BEGIN
+      IF X THEN BEGIN
+        X := 1;
+          END;
+    END;
+`
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("CAL030=false: got %d edits, want 1", len(edits))
+		}
+	})
+
+	t.Run("CAL034 disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleBlankLinesAndSemicols, false)
+		body := onTypeDefaultProc("      x:=1;|")
+		want := onTypeDefaultProc("      X := 1;;")
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, ";", want)
+		if len(edits) != 1 {
+			t.Fatalf("CAL034=false: got %d edits, want 1", len(edits))
+		}
+	})
+
+	// Ensure expected default-enabled output for the same fixtures.
+	t.Run("all enabled baseline", func(t *testing.T) {
+		body := onTypeDefaultProc("      x:=1;|")
+		want := onTypeDefaultProc("      X := 1;")
+		if edits := runOnTypeBodyCase(t, baseCfg, ws, "\n", body, ";", want); len(edits) != 1 {
+			t.Fatalf("all enabled: got %d edits, want 1", len(edits))
+		}
+	})
+}
+
+func TestFormatOnTypeBoundsAndNil(t *testing.T) {
+	cfg := onTypeConfig()
+	obj, err := objectfile.Parse([]byte(onTypeFullObject(onTypeDefaultProc("      if"), "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edits := FormatOnType(nil, 0, " ", cfg, nil); edits != nil {
+		t.Fatalf("nil obj returned %+v", edits)
+	}
+	for _, off := range []int{-1, len(obj.Raw) + 1} {
+		if edits := FormatOnType(obj, off, " ", cfg, nil); edits != nil {
+			t.Fatalf("offset %d returned %+v", off, edits)
+		}
+	}
+	if edits := FormatOnType(obj, 10, "", cfg, nil); edits != nil {
+		t.Fatalf("empty ch returned %+v", edits)
+	}
+	if edits := FormatOnType(obj, 10, "x", cfg, nil); edits != nil {
+		t.Fatalf("unsupported ch returned %+v", edits)
+	}
+	// Nil cfg uses config.Default().
+	markerIdx := strings.Index(onTypeFullObject(onTypeDefaultProc("      if|"), "\n"), "|")
+	rawWithoutMarker := strings.Replace(onTypeFullObject(onTypeDefaultProc("      if|"), "\n"), "|", " ", 1)
+	obj2, err := objectfile.Parse([]byte(rawWithoutMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edits := FormatOnType(obj2, markerIdx+1, " ", nil, nil); len(edits) != 1 {
+		t.Fatalf("nil cfg: got %d edits, want 1", len(edits))
+	}
+}
+
+func onTypeLargeProcRange(t *testing.T, raw []byte) (*objectfile.ObjectFile, *cal.ProcDecl, int, int) {
+	t.Helper()
+	obj, err := objectfile.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := obj.CodeSection()
+	if len(cs.Procedures) < 50 {
+		t.Fatalf("expected 50+ procedures, got %d", len(cs.Procedures))
+	}
+	proc := cs.Procedures[49]
+	bodyStart := obj.Code.StartOffset + lineStartPos(obj.Code.Raw, proc.BodyStart)
+	bodyEnd := obj.Code.StartOffset + proc.BodyEnd
+	return obj, proc, bodyStart, bodyEnd
+}
+
+func TestFormatOnTypeLargeCodeunitStaysInsideProcedure(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	base := buildLargeCodeunit(100, nil)
+
+	// Locate line inside procedure 50 first (without marker).
+	baseObj, err := objectfile.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := baseObj.CodeSection()
+	proc := cs.Procedures[49]
+	bodyStart := baseObj.Code.StartOffset + lineStartPos(baseObj.Code.Raw, proc.BodyStart)
+	bodyEnd := baseObj.Code.StartOffset + proc.BodyEnd
+	body := baseObj.Raw[bodyStart:bodyEnd]
+	insertPos := strings.Index(body, "usedglobal:=1;;")
+	if insertPos < 0 {
+		t.Fatal("marker statement not found in procedure 50")
+	}
+	absInsert := bodyStart + insertPos + len("usedglobal")
+
+	type largeCase struct {
+		name   string
+		ch     string
+		insert string
+	}
+	cases := []largeCase{
+		{"space", " ", " "},
+		{"semicolon", ";", ";"},
+		{"newline", "\n", "\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pos int
+			var insert string
+			switch tc.name {
+			case "space":
+				pos = absInsert
+				insert = " "
+			case "semicolon":
+				// Insert a semicolon right after the existing ";;" in procedure 50.
+				lineEnd := strings.Index(baseObj.Raw[absInsert:], "\r\n")
+				if lineEnd < 0 {
+					t.Fatal("line end not found")
+				}
+				pos = absInsert + lineEnd
+				insert = ";"
+			case "newline":
+				lineEnd := strings.Index(baseObj.Raw[absInsert:], "\r\n")
+				if lineEnd < 0 {
+					t.Fatal("line end not found")
+				}
+				pos = absInsert + lineEnd
+				insert = "\r\n"
+			}
+			modified := make([]byte, 0, len(base)+len(insert))
+			modified = append(modified, base[:pos]...)
+			modified = append(modified, insert...)
+			modified = append(modified, base[pos:]...)
+			obj, _, pStart, pEnd := onTypeLargeProcRange(t, modified)
+			offset := pos + len(insert)
+			edits := FormatOnType(obj, offset, tc.ch, cfg, ws)
+			if len(edits) == 0 {
+				t.Fatal("expected at least one edit")
+			}
+			validateOnTypeEdits(t, string(modified), edits)
+			for _, ed := range edits {
+				if ed.Start < pStart || ed.End > pEnd {
+					t.Fatalf("edit [%d,%d) escapes procedure 50 body [%d,%d)", ed.Start, ed.End, pStart, pEnd)
+				}
+			}
+			out := ApplyTextEditsBytes(modified, edits)
+			if string(out[:pStart]) != string(modified[:pStart]) {
+				t.Fatal("bytes before procedure 50 changed")
+			}
+			if string(out[len(out)-(len(modified)-pEnd):]) != string(modified[pEnd:]) {
+				t.Fatal("bytes after procedure 50 changed")
+			}
+		})
+	}
+}
+
+func BenchmarkFormatOnTypeSpaceLargeCodeunit(b *testing.B) {
+	benchmarkFormatOnTypeLarge(b, " ", func(base []byte, bodyStart int, absInsert int) ([]byte, int) {
+		modified := make([]byte, 0, len(base)+1)
+		modified = append(modified, base[:absInsert]...)
+		modified = append(modified, ' ')
+		modified = append(modified, base[absInsert:]...)
+		return modified, absInsert + 1
+	})
+}
+
+func BenchmarkFormatOnTypeSemicolonLargeCodeunit(b *testing.B) {
+	benchmarkFormatOnTypeLarge(b, ";", func(base []byte, bodyStart int, absInsert int) ([]byte, int) {
+		lineEnd := strings.Index(string(base[absInsert:]), "\r\n")
+		if lineEnd < 0 {
+			b.Fatal("CRLF not found")
+		}
+		pos := absInsert + lineEnd
+		modified := make([]byte, 0, len(base)+1)
+		modified = append(modified, base[:pos]...)
+		modified = append(modified, ';')
+		modified = append(modified, base[pos:]...)
+		return modified, pos + 1
+	})
+}
+
+func BenchmarkFormatOnTypeNewlineLargeCodeunit(b *testing.B) {
+	benchmarkFormatOnTypeLarge(b, "\n", func(base []byte, bodyStart int, absInsert int) ([]byte, int) {
+		lineEnd := strings.Index(string(base[absInsert:]), "\r\n")
+		if lineEnd < 0 {
+			b.Fatal("CRLF not found")
+		}
+		pos := absInsert + lineEnd + 2
+		modified := make([]byte, 0, len(base)+2)
+		modified = append(modified, base[:pos]...)
+		modified = append(modified, "\r\n"...)
+		modified = append(modified, base[pos:]...)
+		return modified, pos + 2
+	})
+}
+
+func benchmarkFormatOnTypeLarge(b *testing.B, ch string, build func(base []byte, bodyStart, absInsert int) ([]byte, int)) {
+	b.Helper()
+	cfg := onTypeConfig()
+	root := filepath.Clean(filepath.Join(".", "..", ".."))
+	ws := objectfile.NewWorkspaceIndex(filepath.Join(root, "testdata", "symbols"), cfg.FileNaming)
+	base := buildLargeCodeunit(100, nil)
+	baseObj, err := objectfile.Parse(base)
+	if err != nil {
+		b.Fatal(err)
+	}
+	cs := baseObj.CodeSection()
+	proc := cs.Procedures[49]
+	bodyStart := baseObj.Code.StartOffset + lineStartPos(baseObj.Code.Raw, proc.BodyStart)
+	bodyEnd := baseObj.Code.StartOffset + proc.BodyEnd
+	body := baseObj.Raw[bodyStart:bodyEnd]
+	insertPos := strings.Index(body, "usedglobal:=1;;")
+	if insertPos < 0 {
+		b.Fatal("marker statement not found in procedure 50")
+	}
+	absInsert := bodyStart + insertPos + len("usedglobal")
+	modified, offset := build(base, bodyStart, absInsert)
+	obj, err := objectfile.Parse(modified)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if cs2 := obj.CodeSection(); len(cs2.Procedures) < 50 {
+		b.Fatal("procedure 50 missing")
+	}
+	// Warm caches used by lazy parsing/symbol building.
+	_ = FormatOnType(obj, offset, ch, cfg, ws)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		edits := FormatOnType(obj, offset, ch, cfg, ws)
+		if len(edits) == 0 {
+			b.Fatal("expected edits")
+		}
+	}
+}

@@ -157,3 +157,142 @@ func TestGetInlayHintOverride(t *testing.T) {
 		t.Fatal("expected invalid hint setting to fail")
 	}
 }
+
+func TestLSPFormatOnTypeDefaultAndParse(t *testing.T) {
+	if DefaultLSP().FormatOnType != nil {
+		t.Fatalf("DefaultLSP().FormatOnType = %v, want nil", *DefaultLSP().FormatOnType)
+	}
+	if !DefaultLSP().EffectiveFormatOnType() {
+		t.Fatal("DefaultLSP().EffectiveFormatOnType() = false, want true")
+	}
+
+	cfg, err := ParseLSP([]byte(`{"formatOnType":false}`))
+	if err != nil {
+		t.Fatalf("ParseLSP formatOnType false: %v", err)
+	}
+	if cfg.FormatOnType == nil || *cfg.FormatOnType {
+		t.Fatalf("ParseLSP formatOnType false = %v, want non-nil false", cfg.FormatOnType)
+	}
+	if cfg.EffectiveFormatOnType() {
+		t.Fatal("ParseLSP formatOnType false EffectiveFormatOnType() = true, want false")
+	}
+
+	cfg, err = ParseLSP([]byte(`{"formatOnType":true}`))
+	if err != nil {
+		t.Fatalf("ParseLSP formatOnType true: %v", err)
+	}
+	if !cfg.EffectiveFormatOnType() {
+		t.Fatal("ParseLSP formatOnType true EffectiveFormatOnType() = false, want true")
+	}
+
+	full, err := Parse([]byte(`{"lsp":{"formatOnType":false}}`))
+	if err != nil {
+		t.Fatalf("Parse lsp.formatOnType false: %v", err)
+	}
+	if full.LSP.EffectiveFormatOnType() {
+		t.Fatal("Parse lsp.formatOnType false EffectiveFormatOnType() = true, want false")
+	}
+	if full.LSP.FormatOnType == nil || *full.LSP.FormatOnType {
+		t.Fatalf("Parse lsp.formatOnType false = %v, want non-nil false", full.LSP.FormatOnType)
+	}
+}
+
+func TestLSPFormatOnTypeMerge(t *testing.T) {
+	// Explicit false over the default (nil/true-effective).
+	merged, err := MergeLSP(DefaultLSP(), []byte(`{"formatOnType":false}`))
+	if err != nil {
+		t.Fatalf("MergeLSP explicit false: %v", err)
+	}
+	if merged.EffectiveFormatOnType() || merged.FormatOnType == nil || *merged.FormatOnType {
+		t.Fatalf("MergeLSP explicit false = %+v, want non-nil false", merged)
+	}
+
+	baseFalse := LSPConfig{FormatOnType: boolPtr(false)}
+
+	// Empty object keeps false from base.
+	merged, err = MergeLSP(baseFalse, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("MergeLSP empty object: %v", err)
+	}
+	if merged.EffectiveFormatOnType() || merged.FormatOnType == nil || *merged.FormatOnType {
+		t.Fatalf("MergeLSP empty object = %+v, want preserved false", merged)
+	}
+
+	// Explicit null keeps false from base.
+	merged, err = MergeLSP(baseFalse, []byte(`{"formatOnType":null}`))
+	if err != nil {
+		t.Fatalf("MergeLSP null: %v", err)
+	}
+	if merged.EffectiveFormatOnType() || merged.FormatOnType == nil || *merged.FormatOnType {
+		t.Fatalf("MergeLSP null = %+v, want preserved false", merged)
+	}
+
+	// Explicit true over false returns true.
+	merged, err = MergeLSP(baseFalse, []byte(`{"formatOnType":true}`))
+	if err != nil {
+		t.Fatalf("MergeLSP explicit true over false: %v", err)
+	}
+	if !merged.EffectiveFormatOnType() || merged.FormatOnType == nil || !*merged.FormatOnType {
+		t.Fatalf("MergeLSP explicit true over false = %+v, want true", merged)
+	}
+
+	// Changing another field does not lose FormatOnType: false.
+	merged, err = MergeLSP(baseFalse, []byte(`{"fixScope":"file"}`))
+	if err != nil {
+		t.Fatalf("MergeLSP fixScope over formatOnType false: %v", err)
+	}
+	if merged.FixScope != LSPFixScopeFile {
+		t.Fatalf("MergeLSP fixScope = %q, want %q", merged.FixScope, LSPFixScopeFile)
+	}
+	if merged.EffectiveFormatOnType() || merged.FormatOnType == nil || *merged.FormatOnType {
+		t.Fatalf("MergeLSP fixScope lost formatOnType false: %+v", merged)
+	}
+}
+
+func TestLSPFormatOnTypeInvalidAndPointerIsolation(t *testing.T) {
+	for _, data := range []string{`{"formatOnType":"false"}`, `{"formatOnType":0}`} {
+		if _, err := MergeLSP(DefaultLSP(), []byte(data)); err == nil {
+			t.Fatalf("MergeLSP(%q) must fail", data)
+		}
+		if _, err := ParseLSP([]byte(data)); err == nil {
+			t.Fatalf("ParseLSP(%q) must fail", data)
+		}
+	}
+
+	// Explicit merge must not share the pointer with base.
+	base := LSPConfig{FormatOnType: boolPtr(true)}
+	merged, err := MergeLSP(base, []byte(`{"formatOnType":false}`))
+	if err != nil {
+		t.Fatalf("MergeLSP pointer isolation explicit: %v", err)
+	}
+	if merged.FormatOnType == nil || base.FormatOnType == nil {
+		t.Fatalf("pointer isolation explicit: merged=%v base=%v, want both non-nil", merged.FormatOnType, base.FormatOnType)
+	}
+	if merged.FormatOnType == base.FormatOnType {
+		t.Fatal("MergeLSP explicit must not share FormatOnType pointer with base")
+	}
+	if *base.FormatOnType != true {
+		t.Fatalf("MergeLSP explicit mutated base.FormatOnType to %v, want true", *base.FormatOnType)
+	}
+	*merged.FormatOnType = true
+	if *base.FormatOnType != true {
+		t.Fatalf("mutating *merged.FormatOnType changed base to %v, want true", *base.FormatOnType)
+	}
+
+	// Preserved merge (empty object) must not share the pointer either.
+	base = LSPConfig{FormatOnType: boolPtr(false)}
+	merged, err = MergeLSP(base, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("MergeLSP pointer isolation preserved: %v", err)
+	}
+	if merged.FormatOnType == nil || base.FormatOnType == nil {
+		t.Fatalf("pointer isolation preserved: merged=%v base=%v, want both non-nil", merged.FormatOnType, base.FormatOnType)
+	}
+	if merged.FormatOnType == base.FormatOnType {
+		t.Fatal("MergeLSP preserved must not share FormatOnType pointer with base")
+	}
+	*merged.FormatOnType = true
+	if *base.FormatOnType != false {
+		t.Fatalf("mutating *merged.FormatOnType changed base to %v, want false", *base.FormatOnType)
+	}
+}

@@ -176,20 +176,36 @@ type ServerCapabilities struct {
 	// DocumentFormattingProvider, DocumentRangeFormattingProvider and
 	// DocumentSymbolProvider are reserved for E4.3/E4.5 and stay false
 	// (omitted) until those capabilities are wired.
-	DocumentFormattingProvider      bool                         `json:"documentFormattingProvider,omitempty"`
-	DocumentRangeFormattingProvider bool                         `json:"documentRangeFormattingProvider,omitempty"`
-	DocumentSymbolProvider          bool                         `json:"documentSymbolProvider,omitempty"`
-	WorkspaceSymbolProvider         bool                         `json:"workspaceSymbolProvider,omitempty"`
-	DefinitionProvider              bool                         `json:"definitionProvider,omitempty"`
-	ReferencesProvider              bool                         `json:"referencesProvider,omitempty"`
-	SignatureHelpProvider           *SignatureHelpOptions        `json:"signatureHelpProvider,omitempty"`
-	HoverProvider                   bool                         `json:"hoverProvider,omitempty"`
-	RenameProvider                  *RenameOptions               `json:"renameProvider,omitempty"`
-	CompletionProvider              *CompletionOptions           `json:"completionProvider,omitempty"`
-	InlayHintProvider               bool                         `json:"inlayHintProvider,omitempty"`
-	SemanticTokensProvider          *SemanticTokensOptions       `json:"semanticTokensProvider,omitempty"`
-	ExecuteCommandProvider          *ExecuteCommandOptions       `json:"executeCommandProvider,omitempty"`
-	Workspace                       *WorkspaceServerCapabilities `json:"workspace,omitempty"`
+	DocumentFormattingProvider       bool                             `json:"documentFormattingProvider,omitempty"`
+	DocumentRangeFormattingProvider  bool                             `json:"documentRangeFormattingProvider,omitempty"`
+	DocumentOnTypeFormattingProvider *DocumentOnTypeFormattingOptions `json:"documentOnTypeFormattingProvider,omitempty"`
+	DocumentSymbolProvider           bool                             `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider          bool                             `json:"workspaceSymbolProvider,omitempty"`
+	DefinitionProvider               bool                             `json:"definitionProvider,omitempty"`
+	ReferencesProvider               bool                             `json:"referencesProvider,omitempty"`
+	SignatureHelpProvider            *SignatureHelpOptions            `json:"signatureHelpProvider,omitempty"`
+	HoverProvider                    bool                             `json:"hoverProvider,omitempty"`
+	RenameProvider                   *RenameOptions                   `json:"renameProvider,omitempty"`
+	CompletionProvider               *CompletionOptions               `json:"completionProvider,omitempty"`
+	InlayHintProvider                bool                             `json:"inlayHintProvider,omitempty"`
+	SemanticTokensProvider           *SemanticTokensOptions           `json:"semanticTokensProvider,omitempty"`
+	ExecuteCommandProvider           *ExecuteCommandOptions           `json:"executeCommandProvider,omitempty"`
+	Workspace                        *WorkspaceServerCapabilities     `json:"workspace,omitempty"`
+}
+
+// DocumentOnTypeFormattingOptions is the server capability for
+// textDocument/onTypeFormatting.
+type DocumentOnTypeFormattingOptions struct {
+	FirstTriggerCharacter string   `json:"firstTriggerCharacter"`
+	MoreTriggerCharacter  []string `json:"moreTriggerCharacter,omitempty"`
+}
+
+// DocumentOnTypeFormattingParams is the params of textDocument/onTypeFormatting.
+type DocumentOnTypeFormattingParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+	Position     Position               `json:"position"`
+	Ch           string                 `json:"ch"`
+	Options      FormattingOptions      `json:"options"`
 }
 
 // ExecuteCommandOptions is the server capability for workspace/executeCommand.

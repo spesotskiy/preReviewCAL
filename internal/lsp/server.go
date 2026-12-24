@@ -125,6 +125,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
 	s.registerDocumentSync()
 	s.registerFormatting()
+	s.registerOnTypeFormatting()
 	s.registerDocumentSymbols()
 	s.registerWorkspaceSymbols()
 	s.registerWorkspaceHandlers()
@@ -403,12 +404,16 @@ func (s *Server) initialize(msg incomingMessage) {
 			},
 			DocumentFormattingProvider:      true,
 			DocumentRangeFormattingProvider: true,
-			DocumentSymbolProvider:          true,
-			WorkspaceSymbolProvider:         true,
-			DefinitionProvider:              true,
-			ReferencesProvider:              true,
-			HoverProvider:                   true,
-			RenameProvider:                  &RenameOptions{PrepareProvider: true},
+			DocumentOnTypeFormattingProvider: &DocumentOnTypeFormattingOptions{
+				FirstTriggerCharacter: "\n",
+				MoreTriggerCharacter:  []string{";", " ", "(", ")", ".", ",", ":"},
+			},
+			DocumentSymbolProvider:  true,
+			WorkspaceSymbolProvider: true,
+			DefinitionProvider:      true,
+			ReferencesProvider:      true,
+			HoverProvider:           true,
+			RenameProvider:          &RenameOptions{PrepareProvider: true},
 			CompletionProvider: &CompletionOptions{
 				TriggerCharacters: []string{".", ":"},
 			},

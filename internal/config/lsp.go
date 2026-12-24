@@ -26,11 +26,23 @@ type LSPConfig struct {
 	// FixScope selects the scope of source.fixAll and whole-document
 	// formatting: "diff" (default when empty) or "file".
 	FixScope string `json:"fixScope,omitempty"`
+	// FormatOnType enables textDocument/onTypeFormatting edits when true or nil
+	// (default enabled). Set explicitly to false in .prereviewcal.json to disable.
+	FormatOnType *bool `json:"formatOnType,omitempty"`
 }
 
 // DefaultLSP returns the default language server configuration.
 func DefaultLSP() LSPConfig {
 	return LSPConfig{}
+}
+
+// EffectiveFormatOnType reports whether textDocument/onTypeFormatting is enabled.
+// It defaults to true when FormatOnType is omitted (nil).
+func (c LSPConfig) EffectiveFormatOnType() bool {
+	if c.FormatOnType == nil {
+		return true
+	}
+	return *c.FormatOnType
 }
 
 // EffectiveFixScope returns the normalized bulk-action scope: "file" when
@@ -47,11 +59,16 @@ func (c LSPConfig) EffectiveFixScope() string {
 // An empty or JSON null payload returns base unchanged.
 func MergeLSP(base LSPConfig, data []byte) (LSPConfig, error) {
 	cfg := base
+	if base.FormatOnType != nil {
+		v := *base.FormatOnType
+		cfg.FormatOnType = &v
+	}
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && string(trimmed) != "null" {
 		var raw struct {
 			ShowFormatDiagnostics *bool   `json:"showFormatDiagnostics"`
 			HideGetInlayHints     *bool   `json:"hideGetInlayHints"`
 			FixScope              *string `json:"fixScope"`
+			FormatOnType          *bool   `json:"formatOnType"`
 		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return LSPConfig{}, fmt.Errorf("parse lsp config: %w", err)
@@ -61,6 +78,10 @@ func MergeLSP(base LSPConfig, data []byte) (LSPConfig, error) {
 		}
 		if raw.HideGetInlayHints != nil {
 			cfg.HideGetInlayHints = *raw.HideGetInlayHints
+		}
+		if raw.FormatOnType != nil {
+			v := *raw.FormatOnType
+			cfg.FormatOnType = &v
 		}
 		if raw.FixScope != nil {
 			scope := strings.ToLower(strings.TrimSpace(*raw.FixScope))

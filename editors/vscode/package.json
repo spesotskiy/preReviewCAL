@@ -48,6 +48,9 @@
       }
     ],
     "configurationDefaults": {
+      "[cal]": {
+        "editor.formatOnType": true
+      },
       "editor.tokenColorCustomizations": {
         "textMateRules": [
           { "scope": "constant.other.anchor.cal", "settings": { "foreground": "#BF5787" } }
