@@ -9,6 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"prereviewcal/internal/cal"
+	"prereviewcal/internal/rules"
 	"prereviewcal/internal/semantic"
 )
 
@@ -122,6 +124,9 @@ func appendGetHints(hints []InlayHint, doc *docSemantic, ref *semantic.Reference
 	}
 	tokens := ref.Unit.Significant
 	idx := sort.Search(len(tokens), func(i int) bool { return tokens[i].Start >= ref.Start })
+	if ranges := getArgumentRanges(tokens, idx); len(ranges) == 1 && recordIDGetArgument(doc, tokens, ranges[0]) {
+		return hints
+	}
 	for i, off := range getArgumentOffsets(tokens, idx) {
 		if i >= len(key.fields) || off < 0 || !inRange(off) {
 			continue
@@ -134,6 +139,27 @@ func appendGetHints(hints []InlayHint, doc *docSemantic, ref *semantic.Reference
 		})
 	}
 	return hints
+}
+
+// recordIDGetArgument reports whether the GET argument tokens[r[0]:r[1]] is a
+// RecordID value. Record.GET(RecordID) takes no primary-key field names, so
+// such a call must not show the key-field hint on its argument.
+func recordIDGetArgument(doc *docSemantic, tokens []cal.Token, r [2]int) bool {
+	if doc.Model == nil || r[0] >= r[1] {
+		return false
+	}
+	off := tokens[r[0]].Start
+	ctx := rules.RecordIDArgContext{
+		Obj:     doc.Model.Obj,
+		WS:      doc.Model.WS,
+		Scope:   doc.Model.ScopeAt(off),
+		Symbols: doc.Model.Symbols,
+	}
+	if with := doc.Model.WithAt(off); with != nil {
+		ctx.WithActive = with.Active
+		ctx.WithSchema = with.Schema
+	}
+	return ctx.IsRecordIDArg(tokens, r[0], r[1])
 }
 
 type inlayParam struct {

@@ -501,3 +501,299 @@ func TestCAL063UnknownWithSchemaSkipsBareGet(t *testing.T) {
 		t.Errorf("unqualified GET with an unknown WITH schema must not be flagged, got %+v", diags)
 	}
 }
+
+// Composite-PK table from the user report, a RecordID-carrying link table, a
+// single-PK table and a helper codeunit returning RecordID / Code[20].
+const cal063ScriptsForServicesTable = `OBJECT Table 50070 Scripts For Services
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Job No.             ;Code20        }
+    { 2   ;   ;Citilink Staff Department;Code20   }
+    { 3   ;   ;Script Text         ;Text250       }
+  }
+  KEYS
+  {
+    {    ;Job No.,Citilink Staff Department        ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal063SingleKeyTable = `OBJECT Table 50071 CAL063 Single Key
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.                 ;Code20        }
+  }
+  KEYS
+  {
+    {    ;No.                                      ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal063RecordLinkTable = `OBJECT Table 50072 CAL063 Record Link
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Link ID             ;Integer       }
+    { 2   ;   ;Record ID           ;RecordID      }
+  }
+  KEYS
+  {
+    {    ;Link ID                                  ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal063HelperCodeunit = `OBJECT Codeunit 50073 CAL063 Helper
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE GetRecID@1() : RecordID;
+    BEGIN
+    END;
+
+    PROCEDURE GetCode@2() : Code[20];
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal063RecordIDArgsObject = `OBJECT Codeunit 50075 CAL063 RecordID Args
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    VAR
+      ScriptsForServicesL@1000 : Record 50070;
+      TempScriptsForServicesTmpL@1001 : TEMPORARY Record 50070;
+      RecRefL@1002 : RecordRef;
+      RecIDL@1003 : RecordID;
+      RecIDArrL@1004 : ARRAY [10] OF RecordID;
+      RecLinkL@1005 : Record 50072;
+      HelperCU@1006 : Codeunit 50073;
+      SinglePKRec@1007 : Record 50071;
+      OtherRec@1008 : Record 50071;
+      JobNoL@1009 : Code[20];
+      CodeL@1010 : Code[20];
+      DotNetL@1011 : DotNet "System.Text.RegularExpressions.Regex";
+
+    PROCEDURE OkRecordID@1();
+    BEGIN
+      ScriptsForServicesL.GET(TempScriptsForServicesTmpL.RECORDID);
+      ScriptsForServicesL.GET(TempScriptsForServicesTmpL.RECORDID());
+      ScriptsForServicesL.GET(RecRefL.RECORDID);
+      ScriptsForServicesL.GET(RecRefL.RECORDID());
+      ScriptsForServicesL.GET(RecIDL);
+      ScriptsForServicesL.GET(RecIDArrL[1]);
+      ScriptsForServicesL.GET(RecLinkL."Record ID");
+      ScriptsForServicesL.GET(GetRecID());
+      ScriptsForServicesL.GET(HelperCU.GetRecID());
+      SinglePKRec.GET(OtherRec.RECORDID);
+      SinglePKRec.GET(RecIDL);
+    END;
+
+    PROCEDURE OkWithRecordID@2();
+    BEGIN
+      WITH TempScriptsForServicesTmpL DO
+        ScriptsForServicesL.GET(RECORDID);
+      WITH TempScriptsForServicesTmpL DO
+        ScriptsForServicesL.GET(RECORDID());
+    END;
+
+    PROCEDURE BadArgs@3();
+    BEGIN
+      ScriptsForServicesL.GET(JobNoL);
+      ScriptsForServicesL.GET(TempScriptsForServicesTmpL."Job No.");
+      SinglePKRec.GET(OtherRec.RECORDID, CodeL);
+      ScriptsForServicesL.GET(HelperCU.GetCode());
+      ScriptsForServicesL.GET(DotNetL.RECORDID);
+      ScriptsForServicesL.GET(TempScriptsForServicesTmpL);
+    END;
+
+    LOCAL PROCEDURE GetRecID@4() : RecordID;
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+const cal063OwnRecRecordIDTable = `OBJECT Table 50076 CAL063 RecordID Own
+{
+  OBJECT-PROPERTIES
+  {
+    Date=09.12.26;
+    Time=10:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer       }
+    { 2   ;   ;Scripts Ref         ;RecordID      }
+  }
+  KEYS
+  {
+    {    ;Entry No.                                ;Clustered=Yes }
+  }
+  CODE
+  {
+    VAR
+      ScriptsForServicesL@1000 : Record 50070;
+
+    PROCEDURE OwnRec@1();
+    BEGIN
+      ScriptsForServicesL.GET(RECORDID);
+      ScriptsForServicesL.GET(RECORDID());
+      ScriptsForServicesL.GET("Scripts Ref");
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+// cal063WorkspaceWith extends the standard CAL063 workspace with extra objects.
+func cal063WorkspaceWith(t *testing.T, sources ...string) *objectfile.WorkspaceIndex {
+	t.Helper()
+	ws := cal063Workspace(t)
+	for _, src := range sources {
+		obj, err := objectfile.Parse([]byte(src))
+		if err != nil {
+			t.Fatalf("parse helper object: %v", err)
+		}
+		ws.RegisterObject(obj)
+	}
+	return ws
+}
+
+func TestCAL063RecordIDOverloadAccepted(t *testing.T) {
+	ws := cal063WorkspaceWith(t, cal063ScriptsForServicesTable, cal063SingleKeyTable, cal063RecordLinkTable, cal063HelperCodeunit)
+	src := cal063RecordIDArgsObject
+	res, err := Process([]byte(src), cal063Config(), ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+
+	const pk2 = "Job No., Citilink Staff Department"
+	const pk1 = "No."
+	if diags := cal063Diags(res.Diagnostics); len(diags) != 6 {
+		t.Fatalf("expected exactly the 6 invalid GET calls in BadArgs, got %d: %+v", len(diags), diags)
+	}
+	for _, line := range []string{
+		"ScriptsForServicesL.GET(TempScriptsForServicesTmpL.RECORDID);",
+		"ScriptsForServicesL.GET(TempScriptsForServicesTmpL.RECORDID());",
+		"ScriptsForServicesL.GET(RecRefL.RECORDID);",
+		"ScriptsForServicesL.GET(RecRefL.RECORDID());",
+		"ScriptsForServicesL.GET(RecIDL);",
+		"ScriptsForServicesL.GET(RecIDArrL[1]);",
+		"ScriptsForServicesL.GET(RecLinkL.\"Record ID\");",
+		"ScriptsForServicesL.GET(GetRecID());",
+		"ScriptsForServicesL.GET(HelperCU.GetRecID());",
+		"SinglePKRec.GET(OtherRec.RECORDID);",
+		"SinglePKRec.GET(RecIDL);",
+		"ScriptsForServicesL.GET(RECORDID);",
+		"ScriptsForServicesL.GET(RECORDID());",
+	} {
+		expectNoCAL063At(t, res, mustLineOf(t, src, line))
+	}
+	expectCAL063Msg(t, res, mustLineOf(t, src, "ScriptsForServicesL.GET(JobNoL);"),
+		countMsg("Scripts For Services", 2, 1, pk2))
+	expectCAL063Msg(t, res, mustLineOf(t, src, `ScriptsForServicesL.GET(TempScriptsForServicesTmpL."Job No.");`),
+		countMsg("Scripts For Services", 2, 1, pk2))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "SinglePKRec.GET(OtherRec.RECORDID, CodeL);"),
+		countMsg("CAL063 Single Key", 1, 2, pk1))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "ScriptsForServicesL.GET(HelperCU.GetCode());"),
+		countMsg("Scripts For Services", 2, 1, pk2))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "ScriptsForServicesL.GET(DotNetL.RECORDID);"),
+		countMsg("Scripts For Services", 2, 1, pk2))
+	expectCAL063Msg(t, res, mustLineOf(t, src, "ScriptsForServicesL.GET(TempScriptsForServicesTmpL);"),
+		countMsg("Scripts For Services", 2, 1, pk2))
+}
+
+func TestCAL063RecordIDUnqualifiedOnOwnRec(t *testing.T) {
+	ws := cal063WorkspaceWith(t, cal063ScriptsForServicesTable)
+	res, err := Process([]byte(cal063OwnRecRecordIDTable), cal063Config(), ws)
+	if err != nil {
+		t.Fatalf("Process failed: %v", err)
+	}
+	if diags := cal063Diags(res.Diagnostics); len(diags) != 0 {
+		t.Errorf("bare RECORDID and RecordID own field on an own Rec must not be flagged, got %+v", diags)
+	}
+}
