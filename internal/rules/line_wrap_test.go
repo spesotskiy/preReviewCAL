@@ -1721,7 +1721,7 @@ func TestLongAssignmentInListEndToEndProcess(t *testing.T) {
 		"    PROCEDURE CheckSkip@1();\r\n" +
 		"    VAR\r\n" +
 		"      JobRouteLineL@1000 : Record 36;\r\n" +
-		"      FishTmpL@1003 : Record 36;\r\n" +
+		"      FishTmpL@1003 : TEMPORARY Record 36;\r\n" +
 		"      SkipValidateStatusReasonCodeL@1001 : Boolean;\r\n" +
 		"      FA46614L@1002 : Boolean;\r\n" +
 		"    BEGIN\r\n" +
