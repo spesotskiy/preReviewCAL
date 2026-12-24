@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,12 +37,23 @@ type DidChangeWatchedFilesParams struct {
 	Changes []FileEvent `json:"changes"`
 }
 
-func (s *Server) registerWorkspaceHandlers() {
-	s.HandleNotification("workspace/didChangeWatchedFiles", s.handleDidChangeWatchedFiles)
+// workspaceEntry is one loaded project workspace, scoped to its config root
+// and symbolsDir. Entries are immutable after publication; config reloads
+// replace the entry map wholesale.
+type workspaceEntry struct {
+	root   string
+	store  *workspace.Store
+	config *workspaceSettings
 }
 
-// WorkspaceStore returns the server's workspace snapshot store (nil when no
-// workspace has been initialized).
+func (s *Server) registerWorkspaceHandlers() {
+	s.HandleNotification("workspace/didChangeWatchedFiles", s.handleDidChangeWatchedFiles)
+	s.HandleNotification("workspace/didChangeWorkspaceFolders", s.handleDidChangeWorkspaceFolders)
+}
+
+// WorkspaceStore returns the server's legacy workspace snapshot store (nil when
+// no workspace has been initialized). With multiple roots it is the store of
+// the first workspace folder.
 func (s *Server) WorkspaceStore() *workspace.Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -49,12 +61,51 @@ func (s *Server) WorkspaceStore() *workspace.Store {
 }
 
 // SetWorkspaceStore installs a workspace store (intended for tests and custom
-// server setups).
+// server setups). An explicit store is used for every document regardless of
+// folder or config boundaries.
 func (s *Server) SetWorkspaceStore(st *workspace.Store) {
 	s.mu.Lock()
 	s.workspaceStore = st
+	s.explicitStore = st != nil
 	s.workspaceConfig = nil
 	s.mu.Unlock()
+}
+
+func (s *Server) isExplicitStore() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.explicitStore
+}
+
+// allWorkspaceStores returns every loaded store in deterministic order.
+func (s *Server) allWorkspaceStores() []*workspace.Store {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.explicitStore {
+		if s.workspaceStore != nil {
+			return []*workspace.Store{s.workspaceStore}
+		}
+		return nil
+	}
+	keys := make([]string, 0, len(s.workspaces))
+	for k := range s.workspaces {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]*workspace.Store, 0, len(keys)+1)
+	seen := make(map[*workspace.Store]bool, len(keys)+1)
+	for _, k := range keys {
+		entry := s.workspaces[k]
+		if entry == nil || entry.store == nil || seen[entry.store] {
+			continue
+		}
+		seen[entry.store] = true
+		out = append(out, entry.store)
+	}
+	if s.workspaceStore != nil && !seen[s.workspaceStore] {
+		out = append(out, s.workspaceStore)
+	}
+	return out
 }
 
 // SetTier2Debounce configures the idle debounce delay for Tier-2 workspace
@@ -63,69 +114,335 @@ func (s *Server) SetTier2Debounce(d time.Duration) {
 	s.tier2Scheduler.setDebounce(d)
 }
 
-// initWorkspace creates and loads the workspace store for root (plus any
-// configured symbolsDir fallback). If a store was already explicitly installed
-// via SetWorkspaceStore, it is preserved.
-func (s *Server) initWorkspace(root string) {
-	s.loadWorkspace(root, nil)
+// workspaceFolderForPath returns the longest workspace folder containing
+// docPath, or "" when docPath is outside every folder.
+func (s *Server) workspaceFolderForPath(docPath string) string {
+	if docPath == "" {
+		return ""
+	}
+	s.mu.Lock()
+	folders := append([]string(nil), s.workspaceFolders...)
+	s.mu.Unlock()
+	return longestContainingDir(folders, docPath)
 }
 
-func (s *Server) loadWorkspace(root string, snaps []DocumentSnapshot) {
-	s.mu.Lock()
-	prev, settings := s.workspaceStore, s.workspaceConfig
-	s.mu.Unlock()
-	if prev != nil && settings == nil {
-		// Explicitly supplied store has its own inventory.
-		return
+func (s *Server) workspaceFolderForPathOrDefault(docPath string) string {
+	if folder := s.workspaceFolderForPath(docPath); folder != "" {
+		return folder
 	}
-	loaded, err := s.ResolveConfig(root)
-	if err != nil || loaded.Config == nil {
-		loaded = LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}
+	return s.WorkspaceRoot()
+}
+
+func longestContainingDir(folders []string, docPath string) string {
+	best := ""
+	bestLen := -1
+	for _, folder := range folders {
+		if folder == "" || !pathWithinDir(folder, docPath) {
+			continue
+		}
+		n := len(normalizedPathKey(folder))
+		if n > bestLen {
+			bestLen = n
+			best = folder
+		}
 	}
-	naming := loaded.Config.FileNaming
-	next := &workspaceSettings{root: root, symbolsDir: loaded.Config.SymbolsDir, configDir: loaded.ConfigDir,
-		template: naming.Template, prefixes: maps.Clone(naming.TypePrefixes)}
-	if settings.equal(next) {
-		return
+	return best
+}
+
+// projectRootForPath decides the workspace root for docPath. A config directory
+// always bounds the scan; otherwise the owning workspace folder is used.
+func (s *Server) projectRootForPath(docPath string, loaded LoadedConfig) string {
+	if loaded.ConfigDir != "" {
+		return loaded.ConfigDir
 	}
-	dirs := []string{root}
-	if loaded.Config.SymbolsDir != "" && loaded.Config.SymbolsDir != root {
-		dirs = append(dirs, loaded.Config.SymbolsDir)
+	if folder := s.workspaceFolderForPath(docPath); folder != "" {
+		return folder
 	}
-	st := workspace.NewStore(loaded.Config.FileNaming)
+	if docPath == "" {
+		if root := s.WorkspaceRoot(); root != "" {
+			return root
+		}
+	}
+	return ""
+}
+
+// workspaceDirsFor returns the directories scanned for a project. A symbolsDir
+// inside the project root narrows the scan to just that directory; an external
+// symbolsDir is added as a fallback after the project root.
+func workspaceDirsFor(root string, loaded LoadedConfig) []string {
+	cfg := loaded.Config
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	symbolsDir := cfg.SymbolsDir
+	if symbolsDir == "" {
+		return []string{root}
+	}
+	if pathWithinDir(root, symbolsDir) {
+		return []string{symbolsDir}
+	}
+	if normalizedPathKey(symbolsDir) == normalizedPathKey(root) {
+		return []string{root}
+	}
+	return []string{root, symbolsDir}
+}
+
+func workspaceSettingsFrom(root string, loaded LoadedConfig) *workspaceSettings {
+	cfg := loaded.Config
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	naming := cfg.FileNaming
+	return &workspaceSettings{
+		root:       root,
+		symbolsDir: cfg.SymbolsDir,
+		configDir:  loaded.ConfigDir,
+		template:   naming.Template,
+		prefixes:   maps.Clone(naming.TypePrefixes),
+	}
+}
+
+func (s *Server) buildWorkspaceStore(root string, loaded LoadedConfig, snaps []DocumentSnapshot) *workspace.Store {
+	cfg := loaded.Config
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	dirs := workspaceDirsFor(root, loaded)
+	st := workspace.NewStore(cfg.FileNaming)
 	cacheDir := filepath.Join(root, ".prereviewcal", "cache")
 	if _, err := st.LoadDirsCached(cacheDir, dirs...); err != nil {
-		s.log.Debug("lsp workspace load failed", "root", root, "err", err)
+		s.log.Debug("lsp workspace load failed", "root", root, "dirs", dirs, "err", err)
 	}
 	for _, snap := range snaps {
 		st.SetOverlay(CanonicalURI(snap.URI), snap.Path, snap.Text)
 	}
-	s.mu.Lock()
-	if s.workspaceStore != prev {
-		s.mu.Unlock()
+	return st
+}
+
+func (s *Server) maybeSetPrimaryLocked(key string, entry *workspaceEntry) {
+	if s.explicitStore || entry == nil {
 		return
 	}
-	s.workspaceStore = st
-	s.workspaceConfig = next
-	s.mu.Unlock()
-	if s.finsql != nil {
-		baseDir := loaded.ConfigDir
-		if baseDir == "" {
-			baseDir = root
-		}
-		s.finsql.StartWatch(filepath.Join(baseDir, ".prereviewcal", "compile"), 0)
+	if len(s.workspaceFolders) == 0 {
+		return
+	}
+	firstKey := normalizedPathKey(s.workspaceFolders[0])
+	if root, ok := s.folderRoots[firstKey]; ok && root != "" && normalizedPathKey(root) == key {
+		s.workspaceStore = entry.store
+		s.workspaceConfig = entry.config
+		return
+	}
+	if firstKey == key {
+		s.workspaceStore = entry.store
+		s.workspaceConfig = entry.config
 	}
 }
 
+// ensureWorkspace returns the loaded entry for root, building and publishing it
+// when missing or when the disk-inventory settings changed.
+func (s *Server) ensureWorkspace(root string, loaded LoadedConfig, snaps []DocumentSnapshot) *workspaceEntry {
+	if root == "" {
+		return nil
+	}
+	root = filepath.Clean(root)
+	if loaded.Config == nil {
+		loaded.Config = config.Default()
+	}
+	key := normalizedPathKey(root)
+	next := workspaceSettingsFrom(root, loaded)
+
+	s.mu.Lock()
+	if s.explicitStore {
+		st := s.workspaceStore
+		cfg := s.workspaceConfig
+		s.mu.Unlock()
+		if st == nil {
+			return nil
+		}
+		return &workspaceEntry{root: root, store: st, config: cfg}
+	}
+	if existing := s.workspaces[key]; existing != nil && existing.config.equal(next) {
+		s.mu.Unlock()
+		return existing
+	}
+	s.mu.Unlock()
+
+	st := s.buildWorkspaceStore(root, loaded, snaps)
+	entry := &workspaceEntry{root: root, store: st, config: next}
+
+	s.mu.Lock()
+	if s.explicitStore {
+		s.mu.Unlock()
+		return nil
+	}
+	if cur := s.workspaces[key]; cur != nil && cur.config.equal(next) {
+		s.mu.Unlock()
+		return cur
+	}
+	if s.workspaces == nil {
+		s.workspaces = make(map[string]*workspaceEntry)
+	}
+	s.workspaces[key] = entry
+	s.maybeSetPrimaryLocked(key, entry)
+	s.mu.Unlock()
+	s.syncFinsqlWatchDirs()
+	return entry
+}
+
+// initWorkspaces creates and loads workspace stores for all folders.
+func (s *Server) initWorkspaces(folders []string) {
+	if s.isExplicitStore() {
+		return
+	}
+	for _, folder := range folders {
+		if folder == "" {
+			continue
+		}
+		s.initWorkspaceFolder(folder)
+	}
+	s.mu.Lock()
+	s.refreshPrimaryWorkspaceLocked()
+	s.mu.Unlock()
+	s.syncFinsqlWatchDirs()
+}
+
+func (s *Server) initWorkspaceFolder(folder string) *workspaceEntry {
+	if folder == "" {
+		return nil
+	}
+	loaded := s.resolveLoadedConfigForPath(folder)
+	root := s.projectRootForPath(folder, loaded)
+	if root == "" {
+		root = folder
+	}
+	folderKey := normalizedPathKey(folder)
+	s.mu.Lock()
+	if s.folderRoots == nil {
+		s.folderRoots = make(map[string]string)
+	}
+	s.folderRoots[folderKey] = root
+	s.mu.Unlock()
+	return s.ensureWorkspace(root, loaded, nil)
+}
+
+func (s *Server) refreshPrimaryWorkspaceLocked() {
+	if s.explicitStore {
+		return
+	}
+	if len(s.workspaceFolders) == 0 {
+		s.workspaceStore = nil
+		s.workspaceConfig = nil
+		return
+	}
+	first := s.workspaceFolders[0]
+	firstKey := normalizedPathKey(first)
+	root := ""
+	if s.folderRoots != nil {
+		root = s.folderRoots[firstKey]
+	}
+	if root == "" {
+		root = first
+	}
+	if entry := s.workspaces[normalizedPathKey(root)]; entry != nil {
+		s.workspaceStore = entry.store
+		s.workspaceConfig = entry.config
+		return
+	}
+	if entry := s.workspaces[firstKey]; entry != nil {
+		s.workspaceStore = entry.store
+		s.workspaceConfig = entry.config
+		return
+	}
+	s.workspaceStore = nil
+	s.workspaceConfig = nil
+}
+
+// workspaceStoreForPath returns the store responsible for docPath, lazily
+// loading its project workspace when necessary. An explicit store is returned
+// as is for full backward compatibility with injected test stores.
+func (s *Server) workspaceStoreForPath(docPath string) *workspace.Store {
+	s.mu.Lock()
+	if s.explicitStore {
+		st := s.workspaceStore
+		s.mu.Unlock()
+		return st
+	}
+	s.mu.Unlock()
+
+	loaded := s.resolveLoadedConfigForPath(docPath)
+	root := s.projectRootForPath(docPath, loaded)
+	if root == "" {
+		return nil
+	}
+	entry := s.ensureWorkspace(root, loaded, nil)
+	if entry == nil {
+		return nil
+	}
+	return entry.store
+}
+
+func (s *Server) workspaceWatchDirs() []string {
+	s.mu.Lock()
+	entries := make([]*workspaceEntry, 0, len(s.workspaces))
+	for _, entry := range s.workspaces {
+		if entry != nil {
+			entries = append(entries, entry)
+		}
+	}
+	s.mu.Unlock()
+	seen := make(map[string]bool, len(entries))
+	dirs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		baseDir := entry.root
+		if entry.config != nil && entry.config.configDir != "" {
+			baseDir = entry.config.configDir
+		}
+		if baseDir == "" {
+			continue
+		}
+		compileDir := filepath.Join(baseDir, ".prereviewcal", "compile")
+		key := normalizedPathKey(compileDir)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		dirs = append(dirs, compileDir)
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+func (s *Server) syncFinsqlWatchDirs() {
+	if s.finsql == nil {
+		return
+	}
+	s.finsql.StartWatchDirs(s.workspaceWatchDirs(), 0)
+}
+
 func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, saved bool) {
-	st := s.WorkspaceStore()
+	st := s.workspaceStoreForPath(snap.Path)
+	s.mu.Lock()
+	prev := s.overlayStores[key]
+	if st != nil {
+		if s.overlayStores == nil {
+			s.overlayStores = make(map[string]*workspace.Store)
+		}
+		s.overlayStores[key] = st
+	} else {
+		delete(s.overlayStores, key)
+	}
+	explicit := s.explicitStore
+	s.mu.Unlock()
+	if prev != nil && prev != st {
+		prev.RemoveOverlay(key)
+	}
 	if st == nil {
 		return
 	}
 	wsSnap, changed := st.SetOverlay(key, snap.Path, snap.Text)
 	// A file watcher may never fire. Refresh the disk fallback for didClose
 	// while the open buffer still has priority.
-	if saved && st.IsObjectFile(snap.Path) {
+	if saved && (explicit || st.TracksPath(snap.Path)) && st.IsObjectFile(snap.Path) {
 		var diskChanged []workspace.ObjectKey
 		wsSnap, diskChanged = st.NotifyFileChanged(snap.Path)
 		changed = append(changed, diskChanged...)
@@ -140,7 +457,13 @@ func (s *Server) onWorkspaceOverlayChanged(key string, snap DocumentSnapshot, sa
 }
 
 func (s *Server) onWorkspaceOverlayClosed(key string) {
-	st := s.WorkspaceStore()
+	s.mu.Lock()
+	st := s.overlayStores[key]
+	delete(s.overlayStores, key)
+	if st == nil && s.explicitStore {
+		st = s.workspaceStore
+	}
+	s.mu.Unlock()
 	if st == nil {
 		return
 	}
@@ -156,14 +479,153 @@ func (s *Server) onWorkspaceOverlayClosed(key string) {
 	}
 }
 
+// handleDidChangeWorkspaceFolders updates the multi-root set at runtime:
+// added folders load their own workspaces, removed folders drop stores that
+// are no longer referenced by a remaining folder or an open document.
+func (s *Server) handleDidChangeWorkspaceFolders(_ context.Context, params json.RawMessage) error {
+	var p DidChangeWorkspaceFoldersParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return fmt.Errorf("invalid didChangeWorkspaceFolders params: %w", err)
+	}
+	removedKeys := make(map[string]bool)
+	for _, wf := range p.Event.Removed {
+		if wf.URI == "" {
+			continue
+		}
+		path, ok := FileURIToPath(wf.URI)
+		if !ok || path == "" {
+			continue
+		}
+		removedKeys[normalizedPathKey(path)] = true
+	}
+	added := make([]string, 0, len(p.Event.Added))
+	for _, wf := range p.Event.Added {
+		if wf.URI == "" {
+			continue
+		}
+		path, ok := FileURIToPath(wf.URI)
+		if !ok || path == "" {
+			continue
+		}
+		added = append(added, path)
+	}
+
+	s.mu.Lock()
+	kept := make([]string, 0, len(s.workspaceFolders)+len(added))
+	seen := make(map[string]bool, len(s.workspaceFolders)+len(added))
+	for _, folder := range s.workspaceFolders {
+		k := normalizedPathKey(folder)
+		if removedKeys[k] || seen[k] {
+			continue
+		}
+		seen[k] = true
+		kept = append(kept, folder)
+	}
+	for _, folder := range added {
+		k := normalizedPathKey(folder)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		kept = append(kept, folder)
+	}
+	s.workspaceFolders = kept
+	if len(kept) > 0 {
+		s.workspaceRoot = kept[0]
+	} else {
+		s.workspaceRoot = ""
+	}
+	for k := range removedKeys {
+		delete(s.folderRoots, k)
+	}
+	explicit := s.explicitStore
+	s.mu.Unlock()
+
+	if !explicit {
+		for _, folder := range added {
+			s.initWorkspaceFolder(folder)
+		}
+		s.pruneWorkspaceStores()
+		s.mu.Lock()
+		s.refreshPrimaryWorkspaceLocked()
+		s.mu.Unlock()
+	}
+	s.syncFinsqlWatchDirs()
+	return nil
+}
+
+func workspaceEntryUsed(entry *workspaceEntry, folders []string, snaps []DocumentSnapshot) bool {
+	if entry == nil || entry.root == "" {
+		return false
+	}
+	for _, folder := range folders {
+		if folder == "" {
+			continue
+		}
+		if pathWithinDir(folder, entry.root) || pathWithinDir(entry.root, folder) {
+			return true
+		}
+	}
+	for _, snap := range snaps {
+		if snap.Path == "" {
+			continue
+		}
+		if pathWithinDir(entry.root, snap.Path) || pathWithinDir(filepath.Dir(snap.Path), entry.root) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) pruneWorkspaceStores() {
+	if s.isExplicitStore() {
+		return
+	}
+	snaps := s.documents.snapshots()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.explicitStore {
+		return
+	}
+	for key, entry := range s.workspaces {
+		if entry == nil {
+			delete(s.workspaces, key)
+			continue
+		}
+		if workspaceEntryUsed(entry, s.workspaceFolders, snaps) {
+			continue
+		}
+		delete(s.workspaces, key)
+		for uri, st := range s.overlayStores {
+			if st == entry.store {
+				delete(s.overlayStores, uri)
+			}
+		}
+	}
+	folderSeen := make(map[string]bool, len(s.workspaceFolders))
+	for _, folder := range s.workspaceFolders {
+		folderSeen[normalizedPathKey(folder)] = true
+	}
+	for key := range s.folderRoots {
+		if !folderSeen[key] {
+			delete(s.folderRoots, key)
+		}
+	}
+	s.refreshPrimaryWorkspaceLocked()
+}
+
 func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.RawMessage) error {
 	var p DidChangeWatchedFilesParams
 	if err := json.Unmarshal(params, &p); err != nil {
 		return fmt.Errorf("invalid didChangeWatchedFiles params: %w", err)
 	}
-	st := s.WorkspaceStore()
-	var lastSnap *workspace.Snapshot
-	var allChanged []workspace.ObjectKey
+	stores := s.allWorkspaceStores()
+	explicit := s.isExplicitStore()
+	type storeChanges struct {
+		snap    *workspace.Snapshot
+		changed []workspace.ObjectKey
+	}
+	pending := make(map[*workspace.Store]*storeChanges)
 	configChanged := false
 	for _, ev := range p.Changes {
 		path, ok := FileURIToPath(ev.URI)
@@ -180,30 +642,40 @@ func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.Ra
 		if s.finsql != nil && ev.Type != FileChangeTypeDeleted && finsqlResultNameRe.MatchString(filepath.Base(path)) {
 			s.finsql.HandleWatchedFile(path)
 		}
-		if st == nil || !st.IsObjectFile(path) {
-			continue
+		for _, st := range stores {
+			if !((explicit || st.TracksPath(path)) && st.IsObjectFile(path)) {
+				continue
+			}
+			var snap *workspace.Snapshot
+			var changed []workspace.ObjectKey
+			if ev.Type == FileChangeTypeDeleted {
+				snap, changed = st.NotifyFileDeleted(path)
+			} else {
+				snap, changed = st.NotifyFileChanged(path)
+			}
+			if snap == nil || len(changed) == 0 {
+				continue
+			}
+			acc := pending[st]
+			if acc == nil {
+				acc = &storeChanges{}
+				pending[st] = acc
+			}
+			acc.snap = snap
+			acc.changed = append(acc.changed, changed...)
 		}
-		var snap *workspace.Snapshot
-		var changed []workspace.ObjectKey
-		if ev.Type == FileChangeTypeDeleted {
-			snap, changed = st.NotifyFileDeleted(path)
-		} else {
-			snap, changed = st.NotifyFileChanged(path)
-		}
-		if snap != nil {
-			lastSnap = snap
-		}
-		allChanged = append(allChanged, changed...)
 	}
 	if configChanged {
 		s.reloadConfigForWatchedFiles(ctx)
 		return nil
 	}
-	if lastSnap == nil || len(allChanged) == 0 {
-		return nil
-	}
-	for _, depURI := range lastSnap.DependentOpenURIs(allChanged...) {
-		s.scheduleTier2ForURI(CanonicalURI(depURI), lastSnap, false)
+	for _, acc := range pending {
+		if acc.snap == nil {
+			continue
+		}
+		for _, depURI := range acc.snap.DependentOpenURIs(acc.changed...) {
+			s.scheduleTier2ForURI(CanonicalURI(depURI), acc.snap, false)
+		}
 	}
 	return nil
 }

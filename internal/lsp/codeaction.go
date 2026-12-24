@@ -99,7 +99,7 @@ func (s *Server) fixAllDiffDiagnostics(snap DocumentSnapshot, loaded LoadedConfi
 		return nil
 	}
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
-	fixCfg, wsIdx := s.fixAllDiffConfig(loaded, matchPath)
+	fixCfg, wsIdx := s.fixAllDiffConfig(snap.Path, loaded, matchPath)
 	res, err := rules.ProcessDiffWithOptions(
 		[]byte(snap.savedText),
 		[]byte(snap.Text),
@@ -118,7 +118,7 @@ func (s *Server) fixAllDiffDiagnostics(snap DocumentSnapshot, loaded LoadedConfi
 // fixAll without mutating the loaded configuration. Formatting rules are
 // disabled unless showFormatDiagnostics is enabled, and workspace-scoped rules
 // are disabled when no workspace index is available (matching EffectiveConfig).
-func (s *Server) fixAllDiffConfig(loaded LoadedConfig, matchPath string) (*config.Config, *objectfile.WorkspaceIndex) {
+func (s *Server) fixAllDiffConfig(docPath string, loaded LoadedConfig, matchPath string) (*config.Config, *objectfile.WorkspaceIndex) {
 	base := loaded.Config
 	if base == nil {
 		base = config.Default()
@@ -135,7 +135,7 @@ func (s *Server) fixAllDiffConfig(loaded LoadedConfig, matchPath string) (*confi
 		}
 	}
 	var wsIdx *objectfile.WorkspaceIndex
-	if st := s.WorkspaceStore(); st != nil {
+	if st := s.workspaceStoreForPath(docPath); st != nil {
 		if wsSnap := st.Snapshot(); wsSnap != nil {
 			wsIdx = wsSnap.WorkspaceIndex()
 		}

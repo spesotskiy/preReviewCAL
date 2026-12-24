@@ -197,3 +197,65 @@ func TestMatchPathForFile(t *testing.T) {
 		t.Fatalf("empty = %q, want empty", got)
 	}
 }
+
+func TestPathWithinDir(t *testing.T) {
+	root := t.TempDir()
+	str := filepath.Join(root, "STR")
+	str2 := filepath.Join(root, "STR2")
+	nested := filepath.Join(str, "Store", "TEST", "c50001.txt")
+	cases := []struct {
+		name   string
+		base   string
+		target string
+		want   bool
+	}{
+		{"same dir", str, str, true},
+		{"nested file", str, nested, true},
+		{"sibling prefix", str, str2, false},
+		{"sibling prefix target file", str, filepath.Join(str2, "file.txt"), false},
+		{"parent is outside child", filepath.Join(str, "Store"), str, false},
+		{"unrelated", t.TempDir(), nested, false},
+		{"empty base", "", str, false},
+		{"empty target", str, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pathWithinDir(tc.base, tc.target); got != tc.want {
+				t.Fatalf("pathWithinDir(%q, %q) = %t, want %t", tc.base, tc.target, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
+	parent := t.TempDir()
+	str := filepath.Join(parent, "STR")
+	writeTestFile(t, filepath.Join(parent, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"language":"enu","symbolsDir":"Store"}`)
+	nestedDoc := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
+	writeTestFile(t, nestedDoc, "x")
+
+	loaded, err := LoadConfigFile(parent, nestedDoc)
+	if err != nil {
+		t.Fatalf("LoadConfigFile: %v", err)
+	}
+	if loaded.ConfigDir != str {
+		t.Fatalf("ConfigDir = %q, want nested config dir %q", loaded.ConfigDir, str)
+	}
+	if loaded.Config.LanguageValue() != config.LanguageENU {
+		t.Fatalf("language = %q, want enu", loaded.Config.LanguageValue())
+	}
+	if loaded.Config.SymbolsDir != filepath.Join(str, "Store") {
+		t.Fatalf("SymbolsDir = %q, want %q", loaded.Config.SymbolsDir, filepath.Join(str, "Store"))
+	}
+
+	parentDoc := filepath.Join(parent, "obj.txt")
+	writeTestFile(t, parentDoc, "x")
+	loadedParent, err := LoadConfigFile(parent, parentDoc)
+	if err != nil {
+		t.Fatalf("LoadConfigFile parent doc: %v", err)
+	}
+	if loadedParent.ConfigDir != parent || loadedParent.Config.LanguageValue() != config.LanguageRUS {
+		t.Fatalf("parent doc config = dir %q lang %q, want root config", loadedParent.ConfigDir, loadedParent.Config.LanguageValue())
+	}
+}

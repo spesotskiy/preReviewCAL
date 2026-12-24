@@ -3,10 +3,55 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"prereviewcal/internal/config"
 )
+
+// pathWithinDir reports whether target is base itself or lies inside it.
+// Both paths are made absolute and cleaned; comparison is case-insensitive on
+// Windows so sibling folders such as STR and STR2 never match each other.
+func pathWithinDir(base, target string) bool {
+	if base == "" || target == "" {
+		return false
+	}
+	b, err := filepath.Abs(base)
+	if err != nil {
+		return false
+	}
+	t, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	b = filepath.Clean(b)
+	t = filepath.Clean(t)
+	if runtime.GOOS == "windows" {
+		b = strings.ToLower(b)
+		t = strings.ToLower(t)
+	}
+	rel, err := filepath.Rel(b, t)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// normalizedPathKey returns a map key for a workspace path. It is cleaned and
+// case-folded on Windows so duplicate folders collapse regardless of casing.
+func normalizedPathKey(p string) string {
+	if p == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
+}
 
 // LoadedConfig is the configuration resolved for a document, together with
 // the LSP-specific section and the directory of the config file.
@@ -49,6 +94,17 @@ func LoadConfigFile(workspaceRoot, docPath string) (LoadedConfig, error) {
 func findConfigFile(workspaceRoot, docPath string) string {
 	workspaceRoot = filePathFromURI(workspaceRoot)
 	docPath = filePathFromURI(docPath)
+	// When the document lives inside the workspace root, a nested project's
+	// own .prereviewcal.json must win over a config at the workspace root.
+	if workspaceRoot != "" && docPath != "" && pathWithinDir(workspaceRoot, docPath) {
+		if p := findConfigUpward(docPath, true); p != "" {
+			return p
+		}
+		if p := findConfigUpward(workspaceRoot, false); p != "" {
+			return p
+		}
+		return ""
+	}
 	if workspaceRoot != "" {
 		if p := findConfigUpward(workspaceRoot, false); p != "" {
 			return p
