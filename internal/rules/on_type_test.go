@@ -530,6 +530,24 @@ func TestFormatOnTypeNewlineBody(t *testing.T) {
     END;
 `,
 		},
+		{
+			name: "if then with trailing line comment",
+			body: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Boolean;
+    BEGIN
+      if x then // check|
+    END;
+`,
+			want: `    PROCEDURE TestProc@1000();
+    VAR
+      X@1000 : Boolean;
+    BEGIN
+      IF X THEN // check
+        
+    END;
+`,
+		},
 	}
 	for _, eol := range []string{"\n", "\r\n"} {
 		for _, tc := range cases {

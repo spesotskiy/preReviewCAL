@@ -905,12 +905,15 @@ func newlineContextProtected(tokens []cal.Token, prevLine, curLine int) bool {
 	if protected[prevLine-1] || protected[curLine-1] {
 		return true
 	}
+	prevHasCode := false
+	prevHasLineComment := false
 	for _, tok := range tokens {
 		if tok.Line != prevLine {
 			continue
 		}
 		if tok.Kind == cal.TokLineComment {
-			return true
+			prevHasLineComment = true
+			continue
 		}
 		if tok.Kind == cal.TokString && !strings.HasSuffix(tok.Text, "'") {
 			return true
@@ -918,6 +921,12 @@ func newlineContextProtected(tokens []cal.Token, prevLine, curLine int) bool {
 		if tok.Kind == cal.TokQuotedIdent && !strings.HasSuffix(tok.Text, `"`) {
 			return true
 		}
+		if !tok.IsTrivia() && tok.Kind != cal.TokEOF {
+			prevHasCode = true
+		}
+	}
+	if prevHasLineComment && !prevHasCode {
+		return true
 	}
 	return false
 }
