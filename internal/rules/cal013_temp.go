@@ -24,7 +24,9 @@ import (
 // WITH or implicit record references, name collisions, the 30-character limit,
 // parameters and globals (never renamed), and every ordinary record with a
 // Temp prefix. Event procedures are skipped entirely. With autoFix disabled the
-// safe renames are reported as warnings too.
+// safe renames are reported as warnings too. A record marked Temp/Tmp that is
+// not TEMPORARY gets a manual Quick Fix that adds the modifier; no automatic
+// fix path ever applies it.
 const tempRecordPrefix = "Temp"
 
 // TempPrefixMayNeedWorkspace is a cheap scheduling hint for the language
@@ -35,13 +37,16 @@ func TempPrefixMayNeedWorkspace(text string) bool {
 }
 
 type tempPrefixCtx struct {
-	obj      *objectfile.ObjectFile
-	osym     *objectSymbols
-	ws       *objectfile.WorkspaceIndex
-	sem      *semantic.Model
-	procName map[string]bool
-	autoFix  bool
-	analyze  bool
+	obj         *objectfile.ObjectFile
+	osym        *objectSymbols
+	ws          *objectfile.WorkspaceIndex
+	sem         *semantic.Model
+	procName    map[string]bool
+	autoFix     bool
+	analyze     bool
+	lang        string
+	localSuffix string
+	paramSuffix string
 }
 
 // runTempPrefixRule implements CAL013. It runs after the CAL010/CAL011 suffix
@@ -65,12 +70,15 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 		cs = obj.CodeSection()
 	}
 	c := &tempPrefixCtx{
-		obj:      obj,
-		osym:     buildObjectSymbols(obj, cs),
-		ws:       ws,
-		procName: make(map[string]bool),
-		autoFix:  cfg.AutoFixEnabled(config.RuleTempPrefix),
-		analyze:  analyze,
+		obj:         obj,
+		osym:        buildObjectSymbols(obj, cs),
+		ws:          ws,
+		procName:    make(map[string]bool),
+		autoFix:     cfg.AutoFixEnabled(config.RuleTempPrefix),
+		analyze:     analyze,
+		lang:        cfg.LanguageValue(),
+		localSuffix: cfg.LocalVarSuffix(),
+		paramSuffix: cfg.ParamSuffix(),
 	}
 	if cs != nil {
 		for _, p := range cs.Procedures {
@@ -114,7 +122,7 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 				if !fs.LineChanged(lineNum) {
 					continue
 				}
-				if d, ok := tempPrefixDeclDiag(gv, obj.Code.StartOffset, lineNum, i18n.MsgCAL013GlobalNotRenamed); ok {
+				if d, ok := c.declDiag(gv, obj.Code.Raw, obj.Code.StartOffset, lineNum, "", i18n.MsgCAL013GlobalNotRenamed); ok {
 					diags = append(diags, d)
 				}
 			}
@@ -136,7 +144,7 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			if !isPlainRecordVar(p) {
 				continue
 			}
-			if d, ok := tempPrefixDeclDiag(p, base, c.line(base, p.NameStart), i18n.MsgCAL013ParamNotRenamed); ok {
+			if d, ok := c.declDiag(p, raw, base, c.line(base, p.NameStart), c.paramSuffix, i18n.MsgCAL013ParamNotRenamed); ok {
 				diags = append(diags, d)
 			}
 		}
@@ -163,13 +171,12 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		lineNum := c.line(base, lv.NameStart)
 		spanStart, spanEnd := base+lv.NameStart, base+lv.NameEnd
 		if !lv.IsTemporary {
-			if hasTempPrefix(lv.Name) {
-				diags = append(diags, newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-					i18n.MsgCAL013NonTempPrefix, lv.Name).withSpan(spanStart, spanEnd))
+			if hasTempMarker(lv.Name, c.localSuffix) {
+				diags = append(diags, c.nonTempPrefixDiag(lv, raw, base, lineNum))
 			}
 			continue
 		}
-		if hasTempPrefix(lv.Name) {
+		if hasTempMarker(lv.Name, c.localSuffix) {
 			continue
 		}
 
@@ -283,21 +290,63 @@ func (c *tempPrefixCtx) line(base, offset int) int {
 	return c.obj.LineOfOffset(base + offset)
 }
 
-// tempPrefixDeclDiag reports a warning-only finding for a parameter or global
-// record: notRenamedKey when a TEMPORARY record lacks the prefix, and the
-// non-temporary prefix warning otherwise.
-func tempPrefixDeclDiag(vd *cal.VarDecl, base, lineNum int, notRenamedKey string) (Diagnostic, bool) {
-	prefixed := hasTempPrefix(vd.Name)
+// declDiag reports a warning-only finding for a parameter or global record:
+// notRenamedKey when a TEMPORARY record lacks the marker, and the non-temporary
+// marker warning otherwise. suffix is the trailing suffix of the declaration
+// kind, as in hasTempMarker.
+func (c *tempPrefixCtx) declDiag(vd *cal.VarDecl, raw string, base, lineNum int, suffix, notRenamedKey string) (Diagnostic, bool) {
+	prefixed := hasTempMarker(vd.Name, suffix)
 	spanStart, spanEnd := base+vd.NameStart, base+vd.NameEnd
 	switch {
 	case vd.IsTemporary && !prefixed:
 		return newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
 			notRenamedKey, vd.Name, tempRecordName(vd.Name)).withSpan(spanStart, spanEnd), true
 	case !vd.IsTemporary && prefixed:
-		return newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
-			i18n.MsgCAL013NonTempPrefix, vd.Name).withSpan(spanStart, spanEnd), true
+		return c.nonTempPrefixDiag(vd, raw, base, lineNum), true
 	}
 	return Diagnostic{}, false
+}
+
+// nonTempPrefixDiag reports a record that carries the Temp marker but is not
+// TEMPORARY. In analyze mode the warning carries a manual Quick Fix that adds
+// the TEMPORARY modifier; it is never applied by the CLI fix or source.fixAll.
+func (c *tempPrefixCtx) nonTempPrefixDiag(vd *cal.VarDecl, raw string, base, lineNum int) Diagnostic {
+	d := newDiag(config.RuleTempPrefix, SeverityWarning, lineNum, false,
+		i18n.MsgCAL013NonTempPrefix, vd.Name).withSpan(base+vd.NameStart, base+vd.NameEnd)
+	if !c.analyze {
+		return d
+	}
+	pos, ok := temporaryInsertOffset(raw, vd)
+	if !ok {
+		return d
+	}
+	return attachManualDiagnosticFix(d, i18n.Format(c.lang, i18n.MsgCAL013AddTemporaryFix),
+		TextEdit{Start: base + pos, End: base + pos, NewText: "TEMPORARY "})
+}
+
+// temporaryInsertOffset returns the offset in raw where the TEMPORARY modifier
+// belongs: directly before the Record keyword of the declaration type. ok is
+// false unless the declaration reads "name : Record" after its colon.
+func temporaryInsertOffset(raw string, vd *cal.VarDecl) (int, bool) {
+	if vd.NameEnd < 0 || vd.NameEnd >= vd.EndOffset || vd.EndOffset > len(raw) {
+		return 0, false
+	}
+	tokens := cal.Lex(raw[vd.NameEnd:vd.EndOffset])
+	colon := -1
+	for i, tok := range tokens {
+		if tok.Kind == cal.TokColon {
+			colon = i
+			break
+		}
+	}
+	if colon < 0 {
+		return 0, false
+	}
+	idx := cal.NextCode(tokens, colon+1)
+	if idx < 0 || !tokens[idx].IsWord("Record") {
+		return 0, false
+	}
+	return vd.NameEnd + tokens[idx].Start, true
 }
 
 // isPlainRecordVar reports whether vd is a single Record variable, the only
@@ -314,7 +363,7 @@ func isPlainRecordVar(vd *cal.VarDecl) bool {
 }
 
 // Preserve a word boundary after Temp so a lower-case source name
-// also passes hasTempPrefix on the next run.
+// also passes hasTempMarker on the next run.
 func tempRecordName(name string) string {
 	r := []rune(name)
 	if len(r) > 0 {
@@ -326,15 +375,77 @@ func tempRecordName(name string) string {
 	return tempRecordPrefix + string(r)
 }
 
-// hasTempPrefix reports whether name starts with "Temp" as a word prefix, so
-// "TempCustL", "TEMPCUST" and "Temp_X" qualify while "Template" and
-// "Temporary" do not.
-func hasTempPrefix(name string) bool {
-	if len(name) < len(tempRecordPrefix) || !strings.EqualFold(name[:len(tempRecordPrefix)], tempRecordPrefix) {
-		return false
+// tempRecordMarkers are the accepted spellings of the temporary record marker.
+var tempRecordMarkers = []string{"Temp", "Tmp"}
+
+// hasTempMarker reports whether name carries the Temp or Tmp marker as a whole
+// word at its start or at its end. trailingSuffix is the CAL010/CAL011 suffix
+// of the declaration kind ("L" for locals, "P" for parameters, "" for
+// globals); it is stripped before the end is checked, so "RecTempL" and
+// "RecTempP" qualify.
+func hasTempMarker(name, trailingSuffix string) bool {
+	if hasTempPrefixWord(name) {
+		return true
 	}
-	rest := []rune(name[len(tempRecordPrefix):])
-	return len(rest) == 0 || !unicode.IsLower(rest[0])
+	stem := name
+	if trailingSuffix != "" && len(stem) > len(trailingSuffix) && strings.HasSuffix(stem, trailingSuffix) {
+		stem = stem[:len(stem)-len(trailingSuffix)]
+	}
+	return hasTempSuffixWord(stem)
+}
+
+// hasTempPrefixWord reports whether name starts with a marker followed by a
+// word boundary, so "TempCustL", "TmpBlob", "TEMPCUST" and "Temp_X" qualify
+// while "Template", "Temporary" and "Tmpl" do not.
+func hasTempPrefixWord(name string) bool {
+	for _, marker := range tempRecordMarkers {
+		if len(name) < len(marker) || !strings.EqualFold(name[:len(marker)], marker) {
+			continue
+		}
+		rest := []rune(name[len(marker):])
+		if len(rest) == 0 || !unicode.IsLower(rest[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTempSuffixWord reports whether stem ends with a marker that is a word of
+// its own: the whole stem, a separator before it, a PascalCase boundary or an
+// all-caps stem. "RecTemp", "Rec_Tmp" and "RECTEMP" qualify, while "Attempt"
+// and "Contemp" do not.
+func hasTempSuffixWord(stem string) bool {
+	runes := []rune(stem)
+	for _, marker := range tempRecordMarkers {
+		n := len(marker)
+		if len(runes) < n || !strings.EqualFold(string(runes[len(runes)-n:]), marker) {
+			continue
+		}
+		start := len(runes) - n
+		if start == 0 {
+			return true
+		}
+		prev, first := runes[start-1], runes[start]
+		switch {
+		case !unicode.IsLetter(prev) && !unicode.IsDigit(prev):
+			return true
+		case unicode.IsUpper(first) && !unicode.IsUpper(prev):
+			return true
+		case allUpperOrNonLower(stem):
+			return true
+		}
+	}
+	return false
+}
+
+// allUpperOrNonLower reports whether s contains no lower-case letters.
+func allUpperOrNonLower(s string) bool {
+	for _, r := range s {
+		if unicode.IsLower(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // bodyHasWith excludes comments, strings and member names.

@@ -771,3 +771,144 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 }
+
+// The comment before the declaration puts Cyrillic bytes on the insertion line,
+// so the UTF-16 and UTF-8 columns differ.
+const tempMarkerQuickFixDoc = `OBJECT Codeunit 50240 TempMarker
+{
+  CODE
+  {
+    PROCEDURE Run@1();
+    VAR
+      { Привет } TempBlob@1001 : Record 99008535;
+    BEGIN
+    END;
+  }
+}
+`
+
+const tempMarkerFixAllDoc = `OBJECT Codeunit 50241 TempMarkerFixAll
+{
+  CODE
+  {
+    PROCEDURE Run@1();
+    VAR
+      CustL@1001 : TEMPORARY Record 18;
+      TempBlob@1002 : Record 99008535;
+    BEGIN
+      CustL.INIT;
+    END;
+  }
+}
+`
+
+func tempMarkerConfig(lang string) *config.Config {
+	cfg := config.AllDisabled()
+	cfg.SetRuleEnabled(config.RuleTempPrefix, true)
+	cfg.Language = lang
+	return cfg
+}
+
+func TestQuickFixAddTemporaryModifierIsManualOnly(t *testing.T) {
+	fullRange := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 100, Character: 0}}
+	titles := map[string]string{
+		"rus": "Добавить модификатор TEMPORARY",
+		"enu": "Add TEMPORARY modifier",
+	}
+	const bom = "\ufeff"
+	for _, lang := range []string{"rus", "enu"} {
+		for _, enc := range []struct {
+			name      string
+			encodings []string
+			posEnc    PositionEncoding
+			want      Position
+		}{
+			{"utf-16", []string{"utf-16"}, PositionEncodingUTF16, Position{Line: 6, Character: 33}},
+			{"utf-8", []string{"utf-8", "utf-16"}, PositionEncodingUTF8, Position{Line: 6, Character: 39}},
+		} {
+			for _, withBOM := range []bool{false, true} {
+				name := lang + "/" + enc.name + "/bom=" + strconv.FormatBool(withBOM)
+				t.Run(name, func(t *testing.T) {
+					prefix := ""
+					if withBOM {
+						prefix = bom
+					}
+					doc := prefix + tempMarkerQuickFixDoc
+					cfg := tempMarkerConfig(lang)
+					c := startServer(t, func(s *Server) {
+						s.SetConfigLoader(lspConfigLoaderFor(cfg))
+						s.SetDebounce(0)
+					})
+					initializeServer(t, c, enc.encodings, "", nil)
+					uri := "file:///C:/work/temp-marker.txt"
+					p := editCodeActionDoc(t, c, uri, doc, "    BEGIN\n    END;", "    BEGIN\n      MESSAGE('x');\n    END;")
+					if !hasCode(p.Diagnostics, config.RuleTempPrefix) {
+						t.Fatalf("initial diagnostics missing CAL013: %+v", p.Diagnostics)
+					}
+
+					actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindQuickFix})
+					action, ok := findQuickFixByCode(actions, config.RuleTempPrefix)
+					if !ok {
+						t.Fatalf("no quickfix for CAL013 in %+v", actions)
+					}
+					if action.Title != titles[lang] || action.IsPreferred {
+						t.Fatalf("quickfix title=%q isPreferred=%v, want %q and false", action.Title, action.IsPreferred, titles[lang])
+					}
+					if action.Edit == nil {
+						t.Fatal("quickfix missing WorkspaceEdit")
+					}
+					edits := action.Edit.Changes[uri]
+					wantEdit := TextEdit{Range: Range{Start: enc.want, End: enc.want}, NewText: "TEMPORARY "}
+					if len(edits) != 1 || edits[0] != wantEdit {
+						t.Fatalf("quickfix edits = %+v, want [%+v]", edits, wantEdit)
+					}
+					wantDoc := prefix + strings.Replace(tempMarkerQuickFixDoc, "TempBlob@1001 : Record", "TempBlob@1001 : TEMPORARY Record", 1)
+					if applied := applyLSPEdits(t, doc, edits, enc.posEnc); applied != wantDoc {
+						t.Fatalf("applied text mismatch:\n--- got ---\n%s\n--- want ---\n%s", applied, wantDoc)
+					}
+
+					if fixAll := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL}); len(fixAll) != 0 {
+						t.Fatalf("source.fixAll must not offer the manual TEMPORARY fix: %+v", fixAll)
+					}
+
+					c.shutdown(4)
+					c.notify("exit", nil)
+					if code := c.waitExit(); code != 0 {
+						t.Fatalf("exit code = %d, want 0", code)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestSourceFixAllSkipsManualTemporaryModifier(t *testing.T) {
+	fullRange := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 100, Character: 0}}
+	cfg := tempMarkerConfig("enu")
+	yes := true
+	rc := cfg.Rules[config.RuleTempPrefix]
+	rc.AutoFix = &yes
+	cfg.Rules[config.RuleTempPrefix] = rc
+	c := startServer(t, func(s *Server) {
+		s.SetConfigLoader(lspConfigLoaderFor(cfg))
+		s.SetDebounce(0)
+	})
+	initializeServer(t, c, []string{"utf-16"}, "", nil)
+	uri := "file:///C:/work/temp-marker-fixall.txt"
+	editCodeActionDoc(t, c, uri, tempMarkerFixAllDoc, "CustL.INIT;", "CustL.RESET;")
+
+	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
+	if len(actions) != 1 || actions[0].Edit == nil {
+		t.Fatalf("source.fixAll actions = %+v, want the CustL rename only", actions)
+	}
+	applied := applyLSPEdits(t, tempMarkerFixAllDoc, actions[0].Edit.Changes[uri], PositionEncodingUTF16)
+	if want := strings.ReplaceAll(tempMarkerFixAllDoc, "CustL", "TempCustL"); applied != want {
+		t.Fatalf("source.fixAll must rename CustL but not add TEMPORARY:\n--- got ---\n%s\n--- want ---\n%s", applied, want)
+	}
+
+	c.shutdown(3)
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+}

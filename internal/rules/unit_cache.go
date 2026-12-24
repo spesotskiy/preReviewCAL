@@ -652,7 +652,7 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 			}
 		}
 		if cfg.IsRuleEnabled(config.RuleTempPrefix) {
-			if unitHasRiskyTempRecord(np, nu) {
+			if unitHasRiskyTempRecord(np, nu, cfg.LocalVarSuffix()) {
 				return nil, 0, false
 			}
 		}
@@ -1028,7 +1028,7 @@ func (c *AnalyzeCache) mapDiagnostic(old Diagnostic, mapper *offsetMapper, newOb
 		fixes := make([]Fix, len(d.Fixes))
 		for fi := range d.Fixes {
 			fx := &d.Fixes[fi]
-			nf := Fix{Title: fx.Title, Edits: make([]TextEdit, len(fx.Edits))}
+			nf := Fix{Title: fx.Title, ManualOnly: fx.ManualOnly, Edits: make([]TextEdit, len(fx.Edits))}
 			for ei := range fx.Edits {
 				ed := fx.Edits[ei]
 				if ed.Start >= 0 && ed.End >= ed.Start {
@@ -1072,7 +1072,7 @@ func bodyMayLiftTextConst(body string) bool {
 	return false
 }
 
-func unitHasRiskyTempRecord(np *parsedAnalyzeInput, u *cachedUnit) bool {
+func unitHasRiskyTempRecord(np *parsedAnalyzeInput, u *cachedUnit, localSuffix string) bool {
 	var locals *cal.VarSection
 	if u.kind == cachedUnitTrigger {
 		if u.declIndex < 0 || u.declIndex >= len(np.obj.Triggers) {
@@ -1090,7 +1090,7 @@ func unitHasRiskyTempRecord(np *parsedAnalyzeInput, u *cachedUnit) bool {
 		return false
 	}
 	for _, lv := range locals.Decls {
-		if lv != nil && isPlainRecordVar(lv) && lv.IsTemporary && !hasTempPrefix(lv.Name) {
+		if lv != nil && isPlainRecordVar(lv) && lv.IsTemporary && !hasTempMarker(lv.Name, localSuffix) {
 			return true
 		}
 	}
@@ -1429,7 +1429,7 @@ func normalizeAnalyzeDiagnostics(ds []Diagnostic, bomLen int) []Diagnostic {
 			fixes := make([]Fix, len(d.Fixes))
 			for fi := range d.Fixes {
 				fx := &d.Fixes[fi]
-				nf := Fix{Title: fx.Title, Edits: make([]TextEdit, len(fx.Edits))}
+				nf := Fix{Title: fx.Title, ManualOnly: fx.ManualOnly, Edits: make([]TextEdit, len(fx.Edits))}
 				for ei := range fx.Edits {
 					ed := fx.Edits[ei]
 					if ed.Start >= 0 && ed.End >= ed.Start {
@@ -1460,7 +1460,7 @@ func cloneDiagnostics(ds []Diagnostic) []Diagnostic {
 				fx := d.Fixes[fi]
 				edits := make([]TextEdit, len(fx.Edits))
 				copy(edits, fx.Edits)
-				fixes[fi] = Fix{Title: fx.Title, Edits: edits}
+				fixes[fi] = Fix{Title: fx.Title, ManualOnly: fx.ManualOnly, Edits: edits}
 			}
 			d.Fixes = fixes
 		}
