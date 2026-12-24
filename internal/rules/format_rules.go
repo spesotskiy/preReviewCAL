@@ -1698,12 +1698,12 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 
 		first := codeToks[0]
 		last := codeToks[len(codeToks)-1]
-		activeBefore := hasReindentWrapper()
 		changedOpener := changedLines != nil && !isUnchanged
 
 		// Determine this line's indentation based on leading keyword/structure.
 		lineIndent := currentIndent()
 		closedBlockIndent := -1
+		closedReindentWrapper := false
 		enteredCaseElse := false
 
 		// 1. Handle leading closing/continuation keywords BEFORE computing lineIndent.
@@ -1714,6 +1714,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
 				closedBlockIndent = frame.indent
+				closedReindentWrapper = frame.reindentChildren
 			} else {
 				lineIndent = baseIndent
 			}
@@ -1724,6 +1725,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
 				closedBlockIndent = frame.indent
+				closedReindentWrapper = frame.reindentChildren
 			}
 		} else if first.IsWord("ELSE") {
 			popAssignCont()
@@ -1740,6 +1742,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
+				closedReindentWrapper = frame.reindentChildren
 			} else if caseIdx := enclosingCaseUnderSingleStmts(stack); caseIdx >= 0 && !stack[caseIdx].caseInElse {
 				stack = stack[:caseIdx+1]
 				stack[caseIdx].caseHasActiveArm = false
@@ -1764,6 +1767,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 					// BEGIN directly under multiline IF.
 					stack = stack[:len(stack)-1]
 					lineIndent = frame.indent
+					closedReindentWrapper = frame.reindentChildren
 				} else {
 					// e.g. CASE label followed by BEGIN on next line, or standalone BEGIN
 					lineIndent = frame.bodyIndent
@@ -1785,7 +1789,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		// inserted wrapper (lazily, only if it is actually under-indented).
 		reformatUnchanged := false
 		if isUnchanged {
-			if activeBefore {
+			if hasReindentWrapper() || closedReindentWrapper {
 				reformatUnchanged = true
 			} else if !first.IsWord("END") && !first.IsWord("UNTIL") && !first.IsWord("ELSE") {
 				if idx := nearestChangedOpener(); idx >= 0 {

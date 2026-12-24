@@ -793,3 +793,25 @@ func TestAnchoredIndentationPartialTwoChangedWrappers(t *testing.T) {
 	)
 	assertAnchoredExact(t, body, 4, map[int]bool{2: true, 3: true}, want, true)
 }
+
+// Partial mode: an untouched outer misindented END; closing an outer BEGIN
+// after a newly wrapped single statement without trailing ';' must stay verbatim.
+func TestAnchoredIndentationPartialOuterEndAfterNoSemiChild(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN BEGIN",
+		"        IF Guard THEN",
+		"        DoOld()",
+		"          END;",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN BEGIN",
+		"        IF Guard THEN",
+		"          DoOld()",
+		"          END;",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}
