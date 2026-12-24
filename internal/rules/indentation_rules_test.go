@@ -815,3 +815,159 @@ func TestAnchoredIndentationPartialOuterEndAfterNoSemiChild(t *testing.T) {
 	)
 	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
 }
+
+// Continuation-line IN [...] inside a multiline IF must align '[' at the IN
+// line's indent + indentSize (matching formatInLists) so CAL030 and CAL031 do
+// not fight each other and full formatting is idempotent with 0 diagnostics.
+func TestMultilineIfContinuationInListAlignsWithFormatInLists(t *testing.T) {
+	src := crlfLines(
+		"OBJECT Codeunit 50120 In Continuation Test",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=25.12.26;",
+		"    Time=00:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"  }",
+		"  CODE",
+		"  {",
+		"    PROCEDURE Check@1000();",
+		"    BEGIN",
+		"      IF TRUE THEN BEGIN",
+		"        IF TRUE THEN BEGIN",
+		"          IF (\"Bal. Account No.\" <> '') AND",
+		"             (NOT \"System-Created Entry\") AND",
+		"             (\"Account Type\" IN",
+		"              [\"Account Type\"::Customer,",
+		"               \"Account Type\"::Vendor,",
+		"               \"Account Type\"::\"Fixed Asset\"])",
+		"          THEN BEGIN",
+		"            MESSAGE('1');",
+		"            EXIT;",
+		"          END;",
+		"        END;",
+		"      END;",
+		"    END;",
+		"",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+	)
+	cfg := config.Default()
+	res, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatalf("Process Fix: %v", err)
+	}
+	wantBlock := crlfLines(
+		"          IF (\"Bal. Account No.\" <> '') AND",
+		"             (NOT \"System-Created Entry\") AND",
+		"             (\"Account Type\" IN",
+		"               [\"Account Type\"::Customer,",
+		"                \"Account Type\"::Vendor,",
+		"                \"Account Type\"::\"Fixed Asset\"])",
+		"          THEN BEGIN",
+	)
+	if !strings.Contains(string(res.Output), wantBlock) {
+		t.Fatalf("unexpected formatted IN block:\n--- GOT ---\n%s\n--- WANT SUBSTRING ---\n%s", string(res.Output), wantBlock)
+	}
+
+	// Second pass must be idempotent and ModeAnalyze must emit 0 CAL030/CAL031 diagnostics.
+	res2, err := ProcessWithOptions(res.Output, cfg, nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatalf("Process Fix 2nd pass: %v", err)
+	}
+	if res2.Changed {
+		t.Fatalf("second pass not idempotent:\n%s", string(res2.Output))
+	}
+	an, err := ProcessWithOptions(res.Output, cfg, nil, ProcessOptions{Mode: ModeAnalyze})
+	if err != nil {
+		t.Fatalf("Process Analyze: %v", err)
+	}
+	for _, d := range an.Diagnostics {
+		if d.Rule == config.RuleIndentation || d.Rule == config.RuleBeginPlacement {
+			t.Fatalf("unexpected formatting diagnostic after fix: %+v", d)
+		}
+	}
+}
+
+// Partial mode: shifting only the '[' line of an under-indented continuation
+// IN [...] list aligns '[' to IN-line + 2 and shifts subsequent bracket items
+// to '[' + 1 instead of pulling '[' left of '(' or leaving items staggered.
+func TestAnchoredIndentationPartialContinuationInList(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF TRUE THEN BEGIN",
+		"        IF TRUE THEN BEGIN",
+		"          IF (\"Bal. Account No.\" <> '') AND",
+		"             (NOT \"System-Created Entry\") AND",
+		"             (\"Account Type\" IN",
+		"            [\"Account Type\"::Customer,",
+		"               \"Account Type\"::Vendor,",
+		"               \"Account Type\"::\"Fixed Asset\"])",
+		"          THEN BEGIN",
+		"            MESSAGE('1');",
+		"            EXIT;",
+		"          END;",
+		"        END;",
+		"      END;",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF TRUE THEN BEGIN",
+		"        IF TRUE THEN BEGIN",
+		"          IF (\"Bal. Account No.\" <> '') AND",
+		"             (NOT \"System-Created Entry\") AND",
+		"             (\"Account Type\" IN",
+		"               [\"Account Type\"::Customer,",
+		"                \"Account Type\"::Vendor,",
+		"                \"Account Type\"::\"Fixed Asset\"])",
+		"          THEN BEGIN",
+		"            MESSAGE('1');",
+		"            EXIT;",
+		"          END;",
+		"        END;",
+		"      END;",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{7: true}, want, true)
+}
+
+// Multiline assignment with continuation-line IN [...] must also keep CAL030
+// and formatInLists in exact agreement (idempotent, 0 CAL030/CAL031 warnings).
+func TestMultilineAssignmentContinuationInList(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      Result :=",
+		"        (\"Account Type\" IN",
+		"          [\"Account Type\"::Customer,",
+		"           \"Account Type\"::Vendor]);",
+		"    END;",
+	)
+	got, changed := applyIndentation(body, 4, 2, false)
+	if changed || got != body {
+		t.Fatalf("already-aligned assignment continuation IN list must not change:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, body)
+	}
+}
+
+// Partial mode negative case: editing '[' line of an already-aligned IN list
+// must not disturb untouched subsequent items.
+func TestAnchoredIndentationPartialAlreadyAlignedInListUntouched(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF (\"Bal. Account No.\" <> '') AND",
+		"         (\"Account Type\" IN",
+		"           [\"Account Type\"::Customer,",
+		"            \"Account Type\"::Vendor,",
+		"             \"Account Type\"::\"Fixed Asset\"])",
+		"      THEN",
+		"        EXIT;",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{4: true}, body, false)
+}

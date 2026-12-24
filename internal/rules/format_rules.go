@@ -1405,6 +1405,10 @@ type indentFrame struct {
 	caseHasActiveArm bool
 	caseInElse       bool
 	afterIn          bool
+	// afterInBase records the indent of the line that ended with IN so the
+	// following '[' aligns at afterInBase + indentSize (matching formatInLists)
+	// even when IN sits on a continuation line rather than on the IF/WHILE line.
+	afterInBase int
 	// fromChangedOpener marks a body frame opened by a changed line in partial
 	// mode (or a multiline-condition frame whose opening line was changed), so
 	// its untouched children can be lazily re-indented only when the new wrapper
@@ -1537,7 +1541,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 
 	isBodyFrameKind := func(k indentFrameKind) bool {
 		switch k {
-		case frameSingleStmt, frameBegin, frameRepeat, frameCase:
+		case frameSingleStmt, frameBegin, frameRepeat, frameCase, frameBracketCont:
 			return true
 		}
 		return false
@@ -1752,10 +1756,13 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 			} else {
 				lineIndent = currentIndent()
 			}
-		} else if first.Kind == cal.TokLBracket && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond && stack[len(stack)-1].afterIn {
-			// Task 4.4: "IF Value IN\n  [Value1, ..." places '[' at IF + indentSize (+2).
+		} else if first.Kind == cal.TokLBracket && len(stack) > 0 &&
+			(stack[len(stack)-1].kind == frameMultilineCond || stack[len(stack)-1].kind == frameAssignCont) &&
+			stack[len(stack)-1].afterIn {
+			// Task 4.4: place '[' at the owning IN line's indent + indentSize (+2),
+			// matching formatInLists even when IN is on a continuation line.
 			stack[len(stack)-1].afterIn = false
-			lineIndent = stack[len(stack)-1].indent + indentSize
+			lineIndent = stack[len(stack)-1].afterInBase + indentSize
 		} else if (first.IsWord("THEN") || first.IsWord("DO")) && len(stack) > 0 && stack[len(stack)-1].kind == frameMultilineCond {
 			frame := stack[len(stack)-1]
 			lineIndent = frame.indent
@@ -1862,10 +1869,11 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				bBody = lineIndent + 1
 			}
 			stack = append(stack, indentFrame{
-				kind:       frameBracketCont,
-				indent:     lineIndent,
-				bodyIndent: bBody,
-				openDepth:  netBrackets,
+				kind:              frameBracketCont,
+				indent:            lineIndent,
+				bodyIndent:        bBody,
+				openDepth:         netBrackets,
+				fromChangedOpener: changedOpener,
 			})
 			continue
 		}
@@ -1905,6 +1913,9 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 			// Still inside multiline condition; keep frameMultilineCond.
 			if last.IsWord("IN") {
 				stack[len(stack)-1].afterIn = true
+				stack[len(stack)-1].afterInBase = lineIndent
+			} else {
+				stack[len(stack)-1].afterIn = false
 			}
 			continue
 		}
@@ -2020,6 +2031,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				indent:            lineIndent,
 				bodyIndent:        lineIndent + 3,
 				afterIn:           last.IsWord("IN"),
+				afterInBase:       lineIndent,
 				fromChangedOpener: changedOpener,
 			})
 			continue
@@ -2030,6 +2042,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				indent:            lineIndent,
 				bodyIndent:        lineIndent + 6,
 				afterIn:           last.IsWord("IN"),
+				afterInBase:       lineIndent,
 				fromChangedOpener: changedOpener,
 			})
 			continue
@@ -2065,9 +2078,11 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		if last.Kind != cal.TokSemi && !first.IsWord("FOR") && hasTopLevelAssign(codeToks) {
 			if len(stack) == 0 || stack[len(stack)-1].kind != frameAssignCont {
 				stack = append(stack, indentFrame{
-					kind:       frameAssignCont,
-					indent:     lineIndent,
-					bodyIndent: lineIndent + indentSize,
+					kind:        frameAssignCont,
+					indent:      lineIndent,
+					bodyIndent:  lineIndent + indentSize,
+					afterIn:     last.IsWord("IN"),
+					afterInBase: lineIndent,
 				})
 			}
 			continue
@@ -2078,6 +2093,13 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 			outermost, popped := popSingleStmts()
 			if isUnchanged && popped {
 				updateSiblingAnchor(outermost)
+			}
+		} else if len(stack) > 0 && stack[len(stack)-1].kind == frameAssignCont {
+			if last.IsWord("IN") {
+				stack[len(stack)-1].afterIn = true
+				stack[len(stack)-1].afterInBase = lineIndent
+			} else {
+				stack[len(stack)-1].afterIn = false
 			}
 		}
 	}
