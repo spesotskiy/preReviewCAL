@@ -7,7 +7,7 @@
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
 - **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
 - **Диагностики Tier-1 и Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`), правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах), кросс-файловые проверки на несохранённых буферах и публикация ошибок компиляции `finsql` (`source = "finsql"`).
-- **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`.
+- **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`. Дополнительно `textDocument/onTypeFormatting` (`editor.formatOnType` — включено по умолчанию для `[cal]`): регистр ключевых слов и встроенных функций `CAL033` и идентификаторов `CAL012` на лету, пробелы `CAL032`, `;;` → `;` и отступ строки `CAL030` по `;` и `Enter`, без переноса строк и без удаления кода.
 - **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
 - **Навигация, подсказки и рефакторинг**: `definition`, `references`, `hover`, безопасный `prepareRename`/`rename` (лимит 30 символов, коллизии, встроенные функции), `completion` (переменные, поля, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `documentSymbol` и `workspace/symbol`.
 - [Подсказки для `Record.GET`](../../README.md#подсказки-для-recordget) показывают первичный ключ при наведении, активный аргумент при вводе и имена полей рядом с аргументами.
@@ -111,6 +111,7 @@ editors/vscode/
 ```
 
 - `editor.formatOnSave` и `source.fixAll.prereviewcal` работают с сервером `prereviewcal` `v0.2.0+`.
+- On-type форматирование (`textDocument/onTypeFormatting`) включено по умолчанию для `[cal]` (`editor.formatOnType: true`). При необходимости отключить его можно в VS Code через `"[cal]": { "editor.formatOnType": false }` или в `.prereviewcal.json` через `"lsp": { "formatOnType": false }`.
 - За перенос операторов после `THEN` и `ELSE` отвечает форматирование (CAL031). Настройка `prereviewcal.showFormatDiagnostics` управляет только видимостью сообщений. При первом ручном сохранении после запуска расширение дополнительно запрашивает форматирование, если включён `editor.formatOnSave` в режиме `file` и не выбран другой форматтер.
 - По умолчанию [Fix All и форматирование документа](../../README.md#область-исправлений-при-сохранении) затрагивают только процедуры и триггеры, изменённые с открытия или последнего сохранения.
 - Для включения `inlayHint` и `semanticTokens` в VS Code обычно достаточно настроек по умолчанию (`editor.semanticHighlighting.enabled: true`, `editor.inlayHints.enabled: "on"`).
