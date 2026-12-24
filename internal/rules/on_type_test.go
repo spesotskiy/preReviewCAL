@@ -1654,3 +1654,487 @@ func benchmarkFormatOnTypeLarge(b *testing.B, ch string, build func(base []byte,
 		}
 	}
 }
+
+func TestFormatOnTypeZeroArgDotMethods(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	t.Run("positive cases", func(t *testing.T) {
+		rrBody := `    PROCEDURE TestProc@1000();
+    VAR
+      rr@1000 : RecordRef;
+    BEGIN
+      dest.GET(rr.recordid|
+    END;
+`
+		rrWant := strings.Replace(rrBody, "rr.recordid|", "rr.RECORDID)", 1)
+		cases := []struct {
+			name string
+			body string
+			ch   string
+			want string
+		}{
+			{
+				name: "space findfirst",
+				body: onTypeDefaultProc("      IF cust.findfirst|"),
+				ch:   " ",
+				want: onTypeDefaultProc("      IF cust.FINDFIRST "),
+			},
+			{
+				name: "space isempty",
+				body: onTypeDefaultProc("      IF cust.isempty|"),
+				ch:   " ",
+				want: onTypeDefaultProc("      IF cust.ISEMPTY "),
+			},
+			{
+				name: "rparen recordid record",
+				body: onTypeDefaultProc("      dest.GET(cust.recordid|"),
+				ch:   ")",
+				want: onTypeDefaultProc("      dest.GET(cust.RECORDID)"),
+			},
+			{
+				name: "rparen recordid recordref",
+				body: rrBody,
+				ch:   ")",
+				want: rrWant,
+			},
+			{
+				name: "comma count",
+				body: onTypeDefaultProc("      Foo(cust.count|"),
+				ch:   ",",
+				want: onTypeDefaultProc("      Foo(cust.COUNT,"),
+			},
+			{
+				name: "semicolon findfirst",
+				body: onTypeDefaultProc("      Cust.findfirst|"),
+				ch:   ";",
+				want: onTypeDefaultProc("      Cust.FINDFIRST;"),
+			},
+			{
+				name: "newline isempty",
+				body: onTypeDefaultProc("      IF Cust.isempty THEN|"),
+				ch:   "\n",
+				want: onTypeDefaultProc("      IF Cust.ISEMPTY THEN", "        "),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, tc.want)
+				if len(edits) == 0 {
+					t.Fatalf("expected edits, got none")
+				}
+			})
+		}
+	})
+
+	t.Run("negative cases", func(t *testing.T) {
+		tmp := t.TempDir()
+		writeObj := func(objectType string, id int, name, src string) {
+			t.Helper()
+			fileName := cfg.FileNaming.FormatFilename(objectType, id, name) + ".txt"
+			if err := os.WriteFile(filepath.Join(tmp, fileName), []byte(normalizeOnTypeEOL(src, "\r\n")), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeObj("Table", 50001, "OnType Field Count", `OBJECT Table 50001 OnType Field Count
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Count       ;Integer        }
+    { 2   ;   ;Next        ;Integer        }
+  }
+  KEYS
+  {
+    {    ;Count                               ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`)
+		writeObj("Table", 50002, "OnType Proc Count", `OBJECT Table 50002 OnType Proc Count
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;No.         ;Code20         }
+  }
+  KEYS
+  {
+    {    ;No.                                 ;Clustered=Yes }
+  }
+  CODE
+  {
+    PROCEDURE Count@1000();
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`)
+		writeObj("Codeunit", 50003, "OnType Proc Run", `OBJECT Codeunit 50003 OnType Proc Run
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE Run@1000();
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`)
+		customWS := objectfile.NewWorkspaceIndex(tmp, cfg.FileNaming)
+		customBody := func(line string) string {
+			return `    PROCEDURE TestProc@1000();
+    VAR
+      CustField@1000 : Record 50001;
+      CustProc@1001 : Record 50002;
+      Cu@1002 : Codeunit 50003;
+      Dn@1003 : DotNet;
+    BEGIN
+` + line + "\n    END;\n"
+		}
+		cases := []struct {
+			name string
+			body string
+			ws   *objectfile.WorkspaceIndex
+			ch   string
+			want string
+		}{
+			{"field count space", customBody("      CustField.count|"), customWS, " ", customBody("      CustField.count ")},
+			{"field count semicolon", customBody("      CustField.count|"), customWS, ";", customBody("      CustField.count;")},
+			{"field next space", customBody("      CustField.next|"), customWS, " ", customBody("      CustField.next ")},
+			{"dotnet count", customBody("      Dn.count|"), customWS, " ", customBody("      Dn.count ")},
+			{"dotnet findfirst", customBody("      Dn.findfirst|"), customWS, " ", customBody("      Dn.findfirst ")},
+			{"custom table proc count", customBody("      CustProc.count|"), customWS, " ", customBody("      CustProc.count ")},
+			{"custom table proc Count", customBody("      CustProc.Count|"), customWS, " ", customBody("      CustProc.Count ")},
+			{"custom codeunit proc run", customBody("      Cu.run|"), customWS, " ", customBody("      Cu.run ")},
+			{"required arg setrange", onTypeDefaultProc("      Cust.setrange|"), ws, " ", onTypeDefaultProc("      Cust.setrange ")},
+			{"required arg get", onTypeDefaultProc("      Cust.get|"), ws, " ", onTypeDefaultProc("      Cust.get ")},
+			{"assignment colon", onTypeDefaultProc("      Cust.count|"), ws, ":", onTypeDefaultProc("      Cust.count:")},
+			{"assignment space before assign", onTypeDefaultProc("      Cust.count|:= 1"), ws, " ", onTypeDefaultProc("      Cust.count := 1")},
+			{"assignment semicolon", onTypeDefaultProc("      Cust.count := 1|"), ws, ";", onTypeDefaultProc("      Cust.count := 1;")},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, tc.ws, "\n", tc.body, tc.ch, tc.want)
+				if len(edits) != 0 {
+					t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+				}
+			})
+		}
+	})
+}
+
+func TestFormatOnTypeUnclosedTrigger(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+
+	run := func(t *testing.T, tpl, ch, insert, want string) []TextEdit {
+		t.Helper()
+		markerIdx := strings.Index(tpl, "|")
+		if markerIdx < 0 {
+			t.Fatal("marker missing")
+		}
+		raw := tpl[:markerIdx] + insert + tpl[markerIdx+1:]
+		obj, err := objectfile.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edits := FormatOnType(obj, markerIdx+len(insert), ch, cfg, ws)
+		validateOnTypeEdits(t, raw, edits)
+		out := string(ApplyTextEditsBytes([]byte(raw), edits))
+		if out != want {
+			t.Fatalf("output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+		}
+		return edits
+	}
+
+	propertiesHeader := `OBJECT Codeunit 50001 OnType Unclosed Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+`
+	codeTail := `  }
+  CODE
+  {
+  }
+}
+`
+	t.Run("properties newline on unclosed begin", func(t *testing.T) {
+		tpl := propertiesHeader + `    OnRun=BEGIN
+            IF TRUE THEN
+              begin|
+` + codeTail
+		want := propertiesHeader + `    OnRun=BEGIN
+            IF TRUE THEN
+              BEGIN
+                
+` + codeTail
+		edits := run(t, tpl, "\n", "\n", want)
+		if len(edits) != 2 {
+			t.Fatalf("got %d edits, want 2: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("properties token inside unclosed begin", func(t *testing.T) {
+		tpl := propertiesHeader + `    OnRun=BEGIN
+            IF TRUE THEN
+              BEGIN
+                if|
+  }
+  CODE
+  {
+  }
+}
+`
+		want := propertiesHeader + `    OnRun=BEGIN
+            IF TRUE THEN
+              BEGIN
+                IF 
+  }
+  CODE
+  {
+  }
+}
+`
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	fieldsHeader := `OBJECT Table 50001 OnType Unclosed Field Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+`
+	fieldsTail := `  }
+  KEYS
+  {
+    {    ;No.                                 ;Clustered=Yes }
+  }
+  CODE
+  {
+  }
+}
+`
+	t.Run("fields newline on unclosed begin", func(t *testing.T) {
+		tpl := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;
+      OnValidate=BEGIN
+        IF TRUE THEN
+          begin|
+    }
+` + fieldsTail
+		want := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;
+      OnValidate=BEGIN
+        IF TRUE THEN
+          BEGIN
+            
+    }
+` + fieldsTail
+		edits := run(t, tpl, "\n", "\n", want)
+		if len(edits) != 2 {
+			t.Fatalf("got %d edits, want 2: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("fields inline trigger token", func(t *testing.T) {
+		tpl := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;OnValidate=BEGIN
+      IF TRUE THEN
+        if|
+    }
+` + fieldsTail
+		want := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;OnValidate=BEGIN
+      IF TRUE THEN
+        IF 
+    }
+` + fieldsTail
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("fields var begin unclosed token", func(t *testing.T) {
+		tpl := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;
+      OnValidate=VAR
+            X@1000 : Integer;
+          BEGIN
+            IF TRUE THEN
+              if|
+    }
+` + fieldsTail
+		want := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;
+      OnValidate=VAR
+            X@1000 : Integer;
+          BEGIN
+            IF TRUE THEN
+              IF 
+    }
+` + fieldsTail
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	controlsHeader := `OBJECT Page 50002 OnType Unclosed Action
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CONTROLS
+  {
+`
+	controlsTail := `  }
+  CODE
+  {
+  }
+}
+`
+	t.Run("controls unclosed begin token", func(t *testing.T) {
+		tpl := controlsHeader + `    { 1   ;Container ;0 ;0 ;0 ;0 ;OnAction=BEGIN
+            IF TRUE THEN
+              if|
+    }
+` + controlsTail
+		want := controlsHeader + `    { 1   ;Container ;0 ;0 ;0 ;0 ;OnAction=BEGIN
+            IF TRUE THEN
+              IF 
+    }
+` + controlsTail
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("controls unclosed begin newline", func(t *testing.T) {
+		tpl := controlsHeader + `    { 1   ;Container ;0 ;0 ;0 ;0 ;OnAction=BEGIN
+            IF TRUE THEN
+              begin|
+    }
+` + controlsTail
+		want := controlsHeader + `    { 1   ;Container ;0 ;0 ;0 ;0 ;OnAction=BEGIN
+            IF TRUE THEN
+              BEGIN
+                
+    }
+` + controlsTail
+		edits := run(t, tpl, "\n", "\n", want)
+		if len(edits) != 2 {
+			t.Fatalf("got %d edits, want 2: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("negative property after closed trigger", func(t *testing.T) {
+		tpl := propertiesHeader + `    OnRun=BEGIN
+      x := 1;
+    END;
+    Description=if begin|
+  }
+  CODE
+  {
+  }
+}
+`
+		want := tpl[:strings.Index(tpl, "|")] + " " + tpl[strings.Index(tpl, "|")+1:]
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 0 {
+			t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("negative field property after closed trigger", func(t *testing.T) {
+		tpl := fieldsHeader + `    { 1   ;   ;No. ;Code20 ;OnValidate=BEGIN
+            x := 1;
+          END; Description=if|
+    }
+` + fieldsTail
+		want := tpl[:strings.Index(tpl, "|")] + " " + tpl[strings.Index(tpl, "|")+1:]
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 0 {
+			t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("negative bracket value with trigger-like text", func(t *testing.T) {
+		tpl := propertiesHeader + `    CaptionML=[ENU=OnRun=BEGIN if true|]
+` + codeTail
+		want := tpl[:strings.Index(tpl, "|")] + " " + tpl[strings.Index(tpl, "|")+1:]
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 0 {
+			t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("negative plain properties", func(t *testing.T) {
+		tpl := propertiesHeader + `    Permissions=if|;
+` + codeTail
+		want := tpl[:strings.Index(tpl, "|")] + " " + tpl[strings.Index(tpl, "|")+1:]
+		edits := run(t, tpl, " ", " ", want)
+		if len(edits) != 0 {
+			t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+		}
+	})
+}

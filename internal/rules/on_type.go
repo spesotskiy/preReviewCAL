@@ -115,6 +115,361 @@ func locateTriggerAreaAt(obj *objectfile.ObjectFile, offset int) *onTypeArea {
 		}
 		return nil
 	}
+	return locateUnclosedTriggerAreaAt(obj, offset)
+}
+
+// locateUnclosedTriggerAreaAt is a fallback for embedded triggers that are
+// still being typed and therefore have no matching END yet. objectfile.Parse
+// only records complete triggers, so without this search on-type formatting
+// would stop working as soon as the user opens a nested BEGIN inside a trigger.
+func locateUnclosedTriggerAreaAt(obj *objectfile.ObjectFile, offset int) *onTypeArea {
+	if obj == nil || offset < 0 || offset > len(obj.Raw) {
+		return nil
+	}
+	raw := obj.Raw
+	for si := range obj.Sections {
+		sec := obj.Sections[si]
+		if !isTriggerFallbackSection(sec.Name) {
+			continue
+		}
+		if offset < sec.BodyStart || offset > sec.BodyEnd {
+			continue
+		}
+		limit := offset
+		if limit > len(raw) {
+			limit = len(raw)
+		}
+		segmentHasEqual := false
+		for i := sec.BodyStart; i < limit; {
+			ch := raw[i]
+			switch ch {
+			case '\'':
+				i = skipOnTypeSingleQuoted(raw, i+1, limit)
+				continue
+			case '"':
+				i = skipOnTypeDoubleQuoted(raw, i+1, limit)
+				continue
+			case '/':
+				if i+1 < limit && raw[i+1] == '/' {
+					i += 2
+					for i < limit && raw[i] != '\n' && raw[i] != '\r' {
+						i++
+					}
+					continue
+				}
+			case '[':
+				i = skipOnTypeBracket(raw, i, limit)
+				continue
+			case ';', '}':
+				segmentHasEqual = false
+				i++
+				continue
+			case '{':
+				segmentHasEqual = false
+				if isOnTypeStructuredRecordBrace(raw, i, limit) {
+					i++
+					continue
+				}
+				i = skipOnTypeBlockComment(raw, i, limit)
+				continue
+			case '=':
+				segmentHasEqual = true
+				i++
+				continue
+			}
+			if (ch == 'O' || ch == 'o') && !segmentHasEqual &&
+				(i == sec.BodyStart || isOnTypeTriggerBoundary(raw[i-1])) {
+				if trigStart, after, ok := matchOnTypeTriggerStart(raw, i, limit); ok {
+					trigEnd := scanOnTypeTriggerSafeEnd(raw, trigStart, sec.BodyEnd)
+					if trigEnd < trigStart {
+						trigEnd = trigStart
+					}
+					if trigEnd > len(raw) {
+						trigEnd = len(raw)
+					}
+					frag := raw[trigStart:trigEnd]
+					td := cal.ParseTrigger(frag)
+					if area := buildOnTypeAreaFromTriggerFrag(obj, trigStart, frag, td, offset); area != nil {
+						return area
+					}
+					// Skip a complete trigger body so braces, comments, and strings
+					// inside it cannot confuse the property scan.
+					skipTo := trigStart
+					if td != nil {
+						if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
+							skipTo = trigStart + td.BodyEnd
+						} else if td.LocalVars != nil && td.LocalVars.EndOffset > 0 {
+							skipTo = trigStart + td.LocalVars.EndOffset
+						}
+					}
+					if skipTo > limit {
+						skipTo = limit
+					}
+					if skipTo > i {
+						i = skipTo
+						segmentHasEqual = false
+						continue
+					}
+					if after > i {
+						i = after
+						continue
+					}
+				}
+			}
+			i++
+		}
+	}
+	return nil
+}
+
+func isTriggerFallbackSection(name string) bool {
+	switch name {
+	case "PROPERTIES", "FIELDS", "CONTROLS", "DATASET", "ELEMENTS", "MENUNODES":
+		return true
+	}
+	return false
+}
+
+func isOnTypeTriggerBoundary(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ';' || b == '{'
+}
+
+func skipOnTypeSingleQuoted(raw string, i, limit int) int {
+	for i < limit {
+		if raw[i] == '\'' {
+			if i+1 < limit && raw[i+1] == '\'' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		if raw[i] == '\n' {
+			return i
+		}
+		i++
+	}
+	return i
+}
+
+func skipOnTypeDoubleQuoted(raw string, i, limit int) int {
+	for i < limit {
+		if raw[i] == '"' {
+			if i+1 < limit && raw[i+1] == '"' {
+				i += 2
+				continue
+			}
+			return i + 1
+		}
+		if raw[i] == '\n' {
+			return i
+		}
+		i++
+	}
+	return i
+}
+
+func skipOnTypeBracket(raw string, i, limit int) int {
+	depth := 0
+	for i < limit {
+		switch raw[i] {
+		case '\'':
+			i = skipOnTypeSingleQuoted(raw, i+1, limit)
+			continue
+		case '"':
+			i = skipOnTypeDoubleQuoted(raw, i+1, limit)
+			continue
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth <= 0 {
+				return i + 1
+			}
+		}
+		i++
+	}
+	return i
+}
+
+func isOnTypeStructuredRecordBrace(raw string, bracePos, limit int) bool {
+	j := bracePos + 1
+	for j < limit && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\r' || raw[j] == '\n') {
+		j++
+	}
+	if j >= limit {
+		return false
+	}
+	if (raw[j] >= '0' && raw[j] <= '9') || raw[j] == '[' {
+		return true
+	}
+	k := j
+	for k < limit && isOnTypeIdentPart(raw[k]) {
+		k++
+	}
+	if k == j {
+		return false
+	}
+	switch strings.ToUpper(raw[j:k]) {
+	case "PROPERTIES", "CONTROLS", "FIELDS", "KEYS", "FIELDGROUPS", "DATASET", "ELEMENTS", "MENUNODES", "LABELS", "REQUESTPAGE":
+		return true
+	}
+	return false
+}
+
+func skipOnTypeBlockComment(raw string, start, limit int) int {
+	depth := 0
+	i := start
+	for i < limit {
+		switch raw[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth <= 0 {
+				return i + 1
+			}
+		}
+		i++
+	}
+	return i
+}
+
+// matchOnTypeTriggerStart matches "On<Ident>[ \t]*=[ \t\r\n]*(VAR|BEGIN)" at
+// start and returns the offset of VAR/BEGIN together with the offset right
+// after that keyword.
+func matchOnTypeTriggerStart(raw string, start, limit int) (trigStart, after int, ok bool) {
+	j := start
+	for j < limit && isOnTypeIdentPart(raw[j]) {
+		j++
+	}
+	name := raw[start:j]
+	if len(name) < 3 || !strings.EqualFold(name[:2], "On") {
+		return 0, 0, false
+	}
+	k := j
+	for k < limit && (raw[k] == ' ' || raw[k] == '\t') {
+		k++
+	}
+	if k >= limit || raw[k] != '=' {
+		return 0, 0, false
+	}
+	k++
+	for k < limit && (raw[k] == ' ' || raw[k] == '\t' || raw[k] == '\r' || raw[k] == '\n') {
+		k++
+	}
+	ws := k
+	for k < limit && isOnTypeIdentPart(raw[k]) {
+		k++
+	}
+	word := raw[ws:k]
+	if !strings.EqualFold(word, "VAR") && !strings.EqualFold(word, "BEGIN") {
+		return 0, 0, false
+	}
+	return ws, k, true
+}
+
+func isOnTypeIdentPart(b byte) bool {
+	if b >= utf8.RuneSelf {
+		return true
+	}
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') || b == '_'
+}
+
+// scanOnTypeTriggerSafeEnd returns the end of the current record fragment
+// starting at trigStart. A closing '}' outside C/AL strings/comments ends the
+// record (or the PROPERTIES section); otherwise secBodyEnd bounds the scan.
+func scanOnTypeTriggerSafeEnd(raw string, trigStart, secBodyEnd int) int {
+	limit := secBodyEnd
+	if limit > len(raw) {
+		limit = len(raw)
+	}
+	i := trigStart
+	for i < limit {
+		switch raw[i] {
+		case '\'':
+			i = skipOnTypeSingleQuoted(raw, i+1, limit)
+		case '"':
+			i = skipOnTypeDoubleQuoted(raw, i+1, limit)
+		case '/':
+			if i+1 < limit && raw[i+1] == '/' {
+				i += 2
+				for i < limit && raw[i] != '\n' {
+					i++
+				}
+			} else {
+				i++
+			}
+		case '{':
+			depth := 1
+			i++
+			for i < limit && depth > 0 {
+				switch raw[i] {
+				case '{':
+					depth++
+				case '}':
+					depth--
+				}
+				i++
+			}
+		case '}':
+			return i
+		default:
+			i++
+		}
+	}
+	return limit
+}
+
+func buildOnTypeAreaFromTriggerFrag(obj *objectfile.ObjectFile, trigStart int, frag string, td *cal.TriggerDecl, offset int) *onTypeArea {
+	if obj == nil || td == nil {
+		return nil
+	}
+	baseIndent := utf8.RuneCountInString(obj.Raw[lineStartPos(obj.Raw, trigStart):trigStart])
+	bodyStartAbs, bodyEndAbs := -1, -1
+	bodyFirstLineNoIndent := td.LocalVars == nil
+	if td.BodyStart >= 0 && td.BodyEnd > td.BodyStart {
+		bodySliceStartRel := td.BodyStart
+		if td.LocalVars != nil {
+			if ls := lineStartPos(frag, td.BodyStart); ls >= td.LocalVars.EndOffset {
+				bodySliceStartRel = ls
+			}
+		}
+		bodyStartAbs = trigStart + bodySliceStartRel
+		bodyEndAbs = trigStart + td.BodyEnd
+	}
+	if bodyStartAbs >= 0 && offset >= bodyStartAbs && offset <= bodyEndAbs {
+		var cs *cal.CodeSection
+		if obj.Code != nil {
+			cs = obj.CodeSection()
+		}
+		osym := buildObjectSymbols(obj, cs)
+		return &onTypeArea{
+			kind:              areaBody,
+			rawStart:          bodyStartAbs,
+			rawEnd:            bodyEndAbs,
+			baseIndent:        baseIndent,
+			firstLineNoIndent: bodyFirstLineNoIndent,
+			scope:             buildLocalScope(nil, nil, td.LocalVars, osym),
+			osym:              osym,
+		}
+	}
+	if td.LocalVars != nil {
+		varStartAbs := trigStart + td.LocalVars.StartOffset
+		varEndAbs := trigStart + td.LocalVars.EndOffset
+		if bodyStartAbs >= 0 && bodyStartAbs > varEndAbs {
+			varEndAbs = bodyStartAbs
+		}
+		if offset >= varStartAbs && offset <= varEndAbs {
+			return &onTypeArea{
+				kind:              areaVars,
+				rawStart:          varStartAbs,
+				rawEnd:            varEndAbs,
+				baseIndent:        baseIndent,
+				firstLineNoIndent: true,
+			}
+		}
+	}
 	return nil
 }
 
@@ -371,6 +726,28 @@ func keywordCasingEditForToken(tokens []cal.Token, i int, ch string, scope *loca
 					}
 				}
 			}
+			return nil
+		}
+		if ch == ":" || ch == "." {
+			return nil
+		}
+		if next != -1 {
+			switch tokens[next].Kind {
+			case cal.TokDot, cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign, cal.TokColon:
+				return nil
+			}
+		}
+		if baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym); ok {
+			if cal.IsZeroArgMethodForType(baseType, tok.Text) {
+				if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil &&
+					(schema.HasProc(tok.Text) || schema.HasField(tok.Text)) {
+					return nil
+				}
+				upper := strings.ToUpper(tok.Text)
+				if tok.Text != upper {
+					return &textEdit{start: tok.Start, end: tok.End, newText: upper}
+				}
+			}
 		}
 		return nil
 	}
@@ -402,6 +779,54 @@ func keywordCasingEditForToken(tokens []cal.Token, i int, ch string, scope *loca
 		}
 	}
 	return nil
+}
+
+// applyZeroArgDotMethodsOnLines uppercases uncalled zero-argument built-in
+// dot methods (e.g. "cust.findfirst;" or "IF cust.isempty THEN") on the given
+// lines, using the same receiver/type/schema guards as keywordCasingEditForToken.
+func applyZeroArgDotMethodsOnLines(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) (string, bool) {
+	tokens := cal.Lex(body)
+	var edits []textEdit
+	for i, tok := range tokens {
+		if tok.Kind != cal.TokIdent {
+			continue
+		}
+		if changedLines != nil && !changedLines[tok.Line] {
+			continue
+		}
+		prev := cal.PrevCode(tokens, i-1)
+		if prev == -1 || tokens[prev].Kind != cal.TokDot {
+			continue
+		}
+		recvIdx := cal.PrevCode(tokens, prev-1)
+		if isInteropVarDecl(chainRootVar(tokens, recvIdx, scope)) {
+			continue
+		}
+		next := cal.NextCode(tokens, i+1)
+		if next != -1 {
+			switch tokens[next].Kind {
+			case cal.TokLParen, cal.TokDot, cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign, cal.TokColon:
+				continue
+			}
+		}
+		baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym)
+		if !ok || !cal.IsZeroArgMethodForType(baseType, tok.Text) {
+			continue
+		}
+		if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil &&
+			(schema.HasProc(tok.Text) || schema.HasField(tok.Text)) {
+			continue
+		}
+		upper := strings.ToUpper(tok.Text)
+		if tok.Text != upper {
+			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
+		}
+	}
+	if len(edits) == 0 {
+		return body, false
+	}
+	res := applyTextEdits(body, edits)
+	return res, res != body
 }
 
 func identifierCasingEditForToken(tokens []cal.Token, i int, scope *localScope) *textEdit {
@@ -625,6 +1050,9 @@ func formatSemicolonInBody(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
 		if next, changed := applyKeywordCasingForObjectWithTokens(cur, nil, changedLines, area.scope, area.osym, obj, ws); changed {
+			cur = next
+		}
+		if next, changed := applyZeroArgDotMethodsOnLines(cur, changedLines, area.scope, area.osym, obj, ws); changed {
 			cur = next
 		}
 	}
@@ -854,6 +1282,9 @@ func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
 		if next, changed := applyKeywordCasingForObjectWithTokens(cur, nil, prevChanged, area.scope, area.osym, obj, ws); changed {
+			cur = next
+		}
+		if next, changed := applyZeroArgDotMethodsOnLines(cur, prevChanged, area.scope, area.osym, obj, ws); changed {
 			cur = next
 		}
 	}
