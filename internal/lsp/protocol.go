@@ -90,6 +90,29 @@ type WorkspaceFolder struct {
 	Name string `json:"name,omitempty"`
 }
 
+// WorkspaceFoldersServerCapabilities advertises workspaceFolders support.
+type WorkspaceFoldersServerCapabilities struct {
+	Supported           bool `json:"supported,omitempty"`
+	ChangeNotifications bool `json:"changeNotifications,omitempty"`
+}
+
+// WorkspaceServerCapabilities groups workspace-related server capabilities.
+type WorkspaceServerCapabilities struct {
+	WorkspaceFolders *WorkspaceFoldersServerCapabilities `json:"workspaceFolders,omitempty"`
+}
+
+// WorkspaceFoldersChangeEvent describes folders added or removed at runtime.
+type WorkspaceFoldersChangeEvent struct {
+	Added   []WorkspaceFolder `json:"added,omitempty"`
+	Removed []WorkspaceFolder `json:"removed,omitempty"`
+}
+
+// DidChangeWorkspaceFoldersParams is the params of
+// workspace/didChangeWorkspaceFolders.
+type DidChangeWorkspaceFoldersParams struct {
+	Event WorkspaceFoldersChangeEvent `json:"event"`
+}
+
 // InitializeParams is the params of the initialize request.
 type InitializeParams struct {
 	ClientInfo            ClientInfo         `json:"clientInfo"`
@@ -153,19 +176,20 @@ type ServerCapabilities struct {
 	// DocumentFormattingProvider, DocumentRangeFormattingProvider and
 	// DocumentSymbolProvider are reserved for E4.3/E4.5 and stay false
 	// (omitted) until those capabilities are wired.
-	DocumentFormattingProvider      bool                   `json:"documentFormattingProvider,omitempty"`
-	DocumentRangeFormattingProvider bool                   `json:"documentRangeFormattingProvider,omitempty"`
-	DocumentSymbolProvider          bool                   `json:"documentSymbolProvider,omitempty"`
-	WorkspaceSymbolProvider         bool                   `json:"workspaceSymbolProvider,omitempty"`
-	DefinitionProvider              bool                   `json:"definitionProvider,omitempty"`
-	ReferencesProvider              bool                   `json:"referencesProvider,omitempty"`
-	SignatureHelpProvider           *SignatureHelpOptions  `json:"signatureHelpProvider,omitempty"`
-	HoverProvider                   bool                   `json:"hoverProvider,omitempty"`
-	RenameProvider                  *RenameOptions         `json:"renameProvider,omitempty"`
-	CompletionProvider              *CompletionOptions     `json:"completionProvider,omitempty"`
-	InlayHintProvider               bool                   `json:"inlayHintProvider,omitempty"`
-	SemanticTokensProvider          *SemanticTokensOptions `json:"semanticTokensProvider,omitempty"`
-	ExecuteCommandProvider          *ExecuteCommandOptions `json:"executeCommandProvider,omitempty"`
+	DocumentFormattingProvider      bool                         `json:"documentFormattingProvider,omitempty"`
+	DocumentRangeFormattingProvider bool                         `json:"documentRangeFormattingProvider,omitempty"`
+	DocumentSymbolProvider          bool                         `json:"documentSymbolProvider,omitempty"`
+	WorkspaceSymbolProvider         bool                         `json:"workspaceSymbolProvider,omitempty"`
+	DefinitionProvider              bool                         `json:"definitionProvider,omitempty"`
+	ReferencesProvider              bool                         `json:"referencesProvider,omitempty"`
+	SignatureHelpProvider           *SignatureHelpOptions        `json:"signatureHelpProvider,omitempty"`
+	HoverProvider                   bool                         `json:"hoverProvider,omitempty"`
+	RenameProvider                  *RenameOptions               `json:"renameProvider,omitempty"`
+	CompletionProvider              *CompletionOptions           `json:"completionProvider,omitempty"`
+	InlayHintProvider               bool                         `json:"inlayHintProvider,omitempty"`
+	SemanticTokensProvider          *SemanticTokensOptions       `json:"semanticTokensProvider,omitempty"`
+	ExecuteCommandProvider          *ExecuteCommandOptions       `json:"executeCommandProvider,omitempty"`
+	Workspace                       *WorkspaceServerCapabilities `json:"workspace,omitempty"`
 }
 
 // ExecuteCommandOptions is the server capability for workspace/executeCommand.

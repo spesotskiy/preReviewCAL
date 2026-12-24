@@ -108,6 +108,9 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 	}
 	var paths []string
 	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if d != nil && d.IsDir() && path != dir && isHiddenDirName(d.Name()) {
+			return filepath.SkipDir
+		}
 		if err != nil || !d.Type().IsRegular() {
 			return nil
 		}
@@ -151,6 +154,12 @@ func SymbolsDirSources(dir string, naming config.FileNamingConfig) []SchemaSourc
 		})
 	}
 	return sources
+}
+
+// isHiddenDirName reports whether a directory name marks a hidden or tooling
+// directory (.git, .cline, .vscode, ...). "." and ".." are not hidden.
+func isHiddenDirName(name string) bool {
+	return len(name) > 1 && name[0] == '.' && name != ".."
 }
 
 // ReadHeader reads only the first line, even for reports with large layouts.

@@ -306,7 +306,7 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	if cfg == nil {
 		cfg = config.Default()
 	}
-	baseDir := finsqlBaseDir(loaded.ConfigDir, c.srv.WorkspaceRoot(), snap.Path)
+	baseDir := finsqlBaseDir(loaded.ConfigDir, c.srv.workspaceFolderForPathOrDefault(snap.Path), snap.Path)
 	if baseDir == "" {
 		return finsql.Result{}, errors.New("cannot determine the directory for finsql results")
 	}
@@ -494,8 +494,31 @@ func (c *FinsqlController) recordResultFile(path string) {
 // A file is reloaded when its modification time or size changes. A later call
 // replaces the previous watcher. Stop ends the watcher.
 func (c *FinsqlController) StartWatch(compileDir string, interval time.Duration) {
+	if compileDir == "" {
+		c.StartWatchDirs(nil, interval)
+		return
+	}
+	c.StartWatchDirs([]string{compileDir}, interval)
+}
+
+// StartWatchDirs polls every dir in dirs for <Type><ID>.json results. A later
+// call replaces the previous watchers; an empty list stops watching.
+func (c *FinsqlController) StartWatchDirs(dirs []string, interval time.Duration) {
 	if interval <= 0 {
 		interval = DefaultFinsqlWatchInterval
+	}
+	unique := make([]string, 0, len(dirs))
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		key := normalizedPathKey(dir)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, dir)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -504,19 +527,28 @@ func (c *FinsqlController) StartWatch(compileDir string, interval time.Duration)
 	}
 	if c.watchCancel != nil {
 		c.watchCancel()
+		c.watchCancel = nil
+	}
+	if len(unique) == 0 {
+		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	c.watchCancel = cancel
 	c.wg.Add(1)
-	go c.watch(ctx, compileDir, interval)
+	go c.watchDirs(ctx, unique, interval)
 }
 
-func (c *FinsqlController) watch(ctx context.Context, dir string, interval time.Duration) {
+func (c *FinsqlController) watchDirs(ctx context.Context, dirs []string, interval time.Duration) {
 	defer c.wg.Done()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		c.scanResults(dir)
+		for _, dir := range dirs {
+			if ctx.Err() != nil {
+				return
+			}
+			c.scanResults(dir)
+		}
 		select {
 		case <-ctx.Done():
 			return

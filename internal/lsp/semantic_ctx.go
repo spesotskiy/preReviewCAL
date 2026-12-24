@@ -132,7 +132,7 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 	}
 	enc := s.PositionEncoding()
 	var wsSnap *workspace.Snapshot
-	if st := s.WorkspaceStore(); st != nil {
+	if st := s.workspaceStoreForPath(snap.Path); st != nil {
 		wsSnap = st.Snapshot()
 	}
 	key := CanonicalURI(snap.URI)

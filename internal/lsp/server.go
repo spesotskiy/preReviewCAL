@@ -84,6 +84,10 @@ type Server struct {
 	pending          map[string]*inflight
 	configLoader     ConfigLoader
 	workspaceRoot    string
+	workspaceFolders []string
+	workspaces       map[string]*workspaceEntry
+	folderRoots      map[string]string
+	overlayStores    map[string]*workspace.Store
 	initShowFormat   *bool
 	initFixScope     *string
 	workDoneProgress bool
@@ -91,6 +95,7 @@ type Server struct {
 	onTier1Complete  func(DocumentSnapshot)
 	workspaceStore   *workspace.Store
 	workspaceConfig  *workspaceSettings
+	explicitStore    bool
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
@@ -112,6 +117,9 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		semCache:       make(map[string]*docSemantic),
 		encoding:       PositionEncodingUTF16,
 		pending:        make(map[string]*inflight),
+		workspaces:     make(map[string]*workspaceEntry),
+		folderRoots:    make(map[string]string),
+		overlayStores:  make(map[string]*workspace.Store),
 		configLoader:   LoadConfigFile,
 	}
 	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
@@ -162,18 +170,25 @@ func (s *Server) SetConfigLoader(loader ConfigLoader) {
 	s.mu.Unlock()
 }
 
-// WorkspaceRoot returns the workspace root resolved in initialize (or set
-// with SetWorkspaceRoot).
+// WorkspaceRoot returns the first workspace folder resolved in initialize (or
+// set with SetWorkspaceRoot). It is kept for callers that predate multi-root.
 func (s *Server) WorkspaceRoot() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.workspaceRoot
 }
 
-// SetWorkspaceRoot overrides the workspace root used for config discovery.
+// SetWorkspaceRoot overrides the workspace root used for config discovery and
+// treats it as the single workspace folder.
 func (s *Server) SetWorkspaceRoot(root string) {
 	s.mu.Lock()
 	s.workspaceRoot = root
+	if root != "" {
+		s.workspaceFolders = []string{root}
+	} else {
+		s.workspaceFolders = nil
+	}
+	s.folderRoots = make(map[string]string)
 	s.mu.Unlock()
 }
 
@@ -336,14 +351,23 @@ func (s *Server) initialize(msg incomingMessage) {
 	}
 	encoding := negotiatePositionEncoding(params.Capabilities)
 	root := resolveWorkspaceRoot(params)
+	folders := resolveWorkspaceFolders(params)
 	showFormat := parseInitShowFormat(params.InitializationOptions)
 	fixScope := parseInitFixScope(params.InitializationOptions)
 	workDoneProgress := params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
 
 	s.mu.Lock()
 	s.encoding = encoding
-	if root != "" {
+	if len(folders) > 0 {
+		s.workspaceFolders = folders
+		s.workspaceRoot = folders[0]
+		root = folders[0]
+	} else if root != "" {
 		s.workspaceRoot = root
+		if len(s.workspaceFolders) == 0 {
+			s.workspaceFolders = []string{root}
+			folders = []string{root}
+		}
 	}
 	if showFormat != nil {
 		s.initShowFormat = showFormat
@@ -352,12 +376,14 @@ func (s *Server) initialize(msg incomingMessage) {
 		s.initFixScope = fixScope
 	}
 	s.workDoneProgress = workDoneProgress
+	explicit := s.explicitStore
 	s.mu.Unlock()
-	if root != "" {
-		s.initWorkspace(root)
+	if !explicit && len(folders) > 0 {
+		s.initWorkspaces(folders)
 	}
+	s.syncFinsqlWatchDirs()
 	s.state = stateActive
-	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding), "workspaceRoot", root)
+	s.log.Info("lsp initialize", "client", params.ClientInfo.Name, "positionEncoding", string(encoding), "workspaceRoot", root, "workspaceFolders", len(folders))
 
 	s.writeResult(msg.ID, InitializeResult{
 		Capabilities: ServerCapabilities{
@@ -399,9 +425,45 @@ func (s *Server) initialize(msg incomingMessage) {
 			ExecuteCommandProvider: &ExecuteCommandOptions{
 				Commands: []string{CommandFinsqlCompile},
 			},
+			Workspace: &WorkspaceServerCapabilities{
+				WorkspaceFolders: &WorkspaceFoldersServerCapabilities{
+					Supported:           true,
+					ChangeNotifications: true,
+				},
+			},
 		},
 		ServerInfo: &ServerInfo{Name: serverName, Version: version.Version},
 	})
+}
+
+// resolveWorkspaceFolders returns all deduplicated workspace folder paths.
+// workspaceFolders wins over rootUri; when absent it falls back to the legacy
+// single-root resolution.
+func resolveWorkspaceFolders(params InitializeParams) []string {
+	if len(params.WorkspaceFolders) > 0 {
+		out := make([]string, 0, len(params.WorkspaceFolders))
+		seen := make(map[string]bool, len(params.WorkspaceFolders))
+		for _, wf := range params.WorkspaceFolders {
+			if wf.URI == "" {
+				continue
+			}
+			p, ok := FileURIToPath(wf.URI)
+			if !ok || p == "" {
+				continue
+			}
+			key := normalizedPathKey(p)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, p)
+		}
+		return out
+	}
+	if root := resolveWorkspaceRoot(params); root != "" {
+		return []string{root}
+	}
+	return nil
 }
 
 func resolveWorkspaceRoot(params InitializeParams) string {

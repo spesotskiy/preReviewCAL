@@ -3,7 +3,10 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"sort"
 	"strings"
+
+	"prereviewcal/internal/workspace"
 )
 
 // WorkspaceSymbolParams is the params of the workspace/symbol request.
@@ -30,6 +33,30 @@ func (s *Server) registerWorkspaceSymbols() {
 	s.HandleRequest("workspace/symbol", s.handleWorkspaceSymbol)
 }
 
+const maxWorkspaceSymbolResults = 200
+
+type workspaceSymbolHit struct {
+	match workspace.SymbolMatch
+	snap  *workspace.Snapshot
+}
+
+func workspaceSymbolURI(m workspace.SymbolMatch) string {
+	if m.URI != "" {
+		return m.URI
+	}
+	if m.Path != "" {
+		return PathToFileURI(m.Path)
+	}
+	return ""
+}
+
+func workspaceSymbolKind(m workspace.SymbolMatch) SymbolKind {
+	if m.Kind == "procedure" {
+		return SymbolKindMethod
+	}
+	return SymbolKindClass
+}
+
 func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessage) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -40,46 +67,89 @@ func (s *Server) handleWorkspaceSymbol(ctx context.Context, params json.RawMessa
 			return nil, &ResponseError{Code: CodeInvalidParams, Message: "invalid workspaceSymbol params: " + err.Error()}
 		}
 	}
-	st := s.WorkspaceStore()
-	if st == nil {
+	stores := s.allWorkspaceStores()
+	if len(stores) == 0 {
 		return []SymbolInformation{}, nil
 	}
-	snap := st.Snapshot()
-	if snap == nil {
-		return []SymbolInformation{}, nil
-	}
-	matches := snap.SearchSymbols(p.Query, 200)
-	enc := s.PositionEncoding()
-	out := make([]SymbolInformation, 0, len(matches))
 
-	// Converters are built at most once per entry (keyed by entry pointer).
-	type convKey struct {
+	type dedupeKey struct {
+		uri        string
+		kind       SymbolKind
 		objectType string
-		id         int
+		objectID   int
+		name       string
+		line       int
 	}
-	converters := make(map[convKey]*Converter)
-	convertFor := func(objectType string, id int, raw []byte) *Converter {
-		key := convKey{objectType: objectType, id: id}
-		if conv, ok := converters[key]; ok {
+	seen := make(map[dedupeKey]bool)
+	hits := make([]workspaceSymbolHit, 0)
+	for _, st := range stores {
+		if st == nil {
+			continue
+		}
+		snap := st.Snapshot()
+		if snap == nil {
+			continue
+		}
+		for _, m := range snap.SearchSymbols(p.Query, maxWorkspaceSymbolResults) {
+			key := dedupeKey{
+				uri:        workspaceSymbolURI(m),
+				kind:       workspaceSymbolKind(m),
+				objectType: m.ObjectType,
+				objectID:   m.ObjectID,
+				name:       m.Name,
+				line:       m.Line,
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			hits = append(hits, workspaceSymbolHit{match: m, snap: snap})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		a, b := hits[i].match, hits[j].match
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if a.ObjectType != b.ObjectType {
+			return a.ObjectType < b.ObjectType
+		}
+		if a.ObjectID != b.ObjectID {
+			return a.ObjectID < b.ObjectID
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		if a.ContainerName != b.ContainerName {
+			return a.ContainerName < b.ContainerName
+		}
+		if a.Line != b.Line {
+			return a.Line < b.Line
+		}
+		return workspaceSymbolURI(a) < workspaceSymbolURI(b)
+	})
+	if len(hits) > maxWorkspaceSymbolResults {
+		hits = hits[:maxWorkspaceSymbolResults]
+	}
+
+	enc := s.PositionEncoding()
+	out := make([]SymbolInformation, 0, len(hits))
+	converters := make(map[*workspace.Entry]*Converter)
+	convertFor := func(entry *workspace.Entry, raw []byte) *Converter {
+		if conv, ok := converters[entry]; ok {
 			return conv
 		}
 		conv := NewConverter(string(raw), enc)
-		converters[key] = conv
+		converters[entry] = conv
 		return conv
 	}
-
-	for _, m := range matches {
-		uri := m.URI
-		if uri == "" && m.Path != "" {
-			uri = PathToFileURI(m.Path)
-		}
-		kind := SymbolKindClass
-		if m.Kind == "procedure" {
-			kind = SymbolKindMethod
-		}
+	for _, hit := range hits {
+		m := hit.match
+		uri := workspaceSymbolURI(m)
+		kind := workspaceSymbolKind(m)
 		rng := workspaceSymbolRange(m.Line, m.Start, m.End)
-		if entry := snap.Entry(m.ObjectType, m.ObjectID); entry != nil && len(entry.Raw) > 0 {
-			conv := convertFor(m.ObjectType, m.ObjectID, entry.Raw)
+		if entry := hit.snap.Entry(m.ObjectType, m.ObjectID); entry != nil && len(entry.Raw) > 0 {
+			conv := convertFor(entry, entry.Raw)
 			bom := 0
 			if len(entry.Raw) >= 3 && entry.Raw[0] == 0xEF && entry.Raw[1] == 0xBB && entry.Raw[2] == 0xBF {
 				bom = 3

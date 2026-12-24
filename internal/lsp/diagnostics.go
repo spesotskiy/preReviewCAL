@@ -131,7 +131,9 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 }
 
 // ResolveConfig loads the effective configuration for docPath, applying any
-// initializationOptions.showFormatDiagnostics override from initialize.
+// initializationOptions.showFormatDiagnostics override from initialize. Each
+// document is resolved against its own (longest matching) workspace folder so
+// one root's config never leaks into another folder.
 func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	s.mu.Lock()
 	loader := s.configLoader
@@ -141,6 +143,9 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	s.mu.Unlock()
 	if loader == nil {
 		loader = LoadConfigFile
+	}
+	if docPath != "" {
+		root = s.workspaceFolderForPath(docPath)
 	}
 	loaded, err := loader(root, docPath)
 	if err != nil {
@@ -158,16 +163,20 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	return loaded, nil
 }
 
-func (s *Server) resolveLoadedConfig(snap DocumentSnapshot) LoadedConfig {
-	loaded, err := s.ResolveConfig(snap.Path)
+func (s *Server) resolveLoadedConfigForPath(docPath string) LoadedConfig {
+	loaded, err := s.ResolveConfig(docPath)
 	if err != nil {
-		s.log.Debug("lsp config load failed, using defaults", "uri", snap.URI, "err", err)
+		s.log.Debug("lsp config load failed, using defaults", "path", docPath, "err", err)
 		return LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}
 	}
 	if loaded.Config == nil {
 		loaded.Config = config.Default()
 	}
 	return loaded
+}
+
+func (s *Server) resolveLoadedConfig(snap DocumentSnapshot) LoadedConfig {
+	return s.resolveLoadedConfigForPath(snap.Path)
 }
 
 // EffectiveConfig returns a per-file analysis view of cfg: rules whose
@@ -220,7 +229,7 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 	effective := EffectiveConfig(cfg, matchPath)
 	// WITH and implicit Rec can depend on another open table. Run CAL013 in Tier-2
 	// for these documents so a schema edit refreshes the fix without duplicates.
-	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.WorkspaceStore() != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {
+	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.workspaceStoreForPath(snap.Path) != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {
 		effective.SetRuleEnabled(config.RuleTempPrefix, false)
 	}
 	if !showFormat {
