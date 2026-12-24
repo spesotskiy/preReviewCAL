@@ -359,3 +359,459 @@ func TestCodeMarkerCustomPatternAlignmentEndToEnd(t *testing.T) {
 		t.Fatalf("custom marker alignment not idempotent:\n%s", string(res2.Output))
 	}
 }
+
+func crlfLines(lines ...string) string {
+	return strings.Join(lines, "\r\n") + "\r\n"
+}
+
+func assertAnchoredExact(t *testing.T, body string, baseIndent int, changed map[int]bool, want string, wantChanged bool) {
+	t.Helper()
+	got, didChange := applyAnchoredIndentation(body, baseIndent, 2, false, changed)
+	if didChange != wantChanged {
+		t.Fatalf("applyAnchoredIndentation changed=%v, want %v\n--- GOT ---\n%s\n--- WANT ---\n%s", didChange, wantChanged, got, want)
+	}
+	if got != want {
+		t.Fatalf("applyAnchoredIndentation mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	got2, didChange2 := applyAnchoredIndentation(got, baseIndent, 2, false, changed)
+	if didChange2 || got2 != got {
+		t.Fatalf("applyAnchoredIndentation not idempotent (changed=%v):\n--- FIRST ---\n%s\n--- SECOND ---\n%s", didChange2, got, got2)
+	}
+}
+
+// Partial mode: inserting a new single-statement IF ... THEN above an existing
+// nested IF block must shift the three untouched wrapped lines by +2 and leave
+// everything before/after the wrapper byte-for-byte verbatim.
+func TestAnchoredIndentationPartialWrapperSingleIf(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF Something THEN BEGIN",
+		"        DoBefore();",
+		"        IF \"Account No.\" <> '' THEN",
+		"        IF \"IC Partner G/L Acc. No.\" <> '' THEN",
+		"          IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN",
+		"            ICGLAcount.TESTFIELD(Blocked,FALSE);",
+		"        DoAfter();",
+		"      END;",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF Something THEN BEGIN",
+		"        DoBefore();",
+		"        IF \"Account No.\" <> '' THEN",
+		"          IF \"IC Partner G/L Acc. No.\" <> '' THEN",
+		"            IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN",
+		"              ICGLAcount.TESTFIELD(Blocked,FALSE);",
+		"        DoAfter();",
+		"      END;",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{4: true}, want, true)
+
+	fullBody := crlfLines(
+		"    BEGIN",
+		"        DoBeforeFiller();",
+		"        DoBeforeFiller2();",
+		"        IF \"Account No.\" <> '' THEN",
+		"        IF \"IC Partner G/L Acc. No.\" <> '' THEN",
+		"          IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN",
+		"            ICGLAcount.TESTFIELD(Blocked,FALSE);",
+		"        DoAfter();",
+		"    END;",
+	)
+	fullWant := crlfLines(
+		"    BEGIN",
+		"        DoBeforeFiller();",
+		"        DoBeforeFiller2();",
+		"        IF \"Account No.\" <> '' THEN",
+		"          IF \"IC Partner G/L Acc. No.\" <> '' THEN",
+		"            IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN",
+		"              ICGLAcount.TESTFIELD(Blocked,FALSE);",
+		"        DoAfter();",
+		"    END;",
+	)
+	// Same check with a single-line IF...THEN wrapper in a parent BEGIN at indent 4.
+	assertAnchoredExact(t, fullBody, 4, map[int]bool{4: true}, fullWant, true)
+}
+
+// End-to-end ProcessDiff (ModePartial): the only changed line is the new
+// IF ... THEN wrapper; untouched wrapped lines must shift while CAL032 must not
+// touch spacing inside them and surrounding lines must stay verbatim.
+func TestProcessDiffPartialWrapperSingleIf(t *testing.T) {
+	base := `OBJECT Codeunit 50100 Wrapper Test
+{
+  OBJECT-PROPERTIES
+  {
+    Date=25.12.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE RunCheck@1();
+    BEGIN
+      IF Something THEN BEGIN
+        DoBefore();
+        IF "IC Partner G/L Acc. No." <> '' THEN
+          IF ICGLAcount.GET("IC Partner G/L Acc. No.") THEN
+            ICGLAcount.TESTFIELD(Blocked,FALSE);
+        DoAfter();
+      END;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	modified := strings.Replace(base,
+		"        IF \"IC Partner G/L Acc. No.\" <> '' THEN",
+		"        IF \"Account No.\" <> '' THEN\n        IF \"IC Partner G/L Acc. No.\" <> '' THEN", 1)
+	want := strings.Replace(modified,
+		"        IF \"IC Partner G/L Acc. No.\" <> '' THEN\n          IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN\n            ICGLAcount.TESTFIELD(Blocked,FALSE);",
+		"          IF \"IC Partner G/L Acc. No.\" <> '' THEN\n            IF ICGLAcount.GET(\"IC Partner G/L Acc. No.\") THEN\n              ICGLAcount.TESTFIELD(Blocked,FALSE);", 1)
+
+	cfg := config.Default()
+	cfg.Diff.MaxOldFunctionLines = 3
+	res, err := ProcessDiff([]byte(base), []byte(modified), cfg, testWorkspace(t))
+	if err != nil {
+		t.Fatalf("ProcessDiff: %v", err)
+	}
+	if string(res.Output) != want {
+		t.Fatalf("ProcessDiff partial wrapper mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", string(res.Output), want)
+	}
+	if !strings.Contains(string(res.Output), "ICGLAcount.TESTFIELD(Blocked,FALSE);") {
+		t.Fatalf("CAL032 must not touch spacing inside untouched wrapped line:\n%s", string(res.Output))
+	}
+}
+
+// Partial mode: a new IF ... THEN BEGIN ... END; wrapper around several
+// untouched statements (nested IF, comment, empty line) shifts every line
+// inside BEGIN..END; by +2 and keeps outside lines verbatim.
+func TestAnchoredIndentationPartialWrapperBeginEndBlock(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN BEGIN",
+		"      DoStep1();",
+		"      // keep comment",
+		"",
+		"      IF OldCond THEN",
+		"        DoOld();",
+		"      DoStep2();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN BEGIN",
+		"        DoStep1();",
+		"        // keep comment",
+		"",
+		"        IF OldCond THEN",
+		"          DoOld();",
+		"        DoStep2();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true, 10: true}, want, true)
+}
+
+// Partial mode: a new single-statement IF ... THEN wrapper above an untouched
+// BEGIN ... END; block shifts BEGIN, its body and END; by +2; following code
+// stays verbatim.
+func TestAnchoredIndentationPartialWrapperOverExistingBeginEnd(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN",
+		"      BEGIN",
+		"        DoInner();",
+		"        IF Old THEN",
+		"          DoOld();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN",
+		"        BEGIN",
+		"          DoInner();",
+		"          IF Old THEN",
+		"            DoOld();",
+		"        END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}
+
+// Partial mode: REPEAT ... UNTIL wrapper shifts its untouched body by +2 while
+// UNTIL and following code stay outside the active wrapper.
+func TestAnchoredIndentationPartialWrapperRepeatUntil(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      REPEAT",
+		"      DoStep1();",
+		"      IF OldCond THEN",
+		"        DoOld();",
+		"      DoStep2();",
+		"      UNTIL Done;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      REPEAT",
+		"        DoStep1();",
+		"        IF OldCond THEN",
+		"          DoOld();",
+		"        DoStep2();",
+		"      UNTIL Done;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}
+
+// Partial mode: WITH ... DO BEGIN ... END; wrapper shifts its untouched body
+// by +2 and leaves following code untouched.
+func TestAnchoredIndentationPartialWrapperWithDoBegin(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      WITH Rec DO BEGIN",
+		"      DoStep1();",
+		"      IF OldCond THEN",
+		"        DoOld();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      WITH Rec DO BEGIN",
+		"        DoStep1();",
+		"        IF OldCond THEN",
+		"          DoOld();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true, 7: true}, want, true)
+}
+
+// Partial mode: FOR ... DO wrapper shifts its untouched single-statement body
+// by +2 and leaves following code untouched.
+func TestAnchoredIndentationPartialWrapperForDo(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      FOR I := 1 TO 10 DO",
+		"      DoStep1();",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      FOR I := 1 TO 10 DO",
+		"        DoStep1();",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}
+
+// Partial mode negative: editing the condition of an existing IF ... THEN BEGIN
+// must NOT reformat its untouched body, even if legacy lines inside are
+// misaligned.
+func TestAnchoredIndentationPartialNoReindentEditedIfBegin(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF A AND B THEN BEGIN",
+		"        DoFirst();",
+		"          LegacyMisaligned();",
+		"        DoLast();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{2: true}, body, false)
+}
+
+// Partial mode negative: editing the condition of an existing single-statement
+// IF must NOT touch an already indented (or more indented) untouched body line.
+func TestAnchoredIndentationPartialNoReindentEditedSingleIf(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF A AND B THEN",
+		"          DoWork();",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{2: true}, body, false)
+}
+
+// Partial mode negative: adding a regular statement ending with ';' before an
+// existing block must not touch the existing block.
+func TestAnchoredIndentationPartialNoReindentPlainStatement(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"        NewStmt();",
+		"      IF Old THEN",
+		"        DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      NewStmt();",
+		"      IF Old THEN",
+		"        DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}
+
+// Partial mode: {...} block comments inside a newly wrapped body are never
+// modified, while regular comments and code inside the wrapper shift by +2.
+func TestAnchoredIndentationPartialWrapperPreservesBlockComment(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN BEGIN",
+		"      // old comment",
+		"      {",
+		"          block line one;",
+		"        block line two;",
+		"      }",
+		"      DoWork();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      DoBefore();",
+		"      IF Wrap THEN BEGIN",
+		"        // old comment",
+		"      {",
+		"          block line one;",
+		"        block line two;",
+		"      }",
+		"        DoWork();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true, 10: true}, want, true)
+}
+
+// Partial mode: a new changed multiline IF condition propagates its changed
+// opener through the THEN line and shifts the untouched body by +2.
+func TestAnchoredIndentationPartialWrapperMultilineIf(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF A AND",
+		"        B THEN",
+		"      DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF A AND",
+		"         B THEN",
+		"        DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{2: true, 3: true}, want, true)
+}
+
+// Partial mode: a changed END ELSE BEGIN line opens a new body frame whose
+// untouched content shifts by +2, and following code stays verbatim.
+func TestAnchoredIndentationPartialWrapperEndElseBegin(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF A THEN BEGIN",
+		"        DoA();",
+		"      END ELSE BEGIN",
+		"      DoOld();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF A THEN BEGIN",
+		"        DoA();",
+		"      END ELSE BEGIN",
+		"        DoOld();",
+		"      END;",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{4: true}, want, true)
+}
+
+// Partial mode: two changed single-statement wrappers inserted in a row both
+// activate so the untouched body shifts by +4 and the rest stays verbatim.
+func TestAnchoredIndentationPartialTwoChangedWrappers(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN",
+		"      IF Inner THEN",
+		"      DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN",
+		"        IF Inner THEN",
+		"          DoOld();",
+		"      DoAfter();",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{2: true, 3: true}, want, true)
+}
+
+// Partial mode: an untouched outer misindented END; closing an outer BEGIN
+// after a newly wrapped single statement without trailing ';' must stay verbatim.
+func TestAnchoredIndentationPartialOuterEndAfterNoSemiChild(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN BEGIN",
+		"        IF Guard THEN",
+		"        DoOld()",
+		"          END;",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF Outer THEN BEGIN",
+		"        IF Guard THEN",
+		"          DoOld()",
+		"          END;",
+		"    END;",
+	)
+	assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+}

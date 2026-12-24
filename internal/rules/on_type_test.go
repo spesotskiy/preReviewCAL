@@ -320,6 +320,147 @@ func TestFormatOnTypeTokenIdentifiers(t *testing.T) {
 	}
 }
 
+func TestFormatOnTypeFirstTokenColumnZero(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	nested := func(line string) string {
+		return onTypeDefaultProc("      IF X THEN BEGIN", "        X := 1;", line, "      END;")
+	}
+	cases := []struct {
+		name      string
+		line      string
+		ch        string
+		wantLine  string
+		wantEdits int
+	}{
+		{"if space", "if|", " ", "        IF ", 1},
+		{"if lparen", "if|", "(", "        IF(", 1},
+		{"while lparen", "while|", "(", "        WHILE(", 1},
+		{"for space", "for|", " ", "        FOR ", 1},
+		{"repeat space", "repeat|", " ", "        REPEAT ", 1},
+		{"IF already uppercase inserts indent only", "IF|", " ", "        IF ", 1},
+		{"message lparen", "message|", "(", "        MESSAGE(", 1},
+		{"cust dot combines casing and indent", "cust|", ".", "        Cust.", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := nested(tc.line)
+			wantBody := nested(tc.wantLine)
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, tc.ch, wantBody)
+			if len(edits) != tc.wantEdits {
+				t.Fatalf("got %d edits, want %d: %+v", len(edits), tc.wantEdits, edits)
+			}
+		})
+	}
+
+	t.Run("IF already uppercase is a pure insertion", func(t *testing.T) {
+		edits := runOnTypeBodyCase(t, cfg, ws, "\n", nested("IF|"), " ", nested("        IF "))
+		if len(edits) != 1 || edits[0].Start != edits[0].End || edits[0].NewText != "        " {
+			t.Fatalf("want one insertion of 8 spaces, got %+v", edits)
+		}
+	})
+
+	t.Run("else aligns under if", func(t *testing.T) {
+		body := onTypeDefaultProc("      IF X THEN", "        X := 1;", "else|")
+		want := onTypeDefaultProc("      IF X THEN", "        X := 1;", "      ELSE ")
+		if edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, " ", want); len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("begin indented as single statement of if", func(t *testing.T) {
+		body := onTypeDefaultProc("      IF X THEN", "begin|")
+		want := onTypeDefaultProc("      IF X THEN", "        BEGIN ")
+		if edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, " ", want); len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("var header at column zero", func(t *testing.T) {
+		body := "var|\n      x : Integer;\n"
+		want := "    VAR \n      x : Integer;\n"
+		if edits := runOnTypeBodyCase(t, cfg, ws, "\n", body, " ", want); len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+	})
+
+	t.Run("var indent without keyword casing is a pure insertion", func(t *testing.T) {
+		noCasing := onTypeConfig()
+		noCasing.SetRuleEnabled(config.RuleKeywordCasing, false)
+		edits := runOnTypeBodyCase(t, noCasing, ws, "\n", "var|\n      x : Integer;\n", " ", "    var \n      x : Integer;\n")
+		if len(edits) != 1 || edits[0].Start != edits[0].End || edits[0].NewText != "    " {
+			t.Fatalf("want one insertion of 4 spaces, got %+v", edits)
+		}
+	})
+
+	t.Run("CAL030 disabled keeps column zero", func(t *testing.T) {
+		noIndent := onTypeConfig()
+		noIndent.SetRuleEnabled(config.RuleIndentation, false)
+		edits := runOnTypeBodyCase(t, noIndent, ws, "\n", nested("if|"), " ", nested("IF "))
+		if len(edits) != 1 || edits[0].NewText != "IF" {
+			t.Fatalf("want casing-only edit, got %+v", edits)
+		}
+	})
+
+	t.Run("first trigger line without VAR keeps no indent", func(t *testing.T) {
+		tpl := `OBJECT Codeunit 50001 OnType Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=BEGIN if|
+    END;
+  }
+  CODE
+  {
+  }
+}
+`
+		markerIdx := strings.Index(tpl, "|")
+		raw := tpl[:markerIdx] + " " + tpl[markerIdx+1:]
+		want := strings.Replace(tpl, "OnRun=BEGIN if|", "OnRun=BEGIN IF ", 1)
+		obj, err := objectfile.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edits := FormatOnType(obj, markerIdx+1, " ", cfg, ws)
+		validateOnTypeEdits(t, raw, edits)
+		if len(edits) != 1 {
+			t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+		}
+		if out := string(ApplyTextEditsBytes([]byte(raw), edits)); out != want {
+			t.Fatalf("output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+		}
+	})
+
+	negatives := []struct {
+		name      string
+		body      string
+		ch        string
+		want      string
+		wantEdits int
+	}{
+		{"leading spaces keep current indent", nested("  if|"), " ", nested("  IF "), 1},
+		{"second token on line is not indented", nested("X := 1; if|"), " ", nested("X := 1; IF "), 1},
+		{"line comment at column zero", nested("// if|"), " ", nested("// if "), 0},
+		{"block comment at column zero", nested("{ if| }"), " ", nested("{ if  }"), 0},
+	}
+	for _, tc := range negatives {
+		t.Run(tc.name, func(t *testing.T) {
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, tc.ch, tc.want)
+			if len(edits) != tc.wantEdits {
+				t.Fatalf("got %d edits, want %d: %+v", len(edits), tc.wantEdits, edits)
+			}
+		})
+	}
+}
+
 func TestFormatOnTypeSemicolonBody(t *testing.T) {
 	cfg := onTypeConfig()
 	ws := onTypeWorkspace(t, cfg)

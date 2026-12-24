@@ -301,14 +301,45 @@ func formatOnTypeTokenInBody(obj *objectfile.ObjectFile, area *onTypeArea, trigg
 	if ed == nil && cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
 		ed = identifierCasingEditForToken(tokens, tokIdx, area.scope)
 	}
+	indent := firstTokenLineIndent(body, tokens, tok, area, cfg)
 	if ed == nil {
-		return nil
+		if indent == "" {
+			return nil
+		}
+		return []TextEdit{{Start: area.rawStart + tok.Start, End: area.rawStart + tok.Start, NewText: indent}}
 	}
 	return []TextEdit{{
-		Start:   area.rawStart + ed.start,
-		End:     area.rawStart + ed.end,
-		NewText: ed.newText,
+		Start:   area.rawStart + tok.Start,
+		End:     area.rawStart + tok.End,
+		NewText: indent + ed.newText,
 	}}
+}
+
+// firstTokenLineIndent returns the CAL030 indentation for tok when it is the
+// first token typed on a line that starts at column 0. Lines with leading
+// whitespace or with another token before tok are left alone, so "" is returned.
+func firstTokenLineIndent(body string, tokens []cal.Token, tok cal.Token, area *onTypeArea, cfg *config.Config) string {
+	if !cfg.IsRuleEnabled(config.RuleIndentation) {
+		return ""
+	}
+	if tok.Start != strings.LastIndexByte(body[:tok.Start], '\n')+1 {
+		return ""
+	}
+	if tok.Line == 1 && area.firstLineNoIndent {
+		return ""
+	}
+	var toks []cal.Token
+	if strings.IndexByte(body, '{') != -1 {
+		toks = tokens
+	}
+	markerRE, _ := cfg.Comments.Patterns()
+	res, _ := indentCodeBodyWithTokens(body, toks, area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, map[int]bool{tok.Line: true}, markerRE)
+	resLines := splitLinesKeepEOL(res)
+	if tok.Line < 1 || tok.Line > len(resLines) {
+		return ""
+	}
+	resText, _ := splitLineEOL(resLines[tok.Line-1])
+	return strings.Repeat(" ", countLeadingSpaces(resText))
 }
 
 func keywordCasingEditForToken(tokens []cal.Token, i int, ch string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *textEdit {
@@ -444,9 +475,6 @@ func formatOnTypeTokenInHeader(obj *objectfile.ObjectFile, area *onTypeArea, tri
 }
 
 func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, cfg *config.Config) []TextEdit {
-	if !cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		return nil
-	}
 	s := obj.Raw[area.rawStart:area.rawEnd]
 	tokens := cal.Lex(s)
 	pos := triggerStart - area.rawStart
@@ -496,11 +524,26 @@ func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, trigg
 		codeToks = append(codeToks, t)
 	}
 	if len(codeToks) == 1 && codeToks[0].IsWord("VAR") && codeToks[0].Start == ltok.Start {
-		upper := strings.ToUpper(ltok.Text)
-		if ltok.Text == upper {
+		newText := ltok.Text
+		if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
+			newText = strings.ToUpper(ltok.Text)
+		}
+		indent := ""
+		if ltok.Start == 0 && cfg.IsRuleEnabled(config.RuleIndentation) && area.baseIndent > 0 && !(lineNo == 1 && area.firstLineNoIndent) {
+			indent = strings.Repeat(" ", area.baseIndent)
+		}
+		if newText == ltok.Text && indent == "" {
 			return nil
 		}
-		return []TextEdit{{Start: area.rawStart + lineStart + ltok.Start, End: area.rawStart + lineStart + ltok.End, NewText: upper}}
+		start := area.rawStart + lineStart + ltok.Start
+		if newText == ltok.Text {
+			return []TextEdit{{Start: start, End: start, NewText: indent}}
+		}
+		return []TextEdit{{Start: start, End: area.rawStart + lineStart + ltok.End, NewText: indent + newText}}
+	}
+
+	if !cfg.IsRuleEnabled(config.RuleKeywordCasing) {
+		return nil
 	}
 
 	// Declaration line: only uppercase declaration keywords AFTER ':'.

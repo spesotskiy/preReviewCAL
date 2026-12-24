@@ -38,3 +38,4 @@
 - [ ] (`t3/scope-reference-search-workspace-folder`) Проверить изоляцию multi-root `workspaceFolders`, границу `.prereviewcal.json` / `symbolsDir` и пропуск скрытых каталогов (`.cline`, `.git`, `.prereviewcal`) при открытии нескольких папок в Zed.
 - [ ] (`t3/cal063-recordid-get`) Проверить, что на одноаргументном `Record.GET(RecordID)` в Zed не показывается ложная inlay-подсказка первого поля первичного ключа.
 - [ ] (`t3/on-type-formatting-engine`) Проверить `textDocument/onTypeFormatting` (`CAL033`/`CAL012` по `" "`, `"("`, `")"`, `"."`, `","`, `":"` и `CAL032`/`CAL030`/`;;` по `";"` и `"\n"`) и отключение через `lsp.formatOnType: false` в Zed.
+- [ ] (`t3/partial-wrapper-reindent`) Проверить автоотступ первого токена новой строки с колонки 0 в `textDocument/onTypeFormatting` (`if `, `cust.`) и сдвиг обёрнутого блока под новым `IF`/`BEGIN` в `ModePartial` при форматировании/сохранении в Zed.

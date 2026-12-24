@@ -250,6 +250,34 @@ func TestOnTypeFormattingTokenTriggers(t *testing.T) {
 	}
 }
 
+func TestOnTypeFormattingFirstTokenColumnZero(t *testing.T) {
+	cases := []struct {
+		name, line, ch string
+		want           FormattingTextEdit
+		wantLine       string
+	}{
+		{"keyword replaces token with indent", "if ", " ", onTypeEdit(onTypeBodyLine, 0, 2, "      IF"), "      IF "},
+		{"uppercase keyword gets indent insert", "IF ", " ", onTypeEdit(onTypeBodyLine, 0, 0, "      "), "      IF "},
+		{"record combines casing and indent", "cust.", ".", onTypeEdit(onTypeBodyLine, 0, 4, "      Cust"), "      Cust."},
+	}
+	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50600 - OnType.txt"))
+	for _, tc := range cases {
+		for _, enc := range formattingEncodings {
+			t.Run(tc.name+"/"+string(enc), func(t *testing.T) {
+				text := onTypeDoc(onTypeBody(tc.line), "\n")
+				s := newOnTypeServer(uri, text, enc, config.Default())
+				pos := onTypeCursor(t, text, tc.line, enc)
+				wantText := onTypeDoc(onTypeBody(tc.wantLine), "\n")
+				onTypeCheck(t, s, uri, text, enc, pos, tc.ch, []FormattingTextEdit{tc.want}, wantText)
+
+				s = newOnTypeServer(uri, wantText, enc, config.Default())
+				wantPos := onTypeCursor(t, wantText, tc.wantLine, enc)
+				onTypeCheck(t, s, uri, wantText, enc, wantPos, tc.ch, []FormattingTextEdit{}, wantText)
+			})
+		}
+	}
+}
+
 func TestOnTypeFormattingSemicolonAndNewline(t *testing.T) {
 	cases := []struct {
 		name     string
