@@ -718,20 +718,53 @@ func TestEmptyStatementNestedIfChain(t *testing.T) {
 	}
 }
 
-func TestEmptyStatementNegativeCases(t *testing.T) {
+func TestImplicitEmptyStatementBeforeBlockClosers(t *testing.T) {
 	cases := []struct {
-		name    string
-		body    string
-		wantMsg string
+		name string
+		body string
 	}{
-		{"if then end missing statement", "IF Cond THEN END;", "expected statement after THEN"},
-		{"if then before end missing statement", "IF Cond THEN", "expected statement after THEN"},
-		{"if then invalid token", "IF Cond THEN ) ;", "expected statement after THEN"},
-		{"if assignment missing expression", "IF Cond THEN A := ;", "expected expression after assignment operator"},
-		{"while do end missing statement", "WHILE Cond DO END;", "expected statement after DO"},
-		{"while do invalid token", "WHILE Cond DO ) ;", "expected statement after DO"},
-		{"for do before end missing statement", "FOR I := 1 TO 10 DO", "expected statement after DO"},
-		{"missing semicolon between statements", "IF Cond THEN A := 1 B := 2;", "missing ';' after statement"},
+		{
+			name: "if then followed by commented line before END",
+			body: "      _DFNStageList.LOOKUPMODE(TRUE);\r\n" +
+				"      IF _DFNStageList.RUNMODAL = ACTION::LookupOK THEN\r\n" +
+				"        //\"Stage Delete App. Payment\" := _DFNStageList.ReturnMarked; вернуть",
+		},
+		{
+			name: "if codeunit run then before END without semicolon",
+			body: "      IF Codeunit.RUN() THEN",
+		},
+		{
+			name: "if then empty before ELSE",
+			body: "      IF Cond THEN\r\n      ELSE\r\n        DoFallback();",
+		},
+		{
+			name: "if else empty before END",
+			body: "      IF Cond THEN\r\n        DoWork()\r\n      ELSE",
+		},
+		{
+			name: "if then empty before UNTIL in REPEAT",
+			body: "      REPEAT\r\n        IF Codeunit.RUN() THEN\r\n      UNTIL Done;",
+		},
+		{
+			name: "nested if then empty before ELSE",
+			body: "      IF A THEN\r\n        IF B THEN\r\n        ELSE\r\n          C();",
+		},
+		{
+			name: "while do empty before END",
+			body: "      WHILE Rec.NEXT <> 0 DO",
+		},
+		{
+			name: "for do empty before END",
+			body: "      FOR I := 1 TO 10 DO",
+		},
+		{
+			name: "foreach do empty before END",
+			body: "      FOREACH Item IN List DO",
+		},
+		{
+			name: "with do empty before END",
+			body: "      WITH Rec DO",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -741,6 +774,68 @@ func TestEmptyStatementNegativeCases(t *testing.T) {
 				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
 			}
 			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) != 0 {
+				t.Fatalf("expected zero diagnostics, got %+v", tree.Diagnostics)
+			}
+			if len(tree.Root.FindAll(KindMissing)) != 0 || len(tree.Root.FindAll(KindError)) != 0 {
+				t.Fatalf("unexpected Missing/Error nodes")
+			}
+			if len(tree.Root.FindAll(KindEmptyStmt)) == 0 {
+				t.Fatalf("expected at least one KindEmptyStmt node")
+			}
+		})
+	}
+}
+
+func TestEmptyStatementNegativeCases(t *testing.T) {
+	cases := []struct {
+		name    string
+		src     string
+		wantMsg string
+	}{
+		{
+			name:    "if then unclosed block before brace",
+			src:     emptyStmtPrefix + "IF Cond THEN\r\n  }\r\n}\r\n",
+			wantMsg: "expected statement after THEN",
+		},
+		{
+			name:    "if then invalid token",
+			src:     emptyStmtPrefix + "IF Cond THEN ) ;" + emptyStmtSuffix,
+			wantMsg: "expected statement after THEN",
+		},
+		{
+			name:    "if else invalid token",
+			src:     emptyStmtPrefix + "IF Cond THEN A := 1 ELSE ) ;" + emptyStmtSuffix,
+			wantMsg: "expected statement after ELSE",
+		},
+		{
+			name:    "if assignment missing expression",
+			src:     emptyStmtPrefix + "IF Cond THEN A := ;" + emptyStmtSuffix,
+			wantMsg: "expected expression after assignment operator",
+		},
+		{
+			name:    "while do invalid token",
+			src:     emptyStmtPrefix + "WHILE Cond DO ) ;" + emptyStmtSuffix,
+			wantMsg: "expected statement after DO",
+		},
+		{
+			name:    "for do unclosed block before next procedure",
+			src:     emptyStmtPrefix + "FOR I := 1 TO 10 DO\r\n    PROCEDURE Next@2();\r\n    BEGIN\r\n    END;\r\n  }\r\n}\r\n",
+			wantMsg: "expected statement after DO",
+		},
+		{
+			name:    "missing semicolon between statements",
+			src:     emptyStmtPrefix + "IF Cond THEN A := 1 B := 2;" + emptyStmtSuffix,
+			wantMsg: "missing ';' after statement",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := Parse([]byte(tc.src))
+			if tree.Render() != tc.src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), tc.src)
+			}
+			assertTreeInvariants(t, tc.src, tree)
 			if len(tree.Diagnostics) == 0 {
 				t.Fatalf("expected syntax diagnostics, got none")
 			}

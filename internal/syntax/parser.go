@@ -2402,6 +2402,32 @@ func isAssignOp(k TokenKind) bool {
 	return k == TokAssign || k == TokPlusAssign || k == TokMinusAssign || k == TokMulAssign || k == TokDivAssign
 }
 
+// parseClauseBody parses the single statement body after THEN, ELSE, or DO.
+// In C/AL (as in Pascal), an empty statement requires no ';' immediately before
+// END, ELSE, or UNTIL (for example `IF Codeunit.RUN() THEN` at the end of a
+// BEGIN..END block, or `IF Cond THEN ELSE Fallback();`). Any other non-statement
+// token (such as ')', '}', EOF, or a new PROCEDURE) still reports a missing
+// statement diagnostic.
+func (p *parser) parseClauseBody(afterKeyword string) (*Node, bool) {
+	if body, semi := p.parseStatement(); body != nil {
+		return body, semi
+	}
+	n := p.peek()
+	if n.IsWord("END") || n.IsWord("ELSE") || n.IsWord("UNTIL") {
+		pos := n.Start
+		if len(p.toks) > 0 {
+			pos = p.toks[len(p.toks)-1].End
+		}
+		return &Node{Kind: KindEmptyStmt, Start: pos, End: pos}, false
+	}
+	pos := len(p.raw)
+	if n.Kind != TokEOF {
+		pos = n.Start
+	}
+	p.diagMissing(pos, "expected statement after "+afterKeyword)
+	return p.missingNode(pos, "statement"), false
+}
+
 func (p *parser) parseIfStmt() (*Node, bool) {
 	mark := p.markNode()
 	p.consume() // IF
@@ -2418,33 +2444,14 @@ func (p *parser) parseIfStmt() (*Node, bool) {
 		p.diagMissing(pos, "expected 'THEN' in IF statement")
 		children = append(children, p.missingNode(pos, "THEN"))
 	}
-	body, bodySemi := p.parseStatement()
-	if body != nil {
-		children = append(children, body)
-	} else {
-		pos := len(p.raw)
-		if n := p.peek(); n.Kind != TokEOF {
-			pos = n.Start
-		}
-		p.diagMissing(pos, "expected statement after THEN")
-		children = append(children, p.missingNode(pos, "statement"))
-	}
+	body, bodySemi := p.parseClauseBody("THEN")
+	children = append(children, body)
 	consumedSemi := bodySemi
 	if !consumedSemi && p.peek().IsWord("ELSE") {
 		p.consume()
-		alt, altSemi := p.parseStatement()
-		if alt != nil {
-			children = append(children, alt)
-			consumedSemi = altSemi
-		} else {
-			consumedSemi = false
-			pos := len(p.raw)
-			if n := p.peek(); n.Kind != TokEOF {
-				pos = n.Start
-			}
-			p.diagMissing(pos, "expected statement after ELSE")
-			children = append(children, p.missingNode(pos, "statement"))
-		}
+		alt, altSemi := p.parseClauseBody("ELSE")
+		children = append(children, alt)
+		consumedSemi = altSemi
 	}
 	return p.finishNode(KindIfStmt, mark, "", children...), consumedSemi
 }
@@ -2517,18 +2524,8 @@ func (p *parser) parseWhileStmt() (*Node, bool) {
 		p.diagMissing(pos, "expected 'DO' in WHILE statement")
 		children = append(children, p.missingNode(pos, "DO"))
 	}
-	body, bodySemi := p.parseStatement()
-	if body != nil {
-		children = append(children, body)
-	} else {
-		bodySemi = false
-		pos := len(p.raw)
-		if n := p.peek(); n.Kind != TokEOF {
-			pos = n.Start
-		}
-		p.diagMissing(pos, "expected statement after DO")
-		children = append(children, p.missingNode(pos, "statement"))
-	}
+	body, bodySemi := p.parseClauseBody("DO")
+	children = append(children, body)
 	return p.finishNode(KindWhileStmt, mark, "", children...), bodySemi
 }
 
@@ -2597,19 +2594,8 @@ func (p *parser) parseForStmt() (*Node, bool) {
 		p.diagMissing(n.Start, "expected DO in FOR statement")
 		children = append(children, p.missingNode(n.Start, "DO"))
 	}
-	body, bodySemi := p.parseStatement()
-	if body != nil {
-		children = append(children, body)
-	} else {
-		bodySemi = false
-		n := p.peek()
-		pos := len(p.raw)
-		if n.Kind != TokEOF {
-			pos = n.Start
-		}
-		p.diagMissing(pos, "expected statement after DO")
-		children = append(children, p.missingNode(pos, "statement"))
-	}
+	body, bodySemi := p.parseClauseBody("DO")
+	children = append(children, body)
 	return p.finishNode(KindForStmt, mark, "", children...), bodySemi
 }
 
@@ -2639,19 +2625,8 @@ func (p *parser) parseForEachStmt() (*Node, bool) {
 		p.diagMissing(n.Start, "expected 'DO' in FOREACH statement")
 		children = append(children, p.missingNode(n.Start, "DO"))
 	}
-	body, bodySemi := p.parseStatement()
-	if body != nil {
-		children = append(children, body)
-	} else {
-		bodySemi = false
-		n := p.peek()
-		pos := len(p.raw)
-		if n.Kind != TokEOF {
-			pos = n.Start
-		}
-		p.diagMissing(pos, "expected statement after DO")
-		children = append(children, p.missingNode(pos, "statement"))
-	}
+	body, bodySemi := p.parseClauseBody("DO")
+	children = append(children, body)
 	return p.finishNode(KindForStmt, mark, "", children...), bodySemi
 }
 
@@ -2671,19 +2646,8 @@ func (p *parser) parseWithStmt() (*Node, bool) {
 		p.diagMissing(pos, "expected 'DO' in WITH statement")
 		children = append(children, p.missingNode(pos, "DO"))
 	}
-	body, bodySemi := p.parseStatement()
-	if body != nil {
-		children = append(children, body)
-	} else {
-		bodySemi = false
-		n := p.peek()
-		pos := len(p.raw)
-		if n.Kind != TokEOF {
-			pos = n.Start
-		}
-		p.diagMissing(pos, "expected statement after DO")
-		children = append(children, p.missingNode(pos, "statement"))
-	}
+	body, bodySemi := p.parseClauseBody("DO")
+	children = append(children, body)
 	return p.finishNode(KindWithStmt, mark, "", children...), bodySemi
 }
 
