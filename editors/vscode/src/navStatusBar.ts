@@ -1,10 +1,31 @@
 import type { StatusBarAlignment } from "vscode";
+import {
+  buildNavDbUri,
+  navDbScheme,
+  type NavDbContentProvider,
+  type NavDbUriBuilder,
+  type NavDbUriLike,
+} from "./navDbContentProvider";
+
+export { navDbScheme };
 
 export const navStatusNotificationMethod = "prereviewcal/navObjectStatus";
 export const navFocusNotificationMethod = "prereviewcal/navFocus";
+export const navExportObjectRequestMethod = "prereviewcal/navExportObject";
 export const navCompileCommand = "prereviewcal.finsql.compile";
 export const navRefreshCommand = "prereviewcal.nav.refreshStatus";
+export const navExportToFileCommand = "prereviewcal.nav.exportToFile";
 export const navStatusMenuCommand = "prereviewcal.navStatusMenu";
+
+export interface NavExportObjectResult {
+  uri: string;
+  objectType: string;
+  objectId: number;
+  text: string;
+  hash: string;
+  rowVersion?: string;
+  written?: boolean;
+}
 
 export type NavStatusState = "ok" | "uncompiled" | "not_in_db" | "offline" | "loading";
 export type NavSyncState = "match" | "diff" | "checking" | "unknown";
@@ -50,7 +71,7 @@ export interface NavStatusBarItem {
 
 export interface NavQuickPickItem {
   label: string;
-  action: "compile" | "refresh";
+  action: "compile" | "diff" | "export" | "refresh";
 }
 
 export interface NavStatusVscodeApi {
@@ -70,6 +91,8 @@ export interface NavStatusVscodeApi {
 export interface NavStatusCallbacks {
   sendFocus(uri: string): void;
   compile(uri: string): void | Promise<unknown>;
+  diffWithNav(uri: string): void | Promise<unknown>;
+  exportFromNav(uri: string): void | Promise<unknown>;
   refreshStatus(uri?: string): void | Promise<unknown>;
   platform?: NodeJS.Platform;
 }
@@ -86,6 +109,7 @@ export interface NavStatusController {
   handleActiveEditorChange(editor: NavEditorLike | undefined): void;
   handleWindowStateChange(state: { focused: boolean }): void;
   notifyCurrentFocus(): void;
+  getStatus(uri: string): NavObjectStatusNotification | undefined;
   openMenu(): Promise<void>;
   reset(): void;
   dispose(): void;
@@ -271,6 +295,10 @@ export function createNavStatusController(
       notifyFocusForEditor(vscodeApi.window.activeTextEditor);
     },
 
+    getStatus(uri: string): NavObjectStatusNotification | undefined {
+      return statuses.get(canonicalUriKey(uri, platform));
+    },
+
     async openMenu(): Promise<void> {
       const active = vscodeApi.window.activeTextEditor;
       if (!isCalFileEditor(active)) {
@@ -278,15 +306,29 @@ export function createNavStatusController(
       }
       const uri = active.document.uri.toString();
       const status = statuses.get(canonicalUriKey(uri, platform));
-      const items: NavQuickPickItem[] = status?.state === "offline"
-        ? [
+      let items: NavQuickPickItem[];
+      if (status?.state === "offline") {
+        items = [
           { label: "$(refresh) Refresh NAV DB Status (Retry)", action: "refresh" },
           { label: "$(play) Compile in NAV", action: "compile" },
-        ]
-        : [
+          { label: "$(diff) Diff with NAV DB", action: "diff" },
+          { label: "$(cloud-download) Export from NAV to repo", action: "export" },
+        ];
+      } else if (status?.syncState === "diff") {
+        items = [
+          { label: "$(diff) Diff with NAV DB", action: "diff" },
           { label: "$(play) Compile in NAV", action: "compile" },
+          { label: "$(cloud-download) Export from NAV to repo", action: "export" },
           { label: "$(refresh) Refresh NAV DB Status", action: "refresh" },
         ];
+      } else {
+        items = [
+          { label: "$(play) Compile in NAV", action: "compile" },
+          { label: "$(diff) Diff with NAV DB", action: "diff" },
+          { label: "$(cloud-download) Export from NAV to repo", action: "export" },
+          { label: "$(refresh) Refresh NAV DB Status", action: "refresh" },
+        ];
+      }
       const selected = await vscodeApi.window.showQuickPick(items, {
         placeHolder: "NAV Object Actions",
       });
@@ -295,6 +337,10 @@ export function createNavStatusController(
       }
       if (selected.action === "compile") {
         await callbacks.compile(uri);
+      } else if (selected.action === "diff") {
+        await callbacks.diffWithNav(uri);
+      } else if (selected.action === "export") {
+        await callbacks.exportFromNav(uri);
       } else if (selected.action === "refresh") {
         await callbacks.refreshStatus(uri);
       }
@@ -310,4 +356,87 @@ export function createNavStatusController(
       item.dispose();
     },
   };
+}
+
+export interface RunDiffWithNavOptions<TUri extends NavDbUriLike = NavDbUriLike> {
+  uri: string;
+  rightUri: TUri;
+  fileName: string;
+  uriBuilder: NavDbUriBuilder<TUri>;
+  contentProvider: Pick<NavDbContentProvider<TUri>, "setContent">;
+  exportObject(uri: string): Promise<NavExportObjectResult> | Thenable<NavExportObjectResult>;
+  executeCommand(command: string, ...args: unknown[]): Promise<unknown> | Thenable<unknown>;
+  showErrorMessage(message: string): unknown;
+}
+
+export async function runDiffWithNav<TUri extends NavDbUriLike = NavDbUriLike>(
+  options: RunDiffWithNavOptions<TUri>,
+): Promise<boolean> {
+  try {
+    const result = await options.exportObject(options.uri);
+    const leftUri = buildNavDbUri(
+      options.uriBuilder,
+      result.objectType,
+      result.objectId,
+      options.uri,
+    );
+    options.contentProvider.setContent(leftUri, result.text);
+    const title = `${result.objectType} ${result.objectId} (NAV DB) ↔ ${options.fileName}`;
+    await options.executeCommand("vscode.diff", leftUri, options.rightUri, title);
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    options.showErrorMessage(`PreReviewCAL: Diff with NAV DB failed: ${message}`);
+    return false;
+  }
+}
+
+export interface RunExportFromNavOptions {
+  uri: string;
+  fileName: string;
+  isDirty: boolean;
+  objectType?: string;
+  objectId?: number;
+  exportToFile(uri: string): Promise<NavExportObjectResult> | Thenable<NavExportObjectResult>;
+  executeCommand(command: string, ...args: unknown[]): Promise<unknown> | Thenable<unknown>;
+  showWarningMessage(
+    message: string,
+    options: { modal: true },
+    ...items: string[]
+  ): Promise<string | undefined> | Thenable<string | undefined>;
+  showInformationMessage(message: string): unknown;
+  showErrorMessage(message: string): unknown;
+}
+
+export async function runExportFromNav(options: RunExportFromNavOptions): Promise<boolean> {
+  const label = options.objectType && options.objectId !== undefined
+    ? `${options.objectType} ${options.objectId}`
+    : "the object";
+  const confirmMessage = options.isDirty
+    ? `${options.fileName} has unsaved changes. Discard local changes and overwrite it with ${label} from NAV DB?`
+    : `Overwrite ${options.fileName} with ${label} from NAV DB?`;
+
+  const choice = await options.showWarningMessage(
+    confirmMessage,
+    { modal: true },
+    "Overwrite",
+  );
+  if (choice !== "Overwrite") {
+    return false;
+  }
+
+  try {
+    const result = await options.exportToFile(options.uri);
+    if (options.isDirty) {
+      await options.executeCommand("workbench.action.files.revert");
+    }
+    options.showInformationMessage(
+      `PreReviewCAL: Exported ${result.objectType} ${result.objectId} from NAV DB.`,
+    );
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    options.showErrorMessage(`PreReviewCAL: Export from NAV failed: ${message}`);
+    return false;
+  }
 }

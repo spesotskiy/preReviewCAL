@@ -130,6 +130,14 @@
       {
         "command": "prereviewcal.compileInNav",
         "title": "PreReviewCAL: Compile in NAV"
+      },
+      {
+        "command": "prereviewcal.diffWithNav",
+        "title": "PreReviewCAL: Diff with NAV DB"
+      },
+      {
+        "command": "prereviewcal.exportFromNav",
+        "title": "PreReviewCAL: Export from NAV to Repo"
       }
     ]
   },

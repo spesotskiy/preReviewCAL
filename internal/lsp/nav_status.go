@@ -17,6 +17,8 @@ import (
 
 const (
 	CommandNavRefreshStatus     = "prereviewcal.nav.refreshStatus"
+	CommandNavExportToFile      = "prereviewcal.nav.exportToFile"
+	RequestNavExportObject      = "prereviewcal/navExportObject"
 	NotificationNavObjectStatus = "prereviewcal/navObjectStatus"
 	NotificationNavFocus        = "prereviewcal/navFocus"
 
@@ -49,6 +51,23 @@ type NavObjectStatusNotification struct {
 // NavFocusParams is the params of prereviewcal/navFocus.
 type NavFocusParams struct {
 	URI string `json:"uri"`
+}
+
+// NavExportObjectParams is the params of prereviewcal/navExportObject.
+type NavExportObjectParams struct {
+	URI string `json:"uri"`
+}
+
+// NavExportObjectResult is the result of prereviewcal/navExportObject and
+// workspace/executeCommand for CommandNavExportToFile.
+type NavExportObjectResult struct {
+	URI        string `json:"uri"`
+	ObjectType string `json:"objectType"`
+	ObjectID   int    `json:"objectId"`
+	Text       string `json:"text"`
+	Hash       string `json:"hash"`
+	RowVersion string `json:"rowVersion,omitempty"`
+	Written    bool   `json:"written,omitempty"`
 }
 
 // NavStatusQueryFunc reads object metadata from a NAV SQL Server database.
@@ -632,7 +651,7 @@ func (c *NavStatusController) CachedStatus(uri string) (NavObjectStatusNotificat
 // CommandNavRefreshStatus. It accepts an optional document URI argument (as a
 // string or {"uri": "..."}); when omitted it uses the active document URI.
 func (c *NavStatusController) HandleRefreshCommand(ctx context.Context, args []json.RawMessage) (any, error) {
-	uri, err := navRefreshCommandURI(args)
+	uri, err := navCommandURI(args, "refreshStatus")
 	if err != nil {
 		return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
 	}
@@ -650,7 +669,164 @@ func (c *NavStatusController) HandleRefreshCommand(ctx context.Context, args []j
 	return nil, nil
 }
 
-func navRefreshCommandURI(args []json.RawMessage) (string, error) {
+// HandleExportToFileCommand handles workspace/executeCommand for
+// CommandNavExportToFile. It accepts a document URI argument (as a string or
+// {"uri": "..."}) and writes the exported object atomically to disk.
+func (c *NavStatusController) HandleExportToFileCommand(ctx context.Context, args []json.RawMessage) (any, error) {
+	uri, err := navCommandURI(args, "exportToFile")
+	if err != nil {
+		return nil, &ResponseError{Code: CodeInvalidParams, Message: err.Error()}
+	}
+	if uri == "" {
+		return nil, &ResponseError{Code: CodeInvalidParams, Message: "exportToFile: missing uri"}
+	}
+	return c.ExportObjectForURI(ctx, uri, true)
+}
+
+// ExportObjectForURI exports the NAV object corresponding to the open document
+// at uri. When writeToDisk is true, the cleaned UTF-8 object text is written
+// atomically to snap.Path and syncState is immediately updated to "match" for
+// the cached rowVersion without triggering didSave compilation.
+func (c *NavStatusController) ExportObjectForURI(ctx context.Context, uri string, writeToDisk bool) (NavExportObjectResult, error) {
+	if ctx == nil {
+		ctx = c.ctx
+	}
+	snap, ok := c.srv.Documents().Get(uri)
+	if !ok {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInvalidParams, Message: "document is not open: " + uri}
+	}
+	target := c.resolveDocTarget(snap)
+	if !target.validObject {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInvalidParams, Message: "document has no valid OBJECT header: " + uri}
+	}
+	if !target.configured {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInvalidParams, Message: "NAV database is not configured in finsql settings"}
+	}
+	if writeToDisk && strings.TrimSpace(snap.Path) == "" {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInvalidParams, Message: "document has no file path on disk: " + uri}
+	}
+
+	release, err := c.srv.finsql.AcquireOpSem(ctx)
+	if err != nil {
+		return NavExportObjectResult{}, err
+	}
+	defer release()
+
+	c.mu.Lock()
+	exportFn := c.exportFn
+	c.mu.Unlock()
+
+	exported, err := exportFn(ctx, target.cfg, target.lang, target.baseDir, target.objKey.Type, target.objKey.ID)
+	if err != nil {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
+	}
+	dbHash, err := finsql.NormalizedObjectHash(exported)
+	if err != nil {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
+	}
+
+	if writeToDisk {
+		if err := writeFileAtomic(snap.Path, []byte(exported)); err != nil {
+			return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
+		}
+	}
+
+	var rv string
+	c.mu.Lock()
+	if st := c.docStates[target.key]; st != nil && !st.offline && st.status != nil && st.objKey == target.objKey {
+		rv = normalizeRowVersion(st.status.RowVersion)
+	}
+	if rv == "" {
+		if entry := c.dbCaches[target.dbKey]; entry != nil && entry.hasData {
+			if st, found := entry.objects[target.objKey]; found {
+				rv = normalizeRowVersion(st.RowVersion)
+			}
+		}
+	}
+	c.mu.Unlock()
+
+	if rv != "" {
+		hashKey := navHashKey{
+			dbKey:      target.dbKey,
+			objType:    target.objKey.Type,
+			objID:      target.objKey.ID,
+			rowVersion: rv,
+		}
+		c.saveHash(target.baseDir, hashKey, dbHash)
+		if writeToDisk {
+			c.publishMatchSync(target, snap.URI, hashKey)
+		} else {
+			c.publishUpdatedSync(target, hashKey, dbHash)
+		}
+	}
+
+	return NavExportObjectResult{
+		URI:        snap.URI,
+		ObjectType: target.objKey.Type,
+		ObjectID:   target.objKey.ID,
+		Text:       exported,
+		Hash:       dbHash,
+		RowVersion: rv,
+		Written:    writeToDisk,
+	}, nil
+}
+
+func (c *NavStatusController) publishMatchSync(target navDocTarget, uri string, hashKey navHashKey) {
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return
+	}
+	state := c.docStates[target.key]
+	if state == nil || state.offline || state.status == nil ||
+		state.objKey != target.objKey ||
+		normalizeRowVersion(state.status.RowVersion) != hashKey.rowVersion {
+		c.mu.Unlock()
+		return
+	}
+	notif := state.notification
+	notif.URI = uri
+	notif.SyncState = "match"
+	state.notification = notif
+	state.hasNotified = true
+	c.mu.Unlock()
+
+	c.notifyStatus(notif)
+	c.srv.RefreshCodeLenses()
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".prereviewcal-export-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+func navCommandURI(args []json.RawMessage, command string) (string, error) {
 	if len(args) == 0 {
 		return "", nil
 	}
@@ -666,7 +842,7 @@ func navRefreshCommandURI(args []json.RawMessage) (string, error) {
 		URI string `json:"uri"`
 	}
 	if err := json.Unmarshal(args[0], &obj); err != nil {
-		return "", fmt.Errorf("refreshStatus command argument must be a URI string or {\"uri\": ...}")
+		return "", fmt.Errorf("%s command argument must be a URI string or {\"uri\": ...}", command)
 	}
 	return strings.TrimSpace(obj.URI), nil
 }
@@ -1343,6 +1519,21 @@ func (s *Server) handleNavFocus(_ context.Context, params json.RawMessage) error
 		s.navStatus.OnFocus(p.URI)
 	}
 	return nil
+}
+
+func (s *Server) handleNavExportObject(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavExportObjectParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, &ResponseError{Code: CodeInvalidParams, Message: "invalid navExportObject params: " + err.Error()}
+	}
+	p.URI = strings.TrimSpace(p.URI)
+	if p.URI == "" {
+		return nil, &ResponseError{Code: CodeInvalidParams, Message: "navExportObject: missing uri"}
+	}
+	if s.navStatus == nil {
+		return nil, &ResponseError{Code: CodeInternalError, Message: "NAV status controller is unavailable"}
+	}
+	return s.navStatus.ExportObjectForURI(ctx, p.URI, false)
 }
 
 func (s *Server) handleCodeLens(_ context.Context, params json.RawMessage) (any, error) {

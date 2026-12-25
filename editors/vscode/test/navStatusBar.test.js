@@ -1,10 +1,19 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const {
+  buildNavDbUri,
+  createNavDbContentProvider,
+  navDbScheme,
+} = require("../out/navDbContentProvider.js");
+const {
   canonicalUriKey,
   createNavStatusController,
   formatNavStatusBar,
+  navExportObjectRequestMethod,
+  navExportToFileCommand,
   navStatusMenuCommand,
+  runDiffWithNav,
+  runExportFromNav,
 } = require("../out/navStatusBar.js");
 
 class FakeThemeColor {
@@ -38,6 +47,8 @@ function setup({ platform = "win32", activeEditor, quickPickResult, useMarkdown 
     disposes: 0,
     focus: [],
     compile: [],
+    diff: [],
+    export: [],
     refresh: [],
     quickPickItems: [],
   };
@@ -87,6 +98,8 @@ function setup({ platform = "win32", activeEditor, quickPickResult, useMarkdown 
     platform,
     sendFocus: (uri) => calls.focus.push(uri),
     compile: (uri) => calls.compile.push(uri),
+    diffWithNav: (uri) => calls.diff.push(uri),
+    exportFromNav: (uri) => calls.export.push(uri),
     refreshStatus: (uri) => calls.refresh.push(uri),
   });
 
@@ -329,11 +342,20 @@ test("quick pick menu runs selected compile/refresh command and ignores cancella
     activeEditor: editor,
     quickPickResult: (items) => items.find((entry) => entry.action === "compile"),
   });
-  compileCase.controller.handleStatus({ uri, configured: true, state: "ok" });
+  compileCase.controller.handleStatus({ uri, configured: true, state: "ok", syncState: "match" });
   await compileCase.controller.openMenu();
-  assert.equal(compileCase.calls.quickPickItems[0][0].label, "$(play) Compile in NAV");
-  assert.equal(compileCase.calls.quickPickItems[0][1].label, "$(refresh) Refresh NAV DB Status");
+  assert.deepEqual(
+    compileCase.calls.quickPickItems[0].map((entry) => entry.label),
+    [
+      "$(play) Compile in NAV",
+      "$(diff) Diff with NAV DB",
+      "$(cloud-download) Export from NAV to repo",
+      "$(refresh) Refresh NAV DB Status",
+    ],
+  );
   assert.deepEqual(compileCase.calls.compile, [uri]);
+  assert.deepEqual(compileCase.calls.diff, []);
+  assert.deepEqual(compileCase.calls.export, []);
   assert.deepEqual(compileCase.calls.refresh, []);
 
   const offlineCase = setup({
@@ -342,10 +364,19 @@ test("quick pick menu runs selected compile/refresh command and ignores cancella
   });
   offlineCase.controller.handleStatus({ uri, configured: true, state: "offline", error: "down" });
   await offlineCase.controller.openMenu();
-  assert.equal(offlineCase.calls.quickPickItems[0][0].label, "$(refresh) Refresh NAV DB Status (Retry)");
-  assert.equal(offlineCase.calls.quickPickItems[0][1].label, "$(play) Compile in NAV");
+  assert.deepEqual(
+    offlineCase.calls.quickPickItems[0].map((entry) => entry.label),
+    [
+      "$(refresh) Refresh NAV DB Status (Retry)",
+      "$(play) Compile in NAV",
+      "$(diff) Diff with NAV DB",
+      "$(cloud-download) Export from NAV to repo",
+    ],
+  );
   assert.deepEqual(offlineCase.calls.refresh, [uri]);
   assert.deepEqual(offlineCase.calls.compile, []);
+  assert.deepEqual(offlineCase.calls.diff, []);
+  assert.deepEqual(offlineCase.calls.export, []);
 
   const cancelCase = setup({
     activeEditor: editor,
@@ -354,7 +385,266 @@ test("quick pick menu runs selected compile/refresh command and ignores cancella
   cancelCase.controller.handleStatus({ uri, configured: true, state: "ok" });
   await cancelCase.controller.openMenu();
   assert.deepEqual(cancelCase.calls.compile, []);
+  assert.deepEqual(cancelCase.calls.diff, []);
+  assert.deepEqual(cancelCase.calls.export, []);
   assert.deepEqual(cancelCase.calls.refresh, []);
+});
+
+test("quick pick prioritizes diff when syncState is diff and dispatches diff/export actions", async () => {
+  const uri = "file:///C:/work/c12.txt";
+  const editor = makeEditor(uri);
+
+  const diffCase = setup({
+    activeEditor: editor,
+    quickPickResult: (items) => items.find((entry) => entry.action === "diff"),
+  });
+  diffCase.controller.handleStatus({ uri, configured: true, state: "ok", syncState: "diff" });
+  await diffCase.controller.openMenu();
+  assert.deepEqual(
+    diffCase.calls.quickPickItems[0].map((entry) => entry.label),
+    [
+      "$(diff) Diff with NAV DB",
+      "$(play) Compile in NAV",
+      "$(cloud-download) Export from NAV to repo",
+      "$(refresh) Refresh NAV DB Status",
+    ],
+  );
+  assert.deepEqual(diffCase.calls.diff, [uri]);
+  assert.deepEqual(diffCase.calls.compile, []);
+  assert.deepEqual(diffCase.calls.export, []);
+  assert.deepEqual(diffCase.calls.refresh, []);
+
+  const exportCase = setup({
+    activeEditor: editor,
+    quickPickResult: (items) => items.find((entry) => entry.action === "export"),
+  });
+  exportCase.controller.handleStatus({ uri, configured: true, state: "ok", syncState: "diff" });
+  await exportCase.controller.openMenu();
+  assert.deepEqual(exportCase.calls.export, [uri]);
+  assert.deepEqual(exportCase.calls.diff, []);
+  assert.deepEqual(exportCase.calls.compile, []);
+  assert.deepEqual(exportCase.calls.refresh, []);
+});
+
+test("navDbContentProvider builds virtual URIs, emits onDidChange, returns content and clears", () => {
+  assert.equal(navDbScheme, "prereviewcal-navdb");
+  assert.equal(navExportObjectRequestMethod, "prereviewcal/navExportObject");
+  assert.equal(navExportToFileCommand, "prereviewcal.nav.exportToFile");
+
+  const makeUri = (parts) => ({
+    ...parts,
+    toString: () => `${parts.scheme}:${parts.path}?${parts.query}`,
+  });
+  const sourceUri = "file:///C:/work/Codeunit 12.txt";
+  const virtualUri = buildNavDbUri(makeUri, "Codeunit", 12, sourceUri);
+  assert.equal(virtualUri.scheme, "prereviewcal-navdb");
+  assert.equal(virtualUri.path, "/Codeunit 12 (NAV DB).txt");
+  assert.equal(virtualUri.query, `src=${encodeURIComponent(sourceUri)}`);
+
+  const provider = createNavDbContentProvider();
+  const changed = [];
+  const sub = provider.onDidChange((uri) => changed.push(uri.toString()));
+
+  assert.equal(provider.provideTextDocumentContent(virtualUri), "");
+  provider.setContent(virtualUri, "OBJECT Codeunit 12 Test\n");
+  assert.equal(provider.provideTextDocumentContent(virtualUri), "OBJECT Codeunit 12 Test\n");
+  assert.deepEqual(changed, [virtualUri.toString()]);
+
+  sub.dispose();
+  provider.setContent(virtualUri, "UPDATED");
+  assert.equal(provider.provideTextDocumentContent(virtualUri), "UPDATED");
+  assert.deepEqual(changed, [virtualUri.toString()]);
+
+  provider.clear();
+  assert.equal(provider.provideTextDocumentContent(virtualUri), "");
+});
+
+test("runDiffWithNav updates content provider and opens vscode.diff, and reports errors without opening diff", async () => {
+  const uri = "file:///C:/work/c12.txt";
+  const rightUri = { scheme: "file", path: "/C:/work/c12.txt", query: "", toString: () => uri };
+  const makeUri = (parts) => ({
+    ...parts,
+    toString: () => `${parts.scheme}:${parts.path}?${parts.query}`,
+  });
+
+  const provider = createNavDbContentProvider();
+  const commands = [];
+  const errors = [];
+
+  const ok = await runDiffWithNav({
+    uri,
+    rightUri,
+    fileName: "c12.txt",
+    uriBuilder: makeUri,
+    contentProvider: provider,
+    exportObject: async (target) => {
+      assert.equal(target, uri);
+      return {
+        uri,
+        objectType: "Codeunit",
+        objectId: 12,
+        text: "DB TEXT",
+        hash: "abc",
+      };
+    },
+    executeCommand: async (command, ...args) => {
+      commands.push({ command, args });
+    },
+    showErrorMessage: (message) => errors.push(message),
+  });
+
+  assert.equal(ok, true);
+  assert.deepEqual(errors, []);
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].command, "vscode.diff");
+  const [leftUri, targetRightUri, title] = commands[0].args;
+  assert.equal(leftUri.scheme, "prereviewcal-navdb");
+  assert.equal(provider.provideTextDocumentContent(leftUri), "DB TEXT");
+  assert.equal(targetRightUri, rightUri);
+  assert.equal(title, "Codeunit 12 (NAV DB) ↔ c12.txt");
+
+  const failCommands = [];
+  const failErrors = [];
+  const failed = await runDiffWithNav({
+    uri,
+    rightUri,
+    fileName: "c12.txt",
+    uriBuilder: makeUri,
+    contentProvider: provider,
+    exportObject: async () => {
+      throw new Error("DB unreachable");
+    },
+    executeCommand: async (command, ...args) => failCommands.push({ command, args }),
+    showErrorMessage: (message) => failErrors.push(message),
+  });
+
+  assert.equal(failed, false);
+  assert.deepEqual(failCommands, []);
+  assert.equal(failErrors.length, 1);
+  assert.match(failErrors[0], /PreReviewCAL: Diff with NAV DB failed: DB unreachable/);
+});
+
+test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with revert, and errors", async () => {
+  const uri = "file:///C:/work/c12.txt";
+
+  // 1. Cancel does nothing.
+  {
+    const exported = [];
+    const commands = [];
+    const warnings = [];
+    const info = [];
+    const errors = [];
+    const ok = await runExportFromNav({
+      uri,
+      fileName: "c12.txt",
+      isDirty: false,
+      objectType: "Codeunit",
+      objectId: 12,
+      exportToFile: async (target) => {
+        exported.push(target);
+        return { uri, objectType: "Codeunit", objectId: 12, text: "", hash: "abc", written: true };
+      },
+      executeCommand: async (command) => commands.push(command),
+      showWarningMessage: async (message, options) => {
+        warnings.push({ message, options });
+        return undefined;
+      },
+      showInformationMessage: (message) => info.push(message),
+      showErrorMessage: (message) => errors.push(message),
+    });
+    assert.equal(ok, false);
+    assert.equal(warnings[0].options.modal, true);
+    assert.match(warnings[0].message, /Overwrite c12\.txt with Codeunit 12 from NAV DB\?/);
+    assert.deepEqual(exported, []);
+    assert.deepEqual(commands, []);
+    assert.deepEqual(info, []);
+    assert.deepEqual(errors, []);
+  }
+
+  // 2. Confirm on clean file exports without revert and shows info message.
+  {
+    const exported = [];
+    const commands = [];
+    const info = [];
+    const errors = [];
+    const ok = await runExportFromNav({
+      uri,
+      fileName: "c12.txt",
+      isDirty: false,
+      exportToFile: async (target) => {
+        exported.push(target);
+        return { uri, objectType: "Table", objectId: 18, text: "", hash: "def", written: true };
+      },
+      executeCommand: async (command) => commands.push(command),
+      showWarningMessage: async (message) => {
+        assert.match(message, /Overwrite c12\.txt with the object from NAV DB\?/);
+        return "Overwrite";
+      },
+      showInformationMessage: (message) => info.push(message),
+      showErrorMessage: (message) => errors.push(message),
+    });
+    assert.equal(ok, true);
+    assert.deepEqual(exported, [uri]);
+    assert.deepEqual(commands, []);
+    assert.deepEqual(info, ["PreReviewCAL: Exported Table 18 from NAV DB."]);
+    assert.deepEqual(errors, []);
+  }
+
+  // 3. Confirm on dirty file warns about unsaved changes and reverts after export.
+  {
+    const exported = [];
+    const commands = [];
+    const info = [];
+    const warnings = [];
+    const ok = await runExportFromNav({
+      uri,
+      fileName: "c12.txt",
+      isDirty: true,
+      objectType: "Codeunit",
+      objectId: 12,
+      exportToFile: async (target) => {
+        exported.push(target);
+        return { uri, objectType: "Codeunit", objectId: 12, text: "", hash: "ghi", written: true };
+      },
+      executeCommand: async (command) => commands.push(command),
+      showWarningMessage: async (message, options) => {
+        warnings.push({ message, options });
+        return "Overwrite";
+      },
+      showInformationMessage: (message) => info.push(message),
+      showErrorMessage: () => {},
+    });
+    assert.equal(ok, true);
+    assert.equal(warnings[0].options.modal, true);
+    assert.match(warnings[0].message, /unsaved changes/i);
+    assert.deepEqual(exported, [uri]);
+    assert.deepEqual(commands, ["workbench.action.files.revert"]);
+    assert.deepEqual(info, ["PreReviewCAL: Exported Codeunit 12 from NAV DB."]);
+  }
+
+  // 4. Error on exportToFile shows error message and does NOT revert.
+  {
+    const commands = [];
+    const errors = [];
+    const ok = await runExportFromNav({
+      uri,
+      fileName: "c12.txt",
+      isDirty: true,
+      objectType: "Codeunit",
+      objectId: 12,
+      exportToFile: async () => {
+        throw new Error("write denied");
+      },
+      executeCommand: async (command) => commands.push(command),
+      showWarningMessage: async () => "Overwrite",
+      showInformationMessage: () => {},
+      showErrorMessage: (message) => errors.push(message),
+    });
+    assert.equal(ok, false);
+    assert.deepEqual(commands, []);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /PreReviewCAL: Export from NAV failed: write denied/);
+  }
 });
 
 test("reset clears cached statuses and hides the status bar", () => {
