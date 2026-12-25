@@ -93,6 +93,9 @@ func (s *Server) reloadConfigForWatchedFiles(ctx context.Context) {
 	} else {
 		s.reloadWorkspaceEntries(snaps)
 	}
+	if s.navStatus != nil {
+		s.navStatus.ResetAndRefresh(snaps)
+	}
 	for _, snap := range snaps {
 		if ctx.Err() != nil {
 			return
