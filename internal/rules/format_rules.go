@@ -77,11 +77,13 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 			bodySliceStart = ls
 		}
 	}
-	body := cur[bodySliceStart:td.BodyEnd]
-	newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
-	diags = append(diags, bodyDiags...)
-	if newBody != body {
-		edits = append(edits, textEdit{start: bodySliceStart, end: td.BodyEnd, newText: newBody})
+	if hasBalancedBody(cur, td.BodyStart, td.BodyEnd, false) && !strings.EqualFold(codeTailWord(obj.Raw, tr.EndOffset), "END") {
+		body := cur[bodySliceStart:td.BodyEnd]
+		newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
+		diags = append(diags, bodyDiags...)
+		if newBody != body {
+			edits = append(edits, textEdit{start: bodySliceStart, end: td.BodyEnd, newText: newBody})
+		}
 	}
 
 	return edits, diags
@@ -136,7 +138,7 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 		}
 
 		// Procedure body (Documentation block at cs.DocStart..cs.DocEnd is untouched!).
-		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
+		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart && hasBalancedBody(cb.Raw, proc.BodyStart, proc.BodyEnd, true) {
 			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
 			bodyLineStart := lineStartPos(cb.Raw, proc.BodyStart)
 			body := cb.Raw[bodyLineStart:proc.BodyEnd]
@@ -149,6 +151,114 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 	}
 
 	return edits, diags
+}
+
+// hasBalancedBody reports whether raw[bodyStart:bodyEnd] is one complete
+// BEGIN ... END block (only semicolons may follow its closing END) and whether
+// the text after it is a valid continuation. Trailing code must be a top-level
+// start when allowTrailingTopLevel is set (CODE section procedures) and nothing
+// at all otherwise (triggers). Unbalanced bodies are skipped by formatting so a
+// stray END cannot drag the rest of the procedure out of its block.
+func hasBalancedBody(raw string, bodyStart, bodyEnd int, allowTrailingTopLevel bool) bool {
+	if bodyStart < 0 || bodyEnd > len(raw) || bodyStart >= bodyEnd {
+		return false
+	}
+	toks := cal.Lex(raw[bodyStart:bodyEnd])
+	depth := 0
+	closed := false
+	started := false
+	for i, t := range toks {
+		if t.IsTrivia() || isMemberAccess(toks, i) {
+			continue
+		}
+		if !started {
+			if !t.IsWord("BEGIN") {
+				return false
+			}
+			started = true
+		}
+		if closed {
+			if t.Kind == cal.TokSemi {
+				continue
+			}
+			return false
+		}
+		switch {
+		case t.IsWord("BEGIN"), t.IsWord("CASE"), t.IsWord("REPEAT"):
+			depth++
+		case t.IsWord("END"), t.IsWord("UNTIL"):
+			depth--
+			if depth < 0 {
+				return false
+			}
+			if depth == 0 {
+				closed = true
+			}
+		}
+	}
+	if !closed {
+		return false
+	}
+
+	word := codeTailWord(raw, bodyEnd)
+	if word == "" {
+		return true
+	}
+	if !allowTrailingTopLevel {
+		return false
+	}
+	switch strings.ToUpper(word) {
+	case "LOCAL", "PROCEDURE", "EVENT", "BEGIN", "[":
+		return true
+	}
+	return false
+}
+
+// codeTailWord returns the first significant token at or after from, skipping
+// whitespace, comments and semicolons. It returns "" when only trivia follows,
+// the identifier text for an identifier, "[" for an attribute opener and "?" for
+// any other code token. Only the leading token is scanned, so the remainder of a
+// large code section is never lexed.
+func codeTailWord(raw string, from int) string {
+	i := from
+	for i < len(raw) {
+		c := raw[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';':
+			i++
+		case c == '/' && i+1 < len(raw) && raw[i+1] == '/':
+			for i < len(raw) && raw[i] != '\r' && raw[i] != '\n' {
+				i++
+			}
+		case c == '{':
+			depth := 0
+			for i < len(raw) {
+				if raw[i] == '{' {
+					depth++
+				} else if raw[i] == '}' {
+					depth--
+				}
+				i++
+				if depth == 0 {
+					break
+				}
+			}
+		case c == '[':
+			return "["
+		case c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'):
+			j := i + 1
+			for j < len(raw) && (raw[j] == '_' || (raw[j] >= 'a' && raw[j] <= 'z') || (raw[j] >= 'A' && raw[j] <= 'Z') || (raw[j] >= '0' && raw[j] <= '9')) {
+				j++
+			}
+			if j < len(raw) && raw[j] >= 0x80 {
+				return "?"
+			}
+			return raw[i:j]
+		default:
+			return "?"
+		}
+	}
+	return ""
 }
 
 func formatPartialVarDecls(raw string, vs *cal.VarSection, baseIndent int, cfg *config.Config, us *diffscope.UnitScope) []textEdit {
@@ -1468,6 +1578,10 @@ type indentFrame struct {
 	// is found under-indented; it then re-indents untouched lines until the frame
 	// is popped from the stack.
 	reindentChildren bool
+	// isRootBody marks the outermost BEGIN of a body starting with BEGIN. It only
+	// closes on the body's last code line, so stray inner END lines cannot pull
+	// the rest of the body left of BEGIN + indentSize.
+	isRootBody bool
 }
 
 type markerIndentEntry struct {
@@ -1533,6 +1647,34 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 			protected = blockCommentLineSet(body)
 		}
 	}
+	// Lex code-bearing lines once: the main loop reuses these tokens, and the first
+	// and last code lines identify the body's root BEGIN and final END.
+	lineToks := make([][]cal.Token, len(lines))
+	firstCodeLineIdx, lastCodeLineIdx := -1, -1
+	for i, l := range lines {
+		if protected[i] {
+			continue
+		}
+		trimmed := strings.TrimSpace(l)
+		if trimmed == "" {
+			continue
+		}
+		lineToks[i] = nonTriviaTokens(trimmed)
+		if len(lineToks[i]) > 0 {
+			if firstCodeLineIdx < 0 {
+				firstCodeLineIdx = i
+			}
+			lastCodeLineIdx = i
+		}
+	}
+	// In partial/on-type mode, bodies starting on a trigger property line
+	// (firstLineNoIndent) may sit inside legacy FIELDS/CONTROLS indentation that
+	// anchors to the property name rather than BEGIN's column; in full mode,
+	// enforce the BEGIN + indentSize floor for all bodies starting with BEGIN.
+	hasOuterBegin := (!firstLineNoIndent || changedLines == nil) && firstCodeLineIdx >= 0 && lineToks[firstCodeLineIdx][0].IsWord("BEGIN")
+	minBodyIndent := baseIndent + indentSize
+	closedRootBody := false
+
 	var out []string
 	var stack []indentFrame
 	var markerStack []markerIndentEntry
@@ -1649,6 +1791,10 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		}
 		top := &stack[len(stack)-1]
 		if top.kind == frameBegin || top.kind == frameRepeat {
+			// Untouched legacy lines left of BEGIN + indentSize must not drag siblings out of the body.
+			if hasOuterBegin && ind < minBodyIndent {
+				ind = minBodyIndent
+			}
 			top.bodyIndent = ind
 		}
 	}
@@ -1687,7 +1833,7 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		if lineIdx == 0 && firstLineNoIndent {
 			actualIndent = baseIndent
 		}
-		codeToks := nonTriviaTokens(trimmed)
+		codeToks := lineToks[lineIdx]
 
 		// Comment-only line: align paired << / >> code markers (task 2.3),
 		// otherwise use currentIndent().
@@ -1737,6 +1883,9 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 					}
 				}
 			}
+			if hasOuterBegin && lineIdx > firstCodeLineIdx && (lineIdx < lastCodeLineIdx || len(stack) > 0) && ind < minBodyIndent {
+				ind = minBodyIndent
+			}
 			var rebuilt string
 			if lineIdx == 0 && firstLineNoIndent {
 				rebuilt = trimmed
@@ -1763,12 +1912,20 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		// 1. Handle leading closing/continuation keywords BEFORE computing lineIndent.
 		if first.IsWord("END") {
 			popSingleStmts()
-			if len(stack) > 0 && (stack[len(stack)-1].kind == frameBegin || stack[len(stack)-1].kind == frameCase) {
+			if len(stack) > 0 && stack[len(stack)-1].isRootBody && lineIdx < lastCodeLineIdx {
+				// A stray END before the body's last code line must not close the root BEGIN.
+				lineIndent = minBodyIndent
+			} else if len(stack) > 0 && (stack[len(stack)-1].kind == frameBegin || stack[len(stack)-1].kind == frameCase) {
 				frame := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
 				lineIndent = frame.indent
 				closedBlockIndent = frame.indent
 				closedReindentWrapper = frame.reindentChildren
+				if frame.isRootBody {
+					closedRootBody = true
+				}
+			} else if len(stack) == 0 && hasOuterBegin && lineIdx < lastCodeLineIdx {
+				lineIndent = minBodyIndent
 			} else {
 				lineIndent = baseIndent
 			}
@@ -1874,6 +2031,11 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 				updateSiblingAnchor(actualIndent)
 			}
 		} else {
+			isRootOpen := lineIdx == firstCodeLineIdx && first.IsWord("BEGIN")
+			isRootClose := lineIdx == lastCodeLineIdx && first.IsWord("END") && closedRootBody
+			if hasOuterBegin && !isRootOpen && !isRootClose && lineIndent < minBodyIndent {
+				lineIndent = minBodyIndent
+			}
 			var rebuilt string
 			if lineIdx == 0 && firstLineNoIndent {
 				rebuilt = trimmed
@@ -1992,7 +2154,8 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 		// Pop any inline END tokens (not at index 0) that closed outer blocks on this line.
 		for k := 0; k < extraEnds; k++ {
 			popSingleStmts()
-			if len(stack) > 0 && (stack[len(stack)-1].kind == frameBegin || stack[len(stack)-1].kind == frameCase) {
+			if len(stack) > 0 && (stack[len(stack)-1].kind == frameBegin || stack[len(stack)-1].kind == frameCase) &&
+				!(stack[len(stack)-1].isRootBody && lineIdx < lastCodeLineIdx) {
 				stack = stack[:len(stack)-1]
 			}
 		}
@@ -2065,13 +2228,19 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 
 		// Opening BEGIN / CASE ... OF (including "IF ... THEN BEGIN", "ASSERTERROR BEGIN stmt;", "1: CASE B OF", etc.)
 		if len(inlineOpens) > 0 {
-			for _, k := range inlineOpens {
-				stack = append(stack, indentFrame{
+			for idx, k := range inlineOpens {
+				frame := indentFrame{
 					kind:              k,
 					indent:            lineIndent,
 					bodyIndent:        lineIndent + indentSize,
 					fromChangedOpener: changedOpener,
-				})
+				}
+				if idx == 0 && k == frameBegin && len(stack) == 0 && lineIdx == firstCodeLineIdx && hasOuterBegin {
+					frame.isRootBody = true
+					frame.indent = baseIndent
+					frame.bodyIndent = minBodyIndent
+				}
+				stack = append(stack, frame)
 			}
 			continue
 		}

@@ -600,3 +600,116 @@ func TestFormattingAssertErrorInlineBeginEnd(t *testing.T) {
 		t.Fatalf("expected 0 edits on second formatting pass, got %+v", edits2)
 	}
 }
+
+// Three BEGIN and four END (the ASSERTERROR BEGIN was removed): Shift+Alt+F must
+// not touch the procedure, so no END escapes it and the document is left as is.
+func TestFormattingStrayEndProcedureIsNoOp(t *testing.T) {
+	uri := "file:///tmp/stray_end_fmt.txt"
+	text := "OBJECT Codeunit 50220 Stray End Format\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE Test@1();\r\n" +
+		"    BEGIN\r\n" +
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+		"          ASSERTERROR\r\n" +
+		"            PayrollLedgerEntry.MODIFY;\r\n" +
+		"          END\r\n" +
+		"        END;\r\n" +
+		"      END;\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	srv := fullFileFormattingServer(t, uri, text, PositionEncodingUTF16)
+	edits := formattingEdits(t, srv, uri, nil)
+	if len(edits) != 0 {
+		t.Fatalf("expected 0 edits for a procedure with a stray END, got %+v\n--- TEXT ---\n%s", edits, formattingApply(t, text, edits, PositionEncodingUTF16))
+	}
+}
+
+// After the stray END is paired (three BEGIN and three END), formatting must indent
+// every statement of the procedure at BEGIN + indentSize (column 6) or deeper and be
+// idempotent.
+func TestFormattingPairedAssertErrorBlockIndentFloor(t *testing.T) {
+	uri := "file:///tmp/paired_assert_fmt.txt"
+	text := "OBJECT Codeunit 50221 Paired Assert Format\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE TestAssert@1();\r\n" +
+		"    BEGIN\r\n" +
+		"    IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+		"    PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+		"          IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+		"    PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+		"          ASSERTERROR\r\n" +
+		"            PayrollLedgerEntry.MODIFY;\r\n" +
+		"      END;\r\n" +
+		"        END;\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	srv := fullFileFormattingServer(t, uri, text, PositionEncodingUTF16)
+	edits := formattingEdits(t, srv, uri, nil)
+	if len(edits) == 0 {
+		t.Fatal("expected formatting edits for misindented paired ASSERTERROR block")
+	}
+	got := formattingApply(t, text, edits, PositionEncodingUTF16)
+
+	lines := strings.Split(got, "\r\n")
+	beginIdx := -1
+	for i, l := range lines {
+		if l == "    PROCEDURE TestAssert@1();" {
+			beginIdx = i + 2
+			break
+		}
+	}
+	if beginIdx < 0 || beginIdx >= len(lines) || lines[beginIdx-1] != "    BEGIN" {
+		t.Fatalf("procedure BEGIN not found in formatted document:\n%s", got)
+	}
+	for i := beginIdx; i < len(lines) && lines[i] != "    END;"; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" {
+			continue
+		}
+		if indent := len(lines[i]) - len(strings.TrimLeft(lines[i], " ")); indent < 6 {
+			t.Fatalf("line %d left of BEGIN + indentSize (%d < 6): %q\n--- GOT ---\n%s", i+1, indent, lines[i], got)
+		}
+	}
+
+	srv.Documents().Open(uri, "cal", 2, got)
+	if edits2 := formattingEdits(t, srv, uri, nil); len(edits2) != 0 {
+		t.Fatalf("expected 0 edits on second formatting pass, got %+v", edits2)
+	}
+}

@@ -1076,3 +1076,163 @@ func TestIndentationInlineBeginAndEndWithoutPlacement(t *testing.T) {
 		}
 	})
 }
+
+// A stray END in the middle of a body must not close the root BEGIN: it is
+// indented to BEGIN + indentSize and only the final END returns to BEGIN.
+func TestIndentationStrayEndInBodyKeepsRootBlock(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF A THEN BEGIN",
+		"      DoA();",
+		"        END;",
+		"  END;",
+		"      DoB();",
+		"    END;",
+	)
+	want := crlfLines(
+		"    BEGIN",
+		"      IF A THEN BEGIN",
+		"        DoA();",
+		"      END;",
+		"      END;",
+		"      DoB();",
+		"    END;",
+	)
+	got, changed := applyIndentation(body, 4, 2, false)
+	if !changed || got != want {
+		t.Fatalf("stray END must not close root BEGIN:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+	if got2, changed2 := applyIndentation(got, 4, 2, false); changed2 || got2 != got {
+		t.Fatalf("stray END body not idempotent:\n--- GOT ---\n%s", got2)
+	}
+}
+
+// Real fragment: three BEGIN and four END (the ASSERTERROR BEGIN was removed).
+// No inner END or statement may be left of BEGIN + indentSize (column 6), and
+// the final END; returns to column 4.
+func TestIndentationThreeBeginFourEndNoLeftOverflow(t *testing.T) {
+	body := crlfLines(
+		"    BEGIN",
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+		"          ASSERTERROR",
+		"            PayrollLedgerEntry.MODIFY;",
+		"          END",
+		"        END;",
+		"      END;",
+		"    END;",
+	)
+	got, _ := applyIndentation(body, 4, 2, false)
+	lines := strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" || i == 0 || i == len(lines)-1 {
+			continue
+		}
+		if indent := countLeadingSpaces(line); indent < 6 {
+			t.Fatalf("interior line %d left of BEGIN + indentSize (%d < 6): %q\n%s", i+1, indent, line, got)
+		}
+	}
+	if last := lines[len(lines)-1]; last != "    END;" {
+		t.Fatalf("final END must stay at column 4, got %q:\n%s", last, got)
+	}
+}
+
+// ModePartial: an untouched legacy statement at column 2 must not drag the
+// changed statement after it left of BEGIN + indentSize.
+func TestAnchoredIndentationLegacyLineBelowBeginFloor(t *testing.T) {
+	t.Run("changed sibling after untouched legacy statement", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"  DoLegacy();",
+			"    DoChanged();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"  DoLegacy();",
+			"      DoChanged();",
+			"    END;",
+		)
+		assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+	})
+
+	t.Run("changed statement after untouched legacy IF at column 2", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"  IF Legacy THEN",
+			"    DoLegacy();",
+			"    DoChanged();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"  IF Legacy THEN",
+			"    DoLegacy();",
+			"      DoChanged();",
+			"    END;",
+		)
+		assertAnchoredExact(t, body, 4, map[int]bool{4: true}, want, true)
+	})
+
+	t.Run("changed statement inside untouched legacy IF at column 2", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"  IF Legacy THEN",
+			"    DoChanged();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"  IF Legacy THEN",
+			"      DoChanged();",
+			"    END;",
+		)
+		assertAnchoredExact(t, body, 4, map[int]bool{3: true}, want, true)
+	})
+}
+
+// Negative: a valid procedure with three BEGIN and three END; (ASSERTERROR in both
+// the split and single-line form) must be left exactly as it is, and stay idempotent.
+func TestIndentationValidNestedAssertErrorUnchanged(t *testing.T) {
+	t.Run("ASSERTERROR split over two lines", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+			"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+			"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+			"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+			"          ASSERTERROR",
+			"            PayrollLedgerEntry.MODIFY;",
+			"        END;",
+			"      END;",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if changed || got != body {
+			t.Fatalf("valid split ASSERTERROR must not be re-indented:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, body)
+		}
+	})
+
+	t.Run("ASSERTERROR on one line", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+			"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+			"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+			"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+			"          ASSERTERROR PayrollLedgerEntry.MODIFY;",
+			"        END;",
+			"      END;",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if changed || got != body {
+			t.Fatalf("valid single-line ASSERTERROR must not be re-indented:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, body)
+		}
+		if got2, changed2 := applyIndentation(got, 4, 2, false); changed2 || got2 != got {
+			t.Fatalf("valid single-line ASSERTERROR not idempotent:\n%s", got2)
+		}
+	})
+}
