@@ -1125,19 +1125,15 @@ func TestIndentationThreeBeginFourEndNoLeftOverflow(t *testing.T) {
 		"    END;",
 	)
 	got, _ := applyIndentation(body, 4, 2, false)
-	for i, line := range strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n") {
-		if strings.TrimSpace(line) == "" || i == 0 {
+	lines := strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" || i == 0 || i == len(lines)-1 {
 			continue
 		}
-		indent := countLeadingSpaces(line)
-		if strings.TrimSpace(line) == "END;" && indent == 4 {
-			continue
-		}
-		if indent < 6 {
-			t.Fatalf("line %d left of BEGIN + indentSize (%d < 6):\n%s", i+1, indent, got)
+		if indent := countLeadingSpaces(line); indent < 6 {
+			t.Fatalf("interior line %d left of BEGIN + indentSize (%d < 6): %q\n%s", i+1, indent, line, got)
 		}
 	}
-	lines := strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n")
 	if last := lines[len(lines)-1]; last != "    END;" {
 		t.Fatalf("final END must stay at column 4, got %q:\n%s", last, got)
 	}

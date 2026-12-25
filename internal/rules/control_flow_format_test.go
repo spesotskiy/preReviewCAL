@@ -718,9 +718,20 @@ func TestFormatStrayEndProcedureLeftUntouched(t *testing.T) {
 	}
 }
 
-// A trigger whose body has one END too many: the body is indented inside BEGIN + indentSize
-// and the stray END stays outside the trigger, not pulled into its block.
-func TestFormatStrayEndTriggerBodyStaysInsideBlock(t *testing.T) {
+// A trigger whose body has one END too many must be left untouched so no END
+// escapes the trigger block and no false CAL030/CAL031 diagnostics are reported.
+func TestFormatStrayEndTriggerLeftUntouched(t *testing.T) {
+	trigger := strings.Join([]string{
+		"    OnRun=BEGIN",
+		"      IF A THEN BEGIN",
+		"      DoA();",
+		"        IF B THEN BEGIN",
+		"          DoB();",
+		"        END;",
+		"    END;",
+		"    END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
 	src := strings.Join([]string{
 		"OBJECT Codeunit 50063 Stray Trigger End",
 		"{",
@@ -733,15 +744,7 @@ func TestFormatStrayEndTriggerBodyStaysInsideBlock(t *testing.T) {
 		"  }",
 		"  PROPERTIES",
 		"  {",
-		"    OnRun=BEGIN",
-		"      IF A THEN BEGIN",
-		"      DoA();",
-		"        IF B THEN BEGIN",
-		"          DoB();",
-		"        END;",
-		"    END;",
-		"    END;",
-		"    END;",
+		strings.TrimSuffix(trigger, "\r\n"),
 		"  }",
 		"  CODE",
 		"  {",
@@ -755,17 +758,13 @@ func TestFormatStrayEndTriggerBodyStaysInsideBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "    OnRun=BEGIN\r\n" +
-		"            IF A THEN BEGIN\r\n" +
-		"              DoA();\r\n" +
-		"              IF B THEN\r\n" +
-		"                DoB();\r\n" +
-		"            END;\r\n" +
-		"          END;\r\n" +
-		"    END;\r\n" +
-		"  }\r\n"
-	if out := string(res.Output); !strings.Contains(out, want) {
-		t.Fatalf("trigger body with stray END mismatch:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", want, out)
+	if out := string(res.Output); !strings.Contains(out, trigger) {
+		t.Fatalf("trigger with stray END must stay untouched:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", trigger, out)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation || d.Rule == config.RuleBeginPlacement {
+			t.Errorf("unexpected %s diagnostic on trigger with stray END (line %d): %s", d.Rule, d.Line, d.Message)
+		}
 	}
 }
 

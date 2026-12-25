@@ -77,7 +77,7 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 			bodySliceStart = ls
 		}
 	}
-	if hasBalancedBody(cur, td.BodyStart, td.BodyEnd, false) {
+	if hasBalancedBody(cur, td.BodyStart, td.BodyEnd, false) && !strings.EqualFold(codeTailWord(obj.Raw, tr.EndOffset), "END") {
 		body := cur[bodySliceStart:td.BodyEnd]
 		newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
 		diags = append(diags, bodyDiags...)
@@ -1667,10 +1667,11 @@ func indentCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, i
 			lastCodeLineIdx = i
 		}
 	}
-	// Bodies that start on the trigger's property line (firstLineNoIndent) have no
-	// line-leading BEGIN to anchor to: their BaseIndent is a property column, so the
-	// BEGIN + indentSize floor does not apply to them.
-	hasOuterBegin := !firstLineNoIndent && firstCodeLineIdx >= 0 && lineToks[firstCodeLineIdx][0].IsWord("BEGIN")
+	// In partial/on-type mode, bodies starting on a trigger property line
+	// (firstLineNoIndent) may sit inside legacy FIELDS/CONTROLS indentation that
+	// anchors to the property name rather than BEGIN's column; in full mode,
+	// enforce the BEGIN + indentSize floor for all bodies starting with BEGIN.
+	hasOuterBegin := (!firstLineNoIndent || changedLines == nil) && firstCodeLineIdx >= 0 && lineToks[firstCodeLineIdx][0].IsWord("BEGIN")
 	minBodyIndent := baseIndent + indentSize
 	closedRootBody := false
 
