@@ -643,3 +643,235 @@ func TestAssertErrorInlineBeginEndNoFalseIndentDiag(t *testing.T) {
 		t.Fatalf("second pass changed formatted output:\n%s", string(res2.Output))
 	}
 }
+
+// strayEndCodeunit wraps CODE section lines (already CRLF-terminated) in a minimal
+// codeunit whose documentation block closes the section.
+func strayEndCodeunit(code string) string {
+	return "OBJECT Codeunit 50061 Stray End Guard\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		code +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+}
+
+// Three BEGIN and four END (the ASSERTERROR BEGIN was removed): the broken procedure
+// must stay byte-identical, no END may escape the procedure, and no false CAL030/CAL031
+// may be reported inside it, while the neighbouring valid procedure is still formatted.
+func TestFormatStrayEndProcedureLeftUntouched(t *testing.T) {
+	broken := strings.Join([]string{
+		"    PROCEDURE Test@1();",
+		"    BEGIN",
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+		"          ASSERTERROR",
+		"            PayrollLedgerEntry.MODIFY;",
+		"          END",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	good := strings.Join([]string{
+		"    PROCEDURE Good@2();",
+		"    BEGIN",
+		"    DoGood();",
+		"          IF TRUE THEN",
+		"    DoGood2();",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	src := strayEndCodeunit(broken + "\r\n" + good + "\r\n")
+
+	res, err := ProcessWithOptions([]byte(src), config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Output)
+	if !strings.Contains(out, broken) {
+		t.Fatalf("broken procedure must stay untouched:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", broken, out)
+	}
+	wantGood := "    BEGIN\r\n      DoGood();\r\n      IF TRUE THEN\r\n        DoGood2();\r\n    END;\r\n"
+	if !strings.Contains(out, wantGood) {
+		t.Fatalf("valid neighbouring procedure not formatted:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", wantGood, out)
+	}
+	start := strings.Index(src, broken)
+	first := strings.Count(src[:start], "\n") + 1
+	last := first + strings.Count(broken, "\n") - 1
+	for _, d := range res.Diagnostics {
+		if (d.Rule == config.RuleIndentation || d.Rule == config.RuleBeginPlacement) && d.Line >= first && d.Line <= last {
+			t.Errorf("false %s diagnostic inside broken procedure (line %d): %s", d.Rule, d.Line, d.Message)
+		}
+	}
+}
+
+// A trigger whose body has one END too many: the body is indented inside BEGIN + indentSize
+// and the stray END stays outside the trigger, not pulled into its block.
+func TestFormatStrayEndTriggerBodyStaysInsideBlock(t *testing.T) {
+	src := strings.Join([]string{
+		"OBJECT Codeunit 50063 Stray Trigger End",
+		"{",
+		"  OBJECT-PROPERTIES",
+		"  {",
+		"    Date=25.12.26;",
+		"    Time=12:00:00;",
+		"    Modified=Yes;",
+		"    Version List=TEST;",
+		"  }",
+		"  PROPERTIES",
+		"  {",
+		"    OnRun=BEGIN",
+		"      IF A THEN BEGIN",
+		"      DoA();",
+		"        IF B THEN BEGIN",
+		"          DoB();",
+		"        END;",
+		"    END;",
+		"    END;",
+		"    END;",
+		"  }",
+		"  CODE",
+		"  {",
+		"    BEGIN",
+		"    END.",
+		"  }",
+		"}",
+		"",
+	}, "\r\n")
+	res, err := ProcessWithOptions([]byte(src), config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "    OnRun=BEGIN\r\n" +
+		"            IF A THEN BEGIN\r\n" +
+		"              DoA();\r\n" +
+		"              IF B THEN\r\n" +
+		"                DoB();\r\n" +
+		"            END;\r\n" +
+		"          END;\r\n" +
+		"    END;\r\n" +
+		"  }\r\n"
+	if out := string(res.Output); !strings.Contains(out, want) {
+		t.Fatalf("trigger body with stray END mismatch:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", want, out)
+	}
+}
+
+// An unclosed BEGIN (no matching END) must leave the procedure body untouched.
+func TestFormatUnclosedBeginProcedureLeftUntouched(t *testing.T) {
+	unclosed := "    PROCEDURE Unclosed@1();\r\n" +
+		"    BEGIN\r\n" +
+		"    IF A THEN BEGIN\r\n" +
+		"    DoA();\r\n" +
+		"    END;\r\n"
+	src := "OBJECT Codeunit 50064 Unclosed Begin\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		unclosed +
+		"  }\r\n" +
+		"}\r\n"
+	res, err := ProcessWithOptions([]byte(src), config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := string(res.Output); !strings.Contains(out, unclosed) {
+		t.Fatalf("unclosed BEGIN procedure must stay untouched:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", unclosed, out)
+	}
+}
+
+// Valid procedures followed by the three legal top-level shapes (a stray semicolon,
+// an attribute, and the documentation block) must still be formatted.
+func TestFormatValidProcedureBeforeTopLevelShapes(t *testing.T) {
+	code := strings.Join([]string{
+		"    PROCEDURE First@1();",
+		"    BEGIN",
+		"    DoFirst();",
+		"    END;;",
+		"    PROCEDURE Second@2();",
+		"    BEGIN",
+		"    DoSecond();",
+		"    END;",
+		"",
+		"    [TryFunction]",
+		"    PROCEDURE Third@3();",
+		"    BEGIN",
+		"    DoThird();",
+		"    END;",
+		"",
+	}, "\r\n")
+	res, err := ProcessWithOptions([]byte(strayEndCodeunit(code)), config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Output)
+	for _, want := range []string{
+		"    BEGIN\r\n      DoFirst();\r\n    END;;\r\n",
+		"    BEGIN\r\n      DoSecond();\r\n    END;\r\n",
+		"    BEGIN\r\n      DoThird();\r\n    END;\r\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected formatted procedure body not found:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", want, out)
+		}
+	}
+}
+
+// Negative: a valid procedure with three BEGIN and three END; around ASSERTERROR
+// must be left exactly as written and stay idempotent end to end.
+func TestFormatValidNestedAssertErrorProcedureUnchanged(t *testing.T) {
+	proc := strings.Join([]string{
+		"    PROCEDURE Nested@1();",
+		"    BEGIN",
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+		"          ASSERTERROR",
+		"            PayrollLedgerEntry.MODIFY;",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+	src := strayEndCodeunit(proc + "\r\n")
+	res, err := ProcessWithOptions([]byte(src), config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := string(res.Output); !strings.Contains(out, proc) {
+		t.Fatalf("valid nested ASSERTERROR procedure must not change:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", proc, out)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation || d.Rule == config.RuleBeginPlacement {
+			t.Errorf("unexpected %s diagnostic on valid nested procedure (line %d): %s", d.Rule, d.Line, d.Message)
+		}
+	}
+	res2, err := ProcessWithOptions(res.Output, config.Default(), nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Changed {
+		t.Fatalf("second pass changed valid nested procedure:\n%s", string(res2.Output))
+	}
+}
