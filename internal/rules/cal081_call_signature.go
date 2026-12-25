@@ -68,7 +68,7 @@ func runCallSignatureCheck(model *semantic.Model, obj *objectfile.ObjectFile, ws
 				continue
 			}
 			qualified := idx >= 2 && toks[idx-1].Kind == cal.TokDot
-			if !qualified && cal.IsGlobalBuiltin(ref.Name) {
+			if !qualified && (cal.IsGlobalBuiltin(ref.Name) || isRecordMethodFieldArg(model, ref)) {
 				continue
 			}
 			sig, ok := cal081Callee(model, ref)
@@ -153,10 +153,24 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 	callEnd := toks[endIdx].End
 	var diags []Diagnostic
 
+	if !hasParens && len(sig.params) == 1 && idx+1 < len(toks) && toks[idx+1].Kind == cal.TokAssign {
+		// Legacy C/AL property-setter syntax: Obj.Proc := Value (calls 1-arg Proc(Value)).
+		return nil
+	}
 	if (!hasParens && len(sig.params) > 0) || (hasParens && len(args) != len(sig.params)) {
 		got := 0
 		if hasParens {
 			got = len(args)
+		}
+		// Pages/Codeunits with SourceTable may overload a table procedure with the
+		// same name (e.g. Page proc Foo() calling Rec's Foo(arg)). Skip when the
+		// SourceTable declares a matching public procedure.
+		if !qualified && model.Symbols != nil && model.Symbols.SourceTable > 0 && model.Symbols.ObjectType != "Table" {
+			if st := semantic.LookupTableSchema(model.Obj, model.WS, model.Symbols.SourceTable); st != nil {
+				if ps, ok := st.ProcSignatures[ref.Lower]; ok && len(ps.Params) == got {
+					return nil
+				}
+			}
 		}
 		diags = append(diags, newDiag(config.RuleCallSignature, SeverityError, obj.LineOfOffset(callStart), false,
 			i18n.MsgCAL081ArgCount, sig.name, len(sig.params), got).withSpan(callStart, callEnd))
@@ -247,8 +261,19 @@ func cal081ValueContext(toks []cal.Token, start, endIdx int) bool {
 			cal.TokPlus, cal.TokMinus, cal.TokStar, cal.TokSlash, cal.TokDot:
 			return true
 		case cal.TokIdent:
-			return cal081IsValueWord(t.Text)
+			return cal081IsPostBinaryWord(t.Text)
 		}
+	}
+	return false
+}
+
+// cal081IsPostBinaryWord reports word operators that consume the preceding
+// expression as their left-hand operand (unlike IF/WHILE/UNTIL/CASE/WITH which
+// begin a new clause after a statement).
+func cal081IsPostBinaryWord(word string) bool {
+	switch strings.ToUpper(word) {
+	case "AND", "OR", "XOR", "DIV", "MOD", "IN":
+		return true
 	}
 	return false
 }

@@ -406,7 +406,7 @@ func cal084ParseTargetRef(s string, base int, pos int) (cal084TargetRef, int, bo
 	pos = cal084SkipSpace(s, tableEnd)
 	if pos < len(s) && s[pos] == '.' {
 		fieldPos := cal084SkipSpace(s, pos+1)
-		field, fieldEnd, _, ok := cal084ReadToken(s, fieldPos)
+		field, fieldEnd, _, ok := cal084ReadFieldToken(s, fieldPos)
 		if !ok || strings.TrimSpace(field) == "" {
 			return ref, pos, false
 		}
@@ -502,6 +502,10 @@ func cal084BraceEntries(body string) []cal084Entry {
 		for j := start; j < len(body); j++ {
 			c := body[j]
 			if inSingle {
+				if c == '\r' || c == '\n' {
+					inSingle = false
+					continue
+				}
 				if c == '\'' {
 					if j+1 < len(body) && body[j+1] == '\'' {
 						j++
@@ -512,6 +516,10 @@ func cal084BraceEntries(body string) []cal084Entry {
 				continue
 			}
 			if inDouble {
+				if c == '\r' || c == '\n' {
+					inDouble = false
+					continue
+				}
 				if c == '"' {
 					if j+1 < len(body) && body[j+1] == '"' {
 						j++
@@ -825,7 +833,7 @@ func cal084ParseCalcFormula(value string, base int) (cal084TargetRef, bool) {
 		return ref, false // no explicit target field
 	}
 	fieldPos := cal084SkipSpace(value, pos+1)
-	field, fieldEnd, _, ok := cal084ReadToken(value, fieldPos)
+	field, fieldEnd, _, ok := cal084ReadFieldToken(value, fieldPos)
 	if !ok || strings.TrimSpace(field) == "" {
 		return ref, false
 	}
@@ -940,6 +948,33 @@ func cal084ReadToken(s string, pos int) (string, int, bool, bool) {
 	for pos < len(s) {
 		switch s[pos] {
 		case ' ', '\t', '\r', '\n', '.', '(', ')', ',', ';', '=', '"', '\'':
+			if pos == start {
+				return "", pos, false, false
+			}
+			return s[start:pos], pos, false, true
+		}
+		pos++
+	}
+	if pos == start {
+		return "", pos, false, false
+	}
+	return s[start:pos], pos, false, true
+}
+
+// cal084ReadFieldToken reads a quoted or unquoted target field name after the
+// Table.Field dot. Unlike cal084ReadToken, unquoted NAV field names may contain
+// or end with '.' (for example "Sales Header".No. WHERE (...)).
+func cal084ReadFieldToken(s string, pos int) (string, int, bool, bool) {
+	if pos >= len(s) {
+		return "", pos, false, false
+	}
+	if s[pos] == '"' {
+		return cal084ReadToken(s, pos)
+	}
+	start := pos
+	for pos < len(s) {
+		switch s[pos] {
+		case ' ', '\t', '\r', '\n', '(', ')', ',', ';', '=', '"', '\'':
 			if pos == start {
 				return "", pos, false, false
 			}

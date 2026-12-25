@@ -250,9 +250,14 @@ func scanTokenAt(src string, pos int, mode scanMode, allowMulti bool) Token {
 		closed := false
 		for j < n {
 			c := src[j]
-			if c == '\'' || c == '"' {
-				j = scanQuotedEnd(src, j, c, allowMulti)
-				continue
+			if c == '"' {
+				// Double-quoted segments inside NAV ML bracket values ([ENU=" ,Total"])
+				// only quote up to a matching '"' on the same line; an unmatched '"'
+				// in a localized tooltip must not swallow the closing ']'.
+				if end := scanLineQuotedEnd(src, j, '"'); end > j {
+					j = end
+					continue
+				}
 			}
 			if c == '[' {
 				depth++
@@ -474,6 +479,29 @@ func scanQuotedEnd(src string, start int, quote byte, allowMulti bool) int {
 		j++
 	}
 	return n
+}
+
+// scanLineQuotedEnd scans a single-line quote starting at start and returns the
+// byte offset just past its matching closing quote, or start when no closing
+// quote appears on the same line.
+func scanLineQuotedEnd(src string, start int, quote byte) int {
+	n := len(src)
+	j := start + 1
+	for j < n {
+		c := src[j]
+		if c == quote {
+			if j+1 < n && src[j+1] == quote {
+				j += 2
+				continue
+			}
+			return j + 1
+		}
+		if c == '\n' || c == '\r' {
+			return start
+		}
+		j++
+	}
+	return start
 }
 
 var (

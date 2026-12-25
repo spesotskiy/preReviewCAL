@@ -140,19 +140,6 @@ func TestCAL072PositiveDiagnostics(t *testing.T) {
 			},
 		},
 		{
-			name: "VAR missing in subscriber while publisher passes VAR",
-			code: "    [EventSubscriber(Codeunit,50010,OnBeforePost)]\n" +
-				"    LOCAL PROCEDURE SubVarMissing@10(IsHandled@1000 : Boolean);\n" +
-				"    BEGIN\n    END;\n",
-			want: cal072Want{
-				key:    i18n.MsgCAL072VarMismatch,
-				needle: "LOCAL PROCEDURE SubVarMissing@10",
-				span:   "IsHandled",
-				enu:    "parameter 'IsHandled' of subscriber 'SubVarMissing' has mismatched VAR modifier compared to publisher 'OnBeforePost'",
-				rus:    "параметр 'IsHandled' подписчика 'SubVarMissing' отличается модификатором VAR от издателя 'OnBeforePost'",
-			},
-		},
-		{
 			name: "VAR added in subscriber while publisher passes by value",
 			code: "    [EventSubscriber(Codeunit,50010,OnAfterPost)]\n" +
 				"    LOCAL PROCEDURE SubVarExtra@11(VAR DocDate@1001 : Date);\n" +
@@ -233,11 +220,11 @@ func TestCAL072PositiveDiagnostics(t *testing.T) {
 		{
 			name: "self-subscription to LOCAL integration with VAR mismatch",
 			code: "    [Integration]\n" +
-				"    LOCAL PROCEDURE OnSelfEvent@1(VAR IsHandled@1000 : Boolean);\n" +
+				"    LOCAL PROCEDURE OnSelfEvent@1(IsHandled@1000 : Boolean);\n" +
 				"    BEGIN\n    END;\n" +
 				"\n" +
 				"    [EventSubscriber(Codeunit,50011,OnSelfEvent)]\n" +
-				"    LOCAL PROCEDURE SubSelf@2(IsHandled@1000 : Boolean);\n" +
+				"    LOCAL PROCEDURE SubSelf@2(VAR IsHandled@1000 : Boolean);\n" +
 				"    BEGIN\n    END;\n",
 			want: cal072Want{
 				key:    i18n.MsgCAL072VarMismatch,
@@ -312,6 +299,12 @@ func TestCAL072NoFalsePositives(t *testing.T) {
 				"    BEGIN\n    END;\n",
 		},
 		{
+			name: "subscriber dropping VAR when publisher passes VAR is allowed in NAV 2017",
+			code: "    [EventSubscriber(Codeunit,50010,OnBeforePost)]\n" +
+				"    LOCAL PROCEDURE SubDropVar@14(IsHandled@1000 : Boolean);\n" +
+				"    BEGIN\n    END;\n",
+		},
+		{
 			name: "platform trigger subscription is not publisher-backed",
 			code: "    [EventSubscriber(Codeunit,50010,OnRun)]\n" +
 				"    LOCAL PROCEDURE SubOnRun@13();\n" +
@@ -352,16 +345,16 @@ func TestCAL072NilAndNoSubscribers(t *testing.T) {
 }
 
 func TestCAL072DiffModes(t *testing.T) {
-	const subA = "    [EventSubscriber(Codeunit,50010,OnBeforePost)]\n" +
-		"    LOCAL PROCEDURE SubA@10(IsHandled@1000 : Boolean);\n" +
+	const subA = "    [EventSubscriber(Codeunit,50010,OnAfterPost)]\n" +
+		"    LOCAL PROCEDURE SubA@10(VAR DocDate@1000 : Date);\n" +
 		"    BEGIN\n" +
 		"      MESSAGE('1');\n" +
 		"      MESSAGE('2');\n" +
 		"      MESSAGE('3');\n" +
 		"      MESSAGE('4');\n" +
 		"    END;\n"
-	const subB = "    [EventSubscriber(Codeunit,50010,OnBeforePost)]\n" +
-		"    LOCAL PROCEDURE SubB@11(IsHandled@1000 : Boolean);\n" +
+	const subB = "    [EventSubscriber(Codeunit,50010,OnAfterPost)]\n" +
+		"    LOCAL PROCEDURE SubB@11(VAR DocDate@1000 : Date);\n" +
 		"    BEGIN\n" +
 		"      MESSAGE('1');\n" +
 		"      MESSAGE('2');\n" +
@@ -394,9 +387,9 @@ func TestCAL072DiffModes(t *testing.T) {
 		expectCAL072(t, curr, cal072Run(t, curr, fscope), cal072Want{
 			key:    i18n.MsgCAL072VarMismatch,
 			needle: "LOCAL PROCEDURE SubB@12",
-			span:   "IsHandled",
-			enu:    "parameter 'IsHandled' of subscriber 'SubB' has mismatched VAR modifier compared to publisher 'OnBeforePost'",
-			rus:    "параметр 'IsHandled' подписчика 'SubB' отличается модификатором VAR от издателя 'OnBeforePost'",
+			span:   "DocDate",
+			enu:    "parameter 'DocDate' of subscriber 'SubB' has mismatched VAR modifier compared to publisher 'OnAfterPost'",
+			rus:    "параметр 'DocDate' подписчика 'SubB' отличается модификатором VAR от издателя 'OnAfterPost'",
 		})
 	})
 
@@ -412,9 +405,9 @@ func TestCAL072DiffModes(t *testing.T) {
 		expectCAL072(t, curr, cal072Run(t, curr, fscope), cal072Want{
 			key:    i18n.MsgCAL072VarMismatch,
 			needle: "LOCAL PROCEDURE SubB@11",
-			span:   "IsHandled",
-			enu:    "parameter 'IsHandled' of subscriber 'SubB' has mismatched VAR modifier compared to publisher 'OnBeforePost'",
-			rus:    "параметр 'IsHandled' подписчика 'SubB' отличается модификатором VAR от издателя 'OnBeforePost'",
+			span:   "DocDate",
+			enu:    "parameter 'DocDate' of subscriber 'SubB' has mismatched VAR modifier compared to publisher 'OnAfterPost'",
+			rus:    "параметр 'DocDate' подписчика 'SubB' отличается модификатором VAR от издателя 'OnAfterPost'",
 		})
 	})
 }

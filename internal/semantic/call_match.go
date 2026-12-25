@@ -225,7 +225,11 @@ func isStringLikeType(lowerBase string) bool {
 
 func isNumericLikeType(lowerBase string) bool {
 	switch lowerBase {
-	case "integer", "biginteger", "decimal", "option", "byte", "char", "duration":
+	case "integer", "biginteger", "decimal", "option", "byte", "char", "duration",
+		"action", "textencoding", "transactiontype", "clienttype", "executionmode",
+		"reportformat", "objecttype", "dataclassification", "tableconnectiontype",
+		"securityfilter", "testpermissions", "fieldclass", "fieldtype",
+		"notificationscope", "defaultlayout", "testaction", "verbosity", "errorlevel", "datascopes":
 		return true
 	}
 	return false

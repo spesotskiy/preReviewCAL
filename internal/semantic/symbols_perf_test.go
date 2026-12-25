@@ -68,8 +68,8 @@ func typeFromVarDeclRef(vd *cal.VarDecl, obj *objectfile.ObjectFile, ws *objectf
 	if vd == nil {
 		return Type{}
 	}
-	base := vd.BaseType
-	if strings.TrimSpace(base) == "" {
+	base := strings.TrimSpace(vd.BaseType)
+	if base == "" || strings.HasPrefix(strings.ToUpper(base), "ARRAY") {
 		t := parseTypeTextRef(vd.TypeText, obj, ws)
 		t.IsTemporary = vd.IsTemporary
 		return t
@@ -150,9 +150,12 @@ func parseTypeTextRef(text string, obj *objectfile.ObjectFile, ws *objectfile.Wo
 	}
 	t := Type{BaseType: canonicalBaseTypeRef(base), SubtypeID: subtype, IsTemporary: isTemp}
 	if strings.EqualFold(t.BaseType, "Code") || strings.EqualFold(t.BaseType, "Text") {
-		if parsed, length := objectfile.ParseFieldDataType(trimmed); parsed != "" {
-			t.BaseType = parsed
+		if parsed, length := objectfile.ParseFieldDataType(trimmed); strings.EqualFold(parsed, t.BaseType) {
 			t.Length = length
+			t.SubtypeID = 0
+		} else if subtype > 0 {
+			t.Length = subtype
+			t.SubtypeID = 0
 		}
 	}
 	if schemaTypeKindRef(t.BaseType) && t.SubtypeID > 0 {
@@ -483,7 +486,7 @@ func TestTypeAndSignatureParityEdgeCases(t *testing.T) {
 	texts := []string{
 		"", "   ", "Integer", "integer", "INTEGER", "Boolean", "Code", "code", "Code20", "Code 20", "Code[20]", "Code[ 20 ]",
 		"Code[0]", "Code[]", "Text", "Text50", "text[100]", "Text[99999999999999999999]", "Codes", "Codeunit 80", "Record 18",
-		"record 18", "RECORD 18", "ARRAY [10] OF Record 18", "TEMPORARY Record 27", "Option", "Option ' ,A,B'", "OPTİON",
+		"record 18", "RECORD 18", "ARRAY [10] OF Record 18", "ARRAY [6] OF Text[100]", "TEMPORARY Record 27", "Option", "Option ' ,A,B'", "OPTİON",
 		"Recorд 18", "CODEUNİT 80", "KEY", "Decimal", "DateTime", "dateformula", "MediaSet", "Code\v[20]", "Text\t20", " Code20 ",
 		"Dialog", "DotNet \"'Assembly'.Type\"", "XMLport 1", "ſtring", "Cſde20",
 	}

@@ -188,8 +188,9 @@ type Unit struct {
 	End         int // declaration range end (absolute)
 	BodyStart   int // BEGIN token offset (absolute)
 	BodyEnd     int // end of END[;] (absolute)
-	ReturnType  Type
-	Decls       []*Symbol
+	ReturnType     Type
+	ImplicitSchema *objectfile.TableSchema // owning Report DataItem table schema for embedded DataItem triggers
+	Decls          []*Symbol
 	Tokens      []cal.Token // body tokens in absolute offsets
 	Significant []cal.Token // non-trivia body tokens (absolute)
 	References  []*Reference

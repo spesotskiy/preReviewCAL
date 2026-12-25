@@ -1024,7 +1024,14 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			allDiags = append(allDiags, runMetadataRefsCheck(finalObj, ws, fscope)...)
 		}
 		if syntaxErrorsCheck {
-			allDiags = append(allDiags, runSyntaxCheck(finalObj, current, fscope)...)
+			syntaxInput := current
+			if len(rdlTail) > 0 {
+				combined := make([]byte, len(current)+len(rdlTail))
+				copy(combined, current)
+				copy(combined[len(current):], rdlTail)
+				syntaxInput = combined
+			}
+			allDiags = append(allDiags, runSyntaxCheck(nil, syntaxInput, fscope)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
@@ -1469,7 +1476,7 @@ func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, 
 			collect(runMetadataRefsCheck(obj, ws, fscope))
 		}
 		if syntaxErrorsCheck {
-			collect(runSyntaxCheck(obj, input, fscope))
+			collect(runSyntaxCheck(nil, input, fscope))
 		}
 	}
 

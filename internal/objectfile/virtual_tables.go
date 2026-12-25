@@ -74,6 +74,8 @@ var (
 	dataClassificationOptions = []string{
 		"", "CustomerContent", "OrganizationIdentifiableInformation",
 		"PersonalData", "SensitivePersonalData", "EmployeeRelated",
+		"ToBeClassified", "EndUserIdentifiableInformation", "AccountData",
+		"EndUserPseudonymousIdentifiers", "SystemMetadata",
 	}
 	clientTypeOptions = []string{
 		"Windows Client", "SharePoint Client", "Web Service", "Client Service",
@@ -126,6 +128,7 @@ func virtualTableDefs() []virtualTableDef {
 				vFld(12, "Version List", "Text250"),
 				vFld(13, "Locked", "Boolean"),
 				vFld(14, "Locked By", "Text50"),
+				vFld(20, "Caption", "Text250"),
 			},
 		},
 		{
@@ -152,6 +155,7 @@ func virtualTableDefs() []virtualTableDef {
 				vOpt(9, "Delete Permission", permissionOptions),
 				vOpt(10, "Execute Permission", permissionOptions),
 				vOpt(11, "Security Filter", securityFilterOptions),
+				vFld(12, "Role Name", "Text30"),
 			},
 		},
 		{
@@ -273,7 +277,7 @@ func virtualTableDefs() []virtualTableDef {
 			name: "Printer",
 			pk:   []string{"ID"},
 			fields: []virtualFieldDef{
-				vFld(1, "ID", "Integer"),
+				vFld(1, "ID", "Text250"),
 				vFld(2, "Name", "Text30"),
 				vFld(3, "Device", "Text250"),
 			},
@@ -304,12 +308,26 @@ func virtualTableDefs() []virtualTableDef {
 			},
 		},
 		{
-			id:   2000000043,
+			id:   2000000040,
 			name: "License Information",
 			pk:   []string{"Line No."},
 			fields: []virtualFieldDef{
 				vFld(1, "Line No.", "Integer"),
 				vFld(2, "Text", "Text250"),
+			},
+		},
+		{
+			id:   2000000043,
+			name: "License Permission",
+			pk:   []string{"Object Type", "Object Number"},
+			fields: []virtualFieldDef{
+				vOpt(1, "Object Type", objectTypeOptions),
+				vFld(2, "Object Number", "Integer"),
+				vOpt(3, "Read Permission", permissionOptions),
+				vOpt(4, "Insert Permission", permissionOptions),
+				vOpt(5, "Modify Permission", permissionOptions),
+				vOpt(6, "Delete Permission", permissionOptions),
+				vOpt(7, "Execute Permission", permissionOptions),
 			},
 		},
 		{
@@ -343,6 +361,19 @@ func virtualTableDefs() []virtualTableDef {
 				vFld(9, "User ID", "Text50"),
 				vFld(10, "Comment", "Text250"),
 				vFld(11, "Session Unique ID", "GUID"),
+			},
+		},
+		{
+			id:   2000000049,
+			name: "Code Coverage",
+			pk:   []string{"Object Type", "Object ID", "Line No."},
+			fields: []virtualFieldDef{
+				vOpt(1, "Object Type", objectTypeOptions),
+				vFld(2, "Object ID", "Integer"),
+				vFld(3, "Line No.", "Integer"),
+				vOpt(4, "Line Type", []string{"Object", "Trigger/Function", "Code", "Empty"}),
+				vFld(5, "Line", "Text250"),
+				vFld(6, "No. of Hits", "Integer"),
 			},
 		},
 		{
@@ -400,11 +431,26 @@ func virtualTableDefs() []virtualTableDef {
 				vOpt(1, "Object Type", objectTypeOptions),
 				vFld(2, "Object ID", "Integer"),
 				vFld(3, "Metadata", "BLOB"),
-				vFld(4, "User Code", "Code20"),
-				vFld(5, "User AL Code", "Code20"),
+				vFld(4, "User Code", "BLOB"),
+				vFld(5, "User AL Code", "BLOB"),
 				vFld(6, "Metadata Version", "Integer"),
 				vFld(7, "Hash", "Text250"),
 				vFld(8, "Object Flags", "Integer"),
+			},
+		},
+		{
+			id:   2000000072,
+			name: "Profile",
+			pk:   []string{"Profile ID"},
+			fields: []virtualFieldDef{
+				vFld(1, "Profile ID", "Code30"),
+				vFld(2, "Description", "Text250"),
+				vOpt(3, "Owner", scopeOptions),
+				vFld(4, "Role Center ID", "Integer"),
+				vFld(5, "Default Role Center", "Boolean"),
+				vFld(6, "Disable Personalization", "Boolean"),
+				vFld(7, "App ID", "GUID"),
+				vOpt(8, "Scope", scopeOptions),
 			},
 		},
 		{
@@ -453,7 +499,7 @@ func virtualTableDefs() []virtualTableDef {
 				vFld(4, "Authentication Key", "GUID"),
 				vFld(5, "WebServices Key", "GUID"),
 				vFld(6, "WebServices Key Expiry Date", "DateTime"),
-				vFld(7, "Authentication Object ID", "Integer"),
+				vFld(7, "Authentication Object ID", "Text250"),
 			},
 		},
 		{
@@ -472,6 +518,8 @@ func virtualTableDefs() []virtualTableDef {
 				vFld(9, "DataPerCompany", "Boolean"),
 				vOpt(10, "ObsoleteState", obsoleteStateOptions),
 				vFld(11, "ObsoleteReason", "Text250"),
+				vFld(12, "DataIsExternal", "Boolean"),
+				vOpt(13, "TableType", []string{"Normal", "CRM", "ExternalSQL", "Exchange", "MicrosoftGraph"}),
 			},
 		},
 		{

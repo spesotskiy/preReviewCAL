@@ -21,6 +21,7 @@ var recordFieldArgMethods = map[string]bool{
 	"CALCFIELDS":        true,
 	"CALCSUMS":          true,
 	"COPYFILTER":        true,
+	"FIELDACTIVE":       true,
 	"FIELDERROR":        true,
 	"FIELDCAPTION":      true,
 	"FIELDNAME":         true,
@@ -29,6 +30,8 @@ var recordFieldArgMethods = map[string]bool{
 	"GETFILTER":         true,
 	"GETRANGEMAX":       true,
 	"GETRANGEMIN":       true,
+	"MODIFYALL":         true,
+	"RELATION":          true,
 	"SETAUTOCALCFIELDS": true,
 	"SETCURRENTKEY":     true,
 	"SETFILTER":         true,
@@ -36,6 +39,19 @@ var recordFieldArgMethods = map[string]bool{
 	"SETASCENDING":      true,
 	"TESTFIELD":         true,
 	"VALIDATE":          true,
+}
+
+var testPageFieldArgMethods = map[string]bool{
+	"FINDFIRSTFIELD":    true,
+	"FINDNEXTFIELD":     true,
+	"FINDLASTFIELD":     true,
+	"FINDPREVIOUSFIELD": true,
+}
+
+var queryFieldArgMethods = map[string]bool{
+	"COLUMNCAPTION": true,
+	"COLUMNNO":      true,
+	"FILTERCAPTION": true,
 }
 
 // unresolvedSkipReceiverTypes are base types whose member sets are either
@@ -128,7 +144,13 @@ func runUnresolvedIdentCheck(model *semantic.Model, obj *objectfile.ObjectFile, 
 				if cal.IsSystemQualifier(ref.Name) || cal.IsGlobalBuiltin(ref.Name) {
 					continue
 				}
-				if cal.IsRecordMethod(ref.Name) && (hasOwnRec(model) || hasActiveWith(ref.Scope)) {
+				if cal.IsRecordMethod(ref.Name) && (hasOwnRec(model) || hasActiveWith(ref.Scope) || hasImplicitDataItem(ref)) {
+					continue
+				}
+				if hasActiveWithSystemMethod(ref.Scope, ref.Name) {
+					continue
+				}
+				if strings.EqualFold(obj.ObjectType, "Query") && cal.IsSystemTypeMethod("Query", ref.Name) {
 					continue
 				}
 				if sourceTableUnknown {
@@ -195,6 +217,21 @@ func hasActiveWith(scope *semantic.Scope) bool {
 	return false
 }
 
+func hasImplicitDataItem(ref *semantic.Reference) bool {
+	return ref != nil && ref.Unit != nil && ref.Unit.ImplicitSchema != nil
+}
+
+func hasActiveWithSystemMethod(scope *semantic.Scope, name string) bool {
+	for s := scope; s != nil; s = s.Parent {
+		if s.Kind == semantic.ScopeWith && s.With != nil && s.With.Target.Known() {
+			if cal.IsSystemTypeMethod(s.With.Target.BaseType, name) || cal.IsBuiltinMethodForType(s.With.Target.BaseType, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // isRecordMethodFieldArg reports whether ref occurs inside the argument list
 // of a Record method (or an unqualified Record method in a Rec/WITH context)
 // that accepts field or key names as bare identifiers.
@@ -239,17 +276,45 @@ func isRecordMethodFieldArg(model *semantic.Model, ref *semantic.Reference) bool
 		return false
 	}
 	name := callee.IdentName()
-	if !recordFieldArgMethods[strings.ToUpper(name)] || !cal.IsRecordMethod(name) {
+	upperName := strings.ToUpper(name)
+	isRecFieldMethod := recordFieldArgMethods[upperName] && cal.IsRecordMethod(name)
+	isTestPageFieldMethod := testPageFieldArgMethods[upperName]
+	isQueryFieldMethod := queryFieldArgMethods[upperName]
+	if !isRecFieldMethod && !isTestPageFieldMethod && !isQueryFieldMethod {
 		return false
 	}
 
 	if calleeIdx >= 2 && toks[calleeIdx-1].Kind == cal.TokDot {
 		recvIdx := calleeIdx - 2
-		baseType, _, ok := semantic.DirectReceiverInfo(toks, recvIdx, ref.Scope, model.Symbols)
-		return ok && strings.EqualFold(baseType, "Record")
+		if baseType, _, ok := semantic.DirectReceiverInfo(toks, recvIdx, ref.Scope, model.Symbols); ok {
+			if isRecFieldMethod && (strings.EqualFold(baseType, "Record") || strings.EqualFold(baseType, "Query")) {
+				return true
+			}
+			if isQueryFieldMethod && strings.EqualFold(baseType, "Query") {
+				return true
+			}
+			if (isRecFieldMethod || isTestPageFieldMethod) && (strings.EqualFold(baseType, "TestPage") || strings.EqualFold(baseType, "TestRequestPage")) {
+				return true
+			}
+		}
+		if (isRecFieldMethod || isTestPageFieldMethod) {
+			if rootSym := semantic.ChainRootSymbol(toks, recvIdx, ref.Scope); rootSym != nil {
+				rb := rootSym.Type.BaseType
+				if strings.EqualFold(rb, "TestPage") || strings.EqualFold(rb, "TestRequestPage") {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	if calleeIdx >= 1 && toks[calleeIdx-1].Kind == cal.TokDot {
 		return false
 	}
-	return hasOwnRec(model) || hasActiveWith(ref.Scope)
+	if isQueryFieldMethod {
+		return strings.EqualFold(model.Obj.ObjectType, "Query")
+	}
+	if !isRecFieldMethod {
+		return false
+	}
+	return hasOwnRec(model) || hasActiveWith(ref.Scope) || hasImplicitDataItem(ref) || strings.EqualFold(model.Obj.ObjectType, "Query")
 }

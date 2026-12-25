@@ -106,6 +106,7 @@ func TestVirtualTableObject(t *testing.T) {
 	assertFieldType(t, ts, "Version List", "Text", 250)
 	assertFieldType(t, ts, "Locked", "Boolean", 0)
 	assertFieldType(t, ts, "Locked By", "Text", 50)
+	assertFieldType(t, ts, "Caption", "Text", 250)
 	assertPK(t, ts, []string{"Type", "Company Name", "ID"})
 }
 
@@ -293,11 +294,11 @@ func TestVirtualTablesConsistency(t *testing.T) {
 		2000000006: "Company", 2000000007: "Date", 2000000008: "Drive",
 		2000000009: "Session", 2000000022: "File", 2000000026: "Integer",
 		2000000028: "Table Information", 2000000029: "System Object",
-		2000000038: "AllObj", 2000000039: "Printer", 2000000041: "Field",
-		2000000043: "License Information", 2000000044: "Permission Range",
-		2000000048: "Session Event", 2000000053: "Access Control",
+		2000000038: "AllObj", 2000000039: "Printer", 2000000040: "License Information",
+		2000000041: "Field", 2000000043: "License Permission", 2000000044: "Permission Range",
+		2000000048: "Session Event", 2000000049: "Code Coverage", 2000000053: "Access Control",
 		2000000058: "AllObjWithCaption", 2000000063: "Key",
-		2000000071: "Object Metadata", 2000000110: "Active Session",
+		2000000071: "Object Metadata", 2000000072: "Profile", 2000000110: "Active Session",
 		2000000120: "User", 2000000121: "User Property",
 		2000000136: "Table Metadata", 2000000138: "Page Metadata",
 		2000000140: "Event Subscription",

@@ -332,8 +332,8 @@ func TypeFromVarDecl(vd *cal.VarDecl, obj *objectfile.ObjectFile, ws *objectfile
 	if vd == nil {
 		return Type{}
 	}
-	base := vd.BaseType
-	if strings.TrimSpace(base) == "" {
+	base := strings.TrimSpace(vd.BaseType)
+	if base == "" || (len(base) >= 5 && strings.EqualFold(base[:5], "ARRAY")) {
 		t := ParseTypeText(vd.TypeText, obj, ws)
 		t.IsTemporary = vd.IsTemporary
 		return t
@@ -419,9 +419,14 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 	}
 	t := Type{BaseType: canonicalBaseType(base), SubtypeID: subtype, IsTemporary: isTemp}
 	if strings.EqualFold(t.BaseType, "Code") || strings.EqualFold(t.BaseType, "Text") {
-		if parsed, length := parseFieldDataType(trimmed); parsed != "" {
-			t.BaseType = parsed
+		if parsed, length := parseFieldDataType(trimmed); strings.EqualFold(parsed, t.BaseType) {
 			t.Length = length
+			t.SubtypeID = 0
+		} else if subtype > 0 {
+			// For array element types such as "ARRAY [6] OF Text[100]", the
+			// bracket length was captured into subtype rather than SubtypeID.
+			t.Length = subtype
+			t.SubtypeID = 0
 		}
 	}
 	if schemaTypeKind(t.BaseType) && t.SubtypeID > 0 {

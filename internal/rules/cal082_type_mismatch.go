@@ -631,7 +631,7 @@ func cal082CheckFor(model *semantic.Model, obj *objectfile.ObjectFile, toks []ca
 
 func cal082IsForAllowedType(t semantic.Type) bool {
 	switch cal082Base(t) {
-	case "integer", "biginteger", "option", "char", "byte", "date", "time", "boolean":
+	case "integer", "biginteger", "decimal", "option", "char", "byte", "date", "time", "boolean":
 		return true
 	}
 	return false
@@ -694,7 +694,11 @@ func cal082IsCoreString(base string) bool {
 
 func cal082IsNumericLike(base string) bool {
 	switch base {
-	case "integer", "biginteger", "decimal", "option", "byte", "char", "duration":
+	case "integer", "biginteger", "decimal", "option", "byte", "char", "duration",
+		"action", "textencoding", "transactiontype", "clienttype", "executionmode",
+		"reportformat", "objecttype", "dataclassification", "tableconnectiontype",
+		"securityfilter", "testpermissions", "fieldclass", "fieldtype",
+		"notificationscope", "defaultlayout", "testaction", "verbosity", "errorlevel", "datascopes":
 		return true
 	}
 	return false

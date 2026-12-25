@@ -165,9 +165,10 @@ func convertParams(decls []*cal.VarDecl) []ParamSignature {
 		if vd == nil {
 			continue
 		}
-		base, maxLen := ParseFieldDataType(vd.TypeText)
+		elemText := stripArrayTypePrefix(vd.TypeText)
+		base, maxLen := ParseFieldDataType(elemText)
 		baseType := vd.BaseType
-		if baseType == "" {
+		if baseType == "" || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(baseType)), "ARRAY") {
 			baseType = base
 		}
 		out = append(out, ParamSignature{
@@ -179,6 +180,18 @@ func convertParams(decls []*cal.VarDecl) []ParamSignature {
 		})
 	}
 	return out
+}
+
+func stripArrayTypePrefix(typeText string) string {
+	s := strings.TrimSpace(typeText)
+	upper := strings.ToUpper(s)
+	if !strings.HasPrefix(upper, "ARRAY") {
+		return s
+	}
+	if idx := strings.Index(upper, " OF "); idx >= 0 {
+		return strings.TrimSpace(s[idx+4:])
+	}
+	return s
 }
 
 func convertParamsCopy(params []ParamSignature) []ParamSignature {
@@ -224,7 +237,15 @@ func (obj *ObjectFile) ProcedureReturnType(proc *cal.ProcDecl) string {
 	if start >= end {
 		return ""
 	}
-	return returnTypeFromHeader(raw[start:end])
+	if rt := returnTypeFromHeader(raw[start:end]); rt != "" {
+		return rt
+	}
+	for _, attr := range proc.Attributes {
+		if strings.EqualFold(strings.TrimSpace(attr.Name), "TryFunction") {
+			return "Boolean"
+		}
+	}
+	return ""
 }
 
 // returnTypeFromHeader extracts the type text after the top-level ':' of a
@@ -470,6 +491,9 @@ func extractFieldOptions(obj *ObjectFile) map[string][]string {
 // names. Commas inside double-quoted option values are preserved.
 func parseOptionString(raw string) []string {
 	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == '[' && s[len(s)-1] == ']' {
+		s = s[1 : len(s)-1]
+	}
 	if s == "" {
 		return nil
 	}

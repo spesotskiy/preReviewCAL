@@ -133,7 +133,11 @@ func cal072CheckSubscriber(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceI
 				i18n.MsgCAL072ParamNotFound, sp.Name, pub.Name).withSpan(spStart, spEnd))
 			continue
 		}
-		if sp.IsVarParam != pp.IsVar {
+		// In NAV 2017 C/SIDE a subscriber may drop VAR when the publisher passes
+		// a parameter by VAR (read-only copy, used across standard Workflow Event
+		// Handling), whereas declaring VAR on a subscriber when the publisher is
+		// non-VAR breaks the event binding.
+		if sp.IsVarParam && !pp.IsVar {
 			diags = append(diags, newDiag(config.RuleEventContract, SeverityError, spLine, false,
 				i18n.MsgCAL072VarMismatch, sp.Name, proc.Name, pub.Name).withSpan(spStart, spEnd))
 		}

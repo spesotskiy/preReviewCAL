@@ -59,7 +59,7 @@ func TestPrecompilerIntegrationAllSevenRules(t *testing.T) {
 		"    END;\r\n" +
 		"\r\n" +
 		"    [Integration]\r\n" +
-		"    LOCAL PROCEDURE OnAfterSync@3(VAR HandledP@1000 : Boolean);\r\n" +
+		"    LOCAL PROCEDURE OnAfterSync@3(HandledP@1000 : Boolean);\r\n" +
 		"    BEGIN\r\n" +
 		"    END;\r\n" +
 		"\r\n" +
@@ -140,7 +140,7 @@ func TestPrecompilerIntegrationAllSevenRules(t *testing.T) {
 		"    END;\r\n" +
 		"\r\n" +
 		"    [EventSubscriber(Codeunit,50101,OnAfterSync,\"\",false,false)]\r\n" +
-		"    LOCAL PROCEDURE HandleSync@2(HandledP@1000 : Boolean);\r\n" +
+		"    LOCAL PROCEDURE HandleSync@2(VAR HandledP@1000 : Boolean);\r\n" +
 		"    BEGIN\r\n" +
 		"    END;\r\n" +
 		"\r\n" +
