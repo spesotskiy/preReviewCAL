@@ -996,3 +996,180 @@ func TestParseObjectPropertiesVersionListPlainText(t *testing.T) {
 		}
 	})
 }
+
+func TestMissingBlockCloseAnchorsInsideUnclosedBlock(t *testing.T) {
+	t.Run("unclosed ASSERTERROR BEGIN anchors on procedure closing END;", func(t *testing.T) {
+		src := "OBJECT Codeunit 50510 Missing End Anchor\r\n" +
+			"{\r\n" +
+			"  CODE\r\n" +
+			"  {\r\n" +
+			"    PROCEDURE PostFuturePeriodVacation@1210012(GenJnlLine@1170000000 : Record 81);\r\n" +
+			"    VAR\r\n" +
+			"      PayrollLedgerEntry@1210000 : Record 17418;\r\n" +
+			"    BEGIN\r\n" +
+			"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+			"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+			"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+			"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+			"          ASSERTERROR BEGIN\r\n" +
+			"            PayrollLedgerEntry.MODIFY;\r\n" +
+			"        END\r\n" +
+			"      END;\r\n" +
+			"    END;\r\n" +
+			"\r\n" +
+			"    PROCEDURE SetPreviewMode@1210017(NewPreviewMode@1210000 : Boolean);\r\n" +
+			"    BEGIN\r\n" +
+			"    END;\r\n" +
+			"\r\n" +
+			"    BEGIN\r\n" +
+			"    END.\r\n" +
+			"  }\r\n" +
+			"}\r\n"
+
+		tree := Parse([]byte(src))
+		assertTreeInvariants(t, src, tree)
+		if len(tree.Diagnostics) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %+v", tree.Diagnostics)
+		}
+		d := tree.Diagnostics[0]
+		if d.Message != "missing 'END'" {
+			t.Fatalf("message = %q, want %q", d.Message, "missing 'END'")
+		}
+		wantStart := strings.Index(src, "    END;\r\n\r\n    PROCEDURE SetPreviewMode") + len("    ")
+		wantEnd := wantStart + len("END;")
+		if d.Start != wantStart || d.End != wantEnd {
+			t.Fatalf("span = [%d,%d) (%q), want [%d,%d) (%q)", d.Start, d.End, src[d.Start:d.End], wantStart, wantEnd, src[wantStart:wantEnd])
+		}
+	})
+
+	t.Run("unclosed BEGIN without any END anchors on last token of procedure", func(t *testing.T) {
+		src := "OBJECT Codeunit 50511 Missing End No Inner End\r\n" +
+			"{\r\n" +
+			"  CODE\r\n" +
+			"  {\r\n" +
+			"    PROCEDURE First@1();\r\n" +
+			"    BEGIN\r\n" +
+			"      DoWork();\r\n" +
+			"\r\n" +
+			"    PROCEDURE Second@2();\r\n" +
+			"    BEGIN\r\n" +
+			"    END;\r\n" +
+			"  }\r\n" +
+			"}\r\n"
+
+		tree := Parse([]byte(src))
+		assertTreeInvariants(t, src, tree)
+		if len(tree.Diagnostics) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %+v", tree.Diagnostics)
+		}
+		d := tree.Diagnostics[0]
+		if d.Message != "missing 'END'" {
+			t.Fatalf("message = %q, want %q", d.Message, "missing 'END'")
+		}
+		wantStart := strings.Index(src, "DoWork();") + len("DoWork()")
+		wantEnd := wantStart + 1
+		if d.Start != wantStart || d.End != wantEnd {
+			t.Fatalf("span = [%d,%d) (%q), want [%d,%d) (%q)", d.Start, d.End, src[d.Start:d.End], wantStart, wantEnd, src[wantStart:wantEnd])
+		}
+	})
+
+	t.Run("unclosed CASE before next PROCEDURE anchors inside broken procedure", func(t *testing.T) {
+		src := "OBJECT Codeunit 50512 Missing Case End\r\n" +
+			"{\r\n" +
+			"  CODE\r\n" +
+			"  {\r\n" +
+			"    PROCEDURE First@1();\r\n" +
+			"    BEGIN\r\n" +
+			"      CASE X OF\r\n" +
+			"        1:\r\n" +
+			"          DoOne();\r\n" +
+			"    END;\r\n" +
+			"\r\n" +
+			"    PROCEDURE Second@2();\r\n" +
+			"    BEGIN\r\n" +
+			"    END;\r\n" +
+			"  }\r\n" +
+			"}\r\n"
+
+		tree := Parse([]byte(src))
+		assertTreeInvariants(t, src, tree)
+		nextProcStart := strings.Index(src, "    PROCEDURE Second@2()")
+		if len(tree.Diagnostics) == 0 {
+			t.Fatal("expected missing 'END' diagnostic")
+		}
+		for _, d := range tree.Diagnostics {
+			if d.Start >= nextProcStart {
+				t.Fatalf("diagnostic %+v anchored on or after next PROCEDURE (offset %d)", d, nextProcStart)
+			}
+		}
+	})
+
+	t.Run("unclosed REPEAT before next PROCEDURE anchors inside broken procedure", func(t *testing.T) {
+		src := "OBJECT Codeunit 50513 Missing Repeat Until\r\n" +
+			"{\r\n" +
+			"  CODE\r\n" +
+			"  {\r\n" +
+			"    PROCEDURE First@1();\r\n" +
+			"    BEGIN\r\n" +
+			"      REPEAT\r\n" +
+			"        DoStep();\r\n" +
+			"\r\n" +
+			"    PROCEDURE Second@2();\r\n" +
+			"    BEGIN\r\n" +
+			"    END;\r\n" +
+			"  }\r\n" +
+			"}\r\n"
+
+		tree := Parse([]byte(src))
+		assertTreeInvariants(t, src, tree)
+		nextProcStart := strings.Index(src, "    PROCEDURE Second@2()")
+		found := false
+		for _, d := range tree.Diagnostics {
+			if d.Message == "missing 'UNTIL' in REPEAT statement" {
+				found = true
+				if d.Start >= nextProcStart {
+					t.Fatalf("missing UNTIL diagnostic %+v anchored on next PROCEDURE (offset %d)", d, nextProcStart)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("missing 'UNTIL' diagnostic not found in %+v", tree.Diagnostics)
+		}
+	})
+
+	t.Run("balanced nested ASSERTERROR BEGIN has no syntax diagnostics", func(t *testing.T) {
+		src := "OBJECT Codeunit 50514 Balanced AssertError\r\n" +
+			"{\r\n" +
+			"  CODE\r\n" +
+			"  {\r\n" +
+			"    PROCEDURE PostFuturePeriodVacation@1210012(GenJnlLine@1170000000 : Record 81);\r\n" +
+			"    VAR\r\n" +
+			"      PayrollLedgerEntry@1210000 : Record 17418;\r\n" +
+			"    BEGIN\r\n" +
+			"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+			"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+			"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+			"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+			"          ASSERTERROR BEGIN\r\n" +
+			"            PayrollLedgerEntry.MODIFY;\r\n" +
+			"          END\r\n" +
+			"        END;\r\n" +
+			"      END;\r\n" +
+			"    END;\r\n" +
+			"\r\n" +
+			"    PROCEDURE SetPreviewMode@1210017(NewPreviewMode@1210000 : Boolean);\r\n" +
+			"    BEGIN\r\n" +
+			"    END;\r\n" +
+			"\r\n" +
+			"    BEGIN\r\n" +
+			"    END.\r\n" +
+			"  }\r\n" +
+			"}\r\n"
+
+		tree := Parse([]byte(src))
+		assertTreeInvariants(t, src, tree)
+		if len(tree.Diagnostics) != 0 {
+			t.Fatalf("expected 0 diagnostics, got %+v", tree.Diagnostics)
+		}
+	})
+}
