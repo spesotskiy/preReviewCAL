@@ -125,6 +125,8 @@ type NavStatusController struct {
 	diskMu sync.Mutex
 
 	mu             sync.Mutex
+	idleCond       *sync.Cond
+	activeTasks    int
 	stopped        bool
 	ttl            time.Duration
 	offlineBackoff time.Duration
@@ -150,7 +152,7 @@ type NavStatusController struct {
 // NewNavStatusController returns a controller bound to srv.
 func NewNavStatusController(srv *Server) *NavStatusController {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &NavStatusController{
+	c := &NavStatusController{
 		srv:            srv,
 		ctx:            ctx,
 		cancel:         cancel,
@@ -166,6 +168,8 @@ func NewNavStatusController(srv *Server) *NavStatusController {
 		exportErrors:   make(map[navHashKey]string),
 		docStates:      make(map[string]*navDocState),
 	}
+	c.idleCond = sync.NewCond(&c.mu)
+	return c
 }
 
 func defaultNavObjectExport(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
@@ -225,9 +229,24 @@ func (c *NavStatusController) SetOfflineBackoff(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// WaitIdle waits for all background refreshes and exports to complete.
+// WaitIdle waits for all background refreshes and exports to complete without
+// racing against concurrent task spawns (unlike sync.WaitGroup.Wait).
 func (c *NavStatusController) WaitIdle() {
-	c.wg.Wait()
+	c.mu.Lock()
+	for c.activeTasks > 0 {
+		c.idleCond.Wait()
+	}
+	c.mu.Unlock()
+}
+
+func (c *NavStatusController) taskDone() {
+	c.mu.Lock()
+	c.activeTasks--
+	if c.activeTasks == 0 {
+		c.idleCond.Broadcast()
+	}
+	c.mu.Unlock()
+	c.wg.Done()
 }
 
 // Stop cancels all background work and waits for goroutines to finish.
@@ -360,10 +379,11 @@ func (c *NavStatusController) spawn(fn func()) bool {
 		c.mu.Unlock()
 		return false
 	}
+	c.activeTasks++
 	c.wg.Add(1)
 	c.mu.Unlock()
 	go func() {
-		defer c.wg.Done()
+		defer c.taskDone()
 		fn()
 	}()
 	return true
@@ -857,10 +877,15 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 	c.ensureDiskCacheLoaded(target.baseDir)
 
 	var (
-		statusPtr  *finsql.ObjectStatus
-		notif      NavObjectStatusNotification
-		needExport bool
-		hashKey    navHashKey
+		statusPtr    *finsql.ObjectStatus
+		notif        NavObjectStatusNotification
+		hashKey      navHashKey
+		spawnExport  bool
+		prevCancel   context.CancelFunc
+		expCtx       context.Context
+		expCancel    context.CancelFunc
+		expGen       uint64
+		exportFn     NavObjectExportFunc
 	)
 
 	checkedAt := ""
@@ -878,6 +903,23 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			Error:      dbRes.errMsg,
 			CheckedAt:  checkedAt,
 		}
+		c.mu.Lock()
+		if c.stopped {
+			c.mu.Unlock()
+			return
+		}
+		c.docStates[target.key] = &navDocState{
+			uri:          snap.URI,
+			baseDir:      target.baseDir,
+			dbKey:        target.dbKey,
+			objKey:       target.objKey,
+			status:       nil,
+			hasDBResult:  true,
+			offline:      true,
+			notification: notif,
+			hasNotified:  true,
+		}
+		c.mu.Unlock()
 	} else if st, found := dbRes.objects[target.objKey]; !found {
 		notif = NavObjectStatusNotification{
 			URI:        snap.URI,
@@ -887,6 +929,23 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			ObjectID:   target.objKey.ID,
 			CheckedAt:  checkedAt,
 		}
+		c.mu.Lock()
+		if c.stopped {
+			c.mu.Unlock()
+			return
+		}
+		c.docStates[target.key] = &navDocState{
+			uri:          snap.URI,
+			baseDir:      target.baseDir,
+			dbKey:        target.dbKey,
+			objKey:       target.objKey,
+			status:       nil,
+			hasDBResult:  true,
+			offline:      false,
+			notification: notif,
+			hasNotified:  true,
+		}
+		c.mu.Unlock()
 	} else {
 		stCopy := st
 		statusPtr = &stCopy
@@ -905,8 +964,16 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			objID:      target.objKey.ID,
 			rowVersion: rv,
 		}
+		repoHash, repoHashErr := finsql.NormalizedObjectHash(snap.Text)
 
+		// Atomically inspect hash/error/in-flight export state, update docStates,
+		// and claim the export slot so concurrent didOpen/navFocus goroutines
+		// never launch duplicate exports or regress SyncState to "checking".
 		c.mu.Lock()
+		if c.stopped {
+			c.mu.Unlock()
+			return
+		}
 		isActive := c.activeURI == target.key || allowExportForTarget
 		dbHash, hasHash := "", false
 		hasErr := false
@@ -914,11 +981,10 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			dbHash, hasHash = c.hashes[hashKey]
 			_, hasErr = c.exportErrors[hashKey]
 		}
-		c.mu.Unlock()
 
 		syncState := "unknown"
 		if hasHash {
-			if repoHash, err := finsql.NormalizedObjectHash(snap.Text); err == nil {
+			if repoHashErr == nil {
 				if repoHash == dbHash {
 					syncState = "match"
 				} else {
@@ -927,7 +993,20 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			}
 		} else if isActive && rv != "" && !hasErr {
 			syncState = "checking"
-			needExport = true
+			if !(c.exportActive && c.exportKey == hashKey && c.exportURI == target.key) {
+				prevCancel = c.exportCancel
+				expCtx, expCancel = context.WithCancel(c.ctx)
+				c.exportGen++
+				expGen = c.exportGen
+				c.exportCancel = expCancel
+				c.exportKey = hashKey
+				c.exportURI = target.key
+				c.exportActive = true
+				exportFn = c.exportFn
+				c.activeTasks++
+				c.wg.Add(1)
+				spawnExport = true
+			}
 		}
 
 		notif = NavObjectStatusNotification{
@@ -946,62 +1025,35 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			SyncState:   syncState,
 			CheckedAt:   checkedAt,
 		}
-	}
-
-	c.mu.Lock()
-	if c.stopped {
+		c.docStates[target.key] = &navDocState{
+			uri:          snap.URI,
+			baseDir:      target.baseDir,
+			dbKey:        target.dbKey,
+			objKey:       target.objKey,
+			status:       statusPtr,
+			hasDBResult:  true,
+			offline:      false,
+			notification: notif,
+			hasNotified:  true,
+		}
 		c.mu.Unlock()
-		return
 	}
-	c.docStates[target.key] = &navDocState{
-		uri:          snap.URI,
-		baseDir:      target.baseDir,
-		dbKey:        target.dbKey,
-		objKey:       target.objKey,
-		status:       statusPtr,
-		hasDBResult:  true,
-		offline:      dbRes.offline,
-		notification: notif,
-		hasNotified:  true,
-	}
-	c.mu.Unlock()
-
-	c.notifyStatus(notif)
-	c.srv.RefreshCodeLenses()
-
-	if needExport {
-		c.startLazyExport(target, hashKey)
-	}
-}
-
-func (c *NavStatusController) startLazyExport(target navDocTarget, hashKey navHashKey) {
-	c.mu.Lock()
-	if c.stopped {
-		c.mu.Unlock()
-		return
-	}
-	if c.exportActive && c.exportKey == hashKey && c.exportURI == target.key {
-		c.mu.Unlock()
-		return
-	}
-	prevCancel := c.exportCancel
-	expCtx, cancel := context.WithCancel(c.ctx)
-	c.exportGen++
-	gen := c.exportGen
-	c.exportCancel = cancel
-	c.exportKey = hashKey
-	c.exportURI = target.key
-	c.exportActive = true
-	exportFn := c.exportFn
-	c.wg.Add(1)
-	c.mu.Unlock()
 
 	if prevCancel != nil {
 		prevCancel()
 	}
 
+	c.notifyStatus(notif)
+	c.srv.RefreshCodeLenses()
+
+	if spawnExport {
+		c.runLazyExport(expCtx, expCancel, expGen, exportFn, target, hashKey)
+	}
+}
+
+func (c *NavStatusController) runLazyExport(expCtx context.Context, cancel context.CancelFunc, gen uint64, exportFn NavObjectExportFunc, target navDocTarget, hashKey navHashKey) {
 	go func() {
-		defer c.wg.Done()
+		defer c.taskDone()
 		var completed bool
 		defer func() {
 			cancel()
