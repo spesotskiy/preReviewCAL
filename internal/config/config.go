@@ -151,6 +151,15 @@ const (
 	// to FALSE via direct assignment or CLEAR().
 	RuleIsHandledReset = "CAL073"
 	RuleEmptyAction    = "CAL074"
+
+	// Pre-compiler read-only rules (docs/PRECOMPILER_PLAN.md).
+	RuleEventContract   = "CAL072"
+	RuleUnresolvedIdent = "CAL080"
+	RuleCallSignature   = "CAL081"
+	RuleTypeMismatch    = "CAL082"
+	RuleDeclIntegrity   = "CAL083"
+	RuleMetadataRefs    = "CAL084"
+	RuleSyntaxErrors    = "CAL085"
 )
 
 // DefaultObjectIDRange is used for object types without a configured range.

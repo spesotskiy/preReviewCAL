@@ -256,19 +256,40 @@ func (m *Model) resolveMemberValue(scope *Scope, unit *Unit, base exprValue, tok
 	out := exprValue{}
 	var refSym *Symbol
 	if m != nil && m.Obj != nil {
-		if recv.Schema != nil {
-			if recv.Schema.HasField(name) {
-				refSym = m.fieldSymbol(recv.Schema, name)
-				out = exprValue{typ: refSym.Type, sym: refSym}
-			} else if recv.Schema.HasProc(name) {
-				refSym = m.procSymbolForSchema(recv.Schema, name)
-				out = exprValue{sym: refSym, typ: refSym.Type}
-			} else if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) {
-				out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+		if strings.EqualFold(recv.BaseType, "CurrPage") && m.Symbols != nil {
+			if ctrl := m.Symbols.LookupPageControl(lower); ctrl != nil {
+				refSym = ctrl
+				out = exprValue{typ: ctrl.Type, sym: ctrl}
 			}
-		} else if recv.IsRecord() || recv.BaseType != "" {
-			if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) {
-				out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+		} else if strings.EqualFold(recv.BaseType, "PageControl") {
+			if strings.EqualFold(name, "PAGE") || strings.EqualFold(name, "FORM") {
+				pageTyp := Type{BaseType: "Page", SubtypeID: recv.SubtypeID}
+				if recv.SubtypeID > 0 {
+					pageTyp.Schema = LookupObjectSchema(m.Obj, m.WS, "Page", recv.SubtypeID)
+				}
+				out = exprValue{typ: pageTyp, builtin: true, builtinName: name}
+			} else {
+				switch strings.ToUpper(name) {
+				case "UPDATE", "ACTIVATE", "VISIBLE", "EDITABLE", "ENABLED", "CAPTION", "SETFOCUS":
+					out = exprValue{builtin: true, builtinName: name}
+				}
+			}
+		}
+		if refSym == nil && !out.builtin {
+			if recv.Schema != nil {
+				if recv.Schema.HasField(name) {
+					refSym = m.fieldSymbol(recv.Schema, name)
+					out = exprValue{typ: refSym.Type, sym: refSym}
+				} else if recv.Schema.HasProc(name) {
+					refSym = m.procSymbolForSchema(recv.Schema, name)
+					out = exprValue{sym: refSym, typ: refSym.Type}
+				} else if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) || cal.IsSystemTypeMethod(recv.BaseType, name) {
+					out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+				}
+			} else if recv.IsRecord() || recv.BaseType != "" {
+				if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) || cal.IsSystemTypeMethod(recv.BaseType, name) {
+					out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+				}
 			}
 		}
 	}
@@ -293,7 +314,16 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 	name := tok.IdentName()
 	optType := base.typ
 	var optSym *Symbol
-	if strings.EqualFold(optType.BaseType, "Option") {
+	isBuiltin := false
+	if cal.IsSystemQualifier(optType.BaseType) {
+		isBuiltin = true
+		switch strings.ToUpper(optType.BaseType) {
+		case "DATABASE", "CODEUNIT", "PAGE", "FORM", "REPORT", "XMLPORT", "PORT", "QUERY", "TABLE":
+			optType = Type{BaseType: "Integer"}
+		default:
+			optType = Type{BaseType: "Option"}
+		}
+	} else if strings.EqualFold(optType.BaseType, "Option") {
 		canonical := name
 		found := false
 		if len(optType.OptionValues) > 0 {
@@ -315,13 +345,14 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 			}
 		}
 	}
-	out := exprValue{typ: optType, sym: optSym}
+	out := exprValue{typ: optType, sym: optSym, builtin: isBuiltin}
 	if record && unit != nil {
 		recvCopy := base.typ
 		ref := &Reference{
 			Model: m, Unit: unit, Scope: scope,
 			Name: name, Lower: strings.ToLower(name), Start: tok.Start, End: tok.End,
 			Role: RefOptionMember, Symbol: optSym, Type: optType, Receiver: &recvCopy,
+			Builtin: isBuiltin,
 		}
 		unit.References = append(unit.References, ref)
 		out.ref = ref
@@ -543,6 +574,9 @@ func builtinReturnType(name string) Type {
 }
 
 func builtinMethodReturnType(recv Type, name string) Type {
+	if rt := cal.SystemMethodReturnType(recv.BaseType, name); rt != "" {
+		return Type{BaseType: canonicalBaseType(rt)}
+	}
 	switch strings.ToUpper(name) {
 	case "FINDSET", "FIND", "FINDFIRST", "FINDLAST", "GET", "INSERT", "MODIFY", "DELETE", "MODIFYALL", "ISEMPTY", "VALIDATE", "TESTFIELD":
 		return Type{BaseType: "Boolean"}

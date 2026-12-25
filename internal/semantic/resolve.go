@@ -64,18 +64,25 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 		return resolution{symbol: schemaProc, with: withInfo}
 	}
 
-	// 3. Object-level procedures, DataItems and own-table fields.
+	// 3. Object-level procedures, DataItems, XMLport elements, Report labels and own-table fields.
 	if sym := m.Symbols.LookupProc(lower); sym != nil {
 		return resolution{symbol: sym}
 	}
 	if sym := m.Symbols.LookupDataItem(lower); sym != nil {
 		return resolution{symbol: sym}
 	}
+	if sym := m.Symbols.LookupXMLportElement(lower); sym != nil {
+		return resolution{symbol: sym}
+	}
+	if sym := m.Symbols.LookupReportLabel(lower); sym != nil {
+		return resolution{symbol: sym}
+	}
 	if sym := m.Symbols.LookupOwnField(lower); !unknownWith && sym != nil {
 		return resolution{symbol: sym}
 	}
 
-	// 4. Implicit Rec/xRec and system receiver keywords.
+	// 4. Implicit Rec/xRec, implicit object globals (CurrFieldNo, RequestOptionsPage)
+	// and system receiver/qualifier keywords.
 	if unquoted {
 		switch strings.ToUpper(name) {
 		case "REC", "XREC":
@@ -113,6 +120,15 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 			return resolution{symbol: systemSymbol("File")}
 		case "DIALOG":
 			return resolution{symbol: systemSymbol("Dialog")}
+		}
+		if baseType, ok := cal.IsImplicitGlobalVar(m.Symbols.ObjectType, "", name); ok {
+			return resolution{symbol: &Symbol{
+				Name: name, Lower: lower, Kind: SymSystemObject,
+				Type: Type{BaseType: baseType}, NameStart: -1, NameEnd: -1,
+			}}
+		}
+		if cal.IsSystemQualifier(name) {
+			return resolution{symbol: systemSymbol(strings.ToUpper(name))}
 		}
 	}
 	if unknownWith {

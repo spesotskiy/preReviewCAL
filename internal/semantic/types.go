@@ -26,6 +26,9 @@ const (
 	SymImplicitRecord
 	SymSystemObject
 	SymBuiltin
+	SymXMLportElement
+	SymReportLabel
+	SymPageControl
 )
 
 // Type describes an inferred C/AL type. BaseType is the canonical base type
@@ -216,9 +219,10 @@ type Reference struct {
 	Role     RefRole
 	Symbol   *Symbol
 	Type     Type
-	Receiver *Type
-	With     *WithInfo
-	Builtin  bool
+	Receiver    *Type
+	With        *WithInfo
+	Builtin     bool
+	UnknownWith bool
 }
 
 // WithRecordContext is the token-indexed WITH context used by record rules.

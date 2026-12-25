@@ -118,7 +118,7 @@ func virtualTableDefs() []virtualTableDef {
 				vFld(4, "Name", "Text30"),
 				vFld(5, "Modified", "Boolean"),
 				vFld(6, "Compiled", "Boolean"),
-				vFld(7, "BLOB Reference", "Text250"),
+				vFld(7, "BLOB Reference", "BLOB"),
 				vFld(8, "BLOB Size", "Integer"),
 				vFld(9, "DBM Table No.", "Integer"),
 				vFld(10, "Date", "Date"),
@@ -568,6 +568,7 @@ func buildVirtualSchema(def virtualTableDef) *TableSchema {
 		FieldOptions:   fieldOptions,
 		ProcSignatures: map[string]ProcSignature{},
 		Procs:          map[string]string{},
+		IsVirtual:      true,
 	}
 }
 

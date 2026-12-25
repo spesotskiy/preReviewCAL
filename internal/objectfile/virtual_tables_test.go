@@ -98,7 +98,7 @@ func TestVirtualTableObject(t *testing.T) {
 	assertFieldType(t, ts, "Name", "Text", 30)
 	assertFieldType(t, ts, "Modified", "Boolean", 0)
 	assertFieldType(t, ts, "Compiled", "Boolean", 0)
-	assertFieldType(t, ts, "BLOB Reference", "Text", 250)
+	assertFieldType(t, ts, "BLOB Reference", "BLOB", 0)
 	assertFieldType(t, ts, "BLOB Size", "Integer", 0)
 	assertFieldType(t, ts, "DBM Table No.", "Integer", 0)
 	assertFieldType(t, ts, "Date", "Date", 0)

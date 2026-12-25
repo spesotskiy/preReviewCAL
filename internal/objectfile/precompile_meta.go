@@ -192,21 +192,39 @@ func ExtractLocalProcNames(obj *ObjectFile) map[string]bool {
 
 // ExtractEventPublishersMap returns all [Integration]/[Business] event
 // publishers keyed by lowercased name, including LOCAL publishers. It is
-// nil-safe and does not modify obj.
+// nil-safe, does not modify obj, and avoids calling ExtractObjectSymbols so it
+// can be safely invoked from SchemaFromObject without recursion.
 func ExtractEventPublishersMap(obj *ObjectFile) map[string]EventPublisherInfo {
 	if obj == nil {
 		return nil
 	}
-	syms := ExtractObjectSymbols(obj)
-	if syms == nil {
+	cs := obj.CodeSection()
+	if cs == nil || len(cs.Procedures) == 0 {
 		return nil
 	}
-	out := make(map[string]EventPublisherInfo, len(syms.EventPublishers))
-	for _, pub := range syms.EventPublishers {
-		if pub.Name == "" {
+	codeBase := 0
+	if obj.Code != nil {
+		codeBase = obj.Code.StartOffset
+	}
+	var out map[string]EventPublisherInfo
+	for _, proc := range cs.Procedures {
+		if proc == nil || proc.Name == "" {
 			continue
 		}
-		out[strings.ToLower(pub.Name)] = pub
+		kind, ok := publisherKind(proc)
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]EventPublisherInfo)
+		}
+		out[strings.ToLower(proc.Name)] = EventPublisherInfo{
+			Name:    proc.Name,
+			Kind:    kind,
+			IsLocal: proc.IsLocal,
+			Params:  convertParams(proc.Params),
+			Line:    obj.LineOfOffset(codeBase + proc.NameStart),
+		}
 	}
 	return out
 }

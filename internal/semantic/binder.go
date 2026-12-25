@@ -242,6 +242,11 @@ func (m *Model) enrichSymbols() {
 			sym.Type.Schema = LookupTableSchema(m.Obj, m.WS, sym.Type.SubtypeID)
 		}
 	}
+	for _, sym := range m.Symbols.XMLportElements {
+		if sym.Type.IsRecord() && sym.Type.SubtypeID > 0 && sym.Type.Schema == nil {
+			sym.Type.Schema = LookupTableSchema(m.Obj, m.WS, sym.Type.SubtypeID)
+		}
+	}
 	for lower, sym := range m.Symbols.OwnFields {
 		if sym.Type.Field == nil && m.Symbols.ObjectSchema != nil {
 			sym.Type.Field = m.Symbols.ObjectSchema.Field(lower)
@@ -493,6 +498,7 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 			Name: tok.IdentName(), Lower: strings.ToLower(tok.IdentName()),
 			Start: tok.Start, End: tok.End, Role: role,
 			Symbol: res.symbol, Type: typ, With: res.with, Builtin: res.builtin,
+			UnknownWith: res.unknownWith,
 		}
 		unit.References = append(unit.References, ref)
 	}
