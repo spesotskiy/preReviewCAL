@@ -98,6 +98,9 @@ func bindObject(tree *syntax.Tree, obj *objectfile.ObjectFile, ws *objectfile.Wo
 			Kind: ScopeTrigger, Parent: m.Globals, Model: m, Unit: unit,
 			Start: tr.StartOffset, End: tr.EndOffset, Depth: 1,
 		}
+		if diSchema := dataItemSchemaForTrigger(obj, ws, tr); diSchema != nil {
+			unit.ImplicitSchema = diSchema
+		}
 		if td != nil && td.LocalVars != nil {
 			for _, vd := range td.LocalVars.Decls {
 				sym := makeVarSymbol(vd, SymLocalVar, tr.StartOffset, obj, ws, scope)
@@ -105,6 +108,7 @@ func bindObject(tree *syntax.Tree, obj *objectfile.ObjectFile, ws *objectfile.Wo
 				unit.Decls = append(unit.Decls, sym)
 			}
 		}
+		addImplicitTriggerParams(scope, tr.Name)
 		if td != nil {
 			if td.BodyStart >= 0 {
 				unit.BodyStart = tr.StartOffset + td.BodyStart
@@ -242,6 +246,63 @@ func (m *Model) enrichSymbols() {
 			sym.Type.Schema = LookupTableSchema(m.Obj, m.WS, sym.Type.SubtypeID)
 		}
 	}
+	// Unnamed Report DataItems default to the referenced table's canonical Name
+	// in C/AL (e.g. DataItemTable=Table15 -> "G/L Account").
+	for i := range m.Obj.DataItems {
+		di := m.Obj.DataItems[i]
+		if di.Name != "" || di.TableID <= 0 {
+			continue
+		}
+		schema := LookupTableSchema(m.Obj, m.WS, di.TableID)
+		if schema == nil || schema.TableName == "" {
+			continue
+		}
+		lower := strings.ToLower(schema.TableName)
+		if m.Symbols.DataItems[lower] != nil {
+			continue
+		}
+		diCopy := di
+		diCopy.Name = schema.TableName
+		m.Symbols.DataItems[lower] = &Symbol{
+			Name:      schema.TableName,
+			Lower:     lower,
+			Kind:      SymDataItem,
+			Type:      Type{BaseType: "Record", SubtypeID: di.TableID, Schema: schema},
+			DataItem:  &diCopy,
+			NameStart: -1,
+			NameEnd:   -1,
+			DeclStart: -1,
+			DeclEnd:   -1,
+		}
+	}
+	var xmlTableAliases []*Symbol
+	for _, sym := range m.Symbols.XMLportElements {
+		if sym.Type.IsRecord() && sym.Type.SubtypeID > 0 && sym.Type.Schema == nil {
+			sym.Type.Schema = LookupTableSchema(m.Obj, m.WS, sym.Type.SubtypeID)
+		}
+		// XMLport Table elements without VariableName are referenced in C/AL
+		// by their SourceTable's canonical table name (e.g. "G/L Account").
+		if sym.Type.IsRecord() && sym.Type.Schema != nil && sym.Type.Schema.TableName != "" {
+			lower := strings.ToLower(sym.Type.Schema.TableName)
+			if m.Symbols.XMLportElements[lower] == nil {
+				xmlTableAliases = append(xmlTableAliases, &Symbol{
+					Name:      sym.Type.Schema.TableName,
+					Lower:     lower,
+					Kind:      SymXMLportElement,
+					Type:      sym.Type,
+					NameStart: -1,
+					NameEnd:   -1,
+					DeclStart: -1,
+					DeclEnd:   -1,
+				})
+			}
+		}
+	}
+	for _, alias := range xmlTableAliases {
+		if m.Symbols.XMLportElements[alias.Lower] == nil {
+			m.Symbols.XMLportElements[alias.Lower] = alias
+		}
+	}
 	for lower, sym := range m.Symbols.OwnFields {
 		if sym.Type.Field == nil && m.Symbols.ObjectSchema != nil {
 			sym.Type.Field = m.Symbols.ObjectSchema.Field(lower)
@@ -258,6 +319,64 @@ var (
 	fieldEntryRe    = regexp.MustCompile(`(?s)\{\s*\d+\s*;\s*\d*\s*;\s*([^;\r\n}]+?)\s*;`)
 	dataItemEntryRe = regexp.MustCompile(`(?is)\{\s*\d+\s*;\s*\d*\s*;\s*([^;{}\r\n]+?)\s*;\s*DataItem\s*;`)
 )
+
+func dataItemSchemaForTrigger(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, tr objectfile.TriggerBlock) *objectfile.TableSchema {
+	if obj == nil || len(obj.DataItems) == 0 {
+		return nil
+	}
+	for _, di := range obj.DataItems {
+		if di.TableID <= 0 || di.EndOffset <= di.StartOffset {
+			continue
+		}
+		if tr.StartOffset >= di.StartOffset && tr.EndOffset <= di.EndOffset {
+			return LookupTableSchema(obj, ws, di.TableID)
+		}
+	}
+	return nil
+}
+
+// addImplicitTriggerParams binds standard NAV 2017 implicit trigger parameters
+// (such as Text in OnLookup, Which in OnFindRecord, Steps in OnNextRecord,
+// CloseAction in OnQueryClosePage, BelowxRec in OnNewRecord/OnInsertRecord).
+func addImplicitTriggerParams(scope *Scope, triggerName string) {
+	if scope == nil || triggerName == "" {
+		return
+	}
+	// Strip optional XMLport direction prefix (e.g. "Import::OnAfterAssignVariable").
+	name := triggerName
+	if idx := strings.LastIndex(name, "::"); idx >= 0 {
+		name = name[idx+2:]
+	}
+	add := func(paramName, baseType string, isVar bool) {
+		lower := strings.ToLower(paramName)
+		if scope.LookupLocal(lower) != nil {
+			return
+		}
+		scope.addVar(&Symbol{
+			Name:       paramName,
+			Lower:      lower,
+			Kind:       SymParam,
+			Type:       Type{BaseType: baseType},
+			IsVarParam: isVar,
+			NameStart:  -1,
+			NameEnd:    -1,
+			DeclStart:  -1,
+			DeclEnd:    -1,
+		})
+	}
+	switch strings.ToUpper(strings.TrimSpace(name)) {
+	case "ONLOOKUP", "ONINPUTCHANGE":
+		add("Text", "Text", true)
+	case "ONFINDRECORD":
+		add("Which", "Text", false)
+	case "ONNEXTRECORD":
+		add("Steps", "Integer", false)
+	case "ONQUERYCLOSEPAGE":
+		add("CloseAction", "Action", false)
+	case "ONNEWRECORD", "ONINSERTRECORD":
+		add("BelowxRec", "Boolean", false)
+	}
+}
 
 func (m *Model) sectionBody(name string) (int, int, bool) {
 	if m == nil || m.Obj == nil {
@@ -493,6 +612,7 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 			Name: tok.IdentName(), Lower: strings.ToLower(tok.IdentName()),
 			Start: tok.Start, End: tok.End, Role: role,
 			Symbol: res.symbol, Type: typ, With: res.with, Builtin: res.builtin,
+			UnknownWith: res.unknownWith,
 		}
 		unit.References = append(unit.References, ref)
 	}

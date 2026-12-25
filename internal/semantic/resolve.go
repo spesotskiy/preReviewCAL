@@ -43,7 +43,7 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 			continue
 		}
 		w := cur.With
-		if w.Schema == nil {
+		if w.Schema == nil || isOpaqueWithTargetType(w.Target.BaseType) {
 			unknownWith = true
 			break
 		}
@@ -64,18 +64,39 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 		return resolution{symbol: schemaProc, with: withInfo}
 	}
 
-	// 3. Object-level procedures, DataItems and own-table fields.
+	// 2b. Embedded triggers inside a Report DATASET DataItem can reference
+	// that DataItem's table fields and public procedures implicitly; they take
+	// precedence over other DataItem names (e.g. a field named "Sales Cycle Stage"
+	// inside Opportunity Entry shadows a sibling DataItem of the same name).
+	if !unknownWith && scope != nil && scope.Unit != nil && scope.Unit.ImplicitSchema != nil {
+		schema := scope.Unit.ImplicitSchema
+		if schema.HasField(name) {
+			return resolution{symbol: m.fieldSymbol(schema, name)}
+		}
+		if schema.HasProc(name) {
+			return resolution{symbol: m.procSymbolForSchema(schema, name)}
+		}
+	}
+
+	// 3. Object-level procedures, DataItems, XMLport elements, Report labels and own-table fields.
 	if sym := m.Symbols.LookupProc(lower); sym != nil {
 		return resolution{symbol: sym}
 	}
 	if sym := m.Symbols.LookupDataItem(lower); sym != nil {
 		return resolution{symbol: sym}
 	}
+	if sym := m.Symbols.LookupXMLportElement(lower); sym != nil {
+		return resolution{symbol: sym}
+	}
+	if sym := m.Symbols.LookupReportLabel(lower); sym != nil {
+		return resolution{symbol: sym}
+	}
 	if sym := m.Symbols.LookupOwnField(lower); !unknownWith && sym != nil {
 		return resolution{symbol: sym}
 	}
 
-	// 4. Implicit Rec/xRec and system receiver keywords.
+	// 4. Implicit Rec/xRec, implicit object globals (CurrFieldNo, RequestOptionsPage)
+	// and system receiver/qualifier keywords.
 	if unquoted {
 		switch strings.ToUpper(name) {
 		case "REC", "XREC":
@@ -114,15 +135,30 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 		case "DIALOG":
 			return resolution{symbol: systemSymbol("Dialog")}
 		}
+		if baseType, ok := cal.IsImplicitGlobalVar(m.Symbols.ObjectType, "", name); ok {
+			return resolution{symbol: &Symbol{
+				Name: name, Lower: lower, Kind: SymSystemObject,
+				Type: Type{BaseType: baseType}, NameStart: -1, NameEnd: -1,
+			}}
+		}
+		if cal.IsSystemQualifier(name) {
+			return resolution{symbol: systemSymbol(strings.ToUpper(name))}
+		}
 	}
 	if unknownWith {
 		return resolution{unknownWith: true}
 	}
 
-	// Pages and codeunits with a source table can reference Rec fields implicitly.
+	// Pages and codeunits with a source table can reference Rec fields and
+	// public table procedures implicitly.
 	if m.Symbols.SourceTable > 0 && m.Symbols.ObjectType != "Table" {
-		if schema := LookupTableSchema(m.Obj, m.WS, m.Symbols.SourceTable); schema.HasField(name) {
-			return resolution{symbol: m.fieldSymbol(schema, name)}
+		if schema := LookupTableSchema(m.Obj, m.WS, m.Symbols.SourceTable); schema != nil {
+			if schema.HasField(name) {
+				return resolution{symbol: m.fieldSymbol(schema, name)}
+			}
+			if schema.HasProc(name) {
+				return resolution{symbol: m.procSymbolForSchema(schema, name)}
+			}
 		}
 	}
 
@@ -131,6 +167,15 @@ func (m *Model) resolveIdentifier(scope *Scope, tok cal.Token) resolution {
 		return resolution{builtin: true}
 	}
 	return resolution{}
+}
+
+func isOpaqueWithTargetType(baseType string) bool {
+	switch strings.ToLower(strings.TrimSpace(baseType)) {
+	case "query", "dotnet", "automation", "ocx", "variant", "testpage", "testrequestpage":
+		return true
+	default:
+		return false
+	}
 }
 
 func systemSymbol(name string) *Symbol {
@@ -265,6 +310,9 @@ func DirectReceiverInfo(tokens []cal.Token, recvIdx int, scope *Scope, syms *Obj
 	if syms != nil {
 		if di := syms.LookupDataItem(lower); di != nil {
 			return "Record", di.Type.SubtypeID, true
+		}
+		if xe := syms.LookupXMLportElement(lower); xe != nil && xe.Type.Known() {
+			return xe.Type.BaseType, xe.Type.SubtypeID, true
 		}
 	}
 	if t.Kind == cal.TokQuotedIdent {

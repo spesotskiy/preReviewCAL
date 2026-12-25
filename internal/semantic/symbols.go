@@ -20,10 +20,13 @@ type ObjectSymbols struct {
 	HasOwnRec    bool
 	ObjectSchema *objectfile.TableSchema
 
-	Globals   map[string]*Symbol
-	Procs     map[string]*Symbol // non-event procedures (local + public)
-	DataItems map[string]*Symbol
-	OwnFields map[string]*Symbol
+	Globals         map[string]*Symbol
+	Procs           map[string]*Symbol // non-event procedures (local + public)
+	DataItems       map[string]*Symbol
+	OwnFields       map[string]*Symbol
+	XMLportElements map[string]*Symbol
+	ReportLabels    map[string]*Symbol
+	PageControls    map[string]*Symbol
 
 	FieldOptions   map[string][]string
 	PublicProcs    map[string]objectfile.ProcSignature // signatures from E8.1 ObjectSymbols
@@ -82,6 +85,30 @@ func (o *ObjectSymbols) LookupOwnField(lower string) *Symbol {
 	return o.OwnFields[lower]
 }
 
+// LookupXMLportElement resolves a lowercased XMLport ELEMENTS variable name.
+func (o *ObjectSymbols) LookupXMLportElement(lower string) *Symbol {
+	if o == nil {
+		return nil
+	}
+	return o.XMLportElements[lower]
+}
+
+// LookupReportLabel resolves a lowercased Report LABELS identifier.
+func (o *ObjectSymbols) LookupReportLabel(lower string) *Symbol {
+	if o == nil {
+		return nil
+	}
+	return o.ReportLabels[lower]
+}
+
+// LookupPageControl resolves a lowercased Page CONTROLS Name property.
+func (o *ObjectSymbols) LookupPageControl(lower string) *Symbol {
+	if o == nil {
+		return nil
+	}
+	return o.PageControls[lower]
+}
+
 // HasOwnRecord reports whether the object has an implicit Rec/xRec.
 func (o *ObjectSymbols) HasOwnRecord() bool { return o != nil && o.HasOwnRec }
 
@@ -115,10 +142,15 @@ func LookupObjectSchema(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInde
 	if obj != nil && obj.ObjectID == id && strings.EqualFold(obj.ObjectType, objectType) {
 		return objectfile.SchemaFromObject(obj)
 	}
-	if ws == nil {
-		return nil
+	if ws != nil {
+		if ts := ws.LookupObject(objectType, id); ts != nil {
+			return ts
+		}
 	}
-	return ws.LookupObject(objectType, id)
+	if strings.EqualFold(objectType, "Table") {
+		return objectfile.LookupVirtualTable(id)
+	}
+	return nil
 }
 
 func canonicalBaseType(base string) string {
@@ -300,8 +332,8 @@ func TypeFromVarDecl(vd *cal.VarDecl, obj *objectfile.ObjectFile, ws *objectfile
 	if vd == nil {
 		return Type{}
 	}
-	base := vd.BaseType
-	if strings.TrimSpace(base) == "" {
+	base := strings.TrimSpace(vd.BaseType)
+	if base == "" || (len(base) >= 5 && strings.EqualFold(base[:5], "ARRAY")) {
 		t := ParseTypeText(vd.TypeText, obj, ws)
 		t.IsTemporary = vd.IsTemporary
 		return t
@@ -387,9 +419,14 @@ func ParseTypeText(text string, obj *objectfile.ObjectFile, ws *objectfile.Works
 	}
 	t := Type{BaseType: canonicalBaseType(base), SubtypeID: subtype, IsTemporary: isTemp}
 	if strings.EqualFold(t.BaseType, "Code") || strings.EqualFold(t.BaseType, "Text") {
-		if parsed, length := parseFieldDataType(trimmed); parsed != "" {
-			t.BaseType = parsed
+		if parsed, length := parseFieldDataType(trimmed); strings.EqualFold(parsed, t.BaseType) {
 			t.Length = length
+			t.SubtypeID = 0
+		} else if subtype > 0 {
+			// For array element types such as "ARRAY [6] OF Text[100]", the
+			// bracket length was captured into subtype rather than SubtypeID.
+			t.Length = subtype
+			t.SubtypeID = 0
 		}
 	}
 	if schemaTypeKind(t.BaseType) && t.SubtypeID > 0 {
@@ -552,6 +589,70 @@ func buildObjectSymbols(obj *objectfile.ObjectFile, cs *cal.CodeSection, ws *obj
 				DeclEnd:   -1,
 			}
 			o.OwnFields[sym.Lower] = sym
+		}
+	}
+	for _, elem := range objectfile.ExtractXMLportElements(obj) {
+		if elem.Name == "" {
+			continue
+		}
+		if o.XMLportElements == nil {
+			o.XMLportElements = make(map[string]*Symbol)
+		}
+		typ := Type{BaseType: "Text"}
+		if strings.EqualFold(elem.SourceType, "Table") {
+			typ = Type{BaseType: "Record", SubtypeID: elem.TableID}
+			if elem.TableID > 0 {
+				typ.Schema = LookupTableSchema(obj, ws, elem.TableID)
+			}
+		}
+		lower := strings.ToLower(elem.Name)
+		o.XMLportElements[lower] = &Symbol{
+			Name:      elem.Name,
+			Lower:     lower,
+			Kind:      SymXMLportElement,
+			Type:      typ,
+			NameStart: -1,
+			NameEnd:   -1,
+			DeclStart: -1,
+			DeclEnd:   -1,
+		}
+	}
+	for _, lbl := range objectfile.ExtractReportLabels(obj) {
+		if lbl == "" {
+			continue
+		}
+		if o.ReportLabels == nil {
+			o.ReportLabels = make(map[string]*Symbol)
+		}
+		lower := strings.ToLower(lbl)
+		o.ReportLabels[lower] = &Symbol{
+			Name:      lbl,
+			Lower:     lower,
+			Kind:      SymReportLabel,
+			Type:      Type{BaseType: "Text"},
+			NameStart: -1,
+			NameEnd:   -1,
+			DeclStart: -1,
+			DeclEnd:   -1,
+		}
+	}
+	for _, ctrl := range objectfile.ExtractPageControls(obj) {
+		if ctrl.Name == "" {
+			continue
+		}
+		if o.PageControls == nil {
+			o.PageControls = make(map[string]*Symbol)
+		}
+		lower := strings.ToLower(ctrl.Name)
+		o.PageControls[lower] = &Symbol{
+			Name:      ctrl.Name,
+			Lower:     lower,
+			Kind:      SymPageControl,
+			Type:      Type{BaseType: "PageControl", SubtypeID: ctrl.PagePartID},
+			NameStart: -1,
+			NameEnd:   -1,
+			DeclStart: -1,
+			DeclEnd:   -1,
 		}
 	}
 	return o

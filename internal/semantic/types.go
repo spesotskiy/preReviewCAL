@@ -26,6 +26,9 @@ const (
 	SymImplicitRecord
 	SymSystemObject
 	SymBuiltin
+	SymXMLportElement
+	SymReportLabel
+	SymPageControl
 )
 
 // Type describes an inferred C/AL type. BaseType is the canonical base type
@@ -185,8 +188,9 @@ type Unit struct {
 	End         int // declaration range end (absolute)
 	BodyStart   int // BEGIN token offset (absolute)
 	BodyEnd     int // end of END[;] (absolute)
-	ReturnType  Type
-	Decls       []*Symbol
+	ReturnType     Type
+	ImplicitSchema *objectfile.TableSchema // owning Report DataItem table schema for embedded DataItem triggers
+	Decls          []*Symbol
 	Tokens      []cal.Token // body tokens in absolute offsets
 	Significant []cal.Token // non-trivia body tokens (absolute)
 	References  []*Reference
@@ -216,9 +220,10 @@ type Reference struct {
 	Role     RefRole
 	Symbol   *Symbol
 	Type     Type
-	Receiver *Type
-	With     *WithInfo
-	Builtin  bool
+	Receiver    *Type
+	With        *WithInfo
+	Builtin     bool
+	UnknownWith bool
 }
 
 // WithRecordContext is the token-indexed WITH context used by record rules.

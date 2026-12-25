@@ -121,8 +121,12 @@ func (p *exprParser) parsePostfix() exprValue {
 			if p.pos < len(p.toks) && p.toks[p.pos].Kind == cal.TokRBracket {
 				p.pos++
 			}
-			// Indexing preserves the element/record type (ARRAY declarations
-			// already resolve to their element type).
+			// Indexing a Text/Code string yields a Char in C/AL (e.g. CRLF[1] := 13).
+			// Array variables keep their declared element type.
+			if (strings.EqualFold(v.typ.BaseType, "Text") || strings.EqualFold(v.typ.BaseType, "Code")) &&
+				(v.sym == nil || v.sym.Decl == nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(v.sym.Decl.TypeText)), "ARRAY")) {
+				v.typ = Type{BaseType: "Char"}
+			}
 			v.sym = nil
 		case cal.TokScope:
 			p.pos++
@@ -158,6 +162,11 @@ func (p *exprParser) parsePrimary() exprValue {
 		v := exprValue{typ: res.symbolType(), sym: res.symbol, builtin: res.builtin}
 		if v.builtin {
 			v.builtinName = tok.IdentName()
+			if !v.typ.Known() && cal.IsZeroArgGlobalBuiltin(v.builtinName) {
+				if rt := builtinReturnType(v.builtinName); rt.Known() {
+					v.typ = rt
+				}
+			}
 		}
 		return v
 	case cal.TokString:
@@ -256,19 +265,42 @@ func (m *Model) resolveMemberValue(scope *Scope, unit *Unit, base exprValue, tok
 	out := exprValue{}
 	var refSym *Symbol
 	if m != nil && m.Obj != nil {
-		if recv.Schema != nil {
-			if recv.Schema.HasField(name) {
-				refSym = m.fieldSymbol(recv.Schema, name)
-				out = exprValue{typ: refSym.Type, sym: refSym}
-			} else if recv.Schema.HasProc(name) {
-				refSym = m.procSymbolForSchema(recv.Schema, name)
-				out = exprValue{sym: refSym, typ: refSym.Type}
-			} else if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) {
-				out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+		if strings.EqualFold(recv.BaseType, "CurrPage") && m.Symbols != nil {
+			if ctrl := m.Symbols.LookupPageControl(lower); ctrl != nil {
+				refSym = ctrl
+				out = exprValue{typ: ctrl.Type, sym: ctrl}
 			}
-		} else if recv.IsRecord() || recv.BaseType != "" {
-			if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) {
-				out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+		} else if strings.EqualFold(recv.BaseType, "PageControl") {
+			if strings.EqualFold(name, "PAGE") || strings.EqualFold(name, "FORM") {
+				pageTyp := Type{BaseType: "Page", SubtypeID: recv.SubtypeID}
+				if recv.SubtypeID > 0 {
+					pageTyp.Schema = LookupObjectSchema(m.Obj, m.WS, "Page", recv.SubtypeID)
+				}
+				out = exprValue{typ: pageTyp, builtin: true, builtinName: name}
+			} else {
+				switch strings.ToUpper(name) {
+				case "UPDATE", "ACTIVATE", "VISIBLE", "EDITABLE", "ENABLED", "CAPTION", "SETFOCUS":
+					out = exprValue{builtin: true, builtinName: name}
+				}
+			}
+		}
+		if refSym == nil && !out.builtin {
+			if strings.EqualFold(recv.BaseType, "DotNet") || strings.EqualFold(recv.BaseType, "Automation") || strings.EqualFold(recv.BaseType, "OCX") || strings.EqualFold(recv.BaseType, "Variant") {
+				// Dynamic interop receivers must never inherit Record/builtin return types.
+			} else if recv.Schema != nil {
+				if recv.Schema.HasField(name) {
+					refSym = m.fieldSymbol(recv.Schema, name)
+					out = exprValue{typ: refSym.Type, sym: refSym}
+				} else if recv.Schema.HasProc(name) {
+					refSym = m.procSymbolForSchema(recv.Schema, name)
+					out = exprValue{sym: refSym, typ: refSym.Type}
+				} else if cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name) || cal.IsSystemTypeMethod(recv.BaseType, name) {
+					out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+				}
+			} else if recv.IsRecord() || recv.BaseType != "" {
+				if cal.IsSystemTypeMethod(recv.BaseType, name) || (recv.IsRecord() && (cal.IsRecordMethod(name) || cal.IsObjectZeroArgMethod(name))) {
+					out = exprValue{typ: builtinMethodReturnType(recv, name), builtin: true, builtinName: name}
+				}
 			}
 		}
 	}
@@ -293,15 +325,39 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 	name := tok.IdentName()
 	optType := base.typ
 	var optSym *Symbol
-	if strings.EqualFold(optType.BaseType, "Option") {
+	isBuiltin := false
+	if cal.IsSystemQualifier(optType.BaseType) {
+		isBuiltin = true
+		switch strings.ToUpper(optType.BaseType) {
+		case "DATABASE", "CODEUNIT", "PAGE", "FORM", "REPORT", "XMLPORT", "PORT", "QUERY", "TABLE":
+			optType = Type{BaseType: "Integer"}
+		default:
+			optType = Type{BaseType: "Option"}
+		}
+	} else if strings.EqualFold(optType.BaseType, "Option") {
 		canonical := name
 		found := false
 		if len(optType.OptionValues) > 0 {
+			trimmedName := strings.TrimSpace(name)
 			for _, val := range optType.OptionValues {
-				if strings.EqualFold(strings.TrimSpace(val), name) {
+				if strings.EqualFold(strings.TrimSpace(val), trimmedName) {
 					canonical = val
 					found = true
 					break
+				}
+			}
+			// NAV C/AL also allows referencing an option slot by its 0-based
+			// C/SIDE also accepts referencing any option member by its
+			// non-negative numeric ordinal (e.g. "Document Type"::"2" or
+			// "Element Type Filter"::"31"), including blank/unlisted slots.
+			if !found && isAllDigits(trimmedName) {
+				if idx := parseSmallNonNegInt(trimmedName); idx >= 0 {
+					if idx < len(optType.OptionValues) {
+						canonical = optType.OptionValues[idx]
+					} else {
+						canonical = trimmedName
+					}
+					found = true
 				}
 			}
 		} else {
@@ -315,13 +371,14 @@ func (m *Model) resolveOptionValue(scope *Scope, unit *Unit, base exprValue, tok
 			}
 		}
 	}
-	out := exprValue{typ: optType, sym: optSym}
+	out := exprValue{typ: optType, sym: optSym, builtin: isBuiltin}
 	if record && unit != nil {
 		recvCopy := base.typ
 		ref := &Reference{
 			Model: m, Unit: unit, Scope: scope,
 			Name: name, Lower: strings.ToLower(name), Start: tok.Start, End: tok.End,
 			Role: RefOptionMember, Symbol: optSym, Type: optType, Receiver: &recvCopy,
+			Builtin: isBuiltin,
 		}
 		unit.References = append(unit.References, ref)
 		out.ref = ref
@@ -479,11 +536,17 @@ func combineBinaryType(op string, left, right Type, m *Model) Type {
 		if strings.EqualFold(left.BaseType, "Text") || strings.EqualFold(right.BaseType, "Text") {
 			return Type{BaseType: "Text"}
 		}
-		if strings.EqualFold(left.BaseType, "Decimal") || strings.EqualFold(right.BaseType, "Decimal") {
-			return Type{BaseType: "Decimal"}
-		}
 		if strings.EqualFold(left.BaseType, "Date") || strings.EqualFold(right.BaseType, "Date") {
 			return Type{BaseType: "Date"}
+		}
+		if strings.EqualFold(left.BaseType, "Time") || strings.EqualFold(right.BaseType, "Time") {
+			return Type{BaseType: "Time"}
+		}
+		if strings.EqualFold(left.BaseType, "DateTime") || strings.EqualFold(right.BaseType, "DateTime") {
+			return Type{BaseType: "DateTime"}
+		}
+		if strings.EqualFold(left.BaseType, "Decimal") || strings.EqualFold(right.BaseType, "Decimal") {
+			return Type{BaseType: "Decimal"}
 		}
 		if left.Known() {
 			return left
@@ -491,7 +554,35 @@ func combineBinaryType(op string, left, right Type, m *Model) Type {
 		if right.Known() {
 			return right
 		}
-	case "-", "*", "/", "DIV", "MOD":
+	case "-":
+		if strings.EqualFold(left.BaseType, "Date") && strings.EqualFold(right.BaseType, "Date") {
+			return Type{BaseType: "Integer"}
+		}
+		if strings.EqualFold(left.BaseType, "Time") && strings.EqualFold(right.BaseType, "Time") {
+			return Type{BaseType: "Integer"}
+		}
+		if strings.EqualFold(left.BaseType, "DateTime") && strings.EqualFold(right.BaseType, "DateTime") {
+			return Type{BaseType: "Duration"}
+		}
+		if strings.EqualFold(left.BaseType, "Date") {
+			return Type{BaseType: "Date"}
+		}
+		if strings.EqualFold(left.BaseType, "Time") {
+			return Type{BaseType: "Time"}
+		}
+		if strings.EqualFold(left.BaseType, "DateTime") {
+			return Type{BaseType: "DateTime"}
+		}
+		if strings.EqualFold(left.BaseType, "Decimal") || strings.EqualFold(right.BaseType, "Decimal") {
+			return Type{BaseType: "Decimal"}
+		}
+		if left.Known() {
+			return left
+		}
+		if right.Known() {
+			return right
+		}
+	case "*", "/", "DIV", "MOD":
 		if strings.EqualFold(left.BaseType, "Decimal") || strings.EqualFold(right.BaseType, "Decimal") {
 			return Type{BaseType: "Decimal"}
 		}
@@ -519,12 +610,12 @@ func builtinReturnType(name string) Type {
 	case "COPYSTR", "STRSUBSTNO", "FORMAT", "LOWERFORM", "UPPERFORM", "CONVERTSTR", "DELCHARS", "DELCHR", "DELSTR",
 		"INCSTR", "INSSTR", "LOWERCASE", "UPPERCASE", "PADSTR", "SELECTSTR", "STRCHECKSUM",
 		"USERID", "COMPANYNAME", "APPLICATIONPATH", "TEMPORARYPATH", "ENVIRON", "CREATEGUID",
-		"GETLASTERRORTEXT", "GETLASTERRORCALLSTACK",
+		"GETLASTERRORTEXT", "GETLASTERRORCALLSTACK", "GETLASTERRORCODE",
 		"TENANTID", "CONTEXTURL", "COMMANDLINE", "OSVERSION", "GETDEFAULTTABLECONNECTION", "ENCRYPT", "DECRYPT":
 		return Type{BaseType: "Text"}
 	case "ROUND", "ABS", "POWER", "SQRT":
 		return Type{BaseType: "Decimal"}
-	case "RANDOM", "SESSIONID", "GETLASTERRORCODE", "OBJECTID",
+	case "RANDOM", "SESSIONID", "OBJECTID",
 		"STRLEN", "STRPOS", "MAXSTRLEN", "ARRAYLEN", "DATE2DMY", "DATE2DWY", "STRMENU",
 		"GLOBALLANGUAGE", "WINDOWSLANGUAGE", "SERVICEINSTANCEID":
 		return Type{BaseType: "Integer"}
@@ -543,6 +634,9 @@ func builtinReturnType(name string) Type {
 }
 
 func builtinMethodReturnType(recv Type, name string) Type {
+	if rt := cal.SystemMethodReturnType(recv.BaseType, name); rt != "" {
+		return Type{BaseType: canonicalBaseType(rt)}
+	}
 	switch strings.ToUpper(name) {
 	case "FINDSET", "FIND", "FINDFIRST", "FINDLAST", "GET", "INSERT", "MODIFY", "DELETE", "MODIFYALL", "ISEMPTY", "VALIDATE", "TESTFIELD":
 		return Type{BaseType: "Boolean"}
@@ -557,4 +651,27 @@ func builtinMethodReturnType(recv Type, name string) Type {
 		return Type{}
 	}
 	return Type{}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func parseSmallNonNegInt(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		n = n*10 + int(s[i]-'0')
+		if n > 10000 {
+			return -1
+		}
+	}
+	return n
 }

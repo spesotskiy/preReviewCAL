@@ -18,9 +18,12 @@ type TableSchema struct {
 	FieldDefs      map[string]*TableField   // lowercased field name -> full field metadata
 	FieldsByID     map[int]*TableField      // field ID -> full field metadata
 	PrimaryKey     []string                 // primary key field names in declared order
-	FieldOptions   map[string][]string      // lowercased field name -> OptionString values
-	ProcSignatures map[string]ProcSignature // public procedures only, keyed by lowercased name
-	Procs          map[string]string        // lowercased public procedure name -> canonical name
+	FieldOptions    map[string][]string          // lowercased field name -> OptionString values
+	ProcSignatures  map[string]ProcSignature     // public procedures only, keyed by lowercased name
+	Procs           map[string]string            // lowercased public procedure name -> canonical name
+	LocalProcs      map[string]bool              // lowercased LOCAL non-event procedure names
+	EventPublishers map[string]EventPublisherInfo // lowercased [Integration]/[Business] publishers (incl. LOCAL)
+	IsVirtual       bool                         // true for built-in NAV virtual/system tables (>= 2000000000)
 }
 
 // HasField reports whether the table declares a field with the given name (case-insensitive).
@@ -195,16 +198,18 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 		}
 	}
 	ts := &TableSchema{
-		TableID:        obj.ObjectID,
-		ObjectType:     obj.ObjectType,
-		TableName:      obj.ObjectName,
-		Fields:         fields,
-		FieldDefs:      fieldDefs,
-		FieldsByID:     fieldsByID,
-		PrimaryKey:     pk,
-		Procs:          procs,
-		ProcSignatures: signatures,
-		FieldOptions:   extractFieldOptions(obj),
+		TableID:         obj.ObjectID,
+		ObjectType:      obj.ObjectType,
+		TableName:       obj.ObjectName,
+		Fields:          fields,
+		FieldDefs:       fieldDefs,
+		FieldsByID:      fieldsByID,
+		PrimaryKey:      pk,
+		Procs:           procs,
+		ProcSignatures:  signatures,
+		LocalProcs:      ExtractLocalProcNames(obj),
+		EventPublishers: ExtractEventPublishersMap(obj),
+		FieldOptions:    extractFieldOptions(obj),
 	}
 	obj.schema = ts
 	return ts
@@ -270,6 +275,11 @@ func (idx *WorkspaceIndex) LookupObject(objectType string, id int) *TableSchema 
 		return load.schema
 	}
 	if !ok {
+		if key.objectType == "Table" {
+			if vt := LookupVirtualTable(id); vt != nil {
+				return vt
+			}
+		}
 		if !idx.frozen {
 			idx.cacheMissing(key)
 		}

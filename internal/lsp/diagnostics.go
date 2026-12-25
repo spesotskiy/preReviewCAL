@@ -239,6 +239,10 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 	showFormat := loaded.LSP.ShowFormatDiagnostics
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
 	effective := EffectiveConfig(cfg, matchPath)
+	// LSP already publishes incremental SYNTAX diagnostics from the lossless
+	// CST (incSyntaxDiagnostics below), so disable CAL085 in LSP analysis to
+	// avoid duplicate syntax diagnostics.
+	effective.SetRuleEnabled(config.RuleSyntaxErrors, false)
 	// WITH and implicit Rec can depend on another open table. Run CAL013 in Tier-2
 	// for these documents so a schema edit refreshes the fix without duplicates.
 	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.workspaceStoreForPath(snap.Path) != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {

@@ -58,8 +58,10 @@ type TableField struct {
 
 // DataItemDecl holds a Report DATASET DataItem or XMLport Table element.
 type DataItemDecl struct {
-	Name    string
-	TableID int
+	Name        string
+	TableID     int
+	StartOffset int // absolute start offset of the DATASET entry body in ObjectFile.Raw
+	EndOffset   int // absolute end offset of the DATASET entry body in ObjectFile.Raw
 }
 
 // ElementID is a numeric identifier found in an object file, together with the
@@ -1051,6 +1053,14 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 		}
 	}
 
+	if sectionName == "REQUESTPAGE" && obj.SourceTable == 0 {
+		if m := sourceTableRe.FindStringSubmatch(cleaned); m != nil {
+			if id, err := strconv.Atoi(m[1]); err == nil {
+				obj.SourceTable = id
+			}
+		}
+	}
+
 	if sectionName == "FIELDS" && obj.ObjectType == "Table" {
 		obj.TableFields = parseTableFields(cleaned, bodyOffset)
 	}
@@ -1060,7 +1070,7 @@ func extractSectionMetadata(obj *ObjectFile, sectionName string, body string, tr
 	}
 
 	if sectionName == "DATASET" {
-		parseDatasetMetadata(obj, cleaned)
+		parseDatasetMetadata(obj, cleaned, bodyOffset)
 	}
 
 	if sectionName == "ELEMENTS" {
@@ -1184,24 +1194,17 @@ func extractTopLevelBraceEntrySpans(body string) []braceEntrySpan {
 		}
 		start := i + 1
 		depth := 1
-		inSingle := false
 		inDouble := false
 		bracketDepth := 0
 		i++
 		for i < n && depth > 0 {
 			ch := body[i]
-			if inSingle {
-				if ch == '\'' {
-					if i+1 < n && body[i+1] == '\'' {
-						i += 2
-						continue
-					}
-					inSingle = false
-				}
-				i++
-				continue
-			}
 			if inDouble {
+				if ch == '\r' || ch == '\n' {
+					inDouble = false
+					i++
+					continue
+				}
 				if ch == '"' {
 					if i+1 < n && body[i+1] == '"' {
 						i += 2
@@ -1213,10 +1216,10 @@ func extractTopLevelBraceEntrySpans(body string) []braceEntrySpan {
 				continue
 			}
 			switch ch {
-			case '\'':
-				inSingle = true
 			case '"':
-				inDouble = true
+				if bracketDepth == 0 {
+					inDouble = true
+				}
 			case '[':
 				bracketDepth++
 			case ']':
@@ -1282,9 +1285,13 @@ func splitEntryPartSpans(entry string) []entryPartSpan {
 		}
 		switch ch {
 		case '\'':
-			inSingle = true
+			if bracketDepth == 0 {
+				inSingle = true
+			}
 		case '"':
-			inDouble = true
+			if bracketDepth == 0 {
+				inDouble = true
+			}
 		case '[':
 			bracketDepth++
 		case ']':
@@ -1432,29 +1439,56 @@ func visitCommaFields(s string, visit func(name, raw string, offset int)) {
 	emit(n)
 }
 
-var datasetRowRe = regexp.MustCompile(`\{\s*\d+\s*;\s*\d*\s*;\s*([^;]*?)\s*;\s*(DataItem|Column)\s*;([^\}]*)\}`)
 var dataItemTableRe = regexp.MustCompile(`(?i)\bDataItemTable\s*=\s*Table(\d+)\b`)
 
-func parseDatasetMetadata(obj *ObjectFile, body string) {
-	matches := datasetRowRe.FindAllStringSubmatch(body, -1)
-	for _, m := range matches {
-		name := strings.TrimSpace(m[1])
-		kind := strings.TrimSpace(m[2])
-		rest := m[3]
+func parseDatasetMetadata(obj *ObjectFile, body string, bodyOffset int) {
+	entries := extractTopLevelBraceEntrySpans(body)
+	for _, entry := range entries {
+		parts := splitEntryPartSpans(entry.body)
+		if len(parts) < 4 {
+			continue
+		}
+		p2 := strings.TrimSpace(parts[2].text)
+		p3 := strings.TrimSpace(parts[3].text)
+
+		// NAV 2017 exports use "{ ID ; Indent ; DataItem|Column ; Name ; Props... }",
+		// while some synthetic test fixtures swap columns 2 and 3. Support both.
+		var kind, name string
+		var restStart int
+		switch {
+		case strings.EqualFold(p2, "DataItem") || strings.EqualFold(p2, "Column"):
+			kind = p2
+			name = p3
+			restStart = 4
+		case strings.EqualFold(p3, "DataItem") || strings.EqualFold(p3, "Column"):
+			name = p2
+			kind = p3
+			restStart = 4
+		default:
+			continue
+		}
+		name, _ = unquoteDoubleQuoted(name)
+
 		if strings.EqualFold(kind, "DataItem") {
+			rest := ""
+			if restStart < len(parts) {
+				rest = entry.body[parts[restStart].start:]
+			}
 			if tm := dataItemTableRe.FindStringSubmatch(rest); tm != nil {
 				id, _ := strconv.Atoi(tm[1])
-				if name != "" {
-					obj.DataItems = append(obj.DataItems, DataItemDecl{Name: name, TableID: id})
-				}
+				obj.DataItems = append(obj.DataItems, DataItemDecl{
+					Name:        name,
+					TableID:     id,
+					StartOffset: bodyOffset + entry.start,
+					EndOffset:   bodyOffset + entry.start + len(entry.body),
+				})
 			}
-		} else if strings.EqualFold(kind, "Column") {
-			// The first part of rest (before next ';' or end) is the Column's SourceExpr.
-			expr := rest
-			if semi := strings.IndexByte(rest, ';'); semi >= 0 {
-				expr = rest[:semi]
+		} else if strings.EqualFold(kind, "Column") && restStart < len(parts) {
+			// Legacy/synthetic columns may put the SourceExpr directly in part 4.
+			expr := strings.TrimSpace(parts[restStart].text)
+			if expr != "" && !strings.Contains(expr, "=") {
+				addIdentsFromExpr(obj.ExternalRefs, expr)
 			}
-			addIdentsFromExpr(obj.ExternalRefs, expr)
 		}
 	}
 }

@@ -707,7 +707,7 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 		cal057 = computeUnusedLocalProcAnalyze(np.obj, np.cs, newUnits, np.bomLen)
 	}
 
-	const groupCount = 44
+	const groupCount = 51
 	oldTriggerCount := countTriggerUnits(oldUnits)
 	newTriggerCount := countTriggerUnits(newUnits)
 	var oldByRank [groupCount][]placedDiag
@@ -946,6 +946,20 @@ func diagGroupRank(d Diagnostic) int {
 		return 42
 	case config.RuleEmptyAction:
 		return 43
+	case config.RuleEventContract:
+		return 44
+	case config.RuleUnresolvedIdent:
+		return 45
+	case config.RuleCallSignature:
+		return 46
+	case config.RuleTypeMismatch:
+		return 47
+	case config.RuleDeclIntegrity:
+		return 48
+	case config.RuleMetadataRefs:
+		return 49
+	case config.RuleSyntaxErrors:
+		return 50
 	default:
 		return -1
 	}
@@ -962,7 +976,9 @@ func isPerUnitBodyRule(rule string) bool {
 		config.RuleCommitComment, config.RuleUnreachableCode, config.RuleStringTruncation,
 		config.RuleCalcFieldsTarget, config.RuleTransferFields, config.RuleFlowFilterAssign,
 		config.RuleRecordGetArgs, config.RuleFilterMask, config.RuleFlowFieldAssign,
-		config.RuleTempTrigger, config.RuleIsHandledReset:
+		config.RuleTempTrigger, config.RuleIsHandledReset,
+		config.RuleUnresolvedIdent, config.RuleCallSignature, config.RuleTypeMismatch,
+		config.RuleSyntaxErrors:
 		return true
 	}
 	return false
@@ -1240,6 +1256,9 @@ func syntheticAnalyzeConfig(cfg *config.Config) *config.Config {
 		config.RuleOptionCaptionCount,
 		config.RuleRelationLength,
 		config.RuleEmptyAction,
+		config.RuleEventContract,
+		config.RuleDeclIntegrity,
+		config.RuleMetadataRefs,
 	} {
 		rc := cp.Rules[code]
 		rc.Enabled = &off
