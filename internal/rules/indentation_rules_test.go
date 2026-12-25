@@ -971,3 +971,108 @@ func TestAnchoredIndentationPartialAlreadyAlignedInListUntouched(t *testing.T) {
 	)
 	assertAnchoredExact(t, body, 4, map[int]bool{4: true}, body, false)
 }
+
+func TestIndentationInlineBeginAndEndWithoutPlacement(t *testing.T) {
+	t.Run("balanced inline ASSERTERROR BEGIN ... END", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      IF A THEN BEGIN",
+			"        IF B THEN BEGIN",
+			"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY; END",
+			"        END;",
+			"      END;",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if changed || got != body {
+			t.Fatalf("balanced inline BEGIN..END must not shift outer ENDs:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, body)
+		}
+	})
+
+	t.Run("unsplit inline BEGIN pushes frameBegin", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      IF A THEN BEGIN",
+			"        IF B THEN BEGIN",
+			"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY;",
+			"        END",
+			"      END;",
+			"    END;",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"      IF A THEN BEGIN",
+			"        IF B THEN BEGIN",
+			"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY;",
+			"          END",
+			"        END;",
+			"      END;",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if !changed || got != want {
+			t.Fatalf("unsplit inline BEGIN mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+		}
+	})
+
+	t.Run("inline closing END pops frameBegin in partial mode", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      ASSERTERROR BEGIN",
+			"        PayrollLedgerEntry.MODIFY; END",
+			"        NextStmt();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"      ASSERTERROR BEGIN",
+			"        PayrollLedgerEntry.MODIFY; END",
+			"      NextStmt();",
+			"    END;",
+		)
+		assertAnchoredExact(t, body, 4, map[int]bool{4: true}, want, true)
+	})
+
+	t.Run("ASSERTERROR standalone opener indents next statement", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      ASSERTERROR",
+			"      PayrollLedgerEntry.MODIFY;",
+			"      NextStmt();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"      ASSERTERROR",
+			"        PayrollLedgerEntry.MODIFY;",
+			"      NextStmt();",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if !changed || got != want {
+			t.Fatalf("standalone ASSERTERROR opener mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+		}
+	})
+
+	t.Run("inline empty BEGIN END followed by ELSE", func(t *testing.T) {
+		body := crlfLines(
+			"    BEGIN",
+			"      IF Cond THEN BEGIN END ELSE",
+			"      DoB();",
+			"      After();",
+			"    END;",
+		)
+		want := crlfLines(
+			"    BEGIN",
+			"      IF Cond THEN BEGIN END ELSE",
+			"        DoB();",
+			"      After();",
+			"    END;",
+		)
+		got, changed := applyIndentation(body, 4, 2, false)
+		if !changed || got != want {
+			t.Fatalf("inline BEGIN END ELSE mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+		}
+	})
+}

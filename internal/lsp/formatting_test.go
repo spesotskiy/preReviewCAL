@@ -543,3 +543,60 @@ func TestFormattingEndToEndOverPipe(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0", code)
 	}
 }
+
+func TestFormattingAssertErrorInlineBeginEnd(t *testing.T) {
+	uri := "file:///tmp/asserterror_fmt.txt"
+	text := "OBJECT Codeunit 50210 AssertError Format\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE TestAssert@1();\r\n" +
+		"    VAR\r\n" +
+		"      GenJnlLine@1000 : Record 81;\r\n" +
+		"      PayrollLedgerEntry@1001 : Record 50000;\r\n" +
+		"    BEGIN\r\n" +
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+		"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY; END\r\n" +
+		"        END;\r\n" +
+		"      END;\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	srv := fullFileFormattingServer(t, uri, text, PositionEncodingUTF16)
+	edits := formattingEdits(t, srv, uri, nil)
+	if len(edits) == 0 {
+		t.Fatal("expected formatting edits for inline ASSERTERROR BEGIN ... END")
+	}
+	got := formattingApply(t, text, edits, PositionEncodingUTF16)
+	want := strings.Replace(text,
+		"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY; END\r\n",
+		"          ASSERTERROR BEGIN\r\n            PayrollLedgerEntry.MODIFY;\r\n          END\r\n",
+		1,
+	)
+	if got != want {
+		t.Fatalf("formatted document mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", got, want)
+	}
+
+	// Second pass must be a no-op (idempotent).
+	srv.Documents().Open(uri, "cal", 2, got)
+	if edits2 := formattingEdits(t, srv, uri, nil); len(edits2) != 0 {
+		t.Fatalf("expected 0 edits on second formatting pass, got %+v", edits2)
+	}
+}
