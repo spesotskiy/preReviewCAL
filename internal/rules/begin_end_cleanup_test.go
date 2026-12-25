@@ -578,3 +578,37 @@ func TestBeginEndCleanupMultiStatementEndToEnd(t *testing.T) {
 		"        WorkMode::\"Load Cust 2GIS\":\n          BEGIN\n            LoadFromLine := 2;\n            DoPrep();\n          END;",
 	}, nil)
 }
+
+func TestBeginEndCleanupAssertErrorStatement(t *testing.T) {
+	// Dangling ELSE protection must see through prefix ASSERTERROR to an inner
+	// unmatched IF so the outer BEGIN..END is preserved.
+	dangling := "BEGIN\r\n" +
+		"  IF A THEN BEGIN\r\n" +
+		"    ASSERTERROR IF B THEN DoB();\r\n" +
+		"  END ELSE\r\n" +
+		"    DoElse();\r\n" +
+		"END;\r\n"
+	got, diags := runBeginEndCleanup(dangling, nil)
+	if got != dangling || len(diags) != 0 {
+		t.Fatalf("dangling ELSE under ASSERTERROR must keep outer BEGIN..END:\n got: %q\n diags: %+v", got, diags)
+	}
+
+	// ASSERTERROR BEGIN ... END; itself is treated as one statement inside an
+	// outer IF ... THEN BEGIN ... END; while keeping ASSERTERROR's own block.
+	in := "BEGIN\r\n" +
+		"  IF A THEN BEGIN\r\n" +
+		"    ASSERTERROR BEGIN\r\n" +
+		"      DoA();\r\n" +
+		"      DoB();\r\n" +
+		"    END;\r\n" +
+		"  END;\r\n" +
+		"END;\r\n"
+	want := "BEGIN\r\n" +
+		"  IF A THEN\r\n" +
+		"    ASSERTERROR BEGIN\r\n" +
+		"      DoA();\r\n" +
+		"      DoB();\r\n" +
+		"    END;\r\n" +
+		"END;\r\n"
+	assertCleanup(t, "outer IF around ASSERTERROR BEGIN..END", in, want)
+}

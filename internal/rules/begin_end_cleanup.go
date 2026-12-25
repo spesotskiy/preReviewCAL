@@ -296,6 +296,16 @@ func parseOneStatement(tokens []cal.Token, start, limit int) stmtParse {
 			return stmtParse{end: start}
 		}
 		return stmtParse{lastCode: body.lastCode, end: body.end, unmatchedIf: body.unmatchedIf, ok: true}
+	case isStructWord(tokens, start, "ASSERTERROR"):
+		bStart := nextCodeBefore(tokens, start+1, limit)
+		if bStart == -1 {
+			return stmtParse{end: start}
+		}
+		body := parseOneStatement(tokens, bStart, limit)
+		if !body.ok {
+			return stmtParse{end: start}
+		}
+		return stmtParse{lastCode: body.lastCode, end: body.end, unmatchedIf: body.unmatchedIf, ok: true}
 	default:
 		return parseSimpleStatement(tokens, start, limit)
 	}

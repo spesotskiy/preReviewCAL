@@ -504,3 +504,142 @@ func TestControlFlowFormattingEndToEnd(t *testing.T) {
 		t.Errorf("full pipeline not idempotent:\n%s", string(res2.Output))
 	}
 }
+
+func TestFormatAssertErrorAndInlineBeginEnd(t *testing.T) {
+	in := strings.Join([]string{
+		"    BEGIN",
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+		"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY; END",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	want := strings.Join([]string{
+		"    BEGIN",
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN",
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");",
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN",
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;",
+		"          ASSERTERROR BEGIN",
+		"            PayrollLedgerEntry.MODIFY;",
+		"          END",
+		"        END;",
+		"      END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	assertFormatIdempotent(t, "ASSERTERROR inline BEGIN ... END", in, want)
+
+	inMore := strings.Join([]string{
+		"    BEGIN",
+		"      ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY END;",
+		"      ASSERTERROR",
+		"      BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"      IF Cond THEN BEGIN DoA(); DoB(); END;",
+		"      IF Cond THEN BEGIN DoA(); DoB() END ELSE BEGIN DoC(); DoD() END;",
+		"      BEGIN REPEAT DoStep(); UNTIL DoneL; END;",
+		"      BEGIN END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	wantMore := strings.Join([]string{
+		"    BEGIN",
+		"      ASSERTERROR BEGIN",
+		"        PayrollLedgerEntry.MODIFY",
+		"      END;",
+		"      ASSERTERROR BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"      IF Cond THEN BEGIN",
+		"        DoA();",
+		"        DoB();",
+		"      END;",
+		"      IF Cond THEN BEGIN",
+		"        DoA();",
+		"        DoB()",
+		"      END ELSE BEGIN",
+		"        DoC();",
+		"        DoD()",
+		"      END;",
+		"      BEGIN",
+		"        REPEAT",
+		"          DoStep();",
+		"        UNTIL DoneL;",
+		"      END;",
+		"      BEGIN END;",
+		"    END;",
+	}, "\r\n") + "\r\n"
+
+	assertFormatIdempotent(t, "inline BEGIN/END variants", inMore, wantMore)
+}
+
+func TestAssertErrorInlineBeginEndNoFalseIndentDiag(t *testing.T) {
+	src := "OBJECT Codeunit 50059 AssertError Inline Begin\r\n" +
+		"{\r\n" +
+		"  OBJECT-PROPERTIES\r\n" +
+		"  {\r\n" +
+		"    Date=25.12.26;\r\n" +
+		"    Time=12:00:00;\r\n" +
+		"    Modified=Yes;\r\n" +
+		"    Version List=TEST;\r\n" +
+		"  }\r\n" +
+		"  PROPERTIES\r\n" +
+		"  {\r\n" +
+		"  }\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE TestAssert@1();\r\n" +
+		"    VAR\r\n" +
+		"      GenJnlLine@1000 : Record 81;\r\n" +
+		"      PayrollLedgerEntry@1001 : Record 50000;\r\n" +
+		"    BEGIN\r\n" +
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+		"          ASSERTERROR BEGIN PayrollLedgerEntry.MODIFY; END\r\n" +
+		"        END;\r\n" +
+		"      END;\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	cfg := config.Default()
+	res, err := ProcessWithOptions([]byte(src), cfg, nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range res.Diagnostics {
+		if d.Rule == config.RuleIndentation {
+			t.Errorf("unexpected CAL030 indentation diagnostic on inline ASSERTERROR BEGIN..END: %+v", d)
+		}
+	}
+	wantBlock := "          ASSERTERROR BEGIN\r\n" +
+		"            PayrollLedgerEntryL.MODIFY(FALSE);\r\n" +
+		"          END\r\n" +
+		"        END;\r\n" +
+		"      END;\r\n" +
+		"    END;\r\n"
+	if !strings.Contains(string(res.Output), wantBlock) {
+		t.Fatalf("formatted output mismatch:\n--- WANT SUBSTRING ---\n%s\n--- GOT ---\n%s", wantBlock, string(res.Output))
+	}
+
+	res2, err := ProcessWithOptions(res.Output, cfg, nil, ProcessOptions{Mode: ModeFix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Changed {
+		t.Fatalf("second pass changed formatted output:\n%s", string(res2.Output))
+	}
+}
