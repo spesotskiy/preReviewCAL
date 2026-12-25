@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -565,6 +566,122 @@ func TestNavigationDefinitionObjectReferences(t *testing.T) {
 			}
 			if want := f.sites(t, files, enc, tc.want)[0]; loc != want {
 				t.Fatalf("definition = %+v, want %+v", loc, want)
+			}
+		})
+	}
+}
+
+const (
+	navPropsName    = "c50170 - Props.txt"
+	navPropsNegName = "c50171 - Props Negative.txt"
+	navGenJnlName   = "t81 - Gen. Journal Line.txt"
+	navGLAccName    = "t15 - G-L Account.txt"
+	navGLEntryName  = "t17 - G-L Entry.txt"
+)
+
+const navPropsSrc = `OBJECT Codeunit 50170 Props
+{
+  PROPERTIES
+  {
+    TableNo=81;
+    Permissions=TableData 15=r,
+                TableData 17=rimd,
+                TableData "Customer"=rm;
+    RunObject=Codeunit 80;
+    CardPageID="Customer Card";
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const navPropsNegSrc = `OBJECT Codeunit 50171 Props Negative
+{
+  PROPERTIES
+  {
+    CaptionML=ENU=TableData 15=r;
+    // TableData 15=r
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+// navTableStub returns a minimal Table object with the given ID and name.
+func navTableStub(id int, name string) string {
+	return fmt.Sprintf("OBJECT Table %d %s\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n", id, name)
+}
+
+func TestNavigationDefinitionPropertyObjectReferences(t *testing.T) {
+	files := navBaseFiles()
+	files[navPropsName] = navPropsSrc
+	files[navGenJnlName] = navTableStub(81, "Gen. Journal Line")
+	files[navGLAccName] = navTableStub(15, "G-L Account")
+	files[navGLEntryName] = navTableStub(17, "G-L Entry")
+	f := newNavFixture(t, files)
+	f.open(t, navPropsName, files[navPropsName])
+	enc := PositionEncodingUTF16
+
+	genJnl := navSite{navGenJnlName, "OBJECT Table 81 Gen. Journal Line", "OBJECT Table 81 Gen. Journal Line"}
+	glAcc := navSite{navGLAccName, "OBJECT Table 15 G-L Account", "OBJECT Table 15 G-L Account"}
+	glEntry := navSite{navGLEntryName, "OBJECT Table 17 G-L Entry", "OBJECT Table 17 G-L Entry"}
+	customer := navSite{navTableName, "OBJECT Table 18 Customer", "OBJECT Table 18 Customer"}
+	salesPost := navSite{navSalesPostName, "OBJECT Codeunit 80 Sales-Post", "OBJECT Codeunit 80 Sales-Post"}
+	cardPage := navSite{navPageName, "OBJECT Page 21 Customer Card", "OBJECT Page 21 Customer Card"}
+	cases := []struct {
+		name string
+		use  navSite
+		want navSite
+	}{
+		{"TableNo name", navSite{navPropsName, "TableNo=81;", "TableNo"}, genJnl},
+		{"TableNo number", navSite{navPropsName, "TableNo=81;", "81"}, genJnl},
+		{"Permissions TableData line 1", navSite{navPropsName, "TableData 15=r,", "TableData"}, glAcc},
+		{"Permissions ID line 1", navSite{navPropsName, "TableData 15=r,", "15"}, glAcc},
+		{"Permissions TableData continuation", navSite{navPropsName, "TableData 17=rimd,", "TableData"}, glEntry},
+		{"Permissions ID continuation", navSite{navPropsName, "TableData 17=rimd,", "17"}, glEntry},
+		{"Permissions quoted name", navSite{navPropsName, `TableData "Customer"=rm;`, `"Customer"`}, customer},
+		{"RunObject type", navSite{navPropsName, "RunObject=Codeunit 80;", "Codeunit"}, salesPost},
+		{"RunObject ID", navSite{navPropsName, "RunObject=Codeunit 80;", "80"}, salesPost},
+		{"CardPageID quoted name", navSite{navPropsName, `CardPageID="Customer Card";`, `"Customer Card"`}, cardPage},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := navRange(t, files[tc.use.file], tc.use.marker, tc.use.sub, enc)
+			loc, ok := f.definition(t, f.uri(tc.use.file), r.Start)
+			if !ok {
+				t.Fatalf("no definition for %q", tc.use.sub)
+			}
+			if want := f.sites(t, files, enc, tc.want)[0]; loc != want {
+				t.Fatalf("definition = %+v, want %+v", loc, want)
+			}
+		})
+	}
+}
+
+func TestNavigationDefinitionPropertyNegativeCases(t *testing.T) {
+	files := navBaseFiles()
+	files[navPropsNegName] = navPropsNegSrc
+	f := newNavFixture(t, files)
+	uri := f.open(t, navPropsNegName, files[navPropsNegName])
+	enc := PositionEncodingUTF16
+	text := files[navPropsNegName]
+	cases := []struct {
+		name, marker, sub string
+	}{
+		{"CaptionML entry", "CaptionML=ENU=TableData 15=r;", "15"},
+		{"line comment", "// TableData 15=r", "15"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pos := navRange(t, text, tc.marker, tc.sub, enc).Start
+			if loc, ok := f.definition(t, uri, pos); ok {
+				t.Fatalf("definition = %+v, want null", loc)
 			}
 		})
 	}
