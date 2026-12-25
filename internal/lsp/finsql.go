@@ -260,6 +260,30 @@ func (c *FinsqlController) CompileURI(uri string) (<-chan finsql.Result, error) 
 	return out, nil
 }
 
+// AcquireOpSem acquires the shared finsql operation semaphore so background
+// exports never overlap with compile or import operations.
+func (c *FinsqlController) AcquireOpSem(ctx context.Context) (func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case c.opSem <- struct{}{}:
+		if c.ctx.Err() != nil {
+			<-c.opSem
+			return nil, c.ctx.Err()
+		}
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-c.opSem })
+		}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-c.ctx.Done():
+		return nil, c.ctx.Err()
+	}
+}
+
+// runCompile executes one queued compilation.
 func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap DocumentSnapshot, objType string, objID int, out chan<- finsql.Result) {
 	if prev != nil {
 		select {
@@ -295,6 +319,9 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 		progress.End("failed")
 	}
 	out <- res
+	if c.srv != nil && c.srv.navStatus != nil {
+		c.srv.navStatus.OnFinsqlCompleted(snap.URI)
+	}
 }
 
 func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, error) {
@@ -407,8 +434,12 @@ func (c *FinsqlController) publishDiagnostics(uri string, diags []LSPDiagnostic)
 // file or its target document cannot be determined.
 func (c *FinsqlController) LoadResultFile(path string) (uri string, diags []LSPDiagnostic, ok bool) {
 	c.pubMu.Lock()
-	defer c.pubMu.Unlock()
-	return c.loadResultFileLocked(path)
+	uri, diags, ok = c.loadResultFileLocked(path)
+	c.pubMu.Unlock()
+	if ok && c.srv != nil && c.srv.navStatus != nil {
+		c.srv.navStatus.OnFinsqlCompleted(uri)
+	}
+	return uri, diags, ok
 }
 
 func (c *FinsqlController) loadResultFileLocked(path string) (string, []LSPDiagnostic, bool) {

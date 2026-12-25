@@ -122,6 +122,14 @@
       {
         "command": "prereviewcal.restartServer",
         "title": "PreReviewCAL: Restart Language Server"
+      },
+      {
+        "command": "prereviewcal.refreshNavStatus",
+        "title": "PreReviewCAL: Refresh NAV Object Status"
+      },
+      {
+        "command": "prereviewcal.compileInNav",
+        "title": "PreReviewCAL: Compile in NAV"
       }
     ]
   },

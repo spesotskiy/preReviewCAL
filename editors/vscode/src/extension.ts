@@ -2,6 +2,17 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type { LanguageClient, LanguageClientOptions } from "vscode-languageclient/node";
 import { createDocumentHandler } from "./documents";
+import {
+  createNavStatusController,
+  isCalFileEditor,
+  navCompileCommand,
+  navFocusNotificationMethod,
+  navRefreshCommand,
+  navStatusMenuCommand,
+  navStatusNotificationMethod,
+  type NavObjectStatusNotification,
+  type NavStatusController,
+} from "./navStatusBar";
 import { createStartupSaveHandler } from "./startupSave";
 import { configName, loadNaming } from "./projectNaming";
 import { prepareServerOptions } from "./serverOptions";
@@ -16,6 +27,7 @@ let deactivating = false;
 let fileWatchers: vscode.FileSystemWatcher[] = [];
 let sourceWatchers: vscode.FileSystemWatcher[] = [];
 let watchedExtensions: string[] = [];
+let navStatus: NavStatusController | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -28,9 +40,45 @@ export function activate(context: vscode.ExtensionContext): void {
     return clientQueue;
   };
   const onOpen = createDocumentHandler(vscode, ensureStarted);
+  const runServerCommand = async (command: string, args: unknown[]): Promise<void> => {
+    if (!client?.isRunning()) {
+      return;
+    }
+    await client.sendRequest("workspace/executeCommand", { command, arguments: args });
+  };
+  const statusController = createNavStatusController(vscode, {
+    sendFocus: (uri) => {
+      if (client?.isRunning()) {
+        void client.sendNotification(navFocusNotificationMethod, { uri });
+      }
+    },
+    compile: (uri) => runServerCommand(navCompileCommand, [uri]),
+    refreshStatus: (uri) => runServerCommand(navRefreshCommand, uri ? [uri] : []),
+  });
+  navStatus = statusController;
   context.subscriptions.push(
+    statusController,
     vscode.commands.registerCommand("prereviewcal.restartServer", () =>
       started ? restartClient() : ensureStarted()),
+    vscode.commands.registerCommand(navStatusMenuCommand, () => statusController.openMenu()),
+    vscode.commands.registerCommand("prereviewcal.refreshNavStatus", () => {
+      const active = vscode.window.activeTextEditor;
+      const uri = isCalFileEditor(active) ? active.document.uri.toString() : undefined;
+      return runServerCommand(navRefreshCommand, uri ? [uri] : []);
+    }),
+    vscode.commands.registerCommand("prereviewcal.compileInNav", () => {
+      const active = vscode.window.activeTextEditor;
+      if (!isCalFileEditor(active)) {
+        return undefined;
+      }
+      return runServerCommand(navCompileCommand, [active.document.uri.toString()]);
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      statusController.handleActiveEditorChange(editor);
+    }),
+    vscode.window.onDidChangeWindowState((state) => {
+      statusController.handleWindowStateChange(state);
+    }),
     vscode.workspace.onDidOpenTextDocument(onOpen),
     vscode.workspace.onWillSaveTextDocument(
       createStartupSaveHandler(vscode, () => client?.isRunning() === true),
@@ -87,6 +135,7 @@ async function sourceExtensions(): Promise<string[]> {
 
 export async function deactivate(): Promise<void> {
   deactivating = true;
+  navStatus?.reset();
   await clientQueue;
   const current = client;
   client = undefined;
@@ -107,6 +156,7 @@ async function startClient(): Promise<void> {
 
   const previous = client;
   client = undefined;
+  navStatus?.reset();
   if (previous) {
     try {
       await previous.stop();
@@ -116,9 +166,17 @@ async function startClient(): Promise<void> {
   }
 
   try {
-    client = await createClient();
-    await client.start();
+    const nextClient = await createClient();
+    client = nextClient;
+    nextClient.onNotification(
+      navStatusNotificationMethod,
+      (status: NavObjectStatusNotification) => navStatus?.handleStatus(status),
+    );
+    await nextClient.start();
+    navStatus?.notifyCurrentFocus();
   } catch (error) {
+    client = undefined;
+    navStatus?.reset();
     void vscode.window.showErrorMessage(
       `PreReviewCAL: failed to start the language server: ${errorMessage(error)}`,
     );
