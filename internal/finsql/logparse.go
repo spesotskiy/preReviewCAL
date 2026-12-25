@@ -42,7 +42,10 @@ var (
 	triggerLabelRe      = regexp.MustCompile(`(?i)^(?:trigger|триггер)\s*[:=]\s*(.*)$`)
 	lineLabelRe         = regexp.MustCompile(`(?i)^(?:line|строка|стр\.?)\s*[:=]\s*(\d+)\s*$`)
 	severityLabelRe     = regexp.MustCompile(`(?i)^(error|warning|ошибка|предупреждение)(?:\s+\d+)?\s*[:]\s*(.*)$`)
-	lineWordRe          = regexp.MustCompile(`(?i)(?:line|строка|стр\.?)\s*[:\-]?\s*(\d+)`)
+	lineWordRe          = regexp.MustCompile(`(?i)(?:line|строк[аеуи]?|стр\.?)\s*[:\-]?\s*(\d+)`)
+	navCodeRecordRe     = regexp.MustCompile(`^\s*\[(\d+)\]\s+([\s\S]+)$`)
+	navObjectTrailerRe  = regexp.MustCompile(`(?i)\s+--\s+(?:object|объект)\s*:\s*(` + localeTypePattern + `)\s+(\d+)(?:\s+[^\r\n]*)?\s*$`)
+	navImportStoppedRe  = regexp.MustCompile(`(?i)^(?:the\s+import\s+stopped\s+at\s+line\s+\d+\.?|импорт\s+остановлен\s+(?:в|на)\s+строк[аеуи]?\s+\d+\.?)$`)
 	triggerHintRe       = regexp.MustCompile(`(?i)\((?:trigger|триггер)\)`)
 	lineStartRe         = regexp.MustCompile(`(?i)^(?:line|строка|стр\.?)\s*[:]?\s*(\d+)\s*(?:[:,\-—]\s*(.*))?$`)
 	bracketLineRe       = regexp.MustCompile(`(?i)^\[(?:line|строка|стр\.?)\s*:?\s*(\d+)(?:\s*[,;:]\s*(?:column|колонка|стлб\.?)?\s*\d+)?\]\s*(.*)$`)
@@ -156,23 +159,40 @@ func ParseCommandResult(text string) CommandResult {
 }
 
 // ParseLog parses a NAV 2017 finsql log file in either English or Russian.
-// It understands inline location lines, block-style fields (Object/Procedure/
-// Trigger/Line/Error) and bracketed [Line N] entries.
+// It understands real NAV 2017 C/SIDE bracketed error-code records
+// ("[code] message -- Object: Type ID Name" with bare CR internal line breaks
+// and CRLF record separators), inline location lines, block-style fields
+// (Object/Procedure/Trigger/Line/Error), and bracketed [Line N] entries.
 func ParseLog(text string) []LogIssue {
+	// Keep CRLF record boundaries distinct from bare CR characters inside a
+	// single NAV 2017 C/SIDE log record before splitting into lines.
 	rawText := strings.ReplaceAll(stripBOM(text), "\r\n", "\n")
-	rawText = strings.ReplaceAll(rawText, "\r", "\n")
-	lines := strings.Split(rawText, "\n")
+	rawLines := strings.Split(rawText, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, rl := range rawLines {
+		if navCodeRecordRe.MatchString(rl) {
+			lines = append(lines, rl)
+			continue
+		}
+		if strings.ContainsRune(rl, '\r') {
+			lines = append(lines, strings.Split(rl, "\r")...)
+			continue
+		}
+		lines = append(lines, rl)
+	}
 
 	var (
-		issues      []LogIssue
-		curType     string
-		curID       int
-		curProc     string
-		curTrigger  string
-		pendingLine int
-		pending     *LogIssue
-		pendingMsg  []string
-		pendingRaw  []string
+		issues            []LogIssue
+		curType           string
+		curID             int
+		curProc           string
+		curTrigger        string
+		pendingLine       int
+		pending           *LogIssue
+		pendingMsg        []string
+		pendingRaw        []string
+		hasNonZeroNavCode bool
+		zeroStoppedIdx    []int
 	)
 
 	flush := func() {
@@ -219,6 +239,20 @@ func ParseLog(text string) []LogIssue {
 	}
 
 	for _, rawLine := range lines {
+		// Handle real NAV 2017 C/SIDE records: "[code] message [-- Object: ...]".
+		if issue, code, isImportStopped, matched := parseNavCodeRecord(rawLine); matched {
+			flush()
+			if issue != nil {
+				if code != 0 {
+					hasNonZeroNavCode = true
+				} else if isImportStopped {
+					zeroStoppedIdx = append(zeroStoppedIdx, len(issues))
+				}
+				issues = append(issues, *issue)
+			}
+			continue
+		}
+
 		line := strings.TrimRight(rawLine, "\r")
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
@@ -390,7 +424,106 @@ func ParseLog(text string) []LogIssue {
 	}
 
 	flush()
+	if hasNonZeroNavCode && len(zeroStoppedIdx) > 0 {
+		drop := make(map[int]bool, len(zeroStoppedIdx))
+		for _, i := range zeroStoppedIdx {
+			drop[i] = true
+		}
+		filtered := make([]LogIssue, 0, len(issues)-len(zeroStoppedIdx))
+		for i, issue := range issues {
+			if !drop[i] {
+				filtered = append(filtered, issue)
+			}
+		}
+		issues = filtered
+	}
 	return issues
+}
+
+// normalizeLogText collapses CRLF and bare CR runs (used by NAV 2017 inside a
+// single log record) into clean LF-separated non-empty lines.
+func normalizeLogText(s string) string {
+	s = stripBOM(s)
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	parts := strings.Split(s, "\n")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// parseNavCodeRecord parses a real NAV 2017 finsql.exe log record of the form:
+//
+//	[23462397] You have specified an unknown variable.\r\rVariabl\r\rDefine... -- Object: Codeunit 10 Type Helper
+//	[21364758] There is a syntax error in the import on line 8 in position 2 :   BADSECTION.\r\rA '}' (ListEnd) is expected here.
+//	[18023703] You do not have permission to run the 'File, Import, Text' System.\r\rContact your system administrator...
+//
+// It returns matched=true whenever the line starts with "[<digits>] ".
+// When the record is a [0] success message, issue is nil and matched is true.
+func parseNavCodeRecord(rawLine string) (issue *LogIssue, code int, isImportStopped bool, matched bool) {
+	m := navCodeRecordRe.FindStringSubmatch(rawLine)
+	if m == nil {
+		return nil, 0, false, false
+	}
+	codeStr := m[1]
+	parsedCode, err := strconv.Atoi(codeStr)
+	if err != nil {
+		return nil, 0, false, false
+	}
+	body := m[2]
+
+	// Extract optional trailing "-- Object: <Type> <ID> [Name]" or Russian equivalent.
+	objType := ""
+	objID := 0
+	if tm := navObjectTrailerRe.FindStringSubmatchIndex(body); tm != nil {
+		objType = canonicalLocaleType(body[tm[2]:tm[3]])
+		if n, err := strconv.Atoi(body[tm[4]:tm[5]]); err == nil {
+			objID = n
+		}
+		body = strings.TrimSpace(body[:tm[0]])
+	}
+
+	normalizedBody := normalizeLogText(body)
+	if normalizedBody == "" {
+		return nil, parsedCode, false, true
+	}
+
+	// Ignore [0] success summaries (for example "[0] [25.12.26 16:07:35] The command completed successfully.").
+	if parsedCode == 0 {
+		msgCheck := strings.TrimSpace(cmdPrefixRe.ReplaceAllString(normalizedBody, ""))
+		if isSuccessMessage(normalizedBody) || isSuccessMessage(msgCheck) {
+			return nil, 0, false, true
+		}
+		if navImportStoppedRe.MatchString(normalizedBody) {
+			isImportStopped = true
+		}
+	}
+
+	sev := "error"
+	if sm := severityLabelRe.FindStringSubmatch(normalizedBody); sm != nil {
+		sev = severityFromWord(sm[1])
+	}
+
+	lineNo := 0
+	if lm := lineWordRe.FindStringSubmatch(normalizedBody); lm != nil {
+		if n, err := strconv.Atoi(lm[1]); err == nil {
+			lineNo = n
+		}
+	}
+
+	return &LogIssue{
+		ObjectType: objType,
+		ObjectID:   objID,
+		Message:    "[" + codeStr + "] " + normalizedBody,
+		Severity:   sev,
+		Line:       lineNo,
+		Raw:        normalizeLogText(rawLine),
+	}, parsedCode, isImportStopped, true
 }
 
 func isSeparatorLine(s string) bool {

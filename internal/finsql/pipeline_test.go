@@ -774,6 +774,143 @@ func TestFinsqlPipeline(t *testing.T) {
 			t.Fatalf("diagnostic = %+v", res.Diagnostics[0])
 		}
 	})
+
+	t.Run("real_nav2017_compile_log_parsed_instead_of_temp_path", func(t *testing.T) {
+		tmp := t.TempDir()
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(pipelineSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		writeScenario(t, scenarioPath, fakeScenario{
+			CompileLogText:   "[23462397] You have specified an unknown variable.\r\rVariabl\r\rDefine the variable under 'Global C/AL symbols'. -- Object: Codeunit 50100 Sales Helper\r\n",
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\stanp\\AppData\\Local\\Temp\\prereviewcal-finsql-104929883\\compile.log\r\n",
+		})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
+		res, err := runner.CompileFile(context.Background(), workFile)
+		if err != nil {
+			t.Fatalf("CompileFile: %v", err)
+		}
+		if res.OK {
+			t.Fatalf("expected compile failure, got OK: %+v", res)
+		}
+		if len(res.Diagnostics) != 1 {
+			t.Fatalf("diagnostics = %d, want 1: %+v", len(res.Diagnostics), res.Diagnostics)
+		}
+		d := res.Diagnostics[0]
+		if d.Severity != "error" || d.Line != 0 {
+			t.Fatalf("diagnostic metadata = %+v", d)
+		}
+		wantMsg := "[23462397] You have specified an unknown variable.\nVariabl\nDefine the variable under 'Global C/AL symbols'."
+		if d.Message != wantMsg {
+			t.Fatalf("diagnostic message =\n%q\nwant:\n%q", d.Message, wantMsg)
+		}
+		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "prereviewcal-finsql-") {
+			t.Fatalf("diagnostic must not point to deleted temp log: %q", d.Message)
+		}
+	})
+
+	t.Run("real_nav2017_import_syntax_log_binds_line", func(t *testing.T) {
+		tmp := t.TempDir()
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(pipelineSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		writeScenario(t, scenarioPath, fakeScenario{
+			ImportLogText:   "[21364758] There is a syntax error in the import on line 8 in position 2 :   BADSECTION.\r\rA '}' (ListEnd) is expected here.\r\n[0] The import stopped at line 8.\r\n",
+			ImportNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Temp\\prereviewcal-finsql-123\\import.log\r\n",
+		})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
+		res, err := runner.CompileFile(context.Background(), workFile)
+		if err != nil {
+			t.Fatalf("CompileFile: %v", err)
+		}
+		if res.OK {
+			t.Fatalf("expected import failure, got OK: %+v", res)
+		}
+		if len(res.Diagnostics) != 1 {
+			t.Fatalf("diagnostics = %d, want 1: %+v", len(res.Diagnostics), res.Diagnostics)
+		}
+		d := res.Diagnostics[0]
+		if d.Line != 8 || d.Start < 0 || d.End <= d.Start {
+			t.Fatalf("expected diagnostic bound to line 8 with valid byte range, got %+v", d)
+		}
+		if !strings.Contains(d.Message, "[21364758]") || !strings.Contains(d.Message, "BADSECTION") {
+			t.Fatalf("unexpected import diagnostic message: %q", d.Message)
+		}
+	})
+
+	t.Run("unrecognized_log_text_used_as_fallback_over_temp_path", func(t *testing.T) {
+		tmp := t.TempDir()
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(pipelineSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		writeScenario(t, scenarioPath, fakeScenario{
+			CompileLogText:   "Unexpected raw failure from NAV\r\rDetails here\r\n",
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\prereviewcal-finsql-999\\compile.log\r\n",
+		})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
+		res, err := runner.CompileFile(context.Background(), workFile)
+		if err != nil {
+			t.Fatalf("CompileFile: %v", err)
+		}
+		if res.OK || len(res.Diagnostics) != 1 {
+			t.Fatalf("expected 1 fallback diagnostic, got %+v", res)
+		}
+		d := res.Diagnostics[0]
+		if d.Message != "Unexpected raw failure from NAV\nDetails here" {
+			t.Fatalf("fallback message = %q", d.Message)
+		}
+		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "prereviewcal-finsql-") {
+			t.Fatalf("fallback message leaked deleted temp path: %q", d.Message)
+		}
+	})
+
+	t.Run("empty_log_sanitizes_deleted_temp_log_path_in_command_result", func(t *testing.T) {
+		tmp := t.TempDir()
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(pipelineSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		writeScenario(t, scenarioPath, fakeScenario{
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\prereviewcal-finsql-999\\compile.log\r\n",
+		})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
+		res, err := runner.CompileFile(context.Background(), workFile)
+		if err != nil {
+			t.Fatalf("CompileFile: %v", err)
+		}
+		if res.OK || len(res.Diagnostics) != 1 {
+			t.Fatalf("expected 1 diagnostic, got %+v", res)
+		}
+		d := res.Diagnostics[0]
+		if d.Message != "The command completed with some errors." {
+			t.Fatalf("sanitized message = %q, want %q", d.Message, "The command completed with some errors.")
+		}
+		if strings.Contains(d.Message, "prereviewcal-finsql-") {
+			t.Fatalf("sanitized message still contains deleted temp path: %q", d.Message)
+		}
+	})
 }
 
 func bytesEqual(a, b []byte) bool {

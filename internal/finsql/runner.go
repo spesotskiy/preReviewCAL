@@ -277,6 +277,24 @@ func unrepresentableDiagnostics(text, encoding string) []Diagnostic {
 	return diags
 }
 
+var (
+	tempLogClauseRe = regexp.MustCompile(`(?i)\s*(?:see\s+the\s+error\s+log\b|for\s+more\s+information\b|дополнительные\s+сведения\b|см\.\s+[^\r\n]*журнал)[^\r\n]*prereviewcal-finsql-\S*\.?`)
+	tempLogTokenRe  = regexp.MustCompile(`(?:[A-Za-z]:\\|/)?[^\r\n:]*prereviewcal-finsql-\S*`)
+)
+
+func sanitizeTempLogReference(msg string) string {
+	s := strings.TrimSpace(msg)
+	if !strings.Contains(s, "prereviewcal-finsql-") {
+		return s
+	}
+	s = strings.TrimSpace(tempLogClauseRe.ReplaceAllString(s, ""))
+	if strings.Contains(s, "prereviewcal-finsql-") {
+		s = strings.TrimSpace(tempLogTokenRe.ReplaceAllString(s, ""))
+		s = strings.TrimRight(s, ": \t")
+	}
+	return s
+}
+
 func ensureFailureDiagnostic(out processOutcome, diags []Diagnostic, defaultMessage string) []Diagnostic {
 	for _, d := range diags {
 		if d.Severity == "error" {
@@ -291,10 +309,13 @@ func ensureFailureDiagnostic(out processOutcome, diags []Diagnostic, defaultMess
 		if raw == "" {
 			raw = out.LogText
 		}
+	} else if logMsg := normalizeLogText(out.LogText); logMsg != "" {
+		msg = logMsg
+		raw = strings.TrimSpace(out.LogText)
 	} else {
-		msg = strings.TrimSpace(out.CommandResult.Message)
+		msg = sanitizeTempLogReference(strings.TrimSpace(out.CommandResult.Message))
 		if msg == "" {
-			msg = strings.TrimSpace(out.CommandResult.Raw)
+			msg = sanitizeTempLogReference(strings.TrimSpace(out.CommandResult.Raw))
 		}
 		if msg == "" {
 			msg = defaultMessage

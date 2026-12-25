@@ -260,3 +260,133 @@ func TestBindDiagnosticsToObjectFile(t *testing.T) {
 		t.Fatalf("bound issue = %+v, want procedure line %d", bound, sampleProcLine)
 	}
 }
+
+func TestParseLogRealNAV2017Records(t *testing.T) {
+	t.Run("compile_unknown_variable_with_cr_breaks_and_object_trailer", func(t *testing.T) {
+		raw := "[23462397] You have specified an unknown variable.\r\rVariabl\r\rDefine the variable under 'Global C/AL symbols'. -- Object: Codeunit 10 Type Helper\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1: %+v", len(issues), issues)
+		}
+		got := issues[0]
+		if got.ObjectType != "Codeunit" || got.ObjectID != 10 {
+			t.Fatalf("object = %s %d, want Codeunit 10", got.ObjectType, got.ObjectID)
+		}
+		if got.Line != 0 || got.Severity != "error" {
+			t.Fatalf("line=%d severity=%q, want line=0 severity=error", got.Line, got.Severity)
+		}
+		wantMsg := "[23462397] You have specified an unknown variable.\nVariabl\nDefine the variable under 'Global C/AL symbols'."
+		if got.Message != wantMsg {
+			t.Fatalf("message =\n%q\nwant:\n%q", got.Message, wantMsg)
+		}
+		if strings.Contains(got.Message, "-- Object:") {
+			t.Fatalf("message must not keep object trailer: %q", got.Message)
+		}
+		if !strings.Contains(got.Raw, "-- Object: Codeunit 10 Type Helper") {
+			t.Fatalf("raw should keep full record: %q", got.Raw)
+		}
+	})
+
+	t.Run("import_syntax_error_drops_redundant_zero_stopped_line", func(t *testing.T) {
+		raw := "[21364758] There is a syntax error in the import on line 8 in position 2 :   BADSECTION.\r\rA '}' (ListEnd) is expected here.\r\n[0] The import stopped at line 8.\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1: %+v", len(issues), issues)
+		}
+		got := issues[0]
+		if got.ObjectType != "" || got.ObjectID != 0 {
+			t.Fatalf("object = %s %d, want empty", got.ObjectType, got.ObjectID)
+		}
+		if got.Line != 8 || got.Severity != "error" {
+			t.Fatalf("line=%d severity=%q, want line=8 severity=error", got.Line, got.Severity)
+		}
+		wantMsg := "[21364758] There is a syntax error in the import on line 8 in position 2 :   BADSECTION.\nA '}' (ListEnd) is expected here."
+		if got.Message != wantMsg {
+			t.Fatalf("message =\n%q\nwant:\n%q", got.Message, wantMsg)
+		}
+	})
+
+	t.Run("standalone_zero_import_stopped_is_not_lost", func(t *testing.T) {
+		raw := "[0] The import stopped at line 8.\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1: %+v", len(issues), issues)
+		}
+		if issues[0].Line != 8 || issues[0].Severity != "error" || !strings.Contains(issues[0].Message, "The import stopped at line 8.") {
+			t.Fatalf("issue = %+v", issues[0])
+		}
+	})
+
+	t.Run("permission_error_without_object_trailer", func(t *testing.T) {
+		raw := "[18023703] You do not have permission to run the 'File, Import, Text' System.\r\rContact your system administrator to have your permissions changed.\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1: %+v", len(issues), issues)
+		}
+		got := issues[0]
+		if got.ObjectType != "" || got.ObjectID != 0 || got.Line != 0 || got.Severity != "error" {
+			t.Fatalf("issue metadata = %+v", got)
+		}
+		wantMsg := "[18023703] You do not have permission to run the 'File, Import, Text' System.\nContact your system administrator to have your permissions changed."
+		if got.Message != wantMsg {
+			t.Fatalf("message =\n%q\nwant:\n%q", got.Message, wantMsg)
+		}
+	})
+
+	t.Run("russian_object_trailer_and_prepositional_line_case", func(t *testing.T) {
+		raw := "[23462397] Ошибка синтаксиса в строке 14.\r\rПроверьте выражение. -- Объект: Кодюнит 50100 Тест\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 1 {
+			t.Fatalf("issues = %d, want 1: %+v", len(issues), issues)
+		}
+		got := issues[0]
+		if got.ObjectType != "Codeunit" || got.ObjectID != 50100 || got.Line != 14 || got.Severity != "error" {
+			t.Fatalf("issue = %+v", got)
+		}
+		if strings.Contains(got.Message, "-- Объект:") {
+			t.Fatalf("message must strip Russian object trailer: %q", got.Message)
+		}
+		if !strings.Contains(got.Message, "[23462397] Ошибка синтаксиса в строке 14.\nПроверьте выражение.") {
+			t.Fatalf("message = %q", got.Message)
+		}
+	})
+
+	t.Run("multiple_crlf_records_and_lf_only_input", func(t *testing.T) {
+		raw := "[23462397] First error.\r\rDetail 1. -- Object: Codeunit 10 Type Helper\r\n[23462398] Second error. -- Object: Page 21 Customer Card\r\n"
+		issues := ParseLog(raw)
+		if len(issues) != 2 {
+			t.Fatalf("issues = %d, want 2: %+v", len(issues), issues)
+		}
+		if issues[0].ObjectType != "Codeunit" || issues[0].ObjectID != 10 || issues[0].Message != "[23462397] First error.\nDetail 1." {
+			t.Fatalf("first issue = %+v", issues[0])
+		}
+		if issues[1].ObjectType != "Page" || issues[1].ObjectID != 21 || issues[1].Message != "[23462398] Second error." {
+			t.Fatalf("second issue = %+v", issues[1])
+		}
+
+		lfOnly := "[23462397] Single LF record. -- Object: Table 18 Customer\n"
+		lfIssues := ParseLog(lfOnly)
+		if len(lfIssues) != 1 || lfIssues[0].ObjectType != "Table" || lfIssues[0].ObjectID != 18 || lfIssues[0].Message != "[23462397] Single LF record." {
+			t.Fatalf("LF-only issues = %+v", lfIssues)
+		}
+	})
+
+	t.Run("negative_cases_success_and_existing_bracket_line", func(t *testing.T) {
+		for _, okLog := range []string{
+			"[0] [25.12.26 16:07:35] The command completed successfully.\r\n",
+			"[0] Команда успешно выполнена.\r\n",
+			"[0] [25.12.26 16:07:35] Команда успешно выполнена за '2' секунд.\r\n",
+		} {
+			if issues := ParseLog(okLog); len(issues) != 0 {
+				t.Fatalf("success log %q must yield 0 issues, got %+v", okLog, issues)
+			}
+		}
+
+		// Ensure [Line 31] is still parsed by bracketLineRe, not navCodeRecordRe.
+		bracketLog := "Codeunit 50100 \"Sales Helper\"\r\n  [Line 31] ProcessEntries: Bracketed failure.\r\n"
+		issues := ParseLog(bracketLog)
+		if len(issues) != 1 || issues[0].Line != 31 || issues[0].Procedure != "ProcessEntries" || issues[0].Message != "Bracketed failure." {
+			t.Fatalf("bracketed line regression: %+v", issues)
+		}
+	})
+}
