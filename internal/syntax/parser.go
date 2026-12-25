@@ -744,6 +744,52 @@ func (p *parser) diagMissing(pos int, msg string) {
 	p.addDiag(pos, pos, msg)
 }
 
+// blockMissingAnchor computes the diagnostic span and zero-length missing-node
+// offset for an unclosed block/CASE/REPEAT. It anchors to the last consumed
+// significant token inside the construct (preferring a same-line "END;" pair
+// when present) so the error highlights the closing line of the unclosed
+// procedure/trigger instead of jumping onto the following PROCEDURE, '}' or EOF.
+func (p *parser) blockMissingAnchor(mark nodeMark, fallbackPos int) (diagStart, diagEnd, missingPos int) {
+	lastIdx := -1
+	for i := len(p.toks) - 1; i >= mark.tok; i-- {
+		if !p.toks[i].IsTrivia() {
+			lastIdx = i
+			break
+		}
+	}
+	if lastIdx < 0 {
+		return fallbackPos, fallbackPos, fallbackPos
+	}
+	last := p.toks[lastIdx]
+	if last.Kind == TokSemi {
+		for j := lastIdx - 1; j >= mark.tok; j-- {
+			if p.toks[j].IsTrivia() {
+				continue
+			}
+			if p.toks[j].IsWord("END") {
+				sameLine := true
+				for k := p.toks[j].End; k < last.Start; k++ {
+					if p.raw[k] == '\n' || p.raw[k] == '\r' {
+						sameLine = false
+						break
+					}
+				}
+				if sameLine {
+					return p.toks[j].Start, last.End, last.End
+				}
+			}
+			break
+		}
+	}
+	return last.Start, last.End, last.End
+}
+
+func (p *parser) emitMissingBlockClose(mark nodeMark, fallbackPos int, expected, msg string) *Node {
+	start, end, pos := p.blockMissingAnchor(mark, fallbackPos)
+	p.addDiag(start, end, msg)
+	return p.missingNode(pos, expected)
+}
+
 func (p *parser) errorNodeForLastToken(tok Token) *Node {
 	if len(p.toks) == 0 {
 		return &Node{Kind: KindError, Start: tok.Start, End: tok.End, Text: tok.Text, Tokens: []Token{tok}}
@@ -2310,13 +2356,11 @@ func (p *parser) parseBlock(name string, docPunct bool) *Node {
 	for {
 		tok := p.peek()
 		if tok.Kind == TokEOF {
-			p.diagMissing(len(p.raw), "missing 'END'")
-			children = append(children, p.missingNode(len(p.raw), "END"))
+			children = append(children, p.emitMissingBlockClose(mark, len(p.raw), "END", "missing 'END'"))
 			break
 		}
 		if tok.Kind == TokRBrace {
-			p.diagMissing(tok.Start, "missing 'END'")
-			children = append(children, p.missingNode(tok.Start, "END"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "END", "missing 'END'"))
 			break
 		}
 		if tok.IsWord("END") {
@@ -2330,8 +2374,7 @@ func (p *parser) parseBlock(name string, docPunct bool) *Node {
 			continue
 		}
 		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
-			p.diagMissing(tok.Start, "missing 'END'")
-			children = append(children, p.missingNode(tok.Start, "END"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "END", "missing 'END'"))
 			break
 		}
 		stmt, consumedSemi := p.parseStatement()
@@ -2519,8 +2562,7 @@ func (p *parser) parseRepeatStmt() *Node {
 	for {
 		tok := p.peek()
 		if tok.Kind == TokEOF || tok.Kind == TokRBrace {
-			p.diagMissing(tok.Start, "missing 'UNTIL' in REPEAT statement")
-			children = append(children, p.missingNode(tok.Start, "UNTIL"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "UNTIL", "missing 'UNTIL' in REPEAT statement"))
 			return p.finishNode(KindRepeatStmt, mark, "", children...)
 		}
 		if tok.IsWord("UNTIL") {
@@ -2534,8 +2576,7 @@ func (p *parser) parseRepeatStmt() *Node {
 			break
 		}
 		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
-			p.diagMissing(tok.Start, "missing 'UNTIL' in REPEAT statement")
-			children = append(children, p.missingNode(tok.Start, "UNTIL"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "UNTIL", "missing 'UNTIL' in REPEAT statement"))
 			break
 		}
 		if tok.Kind == TokSemi {
@@ -2775,8 +2816,7 @@ func (p *parser) parseCaseStmt() *Node {
 	for {
 		tok = p.peek()
 		if tok.Kind == TokEOF || tok.Kind == TokRBrace {
-			p.diagMissing(tok.Start, "missing 'END' in CASE statement")
-			children = append(children, p.missingNode(tok.Start, "END"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "END", "missing 'END' in CASE statement"))
 			break
 		}
 		if tok.IsWord("END") {
@@ -2784,8 +2824,7 @@ func (p *parser) parseCaseStmt() *Node {
 			break
 		}
 		if p.curAtLineStart() && (tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") || tok.Kind == TokLBracket || p.isSectionHeaderStart(tok) || p.isObjectHeaderStart(tok)) {
-			p.diagMissing(tok.Start, "missing 'END' in CASE statement")
-			children = append(children, p.missingNode(tok.Start, "END"))
+			children = append(children, p.emitMissingBlockClose(mark, tok.Start, "END", "missing 'END' in CASE statement"))
 			break
 		}
 		if tok.IsWord("ELSE") {

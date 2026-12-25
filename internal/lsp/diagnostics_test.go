@@ -754,3 +754,46 @@ func TestResolveWorkspaceRoot(t *testing.T) {
 		t.Fatalf("empty = %q", got)
 	}
 }
+
+func TestSyntaxMissingEndAnchoredOnProcedureClosingEnd(t *testing.T) {
+	text := "OBJECT Codeunit 50515 Missing End LSP\r\n" +
+		"{\r\n" +
+		"  CODE\r\n" +
+		"  {\r\n" +
+		"    PROCEDURE PostFuturePeriodVacation@1210012(GenJnlLine@1170000000 : Record 81);\r\n" +
+		"    VAR\r\n" +
+		"      PayrollLedgerEntry@1210000 : Record 17418;\r\n" +
+		"    BEGIN\r\n" +
+		"      IF GenJnlLine.\"Payroll Ledger Entry No.\" <> 0 THEN BEGIN\r\n" +
+		"        PayrollLedgerEntry.GET(GenJnlLine.\"Payroll Ledger Entry No.\");\r\n" +
+		"        IF PayrollLedgerEntry.\"Action Start Date\" < PayrollLedgerEntry.\"Period End Date\" THEN BEGIN\r\n" +
+		"          PayrollLedgerEntry.\"Future Period Vacation Posted\" := TRUE;\r\n" +
+		"          ASSERTERROR BEGIN\r\n" +
+		"            PayrollLedgerEntry.MODIFY;\r\n" +
+		"        END\r\n" +
+		"      END;\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    PROCEDURE SetPreviewMode@1210017(NewPreviewMode@1210000 : Boolean);\r\n" +
+		"    BEGIN\r\n" +
+		"    END;\r\n" +
+		"\r\n" +
+		"    BEGIN\r\n" +
+		"    END.\r\n" +
+		"  }\r\n" +
+		"}\r\n"
+
+	snap := DocumentSnapshot{URI: "file:///tmp/missing_end.txt", Text: text}
+	diags := syntaxDiagnosticsForSnapshot(snap, PositionEncodingUTF16)
+	d, ok := findDiag(diags, "SYNTAX")
+	if !ok {
+		t.Fatalf("expected SYNTAX diagnostic, got %+v", diags)
+	}
+	if d.Message != "missing 'END'" {
+		t.Fatalf("message = %q, want %q", d.Message, "missing 'END'")
+	}
+	// Line 16 (0-based) is "    END;" closing PostFuturePeriodVacation, NOT line 18 ("    PROCEDURE SetPreviewMode...").
+	if d.Range.Start.Line != 16 || d.Range.Start.Character != 4 || d.Range.End.Line != 16 || d.Range.End.Character != 8 {
+		t.Fatalf("range = %+v, want line 16 chars 4..8 (\"END;\")", d.Range)
+	}
+}
