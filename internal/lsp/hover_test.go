@@ -1112,13 +1112,21 @@ const hoverPropPermsEndSrc = `OBJECT Codeunit 50177 Hover Prop Perms End
 }
 `
 
-// hoverPropWorkspace adds Table 81 to the shared hover workspace so that
-// property references can resolve a name.
+// hoverPropWorkspace adds Table 15, Table 17, Table 81, and Page 21 to the
+// shared hover workspace so property references resolve concrete object names.
 func hoverPropWorkspace(t *testing.T) string {
 	t.Helper()
 	dir := hoverWriteWorkspace(t)
-	if err := os.WriteFile(filepath.Join(dir, "t81.txt"), []byte(hoverTable81Src), 0o644); err != nil {
-		t.Fatalf("write t81: %v", err)
+	extras := map[string]string{
+		"t15.txt": "OBJECT Table 15 G/L Account\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+		"t17.txt": "OBJECT Table 17 G/L Entry\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+		"t81.txt": hoverTable81Src,
+		"p21.txt": "OBJECT Page 21 Customer Card\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+	}
+	for name, content := range extras {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
 	}
 	return dir
 }
@@ -1189,10 +1197,10 @@ func TestHoverPropertyPermissionsMultiline(t *testing.T) {
 		t.Helper()
 		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
 	}
-	check("TableData 15=r,", 0, len("TableData"), hoverPermValue("Table 15", "r"))
-	check("TableData 15=r,", 10, 2, hoverPermValue("Table 15", "r"))
-	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue("Table 17", "rimd"))
-	check("TableData 17=rimd,", 10, 2, hoverPermValue("Table 17", "rimd"))
+	check("TableData 15=r,", 0, len("TableData"), hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 15=r,", 10, 2, hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	check("TableData 17=rimd,", 10, 2, hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
 	check(`TableData "Customer"=rm,`, 0, len("TableData"), hoverPermValue(`Table 18 "Customer"`, "rm"))
 	check(`TableData "Customer"=rm,`, 10, len(`"Customer"`), hoverPermValue(`Table 18 "Customer"`, "rm"))
 	check("Codeunit 80=x;", 0, len("Codeunit"), hoverPermValue(`Codeunit 80 "Sales-Post"`, "x"))
@@ -1215,10 +1223,10 @@ func TestHoverPropertyPermissionsSingleLine(t *testing.T) {
 		t.Helper()
 		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
 	}
-	check("TableData 15=r,", 0, len("TableData"), hoverPermValue("Table 15", "r"))
-	check("TableData 15=r,", 10, 2, hoverPermValue("Table 15", "r"))
-	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue("Table 17", "rimd"))
-	check("TableData 17=rimd,", 10, 2, hoverPermValue("Table 17", "rimd"))
+	check("TableData 15=r,", 0, len("TableData"), hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 15=r,", 10, 2, hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	check("TableData 17=rimd,", 10, 2, hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
 	// Unknown ID: the reference is still shown without a name.
 	check("TableData 99999=r;", 0, len("TableData"), hoverPermValue("Table 99999", "r"))
 	check("TableData 99999=r;", 10, len("99999"), hoverPermValue("Table 99999", "r"))
@@ -1239,13 +1247,13 @@ func TestHoverPropertyPageAndRunObjectRefs(t *testing.T) {
 		t.Helper()
 		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
 	}
-	check("LookupPageID=Page21;", 0, len("LookupPageID"), hoverObjRefValue("Page 21"))
-	check("LookupPageID=Page21;", 13, len("Page"), hoverObjRefValue("Page 21"))
-	check("LookupPageID=Page21;", 17, 2, hoverObjRefValue("Page 21"))
-	check("CardPageID=21;", 0, len("CardPageID"), hoverObjRefValue("Page 21"))
-	check("CardPageID=21;", 11, 2, hoverObjRefValue("Page 21"))
-	check(`DrillDownPageID="Customer Card";`, 0, len("DrillDownPageID"), hoverObjRefValue(`Page "Customer Card"`))
-	check(`DrillDownPageID="Customer Card";`, 16, len(`"Customer Card"`), hoverObjRefValue(`Page "Customer Card"`))
+	check("LookupPageID=Page21;", 0, len("LookupPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("LookupPageID=Page21;", 13, len("Page"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("LookupPageID=Page21;", 17, 2, hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("CardPageID=21;", 0, len("CardPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("CardPageID=21;", 11, 2, hoverObjRefValue(`Page 21 "Customer Card"`))
+	check(`DrillDownPageID="Customer Card";`, 0, len("DrillDownPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check(`DrillDownPageID="Customer Card";`, 16, len(`"Customer Card"`), hoverObjRefValue(`Page 21 "Customer Card"`))
 	check("PagePartID=Page 42;", 0, len("PagePartID"), hoverObjRefValue("Page 42"))
 	check("PagePartID=Page 42;", 11, len("Page"), hoverObjRefValue("Page 42"))
 	check("PagePartID=Page 42;", 16, 2, hoverObjRefValue("Page 42"))
