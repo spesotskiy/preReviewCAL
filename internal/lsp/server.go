@@ -146,6 +146,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	s.HandleRequest("textDocument/codeLens", s.handleCodeLens)
 	s.HandleNotification(NotificationNavFocus, s.handleNavFocus)
+	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }
@@ -448,7 +449,7 @@ func (s *Server) initialize(msg incomingMessage) {
 			},
 			CodeLensProvider: &CodeLensOptions{},
 			ExecuteCommandProvider: &ExecuteCommandOptions{
-				Commands: []string{CommandFinsqlCompile, CommandNavRefreshStatus},
+				Commands: []string{CommandFinsqlCompile, CommandNavRefreshStatus, CommandNavExportToFile},
 			},
 			Workspace: &WorkspaceServerCapabilities{
 				WorkspaceFolders: &WorkspaceFoldersServerCapabilities{
@@ -726,6 +727,11 @@ func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessag
 			return nil, nil
 		}
 		return s.navStatus.HandleRefreshCommand(ctx, p.Arguments)
+	case CommandNavExportToFile:
+		if s.navStatus == nil {
+			return nil, &ResponseError{Code: CodeInternalError, Message: "NAV status controller is unavailable"}
+		}
+		return s.navStatus.HandleExportToFileCommand(ctx, p.Arguments)
 	default:
 		return nil, &ResponseError{Code: CodeInvalidParams, Message: "unknown command: " + p.Command}
 	}

@@ -914,3 +914,414 @@ func TestNavStatusEndToEndJSONRPC(t *testing.T) {
 
 	shutdownNavTestClient(t, c)
 }
+
+func sendNavExportRequest(t *testing.T, c *testClient, id int, uri string) (NavExportObjectResult, []clientMessage, *ResponseError) {
+	t.Helper()
+	c.request(id, RequestNavExportObject, NavExportObjectParams{URI: uri})
+	wantID := string(mustJSON(t, id))
+	var side []clientMessage
+	for {
+		m := c.recv()
+		if string(m.ID) == wantID {
+			if m.Error != nil {
+				return NavExportObjectResult{}, side, m.Error
+			}
+			var res NavExportObjectResult
+			if err := json.Unmarshal(m.Result, &res); err != nil {
+				t.Fatalf("unmarshal navExportObject result: %v", err)
+			}
+			return res, side, nil
+		}
+		side = append(side, m)
+	}
+}
+
+func sendExecuteCommandResult(t *testing.T, c *testClient, id int, command string, args ...any) (json.RawMessage, []clientMessage, *ResponseError) {
+	t.Helper()
+	c.request(id, "workspace/executeCommand", map[string]any{
+		"command":   command,
+		"arguments": args,
+	})
+	wantID := string(mustJSON(t, id))
+	var side []clientMessage
+	for {
+		m := c.recv()
+		if string(m.ID) == wantID {
+			return m.Result, side, m.Error
+		}
+		side = append(side, m)
+	}
+}
+
+func TestNavExportObjectRequest(t *testing.T) {
+	t.Run("diff_buffer_updates_cache_without_writing_disk", func(t *testing.T) {
+		root := t.TempDir()
+		cu13Path := filepath.Join(root, "Codeunit13.txt")
+		if err := os.WriteFile(cu13Path, []byte(navTestCU13Modified), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cu13URI := PathToFileURI(cu13Path)
+
+		var exportCnt atomic.Int32
+		c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+				return map[finsql.ObjectKey]finsql.ObjectStatus{
+					{Type: "Codeunit", ID: 13}: {
+						Type:       "Codeunit",
+						ID:         13,
+						Compiled:   true,
+						RowVersion: "000A",
+					},
+				}, nil
+			})
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, true)
+
+		// Open without navFocus so status is loaded with syncState="unknown" and no background export.
+		sendDidOpen(t, c, cu13URI, navTestCU13Modified)
+		waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+			return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "unknown"
+		})
+		srv.navStatus.WaitIdle()
+
+		res, _, errResp := sendNavExportRequest(t, c, 2, cu13URI)
+		if errResp != nil {
+			t.Fatalf("navExportObject error: %+v", errResp)
+		}
+		if res.ObjectType != "Codeunit" || res.ObjectID != 13 || res.Text != navTestCU13 || res.Written {
+			t.Fatalf("unexpected export result: %+v", res)
+		}
+		if len(res.Hash) != 64 {
+			t.Fatalf("expected 64-char hash, got %q (len=%d)", res.Hash, len(res.Hash))
+		}
+		if res.RowVersion != "000A" {
+			t.Fatalf("rowVersion = %q, want 000A", res.RowVersion)
+		}
+		if got := exportCnt.Load(); got != 1 {
+			t.Fatalf("export count = %d, want 1", got)
+		}
+
+		// File on disk must remain untouched.
+		disk, err := os.ReadFile(cu13Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(disk) != navTestCU13Modified {
+			t.Fatalf("disk file was modified by navExportObject")
+		}
+
+		// syncState must be updated to diff for the differing buffer.
+		status, ok := srv.navStatus.CachedStatus(cu13URI)
+		if !ok || status.SyncState != "diff" {
+			t.Fatalf("cached status = (%+v, %v), want syncState=diff", status, ok)
+		}
+		// Cache file must contain the rowVersion hash.
+		cacheFile := filepath.Join(root, ".prereviewcal", navStatusCacheFileName)
+		if _, err := os.Stat(cacheFile); err != nil {
+			t.Fatalf("expected persisted cache file %s: %v", cacheFile, err)
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("matching_buffer_sets_match", func(t *testing.T) {
+		root := t.TempDir()
+		cu13Path := filepath.Join(root, "Codeunit13.txt")
+		if err := os.WriteFile(cu13Path, []byte(navTestCU13), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cu13URI := PathToFileURI(cu13Path)
+
+		c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+				return map[finsql.ObjectKey]finsql.ObjectStatus{
+					{Type: "Codeunit", ID: 13}: {
+						Type:       "Codeunit",
+						ID:         13,
+						Compiled:   true,
+						RowVersion: "000B",
+					},
+				}, nil
+			})
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+
+		sendDidOpen(t, c, cu13URI, navTestCU13)
+		waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+			return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "unknown"
+		})
+		srv.navStatus.WaitIdle()
+
+		res, _, errResp := sendNavExportRequest(t, c, 2, cu13URI)
+		if errResp != nil {
+			t.Fatalf("navExportObject error: %+v", errResp)
+		}
+		if res.Written || len(res.Hash) != 64 || res.RowVersion != "000B" {
+			t.Fatalf("unexpected export result: %+v", res)
+		}
+		status, ok := srv.navStatus.CachedStatus(cu13URI)
+		if !ok || status.SyncState != "match" {
+			t.Fatalf("cached status = (%+v, %v), want syncState=match", status, ok)
+		}
+		shutdownNavTestClient(t, c)
+	})
+}
+
+func TestNavExportToFileCommand(t *testing.T) {
+	cases := []struct {
+		name string
+		arg  func(uri string) any
+	}{
+		{
+			name: "string_uri_arg",
+			arg:  func(uri string) any { return uri },
+		},
+		{
+			name: "object_uri_arg",
+			arg:  func(uri string) any { return map[string]any{"uri": uri} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cu13Path := filepath.Join(root, "Codeunit13.txt")
+			if err := os.WriteFile(cu13Path, []byte(navTestCU13Modified), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cu13URI := PathToFileURI(cu13Path)
+
+			c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+				s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+					return map[finsql.ObjectKey]finsql.ObjectStatus{
+						{Type: "Codeunit", ID: 13}: {
+							Type:       "Codeunit",
+							ID:         13,
+							Compiled:   true,
+							RowVersion: "00C1",
+						},
+					}, nil
+				})
+				s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+					return navTestCU13, nil
+				})
+			})
+			initRes := initNavTestClient(t, c, root, true)
+
+			var hasExport bool
+			if initRes.Capabilities.ExecuteCommandProvider != nil {
+				for _, cmd := range initRes.Capabilities.ExecuteCommandProvider.Commands {
+					if cmd == CommandNavExportToFile {
+						hasExport = true
+					}
+				}
+			}
+			if !hasExport {
+				t.Fatalf("executeCommandProvider.commands = %+v, want %s", initRes.Capabilities.ExecuteCommandProvider, CommandNavExportToFile)
+			}
+
+			sendDidOpen(t, c, cu13URI, navTestCU13Modified)
+			waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+				return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "unknown"
+			})
+			srv.navStatus.WaitIdle()
+
+			raw, side, errResp := sendExecuteCommandResult(t, c, 2, CommandNavExportToFile, tc.arg(cu13URI))
+			if errResp != nil {
+				t.Fatalf("executeCommand exportToFile error: %+v", errResp)
+			}
+			var res NavExportObjectResult
+			if err := json.Unmarshal(raw, &res); err != nil {
+				t.Fatalf("unmarshal exportToFile result: %v", err)
+			}
+			if !res.Written || res.Text != navTestCU13 || res.ObjectType != "Codeunit" || res.ObjectID != 13 || len(res.Hash) != 64 || res.RowVersion != "00C1" {
+				t.Fatalf("unexpected exportToFile result: %+v", res)
+			}
+
+			disk, err := os.ReadFile(cu13Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(disk) != navTestCU13 {
+				t.Fatalf("disk content mismatch after exportToFile")
+			}
+
+			var sawMatch, sawRefresh bool
+			for _, m := range side {
+				if m.Method == NotificationNavObjectStatus {
+					var n NavObjectStatusNotification
+					if err := json.Unmarshal(m.Params, &n); err == nil && CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.SyncState == "match" {
+						sawMatch = true
+					}
+				}
+				if m.Method == "workspace/codeLens/refresh" {
+					sawRefresh = true
+				}
+			}
+			if !sawMatch {
+				t.Fatal("expected navObjectStatus notification with syncState=match after exportToFile")
+			}
+			if !sawRefresh {
+				t.Fatal("expected workspace/codeLens/refresh after exportToFile")
+			}
+
+			cacheFile := filepath.Join(root, ".prereviewcal", navStatusCacheFileName)
+			if _, err := os.Stat(cacheFile); err != nil {
+				t.Fatalf("expected persisted cache file %s: %v", cacheFile, err)
+			}
+			shutdownNavTestClient(t, c)
+		})
+	}
+}
+
+func TestNavExportNegativeCases(t *testing.T) {
+	t.Run("unopened_uri", func(t *testing.T) {
+		root := t.TempDir()
+		unopenedURI := PathToFileURI(filepath.Join(root, "Codeunit13.txt"))
+		var exportCnt atomic.Int32
+		c, _ := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+
+		_, _, errResp := sendNavExportRequest(t, c, 2, unopenedURI)
+		if errResp == nil || errResp.Code != CodeInvalidParams {
+			t.Fatalf("navExportObject unopened error = %+v, want CodeInvalidParams", errResp)
+		}
+		_, _, errResp2 := sendExecuteCommandResult(t, c, 3, CommandNavExportToFile, unopenedURI)
+		if errResp2 == nil || errResp2.Code != CodeInvalidParams {
+			t.Fatalf("exportToFile unopened error = %+v, want CodeInvalidParams", errResp2)
+		}
+		if exportCnt.Load() != 0 {
+			t.Fatalf("export count = %d, want 0", exportCnt.Load())
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("unconfigured_db", func(t *testing.T) {
+		root := t.TempDir()
+		cu13URI := PathToFileURI(filepath.Join(root, "Codeunit13.txt"))
+		var exportCnt atomic.Int32
+		c, _ := startNavTestServer(t, root, config.DefaultFinsql(), func(s *Server) {
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, cu13URI, navTestCU13)
+
+		_, _, errResp := sendNavExportRequest(t, c, 2, cu13URI)
+		if errResp == nil || errResp.Code != CodeInvalidParams {
+			t.Fatalf("navExportObject unconfigured error = %+v, want CodeInvalidParams", errResp)
+		}
+		_, _, errResp2 := sendExecuteCommandResult(t, c, 3, CommandNavExportToFile, cu13URI)
+		if errResp2 == nil || errResp2.Code != CodeInvalidParams {
+			t.Fatalf("exportToFile unconfigured error = %+v, want CodeInvalidParams", errResp2)
+		}
+		if exportCnt.Load() != 0 {
+			t.Fatalf("export count = %d, want 0", exportCnt.Load())
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("missing_object_header", func(t *testing.T) {
+		root := t.TempDir()
+		txtURI := PathToFileURI(filepath.Join(root, "notes.txt"))
+		var exportCnt atomic.Int32
+		c, _ := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, txtURI, "just plain text\n")
+
+		_, _, errResp := sendNavExportRequest(t, c, 2, txtURI)
+		if errResp == nil || errResp.Code != CodeInvalidParams {
+			t.Fatalf("navExportObject no-header error = %+v, want CodeInvalidParams", errResp)
+		}
+		_, _, errResp2 := sendExecuteCommandResult(t, c, 3, CommandNavExportToFile, txtURI)
+		if errResp2 == nil || errResp2.Code != CodeInvalidParams {
+			t.Fatalf("exportToFile no-header error = %+v, want CodeInvalidParams", errResp2)
+		}
+		if exportCnt.Load() != 0 {
+			t.Fatalf("export count = %d, want 0", exportCnt.Load())
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("untitled_document_export_to_file", func(t *testing.T) {
+		root := t.TempDir()
+		untitledURI := "untitled:Untitled-1"
+		var exportCnt atomic.Int32
+		c, _ := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, untitledURI, navTestCU13)
+
+		_, _, errResp := sendExecuteCommandResult(t, c, 2, CommandNavExportToFile, untitledURI)
+		if errResp == nil || errResp.Code != CodeInvalidParams {
+			t.Fatalf("exportToFile untitled error = %+v, want CodeInvalidParams", errResp)
+		}
+		if exportCnt.Load() != 0 {
+			t.Fatalf("export count = %d, want 0", exportCnt.Load())
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("expected no files created in root, got %v", entries)
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("export_error_leaves_disk_file_intact", func(t *testing.T) {
+		root := t.TempDir()
+		cu13Path := filepath.Join(root, "Codeunit13.txt")
+		original := navTestCU13Modified
+		if err := os.WriteFile(cu13Path, []byte(original), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cu13URI := PathToFileURI(cu13Path)
+
+		c, _ := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				return "", errors.New("finsql export failed")
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, cu13URI, original)
+
+		_, _, errResp := sendExecuteCommandResult(t, c, 2, CommandNavExportToFile, cu13URI)
+		if errResp == nil {
+			t.Fatal("expected error from exportToFile when exportFn fails")
+		}
+		if !strings.Contains(errResp.Message, "finsql export failed") {
+			t.Fatalf("error message = %q, want finsql export failed", errResp.Message)
+		}
+		disk, err := os.ReadFile(cu13Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(disk) != original {
+			t.Fatalf("disk file was modified after failed exportToFile")
+		}
+		shutdownNavTestClient(t, c)
+	})
+}
