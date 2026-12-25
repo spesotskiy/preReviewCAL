@@ -41,6 +41,9 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 		s.runTier1(ctx, key, snap, gen)
 	})
 	s.onWorkspaceOverlayChanged(key, snap, false)
+	if s.navStatus != nil {
+		s.navStatus.OnDidOpen(snap)
+	}
 	return nil
 }
 
@@ -69,6 +72,9 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 		s.runTier1(ctx, key, snap, gen)
 	})
 	s.onWorkspaceOverlayChanged(key, snap, false)
+	if s.navStatus != nil {
+		s.navStatus.OnDidChange(snap)
+	}
 	return nil
 }
 
@@ -99,6 +105,9 @@ func (s *Server) handleDidSave(_ context.Context, params json.RawMessage) error 
 	if s.finsql != nil {
 		s.finsql.OnDidSave(snap)
 	}
+	if s.navStatus != nil {
+		s.navStatus.OnDidChange(snap)
+	}
 	return nil
 }
 
@@ -127,6 +136,9 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	s.analysisMu.Unlock()
 	s.dropIncrementalCache(key)
 	s.onWorkspaceOverlayClosed(key)
+	if s.navStatus != nil {
+		s.navStatus.OnDidClose(key)
+	}
 	return nil
 }
 
