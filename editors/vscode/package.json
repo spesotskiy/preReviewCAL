@@ -2,7 +2,7 @@
   "name": "prereviewcal",
   "displayName": "PreReviewCAL (C/AL for NAV 2017)",
   "description": "C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017: syntax highlighting, fast pre-compiler diagnostics (CAL072, CAL080-CAL085), formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, and finsql integration.",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "publisher": "spesotskiy",
   "private": true,
   "license": "AGPL-3.0-only",

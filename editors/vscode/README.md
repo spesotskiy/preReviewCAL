@@ -4,7 +4,7 @@
 
 Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp`. Вся логика пред-компилятора, диагностики, форматирования и навигации живёт в языковом сервере `prereviewcal`; расширение подключает его к редактору.
 
-## Что работает (`v0.2.5`)
+## Что работает (`v0.3.0`)
 
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
 - **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
@@ -56,7 +56,7 @@
 Из готового `.vsix`:
 
 ```powershell
-code --install-extension prereviewcal-vscode-0.2.5.vsix
+code --install-extension prereviewcal-vscode-0.3.0.vsix
 ```
 
 Или в VS Code: вкладка Extensions → меню `...` → **Install from VSIX...**.
@@ -68,7 +68,7 @@ code --install-extension prereviewcal-vscode-0.2.5.vsix
 ```powershell
 npm ci
 npm test             # компиляция TypeScript и тесты расширения
-npm run package -- --out prereviewcal-vscode-0.2.5.vsix
+npm run package -- --out prereviewcal-vscode-0.3.0.vsix
 ```
 
 - `npm run package` проверяет типы и собирает клиент вместе с `vscode-languageclient` в один файл через esbuild. Модуль `vscode` предоставляет редактор. В VSIX входят тексты лицензий зависимостей (`out/ThirdPartyNotices.txt`), грамматика и настройки языка. Папка `node_modules` для запуска расширения не нужна.

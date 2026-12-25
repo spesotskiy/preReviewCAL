@@ -22,7 +22,7 @@
 
 ## 2. Клиент, настройки, сборка и документация (`editors/zed/`)
 
-- [ ] (`e827018`, PR #87) Синхронизировать версию в `editors/zed/extension.toml` и `editors/zed/README.md` (сейчас `0.2.2` против `0.2.5` в VS Code) и перепроверить актуальность `editors/zed/README.md` относительно `editors/vscode/README.md`.
+- [ ] (`e827018`, PR #87) Синхронизировать версию в `editors/zed/extension.toml` и `editors/zed/README.md` (сейчас `0.2.2` против `0.3.0` в VS Code) и перепроверить актуальность `editors/zed/README.md` относительно `editors/vscode/README.md`.
 - [ ] (`a656177`, PR #87) Проверить запуск `prereviewcal.exe` из `PATH` на Windows при устаревшем окружении (в VS Code добавлен `editors/vscode/src/windowsServer.ts`); при необходимости уточнить поведение `editors/zed/src/lib.rs` или инструкцию в `editors/zed/README.md`.
 - [ ] Отразить в `editors/zed/README.md` описание on-type форматирования (`textDocument/onTypeFormatting`, `lsp.formatOnType`) и проверить настройку `format_on_type` в Zed.
 - [ ] (`t3/e0991e97`) В VS Code добавлен клиентский Status Bar статуса объекта в БД NAV (`editors/vscode/src/navStatusBar.ts`), уведомления `prereviewcal/navObjectStatus` / `prereviewcal/navFocus` и команды `prereviewcal.refreshNavStatus` / `prereviewcal.compileInNav`; CodeLens над `OBJECT ...` и LSP-команды (`prereviewcal.nav.refreshStatus`, `prereviewcal.finsql.compile`) идут через общий сервер `internal/lsp/` и при синхронизации Zed стоит проверить их работу.
