@@ -392,6 +392,10 @@ func (r *Runner) ExportObject(ctx context.Context, objType string, objID int) (s
 	if err != nil {
 		return "", fmt.Errorf("clean exported %s %d: %w", canonType, objID, err)
 	}
+	cleaned = strings.TrimLeft(cleaned, "\r\n")
+	if strings.TrimSpace(cleaned) != "" {
+		cleaned = strings.TrimRight(cleaned, " \t\r\n") + "\r\n"
+	}
 	return cleaned, nil
 }
 
