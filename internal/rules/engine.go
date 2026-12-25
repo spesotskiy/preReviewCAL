@@ -909,8 +909,17 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
 	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
+	eventContractCheck := cfg.IsRuleEnabled(config.RuleEventContract)
+	unresolvedIdentCheck := cfg.IsRuleEnabled(config.RuleUnresolvedIdent)
+	callSignatureCheck := cfg.IsRuleEnabled(config.RuleCallSignature)
+	typeMismatchCheck := cfg.IsRuleEnabled(config.RuleTypeMismatch)
+	declIntegrityCheck := cfg.IsRuleEnabled(config.RuleDeclIntegrity)
+	metadataRefsCheck := cfg.IsRuleEnabled(config.RuleMetadataRefs)
+	syntaxErrorsCheck := cfg.IsRuleEnabled(config.RuleSyntaxErrors)
+	semanticChecks := unresolvedIdentCheck || callSignatureCheck || typeMismatchCheck
+	precompileChecks := eventContractCheck || semanticChecks || declIntegrityCheck || metadataRefsCheck || syntaxErrorsCheck
 	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if precompileChecks || emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		finalObj, err := getObj()
 		if err != nil {
 			return nil, err
@@ -923,6 +932,13 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 			} else {
 				recordBodies = analyzeRecordBodies(finalObj, ws, fscope)
 			}
+		}
+		var semModel *semantic.Model
+		ensureSemantic := func() *semantic.Model {
+			if semModel == nil {
+				semModel = semantic.Bind(finalObj, ws)
+			}
+			return semModel
 		}
 		if overlongCheck {
 			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
@@ -988,6 +1004,27 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		}
 		if emptyActionCheck {
 			allDiags = append(allDiags, checkPageActions(finalObj, fscope, lineMap)...)
+		}
+		if eventContractCheck {
+			allDiags = append(allDiags, runEventContractCheck(finalObj, ws, fscope)...)
+		}
+		if unresolvedIdentCheck {
+			allDiags = append(allDiags, runUnresolvedIdentCheck(ensureSemantic(), finalObj, ws, fscope)...)
+		}
+		if callSignatureCheck {
+			allDiags = append(allDiags, runCallSignatureCheck(ensureSemantic(), finalObj, ws, fscope)...)
+		}
+		if typeMismatchCheck {
+			allDiags = append(allDiags, runTypeMismatchCheck(ensureSemantic(), finalObj, ws, fscope)...)
+		}
+		if declIntegrityCheck {
+			allDiags = append(allDiags, runDeclIntegrityCheck(finalObj, cfg, fscope)...)
+		}
+		if metadataRefsCheck {
+			allDiags = append(allDiags, runMetadataRefsCheck(finalObj, ws, fscope)...)
+		}
+		if syntaxErrorsCheck {
+			allDiags = append(allDiags, runSyntaxCheck(finalObj, current, fscope)...)
 		}
 		mapDiags(allDiags[pass10Start:])
 	}
@@ -1318,11 +1355,27 @@ func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, 
 	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
 	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
 	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
+	eventContractCheck := cfg.IsRuleEnabled(config.RuleEventContract)
+	unresolvedIdentCheck := cfg.IsRuleEnabled(config.RuleUnresolvedIdent)
+	callSignatureCheck := cfg.IsRuleEnabled(config.RuleCallSignature)
+	typeMismatchCheck := cfg.IsRuleEnabled(config.RuleTypeMismatch)
+	declIntegrityCheck := cfg.IsRuleEnabled(config.RuleDeclIntegrity)
+	metadataRefsCheck := cfg.IsRuleEnabled(config.RuleMetadataRefs)
+	syntaxErrorsCheck := cfg.IsRuleEnabled(config.RuleSyntaxErrors)
+	semanticChecks := unresolvedIdentCheck || callSignatureCheck || typeMismatchCheck
+	precompileChecks := eventContractCheck || semanticChecks || declIntegrityCheck || metadataRefsCheck || syntaxErrorsCheck
 	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
+	if precompileChecks || emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
 		var recordBodies recordBodyCache
 		if recordChecks {
 			recordBodies = ensureBodies()
+		}
+		var semModel *semantic.Model
+		ensureSemantic := func() *semantic.Model {
+			if semModel == nil {
+				semModel = semantic.Bind(obj, ws)
+			}
+			return semModel
 		}
 		if overlongCheck {
 			collect(runOverlongLineCheck(obj, cfg, fscope))
@@ -1396,6 +1449,27 @@ func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, 
 		}
 		if emptyActionCheck {
 			collect(runEmptyActionCheck(obj, fscope))
+		}
+		if eventContractCheck {
+			collect(runEventContractCheck(obj, ws, fscope))
+		}
+		if unresolvedIdentCheck {
+			collect(runUnresolvedIdentCheck(ensureSemantic(), obj, ws, fscope))
+		}
+		if callSignatureCheck {
+			collect(runCallSignatureCheck(ensureSemantic(), obj, ws, fscope))
+		}
+		if typeMismatchCheck {
+			collect(runTypeMismatchCheck(ensureSemantic(), obj, ws, fscope))
+		}
+		if declIntegrityCheck {
+			collect(runDeclIntegrityCheck(obj, cfg, fscope))
+		}
+		if metadataRefsCheck {
+			collect(runMetadataRefsCheck(obj, ws, fscope))
+		}
+		if syntaxErrorsCheck {
+			collect(runSyntaxCheck(obj, input, fscope))
 		}
 	}
 

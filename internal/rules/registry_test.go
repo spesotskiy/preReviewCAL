@@ -28,7 +28,8 @@ var registryRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleEventContract, config.RuleIsHandledReset, config.RuleEmptyAction,
+	config.RuleUnresolvedIdent, config.RuleCallSignature, config.RuleTypeMismatch, config.RuleDeclIntegrity, config.RuleMetadataRefs, config.RuleSyntaxErrors,
 }
 
 var readOnlyRuleIDs = []string{
@@ -37,7 +38,8 @@ var readOnlyRuleIDs = []string{
 	config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
 	config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
 	config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
+	config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleEventContract, config.RuleIsHandledReset, config.RuleEmptyAction,
+	config.RuleUnresolvedIdent, config.RuleCallSignature, config.RuleTypeMismatch, config.RuleDeclIntegrity, config.RuleMetadataRefs, config.RuleSyntaxErrors,
 }
 
 var formatRuleIDs = []string{
@@ -191,7 +193,8 @@ func TestRegistryMatchesConfigDefaults(t *testing.T) {
 
 func TestDefaultPlacementInlineSet(t *testing.T) {
 	wantInline := map[string]bool{
-		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleIsHandledReset: true, config.RuleEmptyAction: true,
+		config.RuleFilterMask: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true, config.RuleTempTrigger: true, config.RuleEventContract: true, config.RuleIsHandledReset: true, config.RuleEmptyAction: true,
+		config.RuleUnresolvedIdent: true, config.RuleCallSignature: true, config.RuleTypeMismatch: true, config.RuleDeclIntegrity: true, config.RuleMetadataRefs: true, config.RuleSyntaxErrors: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true, config.RuleDuplicateName: true,
 		config.RuleStringPlaceholders: true, config.RuleCalcDateFormula: true, config.RuleRecordAccess: true,
 		config.RuleSetRangeFilter: true, config.RuleOptionCaptionCount: true, config.RuleEventSignature: true,
@@ -308,6 +311,8 @@ func TestPhaseOrderMatchesEngine(t *testing.T) {
 func TestScopeAssignments(t *testing.T) {
 	wantWorkspace := map[string]bool{
 		config.RuleObjectID: true, config.RuleRelationLength: true, config.RuleFlowFieldAssign: true,
+		config.RuleEventContract: true, config.RuleUnresolvedIdent: true, config.RuleCallSignature: true,
+		config.RuleTypeMismatch: true, config.RuleMetadataRefs: true,
 		config.RuleNoWith: true, config.RuleNumericIDUniqueness: true,
 		config.RuleStringTruncation: true, config.RuleCalcFieldsTarget: true,
 		config.RuleTransferFields: true, config.RuleFlowFilterAssign: true,

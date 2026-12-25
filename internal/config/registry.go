@@ -116,8 +116,15 @@ var ruleMetaTable = []RuleMeta{
 	{ID: RuleRelationLength, Name: "relation-length", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleFlowFieldAssign, Name: "flowfield-assign", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleTempTrigger, Name: "temp-trigger", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
+	{ID: RuleEventContract, Name: "event-contract", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
 	{ID: RuleIsHandledReset, Name: "ishandled-reset", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 	{ID: RuleEmptyAction, Name: "empty-action", Category: CategoryLint, DefaultSeverity: RuleSeverityWarning, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
+	{ID: RuleUnresolvedIdent, Name: "unresolved-identifier", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleCallSignature, Name: "call-signature", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleTypeMismatch, Name: "type-mismatch", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleDeclIntegrity, Name: "decl-integrity", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeObject},
+	{ID: RuleMetadataRefs, Name: "metadata-refs", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeWorkspace},
+	{ID: RuleSyntaxErrors, Name: "syntax-errors", Category: CategoryLint, DefaultSeverity: RuleSeverityError, DefaultPlacement: PlacementInline, Fixable: false, Phase: 14, Scope: ScopeUnit},
 }
 
 // ruleMetaIndex maps a canonical rule code to its position in ruleMetaTable.
