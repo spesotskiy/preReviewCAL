@@ -1312,6 +1312,9 @@ func (p *parser) startsActionsSectionValue() bool {
 }
 
 func (p *parser) parsePropertyValue(mark nodeMark, name string, entryMode bool, sectionName string) (*Node, propStatus) {
+	if strings.EqualFold(sectionName, "OBJECT-PROPERTIES") && strings.EqualFold(name, "Version List") {
+		return p.parseVersionListValue(mark, name)
+	}
 	if strings.EqualFold(name, "Description") {
 		return p.parseDescriptionValue(mark, name)
 	}
@@ -1489,6 +1492,57 @@ func (p *parser) parseDescriptionValue(mark nodeMark, name string) (*Node, propS
 		}
 	}
 	return p.finishNode(KindProperty, mark, name, children...), status
+}
+
+// parseVersionListValue consumes an OBJECT-PROPERTIES Version List value as
+// opaque plain text up to the trailing ';' on the line (or the closing '}' of
+// a single-line OBJECT-PROPERTIES { ... } block), so brackets, braces, quotes,
+// comments and semicolons inside the value never break section parsing or
+// trigger false syntax diagnostics.
+func (p *parser) parseVersionListValue(mark nodeMark, name string) (*Node, propStatus) {
+	if p.hasCur {
+		p.pos = p.lookStart
+		p.hasCur = false
+		p.pendingTrivia = nil
+	}
+	start := p.pos
+	if start > len(p.raw) {
+		start = len(p.raw)
+	}
+	lineEnd := start
+	for lineEnd < len(p.raw) && p.raw[lineEnd] != '\r' && p.raw[lineEnd] != '\n' {
+		lineEnd++
+	}
+	trimmedEnd := lineEnd
+	for trimmedEnd > start && (p.raw[trimmedEnd-1] == ' ' || p.raw[trimmedEnd-1] == '\t') {
+		trimmedEnd--
+	}
+	// Single-line `OBJECT-PROPERTIES { ... Version List=X; }`: leave the final
+	// '}' for closeSection.
+	lineStart := lineStartOfRaw(p.raw, start)
+	if trimmedEnd > start && p.raw[trimmedEnd-1] == '}' && strings.IndexByte(p.raw[lineStart:start], '{') >= 0 {
+		trimmedEnd--
+		for trimmedEnd > start && (p.raw[trimmedEnd-1] == ' ' || p.raw[trimmedEnd-1] == '\t') {
+			trimmedEnd--
+		}
+	}
+	hasSemi := trimmedEnd > start && p.raw[trimmedEnd-1] == ';'
+	valueEnd := trimmedEnd
+	if hasSemi {
+		valueEnd--
+	}
+	if valueEnd > start {
+		p.toks = append(p.toks, Token{Kind: TokRaw, Start: start, End: valueEnd, Text: p.raw[start:valueEnd]})
+	}
+	p.pos = valueEnd
+	p.hasCur = false
+	p.pendingTrivia = nil
+	status := propStopped
+	if hasSemi {
+		p.consume()
+		status = propConsumedSemi
+	}
+	return p.finishNode(KindProperty, mark, name), status
 }
 
 // propertyNameAtLineStart reports whether the tokens at pos begin a known

@@ -1158,6 +1158,159 @@ END;`);
     });
   });
 
+  describe('OBJECT-PROPERTIES Version List', () => {
+    it('keeps the whole value, including brackets and braces, as one unquoted string', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50500 Version Brackets
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Version List=[{NAVW110.00.00.30699}];
+  }
+  PROPERTIES
+  {
+    OnRun=BEGIN
+            MESSAGE('x');
+          END;
+
+  }
+  CODE
+  {
+    PROCEDURE V@1();
+    BEGIN
+    END;
+  }
+}`);
+      const line = lineNumber(doc, 'Version List=[{');
+      expectToken(doc, line, 'Version List', PROPERTY_NAME);
+      expectToken(doc, line, '=', OPERATOR);
+      assert.deepEqual(
+        doc.tokens[line].filter((t) => t.scope === PROPERTY_STRING).map((t) => t.text),
+        ['[{NAVW110.00.00.30699}]'],
+      );
+      for (const ch of ['[', '{', '}', ']']) {
+        expectToken(doc, line, ch, PROPERTY_STRING);
+      }
+      const semicolon = tokenAt(doc, line, ';');
+      assert.ok(!semicolon.scopes.includes(PROPERTY_STRING), `";" must stay outside the value: [${semicolon.scopes}]`);
+      expectToken(doc, line + 1, '}', BLOCK);
+      expectToken(doc, lineNumber(doc, '  PROPERTIES'), 'PROPERTIES', 'keyword.other.section.cal');
+      expectToken(doc, lineNumber(doc, 'OnRun=BEGIN'), 'OnRun', 'entity.name.function.trigger.cal');
+      expectToken(doc, lineNumber(doc, '  CODE'), 'CODE', 'keyword.other.section.cal');
+      expectToken(doc, lineNumber(doc, 'PROCEDURE V@1'), 'PROCEDURE', 'keyword.control.cal');
+      expectToken(doc, lineNumber(doc, 'PROCEDURE V@1') + 1, 'BEGIN', 'keyword.control.cal');
+    });
+
+    it('treats stray ; { } [ ] quotes and // inside the value as text and keeps the next sections intact', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50501 Complex Version
+{
+  OBJECT-PROPERTIES
+  {
+    Version List=NAVW1;A}B{C//D'x';
+    Version List=}}]];
+    Version List=A{B;
+    Date=21.11.26;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE C@1();
+    BEGIN
+    END;
+  }
+}`);
+      const complex = lineNumber(doc, "Version List=NAVW1;");
+      assert.deepEqual(
+        doc.tokens[complex].filter((t) => t.scope === PROPERTY_STRING).map((t) => t.text),
+        ["NAVW1;A}B{C//D'x'"],
+      );
+      expectToken(doc, complex, 'Version List', PROPERTY_NAME);
+      expectToken(doc, complex, '=', OPERATOR);
+
+      const braces = lineNumber(doc, 'Version List=}}]];');
+      assert.deepEqual(
+        doc.tokens[braces].filter((t) => t.scope === PROPERTY_STRING).map((t) => t.text),
+        ['}}]]'],
+      );
+
+      const open = lineNumber(doc, 'Version List=A{B;');
+      assert.deepEqual(
+        doc.tokens[open].filter((t) => t.scope === PROPERTY_STRING).map((t) => t.text),
+        ['A{B'],
+      );
+
+      expectToken(doc, lineNumber(doc, 'Date=21.11.26'), 'Date', PROPERTY_NAME);
+      expectToken(doc, lineNumber(doc, '  PROPERTIES'), 'PROPERTIES', 'keyword.other.section.cal');
+      expectToken(doc, lineNumber(doc, '  CODE'), 'CODE', 'keyword.other.section.cal');
+      expectToken(doc, lineNumber(doc, 'PROCEDURE C@1'), 'PROCEDURE', 'keyword.control.cal');
+      expectToken(doc, lineNumber(doc, 'PROCEDURE C@1') + 2, 'END', 'keyword.control.cal');
+      expectToken(doc, doc.lines.length - 1, '}', BLOCK);
+    });
+
+    it('keeps an empty value on the same line without swallowing the next lines', async () => {
+      const doc = await tokenize(`OBJECT Table 50502 Empty Version
+{
+  OBJECT-PROPERTIES
+  {
+    Version List=;
+    Date=21.11.26;
+  }
+  PROPERTIES
+  {
+    Caption=Foo;
+  }
+}`);
+      const empty = lineNumber(doc, 'Version List=;');
+      expectToken(doc, empty, 'Version List', PROPERTY_NAME);
+      expectToken(doc, empty, '=', OPERATOR);
+      assert.deepEqual(doc.tokens[empty].filter((t) => t.scope === PROPERTY_STRING), []);
+      expectToken(doc, lineNumber(doc, 'Date=21.11.26'), 'Date', PROPERTY_NAME);
+      expectToken(doc, lineNumber(doc, '  PROPERTIES'), 'PROPERTIES', 'keyword.other.section.cal');
+      expectToken(doc, lineNumber(doc, 'Caption=Foo'), 'Caption', PROPERTY_NAME);
+    });
+
+    it('does not style Version List used as code, while field single-line Caption still stops before }', async () => {
+      const doc = await tokenize(`OBJECT Codeunit 50503 Neg Version
+{
+  CODE
+  {
+    PROCEDURE N@1();
+    BEGIN
+      Rec."Version List" := 'X';
+      IF "Version List" = 'A' THEN
+        Caption := 'Hello {x};';
+    END;
+  }
+}`);
+      const assign = lineNumber(doc, 'Rec."Version List"');
+      expectToken(doc, assign, '"Version List"', 'variable.other.quoted.cal');
+      expectToken(doc, assign, "'X'", STRING);
+      const cond = lineNumber(doc, 'IF "Version List"');
+      expectToken(doc, cond, 'IF', 'keyword.control.cal');
+      expectToken(doc, cond, '"Version List"', 'variable.other.quoted.cal');
+      expectToken(doc, cond, "'A'", STRING);
+      assert.ok(
+        doc.tokens.flat().every((t) => t.scope !== PROPERTY_NAME && t.scope !== PROPERTY_STRING),
+        'Version List in code must not get property scopes',
+      );
+
+      const field = await tokenize(`OBJECT Table 50504 Field Caption
+{
+  FIELDS
+  {
+    { 1   ;   ;Name                ;Text30        ;Caption=Foo }
+  }
+}`);
+      const line = lineNumber(field, 'Caption=Foo');
+      expectToken(field, line, 'Caption', PROPERTY_NAME);
+      expectToken(field, line, 'Foo', PROPERTY_STRING);
+      expectToken(field, line, '}', BLOCK);
+    });
+  });
+
   describe('table KEYS entries', () => {
     it('keeps Salespers./Purch. Code in one neutral token', async () => {
       const doc = await tokenize(KEYS_SOURCE);

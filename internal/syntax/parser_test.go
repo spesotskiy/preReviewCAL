@@ -936,3 +936,63 @@ func TestAssertErrorStatement(t *testing.T) {
 		})
 	}
 }
+
+func TestParseObjectPropertiesVersionListPlainText(t *testing.T) {
+	cases := []struct {
+		name string
+		line string
+	}{
+		{"brackets and braces", "    Version List=[{NAVW110.00.00.30699}];"},
+		{"unmatched closing brace", "    Version List=NAVW1;A}B;"},
+		{"unmatched opening brace and comment", "    Version List=A{B//comment'quote;"},
+		{"only closing brackets", "    Version List=}}]];"},
+		{"empty value", "    Version List=;"},
+		{"without semicolon", "    Version List=[{NAVW1}]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "OBJECT Codeunit 50100 VersionListTest\r\n" +
+				"{\r\n" +
+				"  OBJECT-PROPERTIES\r\n" +
+				"  {\r\n" +
+				"    Date=25.12.26;\r\n" +
+				"    Time=12:00:00;\r\n" +
+				"    Modified=Yes;\r\n" +
+				tc.line + "\r\n" +
+				"  }\r\n" +
+				"  PROPERTIES\r\n" +
+				"  {\r\n" +
+				"  }\r\n" +
+				"  CODE\r\n" +
+				"  {\r\n" +
+				"    PROCEDURE Run@1();\r\n" +
+				"    BEGIN\r\n" +
+				"      EXIT;\r\n" +
+				"    END;\r\n" +
+				"    BEGIN\r\n" +
+				"    END.\r\n" +
+				"  }\r\n" +
+				"}\r\n"
+			tree := Parse([]byte(src))
+			if tree.Render() != src {
+				t.Fatalf("render mismatch:\n got=%q\nwant=%q", tree.Render(), src)
+			}
+			assertTreeInvariants(t, src, tree)
+			if len(tree.Diagnostics) != 0 {
+				t.Fatalf("expected 0 diagnostics, got %+v", tree.Diagnostics)
+			}
+		})
+	}
+
+	t.Run("single-line OBJECT-PROPERTIES", func(t *testing.T) {
+		src := "OBJECT Codeunit 50101 SingleLine\r\n{\r\n  OBJECT-PROPERTIES { Date=25.12.26; Version List=[{NAVW1}]; }\r\n  PROPERTIES {}\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+		tree := Parse([]byte(src))
+		if tree.Render() != src {
+			t.Fatalf("render mismatch")
+		}
+		assertTreeInvariants(t, src, tree)
+		if len(tree.Diagnostics) != 0 {
+			t.Fatalf("expected 0 diagnostics, got %+v", tree.Diagnostics)
+		}
+	})
+}
