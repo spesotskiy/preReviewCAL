@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"prereviewcal/internal/config"
@@ -154,6 +155,90 @@ func TestWorkspaceIndexFindsConfiguredTableFilename(t *testing.T) {
 	}
 	if !schema.HasField("Entry No.") || !schema.HasField("quantity") || !schema.HasField("Item No.") {
 		t.Fatalf("missing fields in schema: %+v", schema.Fields)
+	}
+}
+
+func TestParseObjectPropertiesVersionListIsPlainText(t *testing.T) {
+	versionLines := []string{
+		"    Version List=[{NAVW110.00.00.30699}];",
+		"    Version List=A}B;",
+		"    Version List=A{B;",
+		"    Version List=}}]];",
+		"    Version List=NAVW1;A}B{C//D'x';",
+		"    Version List=;",
+		"    Version List=TEST",
+		"    Version List=",
+	}
+	for _, versionLine := range versionLines {
+		t.Run(versionLine, func(t *testing.T) {
+			lines := []string{
+				"OBJECT Codeunit 50010 Version Edge",
+				"{",
+				"  OBJECT-PROPERTIES",
+				"  {",
+				"    Date=21.11.26;",
+				"    Time=12:00:00;",
+				versionLine,
+				"  }",
+				"  PROPERTIES",
+				"  {",
+				"    OnRun=BEGIN",
+				"            MESSAGE('x');",
+				"          END;",
+				"",
+				"  }",
+				"  CODE",
+				"  {",
+				"    PROCEDURE DoWork@1();",
+				"    BEGIN",
+				"      // comment with unmatched }",
+				"    END;",
+				"",
+				"    BEGIN",
+				"    END.",
+				"  }",
+				"}",
+			}
+			sample := strings.Join(lines, "\r\n") + "\r\n"
+
+			obj, err := Parse([]byte(sample))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			if len(obj.Sections) != 3 {
+				t.Fatalf("expected 3 sections, got %d: %+v", len(obj.Sections), obj.Sections)
+			}
+			props := obj.Sections[0]
+			if props.Name != "OBJECT-PROPERTIES" {
+				t.Fatalf("first section = %q, want OBJECT-PROPERTIES", props.Name)
+			}
+			headerEnd := strings.Index(sample, "  OBJECT-PROPERTIES\r\n") + len("  OBJECT-PROPERTIES\r\n") + len("  {\r\n")
+			closeStart := strings.Index(sample, "  }\r\n  PROPERTIES")
+			if props.BodyStart != headerEnd {
+				t.Fatalf("OBJECT-PROPERTIES BodyStart = %d, want %d", props.BodyStart, headerEnd)
+			}
+			if props.BodyEnd != closeStart {
+				t.Fatalf("OBJECT-PROPERTIES BodyEnd = %d, want %d", props.BodyEnd, closeStart)
+			}
+			if props.EndOffset != closeStart+len("  }") {
+				t.Fatalf("OBJECT-PROPERTIES EndOffset = %d, want %d", props.EndOffset, closeStart+len("  }"))
+			}
+			if obj.Sections[1].Name != "PROPERTIES" || obj.Sections[2].Name != "CODE" {
+				t.Fatalf("unexpected sections after OBJECT-PROPERTIES: %+v", obj.Sections)
+			}
+			if len(obj.Triggers) != 1 || obj.Triggers[0].Name != "OnRun" {
+				t.Fatalf("expected 1 OnRun trigger, got %+v", obj.Triggers)
+			}
+			if obj.Code == nil {
+				t.Fatalf("expected Code section")
+			}
+			if cs := obj.CodeSection(); cs == nil || len(cs.Procedures) != 1 {
+				t.Fatalf("expected 1 procedure in CODE, got %+v", cs)
+			}
+			if !bytes.Equal(obj.ApplyEdits(nil), []byte(sample)) {
+				t.Fatalf("round-trip mismatch")
+			}
+		})
 	}
 }
 

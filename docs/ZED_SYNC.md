@@ -16,7 +16,7 @@
 
 ## 1. Подсветка и грамматика (`editors/tree-sitter-cal`, `editors/zed/languages/cal/`)
 
-*(Пока пусто — новые расхождения с `editors/vscode/syntaxes/cal.tmLanguage.json` и `language-configuration.json` после `v0.2.2` добавляются сюда.)*
+- [ ] (`t3/version-list-text-parsing`) Вынести `Version List=...;` в отдельное текстовое правило (до финальной `;` в конце строки), чтобы скобки `[{...}]`, непарные `{`/`}` и `;` внутри значения не подсвечивались как скобки/код (см. `property-version-list` в `editors/vscode/syntaxes/cal.tmLanguage.json`).
 
 ---
 

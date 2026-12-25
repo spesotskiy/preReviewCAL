@@ -92,6 +92,7 @@
         { "include": "#property-trigger" },
         { "include": "#property-text" },
         { "include": "#property-inline-ml" },
+        { "include": "#property-version-list" },
         { "include": "#property-inline-text" },
         { "include": "#property-name" },
         { "include": "#statement" }
@@ -183,8 +184,16 @@
         "5": { "name": "string.unquoted.property.cal" }
       }
     },
+    "property-version-list": {
+      "match": "(?i)^\\s*(Version List)\\s*(=)(.*?)(?:;\\s*)?$",
+      "captures": {
+        "1": { "name": "support.type.property-name.cal" },
+        "2": { "name": "keyword.operator.cal" },
+        "3": { "name": "string.unquoted.property.cal" }
+      }
+    },
     "property-inline-text": {
-      "match": "(?i)\\b(OptionString|Caption|Description|ToolTip|Version List)\\s*(=)([^;}\\n]*)",
+      "match": "(?i)\\b(OptionString|Caption|Description|ToolTip)\\s*(=)([^;}\\n]*)",
       "captures": {
         "1": { "name": "support.type.property-name.cal" },
         "2": { "name": "keyword.operator.cal" },

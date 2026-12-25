@@ -278,6 +278,9 @@ func Parse(data []byte) (*ObjectFile, error) {
 					EndOffset:   bodyEnd,
 					Raw:         raw[bodyStart:bodyEnd],
 				}
+			case "OBJECT-PROPERTIES":
+				bodyEnd, secEnd = scanObjectPropertiesSection(raw, bodyStart)
+				extractSectionMetadata(obj, secName, raw[bodyStart:bodyEnd], nil, bodyStart)
 			default:
 				var triggers []TriggerBlock
 				var ids []ElementID
@@ -635,6 +638,23 @@ func scanCodeSectionEnd(raw string, bodyStart int) (bodyEnd int, secEnd int) {
 			continue
 		}
 		i++
+	}
+	return len(raw), len(raw)
+}
+
+// scanObjectPropertiesSection scans OBJECT-PROPERTIES line by line. Its values
+// (e.g. Version List=[{NAVW110.00.00.30699}];) are plain text, so brackets,
+// braces, quotes and semicolons inside them must not affect section bounds.
+// The section ends at the first line whose trimmed content is "}".
+func scanObjectPropertiesSection(raw string, bodyStart int) (bodyEnd int, secEnd int) {
+	pos := bodyStart
+	for pos < len(raw) {
+		lineEnd := nextLineEnd(raw, pos)
+		line := raw[pos:lineEnd]
+		if strings.TrimSpace(line) == "}" {
+			return pos, pos + strings.IndexByte(line, '}') + 1
+		}
+		pos = lineEnd
 	}
 	return len(raw), len(raw)
 }
