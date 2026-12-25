@@ -3,13 +3,23 @@ import * as vscode from "vscode";
 import type { LanguageClient, LanguageClientOptions } from "vscode-languageclient/node";
 import { createDocumentHandler } from "./documents";
 import {
+  createNavDbContentProvider,
+  type NavDbContentProvider,
+} from "./navDbContentProvider";
+import {
   createNavStatusController,
   isCalFileEditor,
   navCompileCommand,
+  navDbScheme,
+  navExportObjectRequestMethod,
+  navExportToFileCommand,
   navFocusNotificationMethod,
   navRefreshCommand,
   navStatusMenuCommand,
   navStatusNotificationMethod,
+  runDiffWithNav,
+  runExportFromNav,
+  type NavExportObjectResult,
   type NavObjectStatusNotification,
   type NavStatusController,
 } from "./navStatusBar";
@@ -28,6 +38,7 @@ let fileWatchers: vscode.FileSystemWatcher[] = [];
 let sourceWatchers: vscode.FileSystemWatcher[] = [];
 let watchedExtensions: string[] = [];
 let navStatus: NavStatusController | undefined;
+let navDbProvider: NavDbContentProvider<vscode.Uri> | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -40,11 +51,82 @@ export function activate(context: vscode.ExtensionContext): void {
     return clientQueue;
   };
   const onOpen = createDocumentHandler(vscode, ensureStarted);
+  const dbContentProvider = createNavDbContentProvider<vscode.Uri>(
+    () => new vscode.EventEmitter<vscode.Uri>(),
+  );
+  navDbProvider = dbContentProvider;
   const runServerCommand = async (command: string, args: unknown[]): Promise<void> => {
     if (!client?.isRunning()) {
       return;
     }
     await client.sendRequest("workspace/executeCommand", { command, arguments: args });
+  };
+  const findCalEditor = (uri: string): vscode.TextEditor | undefined => {
+    const active = vscode.window.activeTextEditor;
+    if (isCalFileEditor(active) && active.document.uri.toString() === uri) {
+      return active;
+    }
+    return undefined;
+  };
+  const diffWithNav = async (editor: vscode.TextEditor): Promise<void> => {
+    if (!client?.isRunning()) {
+      return;
+    }
+    const activeClient = client;
+    const uri = editor.document.uri.toString();
+    const fileName = path.basename(editor.document.uri.fsPath || editor.document.fileName || uri);
+    await runDiffWithNav({
+      uri,
+      rightUri: editor.document.uri,
+      fileName,
+      uriBuilder: (components) => vscode.Uri.from(components),
+      contentProvider: dbContentProvider,
+      exportObject: (targetUri) =>
+        vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Window,
+            title: "PreReviewCAL: Exporting from NAV DB...",
+          },
+          () => activeClient.sendRequest<NavExportObjectResult>(
+            navExportObjectRequestMethod,
+            { uri: targetUri },
+          ),
+        ),
+      executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
+      showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+    });
+  };
+  const exportFromNav = async (editor: vscode.TextEditor): Promise<void> => {
+    if (!client?.isRunning()) {
+      return;
+    }
+    const activeClient = client;
+    const uri = editor.document.uri.toString();
+    const fileName = path.basename(editor.document.uri.fsPath || editor.document.fileName || uri);
+    const cached = statusController.getStatus(uri);
+    await runExportFromNav({
+      uri,
+      fileName,
+      isDirty: editor.document.isDirty,
+      objectType: cached?.objectType,
+      objectId: cached?.objectId,
+      exportToFile: (targetUri) =>
+        vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Window,
+            title: "PreReviewCAL: Exporting from NAV DB...",
+          },
+          () => activeClient.sendRequest<NavExportObjectResult>("workspace/executeCommand", {
+            command: navExportToFileCommand,
+            arguments: [targetUri],
+          }),
+        ),
+      executeCommand: (command, ...args) => vscode.commands.executeCommand(command, ...args),
+      showWarningMessage: (message, options, ...items) =>
+        vscode.window.showWarningMessage(message, options, ...items),
+      showInformationMessage: (message) => vscode.window.showInformationMessage(message),
+      showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+    });
   };
   const statusController = createNavStatusController(vscode, {
     sendFocus: (uri) => {
@@ -53,11 +135,21 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
     compile: (uri) => runServerCommand(navCompileCommand, [uri]),
+    diffWithNav: (uri) => {
+      const editor = findCalEditor(uri);
+      return editor ? diffWithNav(editor) : undefined;
+    },
+    exportFromNav: (uri) => {
+      const editor = findCalEditor(uri);
+      return editor ? exportFromNav(editor) : undefined;
+    },
     refreshStatus: (uri) => runServerCommand(navRefreshCommand, uri ? [uri] : []),
   });
   navStatus = statusController;
   context.subscriptions.push(
     statusController,
+    dbContentProvider,
+    vscode.workspace.registerTextDocumentContentProvider(navDbScheme, dbContentProvider),
     vscode.commands.registerCommand("prereviewcal.restartServer", () =>
       started ? restartClient() : ensureStarted()),
     vscode.commands.registerCommand(navStatusMenuCommand, () => statusController.openMenu()),
@@ -72,6 +164,20 @@ export function activate(context: vscode.ExtensionContext): void {
         return undefined;
       }
       return runServerCommand(navCompileCommand, [active.document.uri.toString()]);
+    }),
+    vscode.commands.registerCommand("prereviewcal.diffWithNav", () => {
+      const active = vscode.window.activeTextEditor;
+      if (!isCalFileEditor(active)) {
+        return undefined;
+      }
+      return diffWithNav(active);
+    }),
+    vscode.commands.registerCommand("prereviewcal.exportFromNav", () => {
+      const active = vscode.window.activeTextEditor;
+      if (!isCalFileEditor(active)) {
+        return undefined;
+      }
+      return exportFromNav(active);
     }),
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       statusController.handleActiveEditorChange(editor);
@@ -136,6 +242,7 @@ async function sourceExtensions(): Promise<string[]> {
 export async function deactivate(): Promise<void> {
   deactivating = true;
   navStatus?.reset();
+  navDbProvider?.clear();
   await clientQueue;
   const current = client;
   client = undefined;
@@ -157,6 +264,7 @@ async function startClient(): Promise<void> {
   const previous = client;
   client = undefined;
   navStatus?.reset();
+  navDbProvider?.clear();
   if (previous) {
     try {
       await previous.stop();
