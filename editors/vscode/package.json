@@ -1,8 +1,8 @@
 {
   "name": "prereviewcal",
   "displayName": "PreReviewCAL (C/AL for NAV 2017)",
-  "description": "C/AL (NAV 2017) language support for VS Code: syntax highlighting and the prereviewcal LSP server (diagnostics, formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, finsql).",
-  "version": "0.2.5",
+  "description": "C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017: syntax highlighting, fast pre-compiler diagnostics (CAL072, CAL080-CAL085), formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, and finsql integration.",
+  "version": "0.3.0",
   "publisher": "spesotskiy",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -22,6 +22,9 @@
     "C/AL",
     "NAV",
     "Dynamics NAV",
+    "precompiler",
+    "linter",
+    "LSP",
     "finsql"
   ],
   "activationEvents": [

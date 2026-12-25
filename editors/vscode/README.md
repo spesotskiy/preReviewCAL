@@ -1,12 +1,14 @@
-# C/AL (NAV 2017) для VS Code
+# PreReviewCAL — C/AL (NAV 2017) для VS Code
 
-Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp` (этап E7.1). Вся семантика — в языковом сервере; расширение только подключает его к редактору.
+**C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017.**
 
-## Что работает (`v0.2.5`)
+Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp`. Вся логика пред-компилятора, диагностики, форматирования и навигации живёт в языковом сервере `prereviewcal`; расширение подключает его к редактору.
+
+## Что работает (`v0.3.0`)
 
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
 - **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
-- **Диагностики Tier-1 и Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`), правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах), кросс-файловые проверки на несохранённых буферах и публикация ошибок компиляции `finsql` (`source = "finsql"`).
+- **Быстрый пред-компилятор и диагностики Tier-1 / Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`) и целостность объявлений (`CAL083`) в Tier-1; кросс-файловый пред-компилятор (`CAL072` — контракты событий, `CAL080` — разрешение идентификаторов/полей/опций и 29 виртуальных таблиц, `CAL081` — сигнатуры вызовов и `VAR`, `CAL082` — проверка типов, `CAL084` — ссылки `KEYS`/`TableRelation`/`CalcFormula`) и остальные правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах) на несохранённых буферах, а также публикация ошибок компиляции `finsql` (`source = "finsql"`).
 - **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`. Дополнительно `textDocument/onTypeFormatting` (`editor.formatOnType` — включено по умолчанию для `[cal]`): регистр ключевых слов и встроенных функций `CAL033` и идентификаторов `CAL012` на лету, пробелы `CAL032`, `;;` → `;` и отступ строки `CAL030` по `;` и `Enter`, без переноса строк и без удаления кода.
 - **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
 - **Навигация, подсказки и рефакторинг**: `definition`, `references`, `hover`, безопасный `prepareRename`/`rename` (лимит 30 символов, коллизии, встроенные функции), `completion` (переменные, поля, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `documentSymbol` и `workspace/symbol`.
@@ -54,7 +56,7 @@
 Из готового `.vsix`:
 
 ```powershell
-code --install-extension prereviewcal-vscode-0.2.5.vsix
+code --install-extension prereviewcal-vscode-0.3.0.vsix
 ```
 
 Или в VS Code: вкладка Extensions → меню `...` → **Install from VSIX...**.
@@ -66,7 +68,7 @@ code --install-extension prereviewcal-vscode-0.2.5.vsix
 ```powershell
 npm ci
 npm test             # компиляция TypeScript и тесты расширения
-npm run package -- --out prereviewcal-vscode-0.2.5.vsix
+npm run package -- --out prereviewcal-vscode-0.3.0.vsix
 ```
 
 - `npm run package` проверяет типы и собирает клиент вместе с `vscode-languageclient` в один файл через esbuild. Модуль `vscode` предоставляет редактор. В VSIX входят тексты лицензий зависимостей (`out/ThirdPartyNotices.txt`), грамматика и настройки языка. Папка `node_modules` для запуска расширения не нужна.
