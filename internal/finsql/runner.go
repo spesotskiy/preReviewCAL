@@ -1,6 +1,7 @@
 package finsql
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -334,6 +335,77 @@ func ensureFailureDiagnostic(out processOutcome, diags []Diagnostic, defaultMess
 		Raw:      raw,
 	})
 	return diags
+}
+
+// ExportObject exports a single NAV object via finsql.exe command=exportobjects,
+// decodes it from the configured finsql OEM encoding to UTF-8, and cleans
+// volatile OBJECT-PROPERTIES via CleanForExport.
+func (r *Runner) ExportObject(ctx context.Context, objType string, objID int) (string, error) {
+	typeID, ok := NAVIntFromObjectType(objType)
+	if !ok {
+		return "", fmt.Errorf("finsql: invalid NAV object type %q", objType)
+	}
+	canonType, _ := ObjectTypeFromNAVInt(typeID)
+	if objID <= 0 {
+		return "", fmt.Errorf("finsql: invalid NAV object ID %d (must be > 0)", objID)
+	}
+	if err := r.cfg.Validate(); err != nil {
+		return "", err
+	}
+
+	opCtx, release, err := r.acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-export-*")
+	if err != nil {
+		return "", fmt.Errorf("create finsql export temp directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tempExport := filepath.Join(tmpDir, "export.txt")
+	exportLog := filepath.Join(tmpDir, "export.log")
+	filter := fmt.Sprintf("Type=%s;ID=%d", canonType, objID)
+	out, err := r.executeFinsql(opCtx, "exportobjects", tempExport, filter, exportLog)
+	if err != nil {
+		return "", err
+	}
+	if !out.OK {
+		return "", formatExportFailureError(canonType, objID, out)
+	}
+
+	raw, err := os.ReadFile(tempExport)
+	if err != nil {
+		return "", fmt.Errorf("finsql export did not create %s: %w", tempExport, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", fmt.Errorf("finsql export for %s %d produced empty file", canonType, objID)
+	}
+
+	decoded, err := codec.Decode(raw, r.cfg.EffectiveEncoding())
+	if err != nil {
+		return "", fmt.Errorf("decode exported %s %d: %w", canonType, objID, err)
+	}
+	cleaned, err := CleanForExport(decoded)
+	if err != nil {
+		return "", fmt.Errorf("clean exported %s %d: %w", canonType, objID, err)
+	}
+	return cleaned, nil
+}
+
+func formatExportFailureError(objType string, objID int, out processOutcome) error {
+	diags := ensureFailureDiagnostic(out, BindDiagnostics(nil, out.Issues), "Export failed")
+	for _, d := range diags {
+		if msg := strings.TrimSpace(d.Message); msg != "" {
+			return fmt.Errorf("finsql export %s %d failed (exit %d): %s", objType, objID, out.ExitCode, msg)
+		}
+	}
+	if raw := strings.TrimSpace(out.CommandResult.Raw); raw != "" {
+		return fmt.Errorf("finsql export %s %d failed (exit %d): %s", objType, objID, out.ExitCode, raw)
+	}
+	return fmt.Errorf("finsql export %s %d failed (exit %d)", objType, objID, out.ExitCode)
 }
 
 // ExportObjects runs exportobjects, decodes the result from finsql.encoding,
