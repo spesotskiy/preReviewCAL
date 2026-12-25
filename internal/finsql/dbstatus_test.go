@@ -105,6 +105,14 @@ func TestNormalizedObjectHash(t *testing.T) {
 					"Time=01:02:03;", "Time=;"),
 				"Modified=Yes;", "Modified=No;"),
 		},
+		{
+			name: "finsql_extra_trailing_blank_line",
+			text: base + "\r\n",
+		},
+		{
+			name: "no_trailing_newline",
+			text: strings.TrimRight(base, "\r\n"),
+		},
 	}
 	for _, v := range variants {
 		h, err := NormalizedObjectHash(v.text)

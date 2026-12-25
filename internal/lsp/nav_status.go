@@ -24,7 +24,7 @@ const (
 	DefaultNavOfflineBackoff = 60 * time.Second
 
 	navStatusCacheFileName = "nav-status-cache.json"
-	navStatusCacheVersion  = 1
+	navStatusCacheVersion  = 2
 )
 
 // NavObjectStatusNotification is the payload of prereviewcal/navObjectStatus.

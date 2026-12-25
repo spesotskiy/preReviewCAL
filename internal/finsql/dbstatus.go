@@ -79,12 +79,17 @@ func NAVIntFromObjectType(name string) (int, bool) {
 }
 
 // NormalizedObjectHash cleans volatile OBJECT-PROPERTIES (Date, Time, Modified),
-// strips BOM, normalizes line endings via CleanForExport, and returns the
-// lowercase hex SHA-256 hash of the canonical UTF-8 text.
+// strips BOM, normalizes line endings via CleanForExport, collapses trailing
+// blank lines to a single CRLF (matching splitExportObjects vs raw finsql.exe
+// exportobjects EOF), and returns the lowercase hex SHA-256 hash.
 func NormalizedObjectHash(text string) (string, error) {
 	cleaned, err := CleanForExport(text)
 	if err != nil {
 		return "", err
+	}
+	cleaned = strings.TrimLeft(cleaned, "\r\n")
+	if strings.TrimSpace(cleaned) != "" {
+		cleaned = strings.TrimRight(cleaned, " \t\r\n") + "\r\n"
 	}
 	sum := sha256.Sum256([]byte(cleaned))
 	return hex.EncodeToString(sum[:]), nil
