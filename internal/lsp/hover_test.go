@@ -980,6 +980,351 @@ func TestHoverPageImplicitRecord(t *testing.T) {
 	hoverAssertNoLegacyBullets(t, hv)
 }
 
+const hoverTable81Src = `OBJECT Table 81 Gen. Journal Line
+{
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Journal Template Name;Code10         }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPermsSrc = `OBJECT Codeunit 50171 Hover Perms
+{
+  PROPERTIES
+  {
+    Permissions=TableData 15=r,
+                TableData 17=rimd,
+                TableData "Customer"=rm,
+                Codeunit 80=x;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPermsLineSrc = `OBJECT Codeunit 50172 Hover Perms Line
+{
+  PROPERTIES
+  {
+    Permissions=TableData 15=r,TableData 17=rimd,TableData 99999=r;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverTriggerPropsSrc = `OBJECT Codeunit 50174 Hover Trigger
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+            MESSAGE('TableData 15=r');
+            IF TableNo=81 THEN
+              EXIT;
+          END;
+
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPropCodeSrc = `OBJECT Codeunit 50173 Hover Prop Code
+{
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE P@1();
+    BEGIN
+      TableNo := 81;
+      IF TableNo=81 THEN
+        EXIT;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPropCommentSrc = `OBJECT Codeunit 50175 Hover Prop Comment
+{
+  PROPERTIES
+  {
+    // TableNo=81;
+    // TableData 15=r
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPropCaptionSrc = `OBJECT Codeunit 50176 Hover Prop Caption
+{
+  PROPERTIES
+  {
+    CaptionML=ENU=TableData 15=r,
+                  RUS=TableData 17=rimd;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const hoverPropPermsEndSrc = `OBJECT Codeunit 50177 Hover Prop Perms End
+{
+  PROPERTIES
+  {
+    Permissions=TableData 15=rimd;
+                TableData 17=rimd;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+// hoverPropWorkspace adds Table 15, Table 17, Table 81, and Page 21 to the
+// shared hover workspace so property references resolve concrete object names.
+func hoverPropWorkspace(t *testing.T) string {
+	t.Helper()
+	dir := hoverWriteWorkspace(t)
+	extras := map[string]string{
+		"t15.txt": "OBJECT Table 15 G/L Account\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+		"t17.txt": "OBJECT Table 17 G/L Entry\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+		"t81.txt": hoverTable81Src,
+		"p21.txt": "OBJECT Page 21 Customer Card\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n",
+	}
+	for name, content := range extras {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	return dir
+}
+
+// hoverPropCodeunit wraps PROPERTIES lines into a minimal Codeunit 50170 object.
+func hoverPropCodeunit(props string) string {
+	return "OBJECT Codeunit 50170 Hover Props\n{\n  PROPERTIES\n  {\n" + props + "\n  }\n  CODE\n  {\n    BEGIN\n    END.\n  }\n}\n"
+}
+
+// hoverAssertExact checks the hover range and the full Markdown value.
+func hoverAssertExact(t *testing.T, hv *Hover, text string, enc PositionEncoding, start, end int, want string) {
+	t.Helper()
+	hoverAssert(t, hv, text, enc, start, end)
+	if hv.Contents.Value != want {
+		t.Fatalf("hover value = %q, want %q", hv.Contents.Value, want)
+	}
+}
+
+// hoverAssertAtMarker checks the token [marker+rel, marker+rel+n) with the exact
+// value. The cursor sits inside the token (one byte in) when it is longer than one byte.
+func hoverAssertAtMarker(t *testing.T, srv *Server, uri, text string, enc PositionEncoding, marker string, rel, n int, want string) {
+	t.Helper()
+	at := hoverNthIndex(t, text, marker, 0) + rel
+	cursor := at
+	if n > 1 {
+		cursor++
+	}
+	hoverAssertExact(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, cursor)), text, enc, at, at+n, want)
+}
+
+func hoverObjRefValue(disp string) string {
+	return "```cal\n" + disp + "\n```\n**object reference**"
+}
+
+func hoverPermValue(disp, rights string) string {
+	return "```cal\n" + disp + "\n```\n**object reference** · permissions `" + rights + "`"
+}
+
+func TestHoverPropertyTableRefs(t *testing.T) {
+	dir := hoverPropWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+	want := hoverObjRefValue(`Table 81 "Gen. Journal Line"`)
+
+	text := hoverPropCodeunit("    TableNo=81;")
+	uri := "file:///C:/work/hover-prop-tableno.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+	hoverAssertAtMarker(t, srv, uri, text, enc, "TableNo=81;", 0, len("TableNo"), want)
+	hoverAssertAtMarker(t, srv, uri, text, enc, "TableNo=81;", 8, 2, want)
+
+	text = hoverPropCodeunit("    TableNo=Table81;")
+	uri = "file:///C:/work/hover-prop-tableno-prefix.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+	hoverAssertAtMarker(t, srv, uri, text, enc, "TableNo=Table81;", 0, len("TableNo"), want)
+	hoverAssertAtMarker(t, srv, uri, text, enc, "TableNo=Table81;", 8, len("Table"), want)
+	hoverAssertAtMarker(t, srv, uri, text, enc, "TableNo=Table81;", 13, 2, want)
+}
+
+func TestHoverPropertyPermissionsMultiline(t *testing.T) {
+	dir := hoverPropWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+	text := hoverPermsSrc
+	uri := "file:///C:/work/hover-prop-perms.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+
+	check := func(marker string, rel, n int, want string) {
+		t.Helper()
+		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
+	}
+	check("TableData 15=r,", 0, len("TableData"), hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 15=r,", 10, 2, hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	check("TableData 17=rimd,", 10, 2, hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	check(`TableData "Customer"=rm,`, 0, len("TableData"), hoverPermValue(`Table 18 "Customer"`, "rm"))
+	check(`TableData "Customer"=rm,`, 10, len(`"Customer"`), hoverPermValue(`Table 18 "Customer"`, "rm"))
+	check("Codeunit 80=x;", 0, len("Codeunit"), hoverPermValue(`Codeunit 80 "Sales-Post"`, "x"))
+	check("Codeunit 80=x;", 9, 2, hoverPermValue(`Codeunit 80 "Sales-Post"`, "x"))
+
+	// The Permissions word and the rights after '=' are not hover targets.
+	hoverAssertNil(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, hoverNthIndex(t, text, "Permissions=", 0)+3)), "Permissions word")
+	hoverAssertNil(t, hoverRequest(t, srv, uri, hoverPosAt(text, enc, hoverNthIndex(t, text, "=rimd,", 0)+2)), "rights rimd")
+}
+
+func TestHoverPropertyPermissionsSingleLine(t *testing.T) {
+	dir := hoverPropWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+	text := hoverPermsLineSrc
+	uri := "file:///C:/work/hover-prop-perms-line.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+
+	check := func(marker string, rel, n int, want string) {
+		t.Helper()
+		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
+	}
+	check("TableData 15=r,", 0, len("TableData"), hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 15=r,", 10, 2, hoverPermValue(`Table 15 "G/L Account"`, "r"))
+	check("TableData 17=rimd,", 0, len("TableData"), hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	check("TableData 17=rimd,", 10, 2, hoverPermValue(`Table 17 "G/L Entry"`, "rimd"))
+	// Unknown ID: the reference is still shown without a name.
+	check("TableData 99999=r;", 0, len("TableData"), hoverPermValue("Table 99999", "r"))
+	check("TableData 99999=r;", 10, len("99999"), hoverPermValue("Table 99999", "r"))
+}
+
+func TestHoverPropertyPageAndRunObjectRefs(t *testing.T) {
+	dir := hoverPropWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+
+	text := hoverPropCodeunit("    LookupPageID=Page21;\n" +
+		"    CardPageID=21;\n" +
+		"    DrillDownPageID=\"Customer Card\";\n" +
+		"    PagePartID=Page 42;")
+	uri := "file:///C:/work/hover-prop-pages.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+	check := func(marker string, rel, n int, want string) {
+		t.Helper()
+		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
+	}
+	check("LookupPageID=Page21;", 0, len("LookupPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("LookupPageID=Page21;", 13, len("Page"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("LookupPageID=Page21;", 17, 2, hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("CardPageID=21;", 0, len("CardPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("CardPageID=21;", 11, 2, hoverObjRefValue(`Page 21 "Customer Card"`))
+	check(`DrillDownPageID="Customer Card";`, 0, len("DrillDownPageID"), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check(`DrillDownPageID="Customer Card";`, 16, len(`"Customer Card"`), hoverObjRefValue(`Page 21 "Customer Card"`))
+	check("PagePartID=Page 42;", 0, len("PagePartID"), hoverObjRefValue("Page 42"))
+	check("PagePartID=Page 42;", 11, len("Page"), hoverObjRefValue("Page 42"))
+	check("PagePartID=Page 42;", 16, 2, hoverObjRefValue("Page 42"))
+
+	text = hoverPropCodeunit("    RunObject=Codeunit 80;")
+	uri = "file:///C:/work/hover-prop-runobject.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+	check = func(marker string, rel, n int, want string) {
+		t.Helper()
+		hoverAssertAtMarker(t, srv, uri, text, enc, marker, rel, n, want)
+	}
+	check("RunObject=Codeunit 80;", 0, len("RunObject"), hoverObjRefValue(`Codeunit 80 "Sales-Post"`))
+	check("RunObject=Codeunit 80;", 10, len("Codeunit"), hoverObjRefValue(`Codeunit 80 "Sales-Post"`))
+	check("RunObject=Codeunit 80;", 19, 2, hoverObjRefValue(`Codeunit 80 "Sales-Post"`))
+
+	text = hoverPropCodeunit("    RunObject=Page 42;")
+	uri = "file:///C:/work/hover-prop-runobject-page.txt"
+	srv.documents.Open(uri, "cal", 1, text)
+	check("RunObject=Page 42;", 10, len("Page"), hoverObjRefValue("Page 42"))
+	check("RunObject=Page 42;", 15, 2, hoverObjRefValue("Page 42"))
+}
+
+func TestHoverPropertyNegativeCases(t *testing.T) {
+	dir := hoverPropWorkspace(t)
+	srv := hoverNewServer(t, dir, PositionEncodingUTF16)
+	const enc = PositionEncodingUTF16
+
+	// The trigger fixture must really contain an embedded trigger, or the
+	// trigger cases below would prove nothing.
+	if obj, err := objectfile.Parse([]byte(hoverTriggerPropsSrc)); err != nil || obj == nil || len(obj.Triggers) == 0 {
+		t.Fatalf("trigger fixture has no embedded trigger: err=%v", err)
+	}
+
+	type probe struct {
+		marker string
+		rel    int
+	}
+	cases := []struct {
+		name, uri, text string
+		probes          []probe
+	}{
+		{"CODE section", "file:///C:/work/hover-prop-code.txt", hoverPropCodeSrc, []probe{
+			{"TableNo := 81", 11}, {"TableNo := 81", 3}, {"IF TableNo=81", 3}, {"IF TableNo=81", 11},
+		}},
+		{"line comment", "file:///C:/work/hover-prop-comment.txt", hoverPropCommentSrc, []probe{
+			{"TableNo=81;", 8}, {"TableData 15=r", 10},
+		}},
+		{"CaptionML continuation", "file:///C:/work/hover-prop-caption.txt", hoverPropCaptionSrc, []probe{
+			{"CaptionML", 2}, {"TableData 15=r,", 10}, {"TableData 17=rimd;", 10},
+		}},
+		{"embedded trigger", "file:///C:/work/hover-prop-trigger.txt", hoverTriggerPropsSrc, []probe{
+			{"15=r", 0}, {"TableNo=81", 8},
+		}},
+		{"Permissions word and rights", "file:///C:/work/hover-prop-perms-end.txt", hoverPropPermsEndSrc, []probe{
+			{"Permissions=TableData", 4}, {"rimd;", 0}, {"TableData 17=rimd;", 10},
+		}},
+		{"prefix of another identifier", "file:///C:/work/hover-prop-prefix.txt", hoverPropCodeunit("    MyTableNo=81;"), []probe{
+			{"MyTableNo=81;", 10}, {"MyTableNo=81;", 2},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv.documents.Open(tc.uri, "cal", 1, tc.text)
+			for _, p := range tc.probes {
+				at := hoverNthIndex(t, tc.text, p.marker, 0) + p.rel
+				hoverAssertNil(t, hoverRequest(t, srv, tc.uri, hoverPosAt(tc.text, enc, at)), tc.name+" at "+p.marker)
+			}
+		})
+	}
+}
+
 func TestHoverEncodingsCyrillicAndBOM(t *testing.T) {
 	text := hoverEncodingSrc
 	line := 9 // "      MsgL := 'Привет'; ConfirmMsg := MsgL;"

@@ -1197,7 +1197,7 @@ func hoverCanonicalObjectType(word string) string {
 		return "Query"
 	case "xmlport":
 		return "XMLport"
-	case "table":
+	case "table", "tabledata":
 		return "Table"
 	default:
 		return word
@@ -1628,104 +1628,33 @@ func hoverSchemaForObjectRef(doc *docSemantic, objType string, id int, name stri
 	return nil
 }
 
+// hoverPropertyObjectAt hovers object references in metadata properties such as
+// TableNo, RunObject and Permissions= (see property_refs.go).
 func hoverPropertyObjectAt(doc *docSemantic, offset int) *Hover {
-	ls, le := hoverLineBounds(doc.Raw, offset)
-	line := doc.Raw[ls:le]
-	lower := strings.ToLower(line)
-	// SourceTable=36 / TableNo=36
-	for _, kw := range []string{"sourcetable", "tableno"} {
-		for search := 0; ; {
-			idx := strings.Index(lower[search:], kw)
-			if idx < 0 {
-				break
-			}
-			idx += search
-			pos := idx + len(kw)
-			pos = hoverSkipSpaces(line, pos)
-			if pos < len(line) && line[pos] == '=' {
-				pos++
-				pos = hoverSkipSpaces(line, pos)
-				if s, e, id, ok := hoverReadDigits(line, pos); ok {
-					if offset >= ls+s && offset < ls+e {
-						return hoverMakeObjectHover(doc, "Table", "Table", id, "", ls+s, ls+e)
-					}
-				}
-			}
-			search = idx + len(kw)
-			if search >= len(line) {
-				break
-			}
-		}
+	ref, ok := resolvePropertyObjectRefAt(doc, offset)
+	if !ok {
+		return nil
 	}
-	// DataItemTable=Table50100 / DataItemTable=50100 / DataItemTable="Customer"
-	for search := 0; ; {
-		idx := strings.Index(lower[search:], "dataitemtable")
-		if idx < 0 {
-			break
-		}
-		idx += search
-		pos := idx + len("dataitemtable")
-		pos = hoverSkipSpaces(line, pos)
-		if pos < len(line) && line[pos] == '=' {
-			pos++
-			pos = hoverSkipSpaces(line, pos)
-			// Optional "Table" prefix.
-			rest := line[pos:]
-			if len(rest) > 5 && strings.EqualFold(rest[:5], "Table") {
-				after := pos + 5
-				if after < len(line) && (line[after] >= '0' && line[after] <= '9' || line[after] == ' ') {
-					after = hoverSkipSpaces(line, after)
-					if s, e, id, ok := hoverReadDigits(line, after); ok && offset >= ls+s && offset < ls+e {
-						return hoverMakeObjectHover(doc, "Table", "Table", id, "", ls+s, ls+e)
-					}
-				}
-			}
-			if s, e, id, ok := hoverReadDigits(line, pos); ok && offset >= ls+s && offset < ls+e {
-				return hoverMakeObjectHover(doc, "Table", "Table", id, "", ls+s, ls+e)
-			}
-			if pos < len(line) && line[pos] == '"' {
-				end := pos + 1
-				for end < len(line) && line[end] != '"' {
-					end++
-				}
-				if end < len(line) {
-					end++
-					if offset >= ls+pos && offset < ls+end {
-						name := strings.ReplaceAll(line[pos+1:end-1], `""`, `"`)
-						id := hoverLookupObjectIDByName(doc, "Table", name)
-						return hoverMakeObjectHover(doc, "Table", "Table", id, name, ls+pos, ls+end)
-					}
-				}
-			}
-		}
-		search = idx + len("dataitemtable")
-		if search >= len(line) {
-			break
-		}
+	id := ref.id
+	if id == 0 && ref.name != "" {
+		id = hoverLookupObjectIDByName(doc, ref.canonType, ref.name)
 	}
-	return nil
+	if ref.permissions != "" {
+		return hoverPermissionObjectHover(doc, ref, id)
+	}
+	return hoverMakeObjectHover(doc, ref.sourceWord, ref.canonType, id, ref.name, ref.spanStart, ref.spanEnd)
 }
 
-func hoverSkipSpaces(s string, pos int) int {
-	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
-		pos++
+func hoverPermissionObjectHover(doc *docSemantic, ref propertyObjectRef, id int) *Hover {
+	disp := hoverObjectDisplay(doc, hoverTypeDisplayWord(ref.sourceWord), id, ref.name)
+	canon := hoverObjectDisplay(doc, ref.canonType, id, ref.name)
+	var b strings.Builder
+	b.WriteString(hoverCodeBlock(disp))
+	b.WriteString(fmt.Sprintf("**object reference** · permissions `%s`", ref.permissions))
+	if canon != disp {
+		b.WriteString(fmt.Sprintf(" · `%s`", canon))
 	}
-	return pos
-}
-
-func hoverReadDigits(s string, pos int) (int, int, int, bool) {
-	start := pos
-	for pos < len(s) && s[pos] >= '0' && s[pos] <= '9' {
-		pos++
-	}
-	if pos == start {
-		return 0, 0, 0, false
-	}
-	id, err := strconv.Atoi(s[start:pos])
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	return start, pos, id, true
+	return hoverMakeHover(doc, b.String(), ref.spanStart, ref.spanEnd)
 }
 
 func hoverHeaderObjectAt(doc *docSemantic, offset int) *Hover {

@@ -3,7 +3,6 @@ package lsp
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,8 +32,6 @@ type navObjectRef struct {
 	id      int
 	name    string
 }
-
-var navPropertyTableRe = regexp.MustCompile(`^\s*(?:SourceTable|TableNo)\s*=\s*(?:Table)?(\d+)\s*;`)
 
 // registerNavigation wires textDocument/definition and textDocument/references.
 func (s *Server) registerNavigation() {
@@ -109,7 +106,7 @@ func navDefinitionCandidate(doc *docSemantic, off int) (Location, bool) {
 			return loc, true
 		}
 	}
-	if loc, ok := navPropertyTableLocation(doc, off); ok {
+	if loc, ok := navPropertyObjectLocation(doc, off); ok {
 		return loc, true
 	}
 	return navDeclLocation(doc, navSymbolAt(doc, off))
@@ -391,33 +388,14 @@ func navTokenAt(toks []cal.Token, off int) int {
 	return -1
 }
 
-// navPropertyTableLocation resolves `SourceTable=Table18;` and `TableNo=36;`
-// lines in the PROPERTIES section to the table header.
-func navPropertyTableLocation(doc *docSemantic, off int) (Location, bool) {
-	inProps := false
-	for _, sec := range doc.Obj.Sections {
-		if sec.Name == "PROPERTIES" && sec.BodyStart <= off && off < sec.BodyEnd {
-			inProps = true
-			break
-		}
-	}
-	if !inProps {
-		return Location{}, false
-	}
-	lineStart := strings.LastIndexByte(doc.Raw[:off], '\n') + 1
-	lineEnd := len(doc.Raw)
-	if i := strings.IndexByte(doc.Raw[off:], '\n'); i >= 0 {
-		lineEnd = off + i
-	}
-	m := navPropertyTableRe.FindStringSubmatch(doc.Raw[lineStart:lineEnd])
-	if m == nil {
-		return Location{}, false
-	}
-	ref, ok := navIDRef("Table", m[1])
+// navPropertyObjectLocation resolves object references in metadata properties
+// (TableNo, SourceTable, Permissions=, RunObject, ...) to the target OBJECT header.
+func navPropertyObjectLocation(doc *docSemantic, off int) (Location, bool) {
+	ref, ok := resolvePropertyObjectRefAt(doc, off)
 	if !ok {
 		return Location{}, false
 	}
-	return navObjectLocation(doc, ref)
+	return navObjectLocation(doc, navObjectRef{objType: ref.canonType, id: ref.id, name: ref.name})
 }
 
 // navObjectLocation returns the OBJECT header of the referenced object.
