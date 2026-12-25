@@ -575,6 +575,12 @@ func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 		target := c.resolveDocTarget(snap)
 		if target.validObject && target.configured {
 			configured = append(configured, snap.URI)
+		} else {
+			c.notifyStatus(NavObjectStatusNotification{
+				URI:        snap.URI,
+				Configured: false,
+				State:      "offline",
+			})
 		}
 	}
 	if len(configured) == 0 {
@@ -996,6 +1002,7 @@ func (c *NavStatusController) startLazyExport(target navDocTarget, hashKey navHa
 
 	go func() {
 		defer c.wg.Done()
+		var completed bool
 		defer func() {
 			cancel()
 			c.mu.Lock()
@@ -1004,7 +1011,24 @@ func (c *NavStatusController) startLazyExport(target navDocTarget, hashKey navHa
 				c.exportActive = false
 				c.exportURI = ""
 			}
+			var resetNotif *NavObjectStatusNotification
+			if !completed && !c.stopped {
+				if st := c.docStates[target.key]; st != nil &&
+					st.status != nil &&
+					st.objKey == target.objKey &&
+					normalizeRowVersion(st.status.RowVersion) == hashKey.rowVersion &&
+					st.notification.SyncState == "checking" {
+					notif := st.notification
+					notif.SyncState = "unknown"
+					st.notification = notif
+					resetNotif = &notif
+				}
+			}
 			c.mu.Unlock()
+			if resetNotif != nil {
+				c.notifyStatus(*resetNotif)
+				c.srv.RefreshCodeLenses()
+			}
 		}()
 
 		release, err := c.srv.finsql.AcquireOpSem(expCtx)
@@ -1021,15 +1045,18 @@ func (c *NavStatusController) startLazyExport(target navDocTarget, hashKey navHa
 			return
 		}
 		if err != nil {
+			completed = true
 			c.handleExportFailure(target, hashKey, err)
 			return
 		}
 		dbHash, err := finsql.NormalizedObjectHash(exported)
 		if err != nil {
+			completed = true
 			c.handleExportFailure(target, hashKey, err)
 			return
 		}
 
+		completed = true
 		c.saveHash(target.baseDir, hashKey, dbHash)
 		c.publishUpdatedSync(target, hashKey, dbHash)
 	}()
