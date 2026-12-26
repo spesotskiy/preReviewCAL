@@ -94,18 +94,29 @@ func typed[A any](fn func(context.Context, *host, A) (any, error)) func(context.
 			d := json.NewDecoder(bytes.NewReader(args))
 			d.DisallowUnknownFields()
 			if err := d.Decode(&a); err != nil {
-				return nil, h.invalid(i18n.MsgNavMCPBadArguments, err.Error())
+				return nil, h.invalid(i18n.MsgNavMCPBadArguments, h.decodeDetail(err))
 			}
 		}
 		return fn(ctx, h, a)
 	}
 }
 
+// decodeDetail describes a decoding failure in the host language. The standard
+// library text is English, so only the offending field name is kept from it.
+func (h *host) decodeDetail(err error) string {
+	if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+		return i18n.Format(h.t.lang, i18n.MsgNavMCPUnknownField, field)
+	}
+	return i18n.Format(h.t.lang, i18n.MsgNavMCPMalformedArgs)
+}
+
 type none struct{}
 
+// pageArgs uses a pointer for limit so that an omitted limit takes the default,
+// while an explicit 0 is an invalid value.
 type pageArgs struct {
 	Cursor string `json:"cursor"`
-	Limit  int    `json:"limit"`
+	Limit  *int   `json:"limit"`
 }
 
 type keyArg struct {
@@ -141,11 +152,11 @@ type opIDArgs struct {
 
 type diagArgs struct {
 	OperationID string `json:"operationId"`
-	Limit       int    `json:"limit"`
+	Limit       *int   `json:"limit"`
 }
 
 type historyArgs struct {
-	Limit int `json:"limit"`
+	Limit *int `json:"limit"`
 }
 
 func getStatus(ctx context.Context, h *host, _ none) (any, error) {
@@ -154,6 +165,9 @@ func getStatus(ctx context.Context, h *host, _ none) (any, error) {
 
 func listFor(req navsync.Request) func(context.Context, *host, pageArgs) (any, error) {
 	return func(ctx context.Context, h *host, a pageArgs) (any, error) {
+		if _, _, err := h.pageRange(a, bigTotal); err != nil {
+			return nil, err
+		}
 		p, err := h.core.List(ctx, req)
 		if err != nil {
 			return nil, err
@@ -163,6 +177,9 @@ func listFor(req navsync.Request) func(context.Context, *host, pageArgs) (any, e
 }
 
 func compareBranch(ctx context.Context, h *host, a pageArgs) (any, error) {
+	if _, _, err := h.pageRange(a, bigTotal); err != nil {
+		return nil, err
+	}
 	p, err := h.core.Plan(ctx, navsync.Request{Mode: navsync.Compare, AllEligible: true})
 	if err != nil {
 		return nil, err
@@ -172,8 +189,8 @@ func compareBranch(ctx context.Context, h *host, a pageArgs) (any, error) {
 
 func planSync(ctx context.Context, h *host, a planArgs) (any, error) {
 	if a.PlanID != "" {
-		if a.Mode != "" || len(a.Keys) > 0 || a.AllEligible {
-			return nil, h.invalid(i18n.MsgNavMCPBadArguments, "planId cannot be combined with a new selection")
+		if a.Mode != "" || len(a.Keys) > 0 || a.AllEligible || a.Modified != nil || a.RestoreModified != nil || len(a.Resolve) > 0 || a.BackupID != "" {
+			return nil, h.invalid(i18n.MsgNavMCPBadArguments, i18n.Format(h.t.lang, i18n.MsgNavMCPPlanIDConflict))
 		}
 		if !validID(a.PlanID) {
 			return nil, h.invalid(i18n.MsgNavMCPBadArguments, "planId")
@@ -202,8 +219,12 @@ func planSync(ctx context.Context, h *host, a planArgs) (any, error) {
 		Resolve:         keyList(a.Resolve),
 		BackupID:        a.BackupID,
 	}
+	var targets map[string]bool
+	if a.Mode == navsync.Backup {
+		targets = h.backupTargets(a.BackupID)
+	}
 	var p navsync.Plan
-	err := h.withMode(a.Mode, func() error {
+	err := h.withMode(a.Mode, targets, func() error {
 		var e error
 		p, e = h.core.Plan(ctx, req)
 		return e
@@ -238,17 +259,20 @@ func (h *host) apply(ctx context.Context, id string, compile bool) (any, error) 
 		return nil, h.invalid(i18n.MsgNavMCPCompileOnly)
 	}
 	if !compile && isCompile {
+		if h.t.access < navsync.WriteAccess {
+			return nil, h.codeErr(i18n.NavSyncCodeAccessDenied)
+		}
 		return nil, h.invalid(i18n.MsgNavMCPUseCompileTool)
 	}
 	if !h.t.allowOverwrite {
 		for _, a := range p.Actions {
-			if a.Selected && a.Action == "export" && a.Path != "" && h.workspacePathTaken(a.Path) {
+			if a.Action == "export" && a.Path != "" && (a.Selected || a.Code == i18n.NavSyncCodeUnsavedDocument) && h.workspacePathTaken(a.Path) {
 				return nil, h.toolErr(codeOverwriteDenied, i18n.MsgNavMCPOverwriteDenied)
 			}
 		}
 	}
 	var res navsync.Result
-	err = h.withMode(p.Request.Mode, func() error {
+	err = h.withMode(p.Request.Mode, h.applyTargets(p), func() error {
 		var e error
 		res, e = h.core.Apply(ctx, id)
 		return e
@@ -259,13 +283,13 @@ func (h *host) apply(ctx context.Context, id string, compile bool) (any, error) 
 			switch {
 			case ne.Code == i18n.NavSyncCodeApprovalRequired:
 				return nil, h.toolErr(ne.Code, i18n.MsgNavMCPApprovalHint, id, id)
-			case ne.Code == i18n.NavSyncCodeUnsavedDocument && fileWriteModes[p.Request.Mode]:
+			case ne.Code == i18n.NavSyncCodeUnsavedDocument && (fileWriteModes[p.Request.Mode] || p.Request.Mode == navsync.Backup):
 				return nil, h.toolErr(codeOverwriteDenied, i18n.MsgNavMCPOverwriteDenied)
 			}
 		}
 		return nil, err
 	}
-	return viewOperation(res), nil
+	return h.viewOperation(res), nil
 }
 
 func getOperation(ctx context.Context, h *host, a opIDArgs) (any, error) {
@@ -276,16 +300,16 @@ func getOperation(ctx context.Context, h *host, a opIDArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return viewOperation(r), nil
+	return h.viewOperation(r), nil
 }
 
 func getDiagnostics(ctx context.Context, h *host, a diagArgs) (any, error) {
 	if !validID(a.OperationID) {
 		return nil, h.invalid(i18n.MsgNavMCPBadArguments, "operationId")
 	}
-	limit := a.Limit
-	if limit == 0 {
-		limit = defaultPage
+	limit := defaultPage
+	if a.Limit != nil {
+		limit = *a.Limit
 	}
 	if limit < 1 || limit > maxDiagnostics {
 		return nil, h.invalid(i18n.MsgNavMCPBadArguments, "limit")
@@ -309,9 +333,9 @@ func getDiagnostics(ctx context.Context, h *host, a diagArgs) (any, error) {
 }
 
 func getHistory(ctx context.Context, h *host, a historyArgs) (any, error) {
-	limit := a.Limit
-	if limit == 0 {
-		limit = 20
+	limit := 20
+	if a.Limit != nil {
+		limit = *a.Limit
 	}
 	if limit < 1 || limit > 100 {
 		return nil, h.invalid(i18n.MsgNavMCPBadArguments, "limit")
@@ -347,7 +371,7 @@ func getObject(ctx context.Context, h *host, a objectArgs) (any, error) {
 	return objectView{Key: key, Path: d.Path, Source: a.Source, Size: len(text), Truncated: truncated, Text: clipped}, nil
 }
 
-func diffObject(ctx context.Context, h *host, a objectArgs) (any, error) {
+func diffObject(ctx context.Context, h *host, a keyArg) (any, error) {
 	key := finsql.ObjectKey{Type: a.Type, ID: a.ID}
 	d, err := h.core.DiffObject(ctx, key, "")
 	if err != nil {
@@ -380,9 +404,9 @@ func diffObject(ctx context.Context, h *host, a objectArgs) (any, error) {
 
 // pageRange validates a page request against total and returns [start, end).
 func (h *host) pageRange(a pageArgs, total int) (int, int, error) {
-	limit, start := a.Limit, 0
-	if limit == 0 {
-		limit = defaultPage
+	limit, start := defaultPage, 0
+	if a.Limit != nil {
+		limit = *a.Limit
 	}
 	if a.Cursor != "" {
 		n, err := strconv.Atoi(a.Cursor)
@@ -404,16 +428,19 @@ func (h *host) viewPlan(p navsync.Plan, page pageArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	v := planView{Status: p.Status, PlanID: p.PlanID, Mode: p.Request.Mode, CanApply: p.CanApply, Total: len(p.Actions), Counts: map[string]int{}, Actions: []navsync.Action{}}
+	v := planView{Status: p.Status, PlanID: p.PlanID, Mode: p.Request.Mode, Total: len(p.Actions), Counts: map[string]int{}, Actions: []navsync.Action{}}
 	if !p.Expires.IsZero() {
 		t := p.Expires.UTC()
 		v.Expires = &t
 	}
-	file := fileWriteModes[p.Request.Mode]
+	// A plan that would replace an existing file is not applicable while the
+	// launch forbids overwrites, even when other actions are ready.
+	denied := false
 	for i, a := range p.Actions {
-		if file && a.Code == i18n.NavSyncCodeUnsavedDocument {
+		if a.Code == i18n.NavSyncCodeUnsavedDocument && (fileWriteModes[p.Request.Mode] || a.Action == "export") {
 			a.Code = codeOverwriteDenied
 			a.Message = i18n.Format(h.t.lang, i18n.MsgNavMCPOverwriteDenied)
+			denied = true
 		}
 		code := a.Code
 		if code == "" {
@@ -424,18 +451,23 @@ func (h *host) viewPlan(p navsync.Plan, page pageArgs) (any, error) {
 			v.Actions = append(v.Actions, a)
 		}
 	}
+	v.CanApply = p.CanApply && !denied
 	if end < len(p.Actions) {
 		v.NextCursor = strconv.Itoa(end)
 	}
 	return v, nil
 }
 
-func viewOperation(r navsync.Result) operationView {
+func (h *host) viewOperation(r navsync.Result) operationView {
 	v := operationView{Result: r, Steps: []stepView{}}
 	for i, s := range r.Steps {
 		if i == maxSteps {
 			v.StepsTruncated = true
 			break
+		}
+		if s.Code == i18n.NavSyncCodeUnsavedDocument && (fileWriteModes[r.Mode] || s.Action == "export") {
+			s.Code = codeOverwriteDenied
+			s.Message = i18n.Format(h.t.lang, i18n.MsgNavMCPOverwriteDenied)
 		}
 		v.Steps = append(v.Steps, stepView{Step: s, Diagnostics: len(s.Diagnostics)})
 	}
@@ -529,7 +561,7 @@ func splitLines(s string) []string {
 	if s == "" {
 		return nil
 	}
-	return strings.Split(strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\r\n", "\n"), "\n")
+	return strings.Split(strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n"), "\n")
 }
 
 func contains(list []string, v string) bool {

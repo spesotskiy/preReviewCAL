@@ -17,8 +17,9 @@ import (
 
 const codeOverwriteDenied = "OVERWRITE_DENIED"
 
-// fileWriteModes are the plan modes that replace worktree files. The guard
-// refuses existing targets in them unless the host allowed overwrites.
+// fileWriteModes are the plan modes that replace every existing worktree file
+// they touch. restoreBackup is not here: it replaces only its export targets,
+// which are guarded by path, so DB-only restores are not blocked.
 var fileWriteModes = map[string]bool{
 	navsync.Export:     true,
 	navsync.Changed:    true,
@@ -36,18 +37,24 @@ type host struct {
 	sem       chan struct{}
 	notify    func(method string, params any)
 
-	writeGuard bool
+	// guardAll vetoes every existing target. guardPaths vetoes only the listed
+	// pathKey values. Both are set by withMode for one operation.
+	guardAll   bool
+	guardPaths map[string]bool
 	progressTo json.RawMessage
 	progressN  int
 }
 
-// guard is the navsync file guard. It vetoes replacing an existing file during
-// export-type plans unless the trusted launch option allows overwrites.
+// guard is the navsync file guard. It vetoes replacing an existing file when the
+// operation writes that file, unless the trusted launch option allows overwrites.
 func (h *host) guard(path string) error {
-	if !h.writeGuard || h.t.allowOverwrite || !pathTaken(path) {
+	if h.t.allowOverwrite || !pathTaken(path) {
 		return nil
 	}
-	return errOverwriteDenied
+	if h.guardAll || h.guardPaths[pathKey(path)] {
+		return errOverwriteDenied
+	}
+	return nil
 }
 
 func (h *host) authorize(p navsync.Plan) bool {
@@ -80,12 +87,53 @@ func (h *host) exclusive(ctx context.Context, token json.RawMessage, fn func() e
 	return fn()
 }
 
-// withMode sets the write guard for the plan mode while fn runs.
-func (h *host) withMode(mode string, fn func() error) error {
-	prev := h.writeGuard
-	h.writeGuard = fileWriteModes[mode]
-	defer func() { h.writeGuard = prev }()
+// withMode sets the write guard for one operation while fn runs. The mode
+// decides whether every existing target is vetoed; paths lists the extra
+// targets that are vetoed (the export targets of a restoreBackup).
+func (h *host) withMode(mode string, paths map[string]bool, fn func() error) error {
+	prevAll, prevPaths := h.guardAll, h.guardPaths
+	h.guardAll, h.guardPaths = fileWriteModes[mode], paths
+	defer func() { h.guardAll, h.guardPaths = prevAll, prevPaths }()
 	return fn()
+}
+
+// exportPaths returns the guard keys of the workspace files at the relative
+// slash paths rel.
+func (h *host) exportPaths(rel []string) map[string]bool {
+	set := make(map[string]bool, len(rel))
+	for _, p := range rel {
+		if p != "" {
+			set[pathKey(filepath.Join(h.t.workspace, filepath.FromSlash(p)))] = true
+		}
+	}
+	return set
+}
+
+// backupTargets collects the export targets of a backup operation. Only these
+// files may be replaced by restoreBackup; the other restored objects are DB-only.
+func (h *host) backupTargets(backupID string) map[string]bool {
+	op, err := h.core.Operation(backupID)
+	if err != nil {
+		return nil
+	}
+	var rel []string
+	for _, s := range op.Steps {
+		if s.Action == "export" {
+			rel = append(rel, s.Path)
+		}
+	}
+	return h.exportPaths(rel)
+}
+
+// applyTargets collects the export targets of a saved plan for the lock-time guard.
+func (h *host) applyTargets(p navsync.Plan) map[string]bool {
+	var rel []string
+	for _, a := range p.Actions {
+		if a.Action == "export" {
+			rel = append(rel, a.Path)
+		}
+	}
+	return h.exportPaths(rel)
 }
 
 type toolError struct {
@@ -96,6 +144,11 @@ func (e *toolError) Error() string { return e.code + ": " + e.msg }
 
 func (h *host) toolErr(code, key string, args ...any) error {
 	return &toolError{code: code, msg: i18n.Format(h.t.lang, key, args...)}
+}
+
+// codeErr is a tool error whose text is the standard message of a NAV Sync code.
+func (h *host) codeErr(code string) error {
+	return &toolError{code: code, msg: i18n.NavSyncMessage(h.t.lang, code)}
 }
 
 func (h *host) invalid(key string, args ...any) error {

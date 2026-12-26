@@ -36,6 +36,7 @@ type fakeCore struct {
 	mu      sync.Mutex
 	calls   []string
 	plans   map[string]navsync.Plan
+	ops     map[string]navsync.Result
 	list    navsync.Plan
 	result  navsync.Result
 	history []navsync.Result
@@ -44,6 +45,7 @@ type fakeCore struct {
 	applyErr error
 	opErr    error
 	onPlan   func(context.Context) error
+	onApply  func(context.Context) error
 }
 
 var _ core = (*fakeCore)(nil)
@@ -86,8 +88,13 @@ func (f *fakeCore) Plan(ctx context.Context, r navsync.Request) (navsync.Plan, e
 	return f.list, nil
 }
 
-func (f *fakeCore) Apply(_ context.Context, id string) (navsync.Result, error) {
+func (f *fakeCore) Apply(ctx context.Context, id string) (navsync.Result, error) {
 	f.record("Apply:" + id)
+	if f.onApply != nil {
+		if err := f.onApply(ctx); err != nil {
+			return navsync.Result{}, err
+		}
+	}
 	return f.result, f.applyErr
 }
 
@@ -105,7 +112,10 @@ func (f *fakeCore) Operation(id string) (navsync.Result, error) {
 	if f.opErr != nil {
 		return navsync.Result{}, f.opErr
 	}
-	return f.result, nil
+	if r, ok := f.ops[id]; ok {
+		return r, nil
+	}
+	return navsync.Result{}, &navsync.Error{Code: "NOT_FOUND", Message: "not found"}
 }
 
 func (f *fakeCore) History(int) ([]navsync.Result, error) {

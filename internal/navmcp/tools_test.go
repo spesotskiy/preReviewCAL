@@ -134,7 +134,7 @@ func TestGuardOnlyVetoesReplacementInExportModes(t *testing.T) {
 	if err := h.guard(existing); err != nil {
 		t.Fatal("guard outside file modes must not veto")
 	}
-	_ = h.withMode(navsync.Export, func() error {
+	_ = h.withMode(navsync.Export, nil, func() error {
 		if h.guard(existing) == nil {
 			t.Error("export must not replace an existing file")
 		}
@@ -143,14 +143,14 @@ func TestGuardOnlyVetoesReplacementInExportModes(t *testing.T) {
 		}
 		return nil
 	})
-	_ = h.withMode(navsync.Import, func() error {
+	_ = h.withMode(navsync.Import, nil, func() error {
 		if err := h.guard(existing); err != nil {
 			t.Errorf("import reads files and must not be vetoed: %v", err)
 		}
 		return nil
 	})
 	h.t.allowOverwrite = true
-	_ = h.withMode(navsync.Export, func() error {
+	_ = h.withMode(navsync.Export, nil, func() error {
 		if err := h.guard(existing); err != nil {
 			t.Errorf("--allow-overwrite must lift the veto: %v", err)
 		}

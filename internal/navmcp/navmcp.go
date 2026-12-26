@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
@@ -90,19 +93,57 @@ func Run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 
 type launch struct {
 	workspace, configPath, access, approvePlan string
-	allowOverwrite                             bool
+	allowOverwrite, approvePlanSet, help       bool
 }
 
+// knownFlags never serve as the value of another flag, so a missing value
+// is reported instead of swallowing the next flag.
+var knownFlags = []string{"--workspace", "--config", "--access", "--approve-plan", "--allow-overwrite", "--help", "-h"}
+
+func isKnownFlag(arg string) bool {
+	name, _, _ := strings.Cut(arg, "=")
+	for _, f := range knownFlags {
+		if name == f {
+			return true
+		}
+	}
+	return false
+}
+
+// parseArgs reads the launch arguments. Each flag may appear once, with its
+// value either in the next argument or after "=".
 func parseArgs(args []string) (launch, error) {
 	l := launch{access: "readOnly"}
+	seen := map[string]bool{}
+	bad := func(flag string) error {
+		return fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPBadFlag, flag)
+	}
 	for i := 0; i < len(args); i++ {
-		flag := args[i]
-		if flag == "--allow-overwrite" {
-			l.allowOverwrite = true
+		name, value, hasValue := args[i], "", false
+		if strings.HasPrefix(name, "--") {
+			if n, v, ok := strings.Cut(name, "="); ok {
+				name, value, hasValue = n, v, true
+			}
+		}
+		if name == "-h" || name == "--help" {
+			if hasValue {
+				return l, bad(args[i])
+			}
+			l.help = true
 			continue
 		}
+		if seen[name] {
+			return l, fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPDuplicateFlag, name)
+		}
+		seen[name] = true
 		var dst *string
-		switch flag {
+		switch name {
+		case "--allow-overwrite":
+			if hasValue {
+				return l, bad(args[i])
+			}
+			l.allowOverwrite = true
+			continue
 		case "--workspace":
 			dst = &l.workspace
 		case "--config":
@@ -111,14 +152,25 @@ func parseArgs(args []string) (launch, error) {
 			dst = &l.access
 		case "--approve-plan":
 			dst = &l.approvePlan
+			l.approvePlanSet = true
 		default:
-			return l, fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPBadFlag, flag)
+			return l, bad(args[i])
 		}
-		if i+1 >= len(args) {
-			return l, fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPBadFlag, flag)
+		if !hasValue {
+			if i+1 >= len(args) || isKnownFlag(args[i+1]) {
+				return l, bad(name)
+			}
+			i++
+			value = args[i]
 		}
-		i++
-		*dst = args[i]
+		*dst = value
+	}
+	if l.approvePlanSet {
+		for _, f := range []string{"--access", "--allow-overwrite"} {
+			if seen[f] {
+				return l, fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPFlagConflict, f)
+			}
+		}
 	}
 	return l, nil
 }
@@ -127,6 +179,13 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	l, err := parseArgs(args)
 	if err != nil {
 		return err
+	}
+	if l.help {
+		fmt.Fprintln(out, i18n.Format(i18n.DefaultLang, i18n.MsgNavMCPUsage))
+		return nil
+	}
+	if l.approvePlanSet && !validID(l.approvePlan) {
+		return fail(i18n.DefaultLang, ExitUsage, i18n.MsgNavMCPBadFlag, "--approve-plan")
 	}
 	for _, name := range envOverrides {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
@@ -141,13 +200,17 @@ func run(ctx context.Context, args []string, in io.Reader, out, stderr io.Writer
 	if err != nil {
 		return err
 	}
-	if l.approvePlan != "" {
-		if !validID(l.approvePlan) {
-			return fail(t.lang, ExitUsage, i18n.MsgNavMCPBadFlag, "--approve-plan")
-		}
+	if l.approvePlanSet {
 		return approve(h.core, h.approvals, l.approvePlan, in, stderr, t.lang, isTerminal(in))
 	}
-	return serve(ctx, h, in, out)
+	// Interrupts cancel in-flight NAV work. The approval prompt keeps the
+	// default behavior so that Ctrl+C still ends it.
+	sctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := serve(sctx, h, in, out); err != nil {
+		return fail(t.lang, ExitFailed, i18n.MsgNavMCPInternal)
+	}
+	return nil
 }
 
 // trust holds the settings that the host fixed at launch.
@@ -167,7 +230,7 @@ func resolve(l launch) (trust, error) {
 	if !ok {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadAccess)
 	}
-	if !filepath.IsAbs(l.workspace) {
+	if devicePath(l.workspace) || !filepath.IsAbs(l.workspace) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadWorkspace)
 	}
 	ws, err := realPath(l.workspace)
@@ -181,7 +244,7 @@ func resolve(l launch) (trust, error) {
 	if rootReal, err := realPath(root); err != nil || rootReal != ws {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadWorkspace)
 	}
-	if !filepath.IsAbs(l.configPath) {
+	if devicePath(l.configPath) || !filepath.IsAbs(l.configPath) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadConfig)
 	}
 	cfgPath, err := realPath(l.configPath)
@@ -196,16 +259,37 @@ func resolve(l launch) (trust, error) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadConfig)
 	}
 	lang = i18n.Normalize(cfg.Language)
+	if devicePath(cfg.Finsql.Path) || !filepath.IsAbs(cfg.Finsql.Path) {
+		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadFinsqlPath)
+	}
 	exe, err := realPath(cfg.Finsql.Path)
-	if !filepath.IsAbs(cfg.Finsql.Path) || err != nil || insideDir(ws, exe) || !isRegularFile(exe) {
+	if err != nil || insideDir(ws, exe) || !isRegularFile(exe) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadFinsqlPath)
 	}
 	cfg.Finsql.Path = exe
+	// The expected directory is checked before navlock.DataDir creates it, so
+	// a link that points into the workspace never gets files written there.
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return trust{}, fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
+	}
+	expected := filepath.Join(base, "prereviewcal", "navsync", "v1")
+	canonical, err := canonicalPath(expected)
+	if err != nil || devicePath(canonical) {
+		return trust{}, fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
+	}
+	if insideDir(ws, canonical) {
+		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPDataInWorkspace)
+	}
 	dataDir, err := navlock.DataDir()
 	if err != nil {
 		return trust{}, fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
 	}
-	if insideDir(ws, dataDir) {
+	dataReal, err := realPath(dataDir)
+	if err != nil || devicePath(dataReal) {
+		return trust{}, fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
+	}
+	if insideDir(ws, dataReal) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPDataInWorkspace)
 	}
 	return trust{
@@ -214,7 +298,7 @@ func resolve(l launch) (trust, error) {
 		cfg:            cfg,
 		access:         access,
 		allowOverwrite: l.allowOverwrite,
-		dataDir:        dataDir,
+		dataDir:        dataReal,
 	}, nil
 }
 
@@ -249,7 +333,33 @@ func realPath(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.EvalSymlinks(abs)
+	return resolveLinks(abs)
+}
+
+// canonicalPath resolves links in the longest existing prefix of p and appends
+// the missing rest unchanged. Unlike realPath, it works for a directory that has
+// not been created yet.
+func canonicalPath(p string) (string, error) {
+	cur, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	rest := ""
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			real, err := resolveLinks(cur)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(real, rest), nil
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", errors.New("no existing ancestor")
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 func isRegularFile(p string) bool {
@@ -257,8 +367,67 @@ func isRegularFile(p string) bool {
 	return err == nil && st.Mode().IsRegular()
 }
 
-// insideDir reports whether p is root itself or below it.
+// devicePath reports a Windows device or extended-length prefix. Such paths
+// bypass the normal name rules, so they are refused rather than normalized.
+func devicePath(p string) bool {
+	p = strings.ReplaceAll(p, "/", `\`)
+	for _, prefix := range []string{`\\?\`, `\\.\`, `\??\`} {
+		if strings.HasPrefix(p, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// insideDir reports whether p is root itself or below it. Both paths are first
+// compared as written, then in resolved form, so that symbolic links, junctions
+// and 8.3 short names that lead into root count as inside. The ancestors of the
+// resolved path are also compared by file identity. Anything that cannot be
+// resolved is reported as inside, which fails closed.
 func insideDir(root, p string) bool {
-	rel, err := filepath.Rel(root, p)
+	if within(root, p) {
+		return true
+	}
+	resolved, err := canonicalPath(p)
+	if err != nil {
+		return true
+	}
+	rootResolved, err := canonicalPath(root)
+	if err != nil {
+		return true
+	}
+	if within(rootResolved, resolved) {
+		return true
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return true
+	}
+	for dir := resolved; ; {
+		if info, err := os.Stat(dir); err == nil && os.SameFile(info, rootInfo) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// within is the lexical part of insideDir. Comparison is case-insensitive on
+// Windows.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(pathKey(root), pathKey(p))
 	return err == nil && filepath.IsLocal(rel)
+}
+
+// pathKey is the comparison form of a path: cleaned, and case-folded on
+// Windows where file names are case-insensitive.
+func pathKey(p string) string {
+	p = filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+	}
+	return p
 }
