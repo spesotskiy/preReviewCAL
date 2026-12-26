@@ -221,11 +221,11 @@ var pipelinePasses = []passSpec{
 		Incremental: incPreserveCached,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runHardcodedTextConstRule(obj, c.cfg, c.fscope)
+				return runHardcodedTextConstRuleWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			_, d := runHardcodedTextConstRule(c.obj, c.cfg, c.fscope)
+			_, d := runHardcodedTextConstRuleWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass())
 			c.appendAnalyzeDiags(d)
 			return nil
 		},
@@ -236,11 +236,11 @@ var pipelinePasses = []passSpec{
 		Incremental: incPreserveCached,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runTextConstSuffixRuleMode(obj, c.cfg, c.ws, c.fscope, c.lineMap, false)
+				return runTextConstSuffixRuleModeWithCache(obj, c.cfg, c.ws, c.fscope, c.lineMap, false, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			_, d := runTextConstSuffixRuleMode(c.obj, c.cfg, c.ws, c.fscope, nil, true)
+			_, d := runTextConstSuffixRuleModeWithCache(c.obj, c.cfg, c.ws, c.fscope, nil, true, c.cacheForPass())
 			c.appendAnalyzeDiags(d)
 			return nil
 		},
@@ -282,11 +282,11 @@ var pipelinePasses = []passSpec{
 		Incremental: incPreserveCached,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runSuffixRules(obj, c.cfg, c.fscope)
+				return runSuffixRulesWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			_, d := runSuffixRules(c.obj, c.cfg, c.fscope)
+			_, d := runSuffixRulesWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass())
 			c.appendAnalyzeDiags(d)
 			return nil
 		},
@@ -297,11 +297,11 @@ var pipelinePasses = []passSpec{
 		Incremental: incPreserveCached,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runTempPrefixRuleMode(obj, c.cfg, c.ws, c.fscope, false)
+				return runTempPrefixRuleModeWithCache(obj, c.cfg, c.ws, c.fscope, false, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runTempPrefixRuleAnalyze(c.obj, c.cfg, c.ws, c.fscope))
+			c.appendAnalyzeDiags(runTempPrefixRuleAnalyzeWithCache(c.obj, c.cfg, c.ws, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -312,11 +312,11 @@ var pipelinePasses = []passSpec{
 		RunFix: func(c *passContext) error {
 			autoFix := c.cfg.AutoFixEnabled(config.RuleLocalVarOrder)
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runLocalVarOrderRule(obj, c.cfg, c.fscope, autoFix)
+				return runLocalVarOrderRuleWithCache(obj, c.cfg, c.fscope, autoFix, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runLocalVarOrderRuleAnalyze(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runLocalVarOrderRuleAnalyzeWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -326,11 +326,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runIdentifierCasingRule(obj, c.cfg, c.fscope)
+				return runIdentifierCasingRuleModeWithCache(obj, c.cfg, c.fscope, false, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runIdentifierCasingRuleAnalyze(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runIdentifierCasingRuleAnalyzeWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -340,11 +340,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runCallParensRule(obj, c.cfg, c.fscope)
+				return runCallParensRuleModeWithCache(obj, c.cfg, c.fscope, false, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runCallParensRuleAnalyze(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runCallParensRuleAnalyzeWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -354,11 +354,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runRedundantParensRule(obj, c.cfg, c.fscope)
+				return runRedundantParensRuleModeWithCache(obj, c.cfg, c.fscope, false, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runRedundantParensRuleAnalyze(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runRedundantParensRuleAnalyzeWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -488,7 +488,7 @@ var pipelinePasses = []passSpec{
 		},
 		RunAnalyze: func(c *passContext) error {
 			if c.cfg.IsRuleEnabled(config.RuleCommentedCode) {
-				c.appendAnalyzeDiags(runCommentedCodeAnalyze(c.obj, c.cfg, c.fscope))
+				c.appendAnalyzeDiags(runCommentedCodeAnalyzeWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			}
 			formatOnly := c.cfg.IsRuleEnabled(config.RuleKeywordCasing) ||
 				c.cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) ||
@@ -572,11 +572,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixCheckPass(func(obj *objectfile.ObjectFile) []Diagnostic {
-				return runStringPlaceholderCheck(obj, c.cfg, c.fscope)
+				return runStringPlaceholderCheckWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runStringPlaceholderCheck(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runStringPlaceholderCheckWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -624,11 +624,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixCheckPass(func(obj *objectfile.ObjectFile) []Diagnostic {
-				return runSetRangeFilterCheck(obj, c.cfg, c.fscope)
+				return runSetRangeFilterCheckWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runSetRangeFilterCheck(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runSetRangeFilterCheckWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -652,11 +652,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixCheckPass(func(obj *objectfile.ObjectFile) []Diagnostic {
-				return runCommitCommentCheck(obj, c.cfg, c.fscope)
+				return runCommitCommentCheckWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runCommitCommentCheck(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runCommitCommentCheckWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -680,11 +680,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixCheckPass(func(obj *objectfile.ObjectFile) []Diagnostic {
-				return runUnreachableCodeCheck(obj, c.cfg, c.fscope)
+				return runUnreachableCodeCheckWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runUnreachableCodeCheck(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runUnreachableCodeCheckWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -808,11 +808,11 @@ var pipelinePasses = []passSpec{
 		PerUnitBody: true, Incremental: incPerUnit,
 		RunFix: func(c *passContext) error {
 			return c.fixCheckPass(func(obj *objectfile.ObjectFile) []Diagnostic {
-				return runIsHandledResetCheck(obj, c.cfg, c.fscope)
+				return runIsHandledResetCheckWithCache(obj, c.cfg, c.fscope, c.cacheForPass())
 			})
 		},
 		RunAnalyze: func(c *passContext) error {
-			c.appendAnalyzeDiags(runIsHandledResetCheck(c.obj, c.cfg, c.fscope))
+			c.appendAnalyzeDiags(runIsHandledResetCheckWithCache(c.obj, c.cfg, c.fscope, c.cacheForPass()))
 			return nil
 		},
 	},
@@ -1189,6 +1189,22 @@ type passContext struct {
 
 	profile *PipelineProfile
 	curPass *PassProfile
+
+	bodyCache         *unitBodyCache
+	bodyCacheDisabled bool
+}
+
+// cacheForPass returns the per-Process unitBodyCache, creating it lazily so
+// engine entry points do not need to know about it. bodyCacheDisabled is used
+// only by parity tests to force the uncached reference path.
+func (c *passContext) cacheForPass() *unitBodyCache {
+	if c.bodyCacheDisabled {
+		return nil
+	}
+	if c.bodyCache == nil {
+		c.bodyCache = newUnitBodyCache(c)
+	}
+	return c.bodyCache
 }
 
 func (c *passContext) fixGetObj() (*objectfile.ObjectFile, error) {
@@ -1331,7 +1347,9 @@ func (c *passContext) fixCheckBodies(fn func(b *recordBodyAnalysis) []Diagnostic
 func (c *passContext) ensureBodiesFor(obj *objectfile.ObjectFile) recordBodyCache {
 	if c.analyzedObj != obj {
 		c.analyzedObj = obj
-		c.bodies = analyzeRecordBodies(obj, c.ws, c.fscope)
+		c.bodies = analyzeRecordBodiesWithCache(obj, c.ws, c.fscope, c.cacheForPass())
+	} else if cache := c.cacheForPass(); cache != nil {
+		cache.noteRecordBodiesReused(len(c.bodies))
 	}
 	return c.bodies
 }

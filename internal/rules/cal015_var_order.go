@@ -77,16 +77,28 @@ func runLocalVarOrderRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope
 	return runLocalVarOrderRuleMode(obj, cfg, fscope, autoFix, false)
 }
 
+func runLocalVarOrderRuleWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, autoFix bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runLocalVarOrderRuleModeWithCache(obj, cfg, fscope, autoFix, false, cache)
+}
+
 // runLocalVarOrderRuleAnalyze is the read-only ModeAnalyze variant of CAL015.
 // When cfg.AutoFixEnabled(CAL015) is true, diagnostics carry a structured Fix
 // reordering the VAR block in original-input coordinates; otherwise Fixes is nil.
 func runLocalVarOrderRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runLocalVarOrderRuleAnalyzeWithCache(obj, cfg, fscope, nil)
+}
+
+func runLocalVarOrderRuleAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	autoFix := cfg != nil && cfg.AutoFixEnabled(config.RuleLocalVarOrder)
-	_, diags := runLocalVarOrderRuleMode(obj, cfg, fscope, autoFix, true)
+	_, diags := runLocalVarOrderRuleModeWithCache(obj, cfg, fscope, autoFix, true, cache)
 	return diags
 }
 
-func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, autoFix, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, autoFix, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runLocalVarOrderRuleModeWithCache(obj, cfg, fscope, autoFix, analyze, nil)
+}
+
+func runLocalVarOrderRuleModeWithCache(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, autoFix, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj == nil {
 		return nil, nil
 	}
@@ -99,7 +111,7 @@ func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsco
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		edits, d := checkLocalVarOrder(obj, tr.Raw, tr.StartOffset, td.LocalVars, autoFix, analyze)
+		edits, d := checkLocalVarOrderWithCache(obj, tr.Raw, tr.StartOffset, td.LocalVars, autoFix, analyze, cache)
 		spanEdits = append(spanEdits, edits...)
 		diags = append(diags, d...)
 	}
@@ -112,7 +124,7 @@ func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsco
 				if us == nil || us.Mode != diffscope.ModeFull {
 					continue
 				}
-				edits, d := checkLocalVarOrder(obj, obj.Code.Raw, obj.Code.StartOffset, proc.LocalVars, autoFix, analyze)
+				edits, d := checkLocalVarOrderWithCache(obj, obj.Code.Raw, obj.Code.StartOffset, proc.LocalVars, autoFix, analyze, cache)
 				spanEdits = append(spanEdits, edits...)
 				diags = append(diags, d...)
 			}
@@ -127,6 +139,10 @@ func runLocalVarOrderRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fsco
 // offset. It returns at most one SpanEdit covering exactly the declaration
 // lines and at most one diagnostic for the first out-of-order declaration.
 func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *cal.VarSection, autoFix, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return checkLocalVarOrderWithCache(obj, raw, base, vs, autoFix, analyze, nil)
+}
+
+func checkLocalVarOrderWithCache(obj *objectfile.ObjectFile, raw string, base int, vs *cal.VarSection, autoFix, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	if vs == nil || len(vs.Decls) < 2 {
 		return nil, nil
 	}
@@ -163,7 +179,7 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 	// block comments and change markers (// LCG ... <<) all skip the block.
 	// The lexer keeps comment-like text inside string literals (TextConst)
 	// and quoted identifiers out of comment tokens, so those stay sortable.
-	for _, tok := range cal.Lex(raw[vs.VarWordPos:last.EndOffset]) {
+	for _, tok := range cache.tokensFor(raw[vs.VarWordPos:last.EndOffset]) {
 		if tok.IsComment() {
 			return nil, nil
 		}
@@ -172,7 +188,7 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 	sorted := make([]*cal.VarDecl, len(decls))
 	copy(sorted, decls)
 	sort.SliceStable(sorted, func(i, j int) bool {
-		return cal015TypeRank(sorted[i]) < cal015TypeRank(sorted[j])
+		return cal015TypeRankWithCache(sorted[i], cache) < cal015TypeRankWithCache(sorted[j], cache)
 	})
 
 	badIdx := -1
@@ -218,7 +234,11 @@ func checkLocalVarOrder(obj *objectfile.ObjectFile, raw string, base int, vs *ca
 
 // cal015TypeRank returns the AA0021-style group rank of a declaration.
 func cal015TypeRank(vd *cal.VarDecl) int {
-	switch strings.ToLower(cal015BaseType(vd)) {
+	return cal015TypeRankWithCache(vd, nil)
+}
+
+func cal015TypeRankWithCache(vd *cal.VarDecl, cache *unitBodyCache) int {
+	switch strings.ToLower(cal015BaseTypeWithCache(vd, cache)) {
 	case "record":
 		return cal015RankRecord
 	case "report":
@@ -234,7 +254,7 @@ func cal015TypeRank(vd *cal.VarDecl) int {
 	case "form", "dataport":
 		return cal015RankLegacyObject
 	default:
-		if cal015ComplexTypes[strings.ToLower(cal015BaseType(vd))] {
+		if cal015ComplexTypes[strings.ToLower(cal015BaseTypeWithCache(vd, cache))] {
 			return cal015RankComplex
 		}
 		return cal015RankOther
@@ -246,6 +266,10 @@ func cal015TypeRank(vd *cal.VarDecl) int {
 // BaseType; only a leading modifier mistaken for the base type (WITHEVENTS /
 // INDATASET / ARRAY) needs a rescan of TypeText.
 func cal015BaseType(vd *cal.VarDecl) string {
+	return cal015BaseTypeWithCache(vd, nil)
+}
+
+func cal015BaseTypeWithCache(vd *cal.VarDecl, cache *unitBodyCache) string {
 	bt := strings.TrimSpace(vd.BaseType)
 	if bt != "" && !strings.EqualFold(bt, "TEMPORARY") &&
 		!strings.EqualFold(bt, "WITHEVENTS") && !strings.EqualFold(bt, "INDATASET") &&
@@ -253,7 +277,7 @@ func cal015BaseType(vd *cal.VarDecl) string {
 		return bt
 	}
 	skipArray := false
-	for _, tok := range cal.Lex(vd.TypeText) {
+	for _, tok := range cache.tokensFor(vd.TypeText) {
 		if tok.IsTrivia() || tok.Kind == cal.TokEOF {
 			continue
 		}

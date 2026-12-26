@@ -35,6 +35,10 @@ import (
 // nil cfg defaults the parameter suffix to "P" and nil fscope means full-file
 // scope.
 func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runIsHandledResetCheckWithCache(obj, cfg, fscope, nil)
+}
+
+func runIsHandledResetCheckWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	if obj == nil {
 		return nil
 	}
@@ -49,10 +53,10 @@ func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 	if cs == nil || obj.Code == nil {
 		return nil
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	var diags []Diagnostic
-	for _, proc := range cs.Procedures {
+	for pi, proc := range cs.Procedures {
 		if proc == nil || !proc.IsEventSubscriber() {
 			continue
 		}
@@ -68,16 +72,28 @@ func runIsHandledResetCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		if len(handled) == 0 {
 			continue
 		}
-		bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
+		bodyLineStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+		if bodyLineStart < 0 || bodyEnd <= bodyLineStart {
+			continue
+		}
 		bodyBase := obj.Code.StartOffset + bodyLineStart
-		body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+		body := obj.Code.Raw[bodyLineStart:bodyEnd]
 		var changedLines map[int]bool
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-		tokens := cal.Lex(body)
-		withContexts := lexicalWithContexts(tokens, obj, nil, scope, osym)
+		var scope *localScope
+		var tokens []cal.Token
+		var withContexts []*withRecordContext
+		if cache != nil {
+			scope = cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			tokens = cache.tokensForUnit(obj, unitProcedure, pi, body)
+			withContexts, _ = cache.withContextsForUnit(obj, unitProcedure, pi, tokens, nil, scope, osym)
+		} else {
+			scope = buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			tokens = cal.Lex(body)
+			withContexts = lexicalWithContexts(tokens, obj, nil, scope, osym)
+		}
 		clearShadowed := scope != nil && scope.knownName("clear")
 
 		for i := range tokens {

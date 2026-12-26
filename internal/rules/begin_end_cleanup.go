@@ -567,6 +567,13 @@ func hasPotentialBeginEndCandidate(tokens []cal.Token) bool {
 // caller-provided token slice for the initial body (nil falls back to cal.Lex).
 // The token slice is never mutated; it is only reused on pass 0.
 func removeUnnecessaryBeginEndWithTokens(body string, initTokens []cal.Token, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	return removeUnnecessaryBeginEndWithCache(body, initTokens, changedLines, obj, fileBaseOffset, nil)
+}
+
+// removeUnnecessaryBeginEndWithCache is removeUnnecessaryBeginEndWithTokens
+// reusing tokens from the shared unitBodyCache on the initial and follow-up
+// passes (nil cache falls back to cal.Lex).
+func removeUnnecessaryBeginEndWithCache(body string, initTokens []cal.Token, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, cache *unitBodyCache) (string, []Diagnostic) {
 	cur := body
 	var diags []Diagnostic
 
@@ -578,7 +585,7 @@ func removeUnnecessaryBeginEndWithTokens(body string, initTokens []cal.Token, ch
 		if pass == 0 && initTokens != nil {
 			tokens = initTokens
 		} else {
-			tokens = cal.Lex(cur)
+			tokens = cache.tokensFor(cur)
 		}
 		if !hasPotentialBeginEndCandidate(tokens) {
 			break

@@ -27,6 +27,10 @@ type docSemantic struct {
 	WS       *workspace.Snapshot
 	WSIdx    *objectfile.WorkspaceIndex
 	Conv     *Converter
+
+	// srv is the owning server, used by helpers that reuse the parsed-document
+	// cache for workspace entries. Nil only for synthetic test documents.
+	srv *Server
 }
 
 // OffsetAt converts an LSP Position in Text to a 0-based byte offset in Raw.
@@ -148,24 +152,21 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 		return cached, true
 	}
 
-	bom := 0
-	raw := snap.Text
-	if strings.HasPrefix(raw, "\xef\xbb\xbf") {
-		bom = 3
-		raw = raw[3:]
+	epoch := s.docCache.epoch.Load()
+	parsed, ok := s.parsedDocForSnapshot(snap)
+	if !ok || parsed == nil {
+		return nil, false
 	}
-	head, _ := objectfile.SplitRawLayoutTail([]byte(raw))
-	obj, _ := objectfile.Parse(head)
 	var wsIdx *objectfile.WorkspaceIndex
 	if wsSnap != nil {
 		wsIdx = wsSnap.WorkspaceIndex()
 	}
 	var model *semantic.Model
-	if obj != nil {
-		model = semantic.Bind(obj, wsIdx)
+	if parsed.Obj != nil {
+		model = semantic.Bind(parsed.Obj, wsIdx)
 		// Pre-warm lazy element IDs while doc is still unshared so concurrent
 		// LSP requests can read doc.Obj safely without data races.
-		_ = obj.AllElementIDs()
+		_ = parsed.Obj.AllElementIDs()
 	}
 
 	doc := &docSemantic{
@@ -173,21 +174,24 @@ func (s *Server) semanticForURI(uri string) (*docSemantic, bool) {
 		Path:     snap.Path,
 		Version:  snap.Version,
 		Encoding: enc,
-		BOM:      bom,
+		BOM:      parsed.BOM,
 		Text:     snap.Text,
-		Raw:      raw,
-		Obj:      obj,
+		Raw:      parsed.Raw,
+		Obj:      parsed.Obj,
 		Model:    model,
 		WS:       wsSnap,
 		WSIdx:    wsIdx,
 		Conv:     snap.Converter(enc),
+		srv:      s,
 	}
 
 	s.semMu.Lock()
-	if s.semCache == nil {
-		s.semCache = make(map[string]*docSemantic)
+	if s.docCache.epoch.Load() == epoch {
+		if s.docCache.semCache == nil {
+			s.docCache.semCache = make(map[string]*docSemantic)
+		}
+		s.docCache.semCache[key] = doc
 	}
-	s.semCache[key] = doc
 	s.semMu.Unlock()
 	return doc, true
 }

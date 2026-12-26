@@ -472,16 +472,16 @@ func TestLSPIncrementalCacheGlobalVarTriggerConfigAndClose(t *testing.T) {
 	still := true
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		incCaches.mu.Lock()
-		_, still = incCaches.servers[srv]
-		incCaches.mu.Unlock()
+		srv.docCache.docMu.Lock()
+		still = len(srv.docCache.inc) > 0 || len(srv.docCache.tier2) > 0 || len(srv.docCache.parsed) > 0
+		srv.docCache.docMu.Unlock()
 		if !still {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
 	if still {
-		t.Fatal("per-server incremental cache was not evicted after closing the last URI")
+		t.Fatal("per-server document cache was not evicted after closing the last URI")
 	}
 
 	// Reopening and editing still works and matches cold.

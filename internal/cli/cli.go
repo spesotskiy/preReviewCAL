@@ -44,6 +44,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runZedCommand(args[1:], stdout, stderr)
 	case "finsql":
 		return runFinsqlCommand(args[1:], stdout, stderr)
+	case "rule-stats":
+		return runRuleStatsCommand(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		printUsage(stdout)
 		return 0
@@ -64,6 +66,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
 	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
+	fmt.Fprintln(w, "  prereviewcal rule-stats [flags] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
 	fmt.Fprintln(w, "  prereviewcal version (or --version)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
@@ -77,6 +80,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --language <lang>           Output language for terminal reports and GitLab comments: rus (default), enu")
 	fmt.Fprintln(w, "  --only <codes>              Comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
 	fmt.Fprintln(w, "  --skip <codes>              Comma-separated rule codes to skip (e.g. CAL005,CAL010)")
+	fmt.Fprintln(w, "  --profile                   Print per-pass pipeline timing summary to stderr ('check', 'fix')")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Git Diff Scope Flags:")
 	fmt.Fprintln(w, "  --staged                    Compare staged changes against HEAD (pre-commit dev mode)")
@@ -90,6 +94,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "GitLab Review:")
 	fmt.Fprintln(w, "  Run 'prereviewcal gitlab-review --help' for GitLab MR review & sync options.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "Rule Stats:")
+	fmt.Fprintln(w, "  Run 'prereviewcal rule-stats --help' for MR rule usefulness statistics from check JSON reports.")
 }
 
 func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
@@ -105,6 +112,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 	onlyRules := fs.String("only", "", "comma-separated rule codes to run exclusively (e.g. CAL001,CAL032)")
 	skipRules := fs.String("skip", "", "comma-separated rule codes to skip (e.g. CAL005,CAL010)")
+	profileFlag := fs.Bool("profile", false, "print per-pass pipeline timing summary to stderr")
 
 	staged := fs.Bool("staged", false, "compare staged changes against HEAD")
 	gitDiffFlag := fs.Bool("git-diff", false, "compare working tree against HEAD")
@@ -244,9 +252,10 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 			format:      outFormat,
 			targets:     targets,
 			output:      out,
+			profile:     *profileFlag,
 		}, outWriter, stderr)
 	} else {
-		code = runFullFileMode(cmd, cfg, configDir, symDir, *showDiff, *verbose, outFormat, targets, outWriter, stderr, out)
+		code = runFullFileMode(cmd, cfg, configDir, symDir, *showDiff, *verbose, outFormat, targets, outWriter, stderr, out, *profileFlag)
 	}
 	if out != nil {
 		return out.finish(code, stderr)
@@ -266,6 +275,7 @@ type gitRunParams struct {
 	format      string
 	targets     []string
 	output      *checkOutput
+	profile     bool
 }
 
 func emitStructuredReport(w io.Writer, format string, rep *report.Report) error {
@@ -286,6 +296,9 @@ func runGitDiffMode(cmd string, cfg *config.Config, p gitRunParams, stdout, stde
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
+	}
+	if p.profile {
+		defer analysis.collectProfile().write(stderr, cfg.LanguageValue())
 	}
 	if p.output != nil {
 		for _, tf := range analysis.targets {
@@ -465,9 +478,14 @@ func buildUniquenessPlan(cfg *config.Config, root, priorityOverride string, snap
 	return uniqueness.BuildPlan(cfg, baseline, incoming), nil
 }
 
-func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer, out *checkOutput) int {
+func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir string, showDiff, verbose bool, outFormat string, targets []string, stdout, stderr io.Writer, out *checkOutput, collectProfile bool) int {
 	structured := outFormat != "" && outFormat != "text"
 	lang := cfg.LanguageValue()
+	var profile *profileSummary
+	if collectProfile {
+		profile = newProfileSummary()
+		defer profile.write(stderr, lang)
+	}
 	files, err := collectObjectFiles(targets, cfg.FileNaming)
 	if err != nil {
 		fmt.Fprintf(stderr, "error scanning targets: %v\n", err)
@@ -544,7 +562,7 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 			return
 		}
 		path, data := files[i], outcomes[i].data
-		res, err := rules.ProcessWithOptions(data, cfg, ws, rules.ProcessOptions{FilePath: resolveMatchPath(path, configDir)})
+		res, err := rules.ProcessWithOptions(data, cfg, ws, rules.ProcessOptions{FilePath: resolveMatchPath(path, configDir), CollectProfile: collectProfile})
 		if err != nil {
 			outcomes[i].parseErr = err
 			return
@@ -562,6 +580,13 @@ func runFullFileMode(cmd string, cfg *config.Config, configDir, symbolsDir strin
 		}
 		outcomes[i].res, outcomes[i].diffText = res, diffText
 	})
+	if profile != nil {
+		for _, o := range outcomes {
+			if o.res != nil {
+				profile.add(o.res.Profile)
+			}
+		}
+	}
 
 	hasIssues := false
 	errorCount := 0

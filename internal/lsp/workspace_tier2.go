@@ -751,13 +751,45 @@ func (s *Server) runTier2(ctx context.Context, docSnap DocumentSnapshot, wsSnap 
 	if cfg.IsRuleEnabledForFile(config.RuleTempPrefix, matchPath) && rules.TempPrefixMayNeedWorkspace(docSnap.Text) {
 		wsCfg.SetRuleEnabled(config.RuleTempPrefix, true)
 	}
-	res, err := rules.ProcessWithOptions(
-		[]byte(docSnap.Text),
-		wsCfg,
-		wsSnap.WorkspaceIndex(),
-		rules.ProcessOptions{Mode: rules.ModeAnalyze, FilePath: matchPath},
-	)
-	if err != nil || ctx.Err() != nil {
+	key := CanonicalURI(docSnap.URI)
+	entry := s.tier2CacheFor(key)
+	res, err, ok := func() (*rules.Result, error, bool) {
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		if ctx.Err() != nil {
+			return nil, nil, false
+		}
+		// A new workspace snapshot invalidates every cached Tier-2 unit result:
+		// another table/schema edit can change workspace-scoped diagnostics
+		// without changing this document's text.
+		if entry.wsSnap != wsSnap || entry.wsVersion != wsSnap.Version() {
+			entry.wsSnap = wsSnap
+			entry.wsVersion = wsSnap.Version()
+			entry.schemaVersion++
+		}
+		parsed, parsedOK := s.parsedDocForSnapshot(cur)
+		if !parsedOK || parsed == nil {
+			return nil, nil, false
+		}
+		// Tier-2 owns a dedicated AnalyzeCache and a schema generation that is
+		// strictly separate from Tier-1's ws == nil cache.
+		res, err := rules.ProcessWithOptions(
+			[]byte(parsed.Text),
+			wsCfg,
+			wsSnap.WorkspaceIndex(),
+			rules.ProcessOptions{
+				Mode:          rules.ModeAnalyze,
+				FilePath:      matchPath,
+				AnalyzeCache:  entry.rules,
+				SchemaVersion: entry.schemaVersion,
+			},
+		)
+		if err != nil {
+			return nil, err, false
+		}
+		return res, nil, true
+	}()
+	if !ok || err != nil || ctx.Err() != nil {
 		return
 	}
 	s.setTier2Result(ctx, gen, docSnap.URI, docSnap.Version, res.Diagnostics, wsCfg, loaded.LSP.ShowFormatDiagnostics)

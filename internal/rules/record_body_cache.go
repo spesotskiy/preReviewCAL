@@ -20,6 +20,10 @@ type recordBodyAnalysis struct {
 	withContexts []*withRecordContext
 
 	semanticWiths []*semantic.WithRecordContext
+	// cache is the per-Process unit body cache that supplied tokens/scope; it
+	// may be nil for direct test calls and is only used for auxiliary text
+	// token lookups (e.g. TextConst type fragments).
+	cache *unitBodyCache
 }
 
 // bodyEnd returns the absolute end offset of the body slice in obj.Raw. Analyses
@@ -43,23 +47,73 @@ func (u *recordBodyAnalysis) bodyEnd() int {
 type recordBodyCache []recordBodyAnalysis
 
 func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope) recordBodyCache {
+	return analyzeRecordBodiesWithCache(obj, ws, fs, nil)
+}
+
+// analyzeRecordBodiesWithCache builds the record body analyses using the shared
+// unitBodyCache (when non-nil). The cache supplies token streams keyed by body
+// text (so unchanged bodies survive ModeFix reparses) and local scopes/WITH
+// bindings keyed by (obj, unit index), and memoizes the completed analysis.
+func analyzeRecordBodiesWithCache(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, cache *unitBodyCache) recordBodyCache {
+	if cache != nil {
+		cache.bindObj(obj)
+		if cache.bodiesSet && cache.bodiesObj == obj && cache.bodiesWS == ws && cache.bodiesFS == fs {
+			cache.noteRecordBodiesReused(len(cache.bodies))
+			return cache.bodies
+		}
+	}
+	bodies := buildRecordBodies(obj, ws, fs, cache)
+	if cache != nil {
+		cache.bodiesObj = obj
+		cache.bodiesWS = ws
+		cache.bodiesFS = fs
+		cache.bodiesSet = true
+		cache.bodies = bodies
+	}
+	return bodies
+}
+
+func buildRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, cache *unitBodyCache) recordBodyCache {
 	cs := obj.CodeSection()
-	osym := buildObjectSymbols(obj, cs)
+	var osym *objectSymbols
+	if cache != nil {
+		osym = cache.symbolsFor(obj, cs)
+	} else {
+		osym = buildObjectSymbols(obj, cs)
+	}
 	var bodies recordBodyCache
-	add := func(bodyStartAbs, bodyEndAbs int, us *diffscope.UnitScope, params []*cal.VarDecl, ret *cal.VarDecl, locals *cal.VarSection) {
-		scope := buildLocalScope(params, ret, locals, osym)
+	add := func(kind unitKind, index int, bodyStartAbs, bodyEndAbs int, us *diffscope.UnitScope, params []*cal.VarDecl, ret *cal.VarDecl, locals *cal.VarSection) {
 		body := obj.Raw[bodyStartAbs:bodyEndAbs]
-		tokens := semantic.TokenizeCode(body)
-		coreWiths := semantic.LexicalWithContexts(tokens, obj, ws, scope.ensureCore(), osym.semanticSymbols())
+		var tokens []cal.Token
+		if cache != nil {
+			tokens = cache.tokensForUnit(obj, kind, index, body)
+		} else {
+			tokens = semantic.TokenizeCode(body)
+		}
+		var scope *localScope
+		if cache != nil {
+			scope = cache.scopeForUnit(obj, kind, index, params, ret, locals, osym)
+		} else {
+			scope = buildLocalScope(params, ret, locals, osym)
+		}
+		var withs []*withRecordContext
+		var coreWiths []*semantic.WithRecordContext
+		if cache != nil {
+			withs, coreWiths = cache.withContextsForUnit(obj, kind, index, tokens, ws, scope, osym)
+		} else {
+			coreWiths = semantic.LexicalWithContexts(tokens, obj, ws, scope.ensureCore(), osym.semanticSymbols())
+			withs = adaptWithContexts(coreWiths)
+		}
 		bodies = append(bodies, recordBodyAnalysis{
 			obj: obj, ws: ws, offset: bodyStartAbs, endOffset: bodyEndAbs, changedLines: us.ChangedBodyLines(body),
 			scope: scope, tokens: tokens,
-			withContexts:  adaptWithContexts(coreWiths),
+			withContexts:  withs,
 			semanticWiths: coreWiths,
+			cache:         cache,
 		})
 	}
 
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fs.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
@@ -74,16 +128,16 @@ func analyzeRecordBodies(obj *objectfile.ObjectFile, ws *objectfile.WorkspaceInd
 				start = ls
 			}
 		}
-		add(tr.StartOffset+start, tr.StartOffset+td.BodyEnd, us, nil, nil, td.LocalVars)
+		add(unitTrigger, ti, tr.StartOffset+start, tr.StartOffset+td.BodyEnd, us, nil, nil, td.LocalVars)
 	}
 	if cs != nil {
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fs.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip || proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
 				continue
 			}
 			start := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			add(obj.Code.StartOffset+start, obj.Code.StartOffset+proc.BodyEnd, us, proc.Params, proc.ReturnVar, proc.LocalVars)
+			add(unitProcedure, pi, obj.Code.StartOffset+start, obj.Code.StartOffset+proc.BodyEnd, us, proc.Params, proc.ReturnVar, proc.LocalVars)
 		}
 	}
 	return bodies

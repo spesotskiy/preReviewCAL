@@ -40,6 +40,10 @@ func filterExprOperator(val string) string {
 // arguments (indices 1 and 2, never arg 0 = the field) contain filter
 // operators (AL LC0008). fscope is respected exactly like runOverlongLineCheck.
 func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runSetRangeFilterCheckWithCache(obj, cfg, fscope, nil)
+}
+
+func runSetRangeFilterCheckWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	if !cfg.IsRuleEnabled(config.RuleSetRangeFilter) {
 		return nil
 	}
@@ -47,26 +51,21 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 	var diags []Diagnostic
 
 	// Embedded triggers: body slice start computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodySliceStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodySliceStart < 0 || bodyEnd <= bodySliceStart {
 			continue
 		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		body := tr.Raw[bodySliceStart:bodyEnd]
 		if !containsFoldASCIIWord(body, "setrange") {
 			continue
 		}
@@ -74,22 +73,22 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkSetRangeFiltersInBody(body, obj, tr.StartOffset+bodySliceStart, changedLines, scope, osym)...)
+		scope := cache.scopeForUnit(obj, unitTrigger, ti, nil, nil, td.LocalVars, osym)
+		diags = append(diags, checkSetRangeFiltersInBodyWithCache(body, obj, tr.StartOffset+bodySliceStart, changedLines, scope, osym, cache, unitTrigger, ti)...)
 	}
 
 	// CODE procedures.
 	if cs != nil {
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyLineStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyLineStart < 0 || bodyEnd <= bodyLineStart {
 				continue
 			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			body := obj.Code.Raw[bodyLineStart:bodyEnd]
 			if !containsFoldASCIIWord(body, "setrange") {
 				continue
 			}
@@ -97,8 +96,8 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkSetRangeFiltersInBody(body, obj, obj.Code.StartOffset+bodyLineStart, changedLines, scope, osym)...)
+			scope := cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			diags = append(diags, checkSetRangeFiltersInBodyWithCache(body, obj, obj.Code.StartOffset+bodyLineStart, changedLines, scope, osym, cache, unitProcedure, pi)...)
 		}
 	}
 
@@ -110,11 +109,20 @@ func runSetRangeFilterCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsco
 // changedLines (nil = everything eligible) restricts reporting to lines
 // changed in diff ModePartial units, keyed by 1-based body-relative lines.
 func checkSetRangeFiltersInBody(body string, obj *objectfile.ObjectFile, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols) []Diagnostic {
+	return checkSetRangeFiltersInBodyWithCache(body, obj, fileBaseOffset, changedLines, scope, osym, nil, 0, 0)
+}
+
+func checkSetRangeFiltersInBodyWithCache(body string, obj *objectfile.ObjectFile, fileBaseOffset int, changedLines map[int]bool, scope *localScope, osym *objectSymbols, cache *unitBodyCache, kind unitKind, index int) []Diagnostic {
 	// CAL053 can only trigger on a SETRANGE call; skip lexing bodies without one.
 	if !containsFoldASCIIWord(body, "setrange") {
 		return nil
 	}
-	tokens := cal.Lex(body)
+	var tokens []cal.Token
+	if cache != nil {
+		tokens = cache.tokensForUnit(obj, kind, index, body)
+	} else {
+		tokens = cal.Lex(body)
+	}
 	var diags []Diagnostic
 
 	for i := range tokens {

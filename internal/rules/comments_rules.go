@@ -79,15 +79,23 @@ func applyCommentRules(body string, changedLines map[int]bool, cfg *config.Confi
 // removal passes on the original bodies without mutating the ObjectFile and
 // attaches atomic Fix proposals in original-input coordinates.
 func runCommentedCodeAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runCommentedCodeAnalyzeWithCache(obj, cfg, fscope, nil)
+}
+
+func runCommentedCodeAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	var all []Diagnostic
 	analyzeBody := func(body string, fileBaseOffset int, us *diffscope.UnitScope) {
 		var changed map[int]bool
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
+		var tokens []cal.Token
+		if strings.IndexByte(body, '{') != -1 || strings.Contains(body, "//") {
+			tokens = cache.tokensFor(body)
+		}
 		// Both passes can use the original coordinates: removing standalone
 		// comments changes neither executable tokens nor protected markers.
-		_, _, edits, diags := removeCommentedCodeDetailed(body, changed, cfg, obj, fileBaseOffset)
+		_, _, edits, diags := removeCommentedCodeDetailedWithTokens(body, tokens, changed, cfg, obj, fileBaseOffset)
 		absolute := func(ed textEdit) TextEdit {
 			return TextEdit{Start: fileBaseOffset + ed.start, End: fileBaseOffset + ed.end}
 		}
@@ -98,7 +106,11 @@ func runCommentedCodeAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 			}
 			all = append(all, attachDiagnosticFix(d, title, absolute(edits[i])))
 		}
-		_, markers, pairs := removeEmptyMarkerPairsDetailed(body, changed, cfg, obj, fileBaseOffset)
+		var markerTokens []cal.Token
+		if strings.Contains(body, "//") && (strings.Contains(body, "<<") || strings.Contains(body, ">>")) {
+			markerTokens = cache.tokensFor(body)
+		}
+		_, markers, pairs := removeEmptyMarkerPairsDetailedWithTokens(body, markerTokens, changed, cfg, obj, fileBaseOffset)
 		for i, d := range pairs {
 			all = append(all, attachDiagnosticFix(d, "Remove empty code-marker pair",
 				absolute(markers[2*i]), absolute(markers[2*i+1])))
@@ -890,7 +902,11 @@ func emptyMarkerPairs(body string, tokens []cal.Token, changedLines map[int]bool
 }
 
 func removeEmptyMarkerPairsDetailed(body string, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
-	pairs := emptyMarkerPairs(body, nil, changedLines, cfg)
+	return removeEmptyMarkerPairsDetailedWithTokens(body, nil, changedLines, cfg, obj, fileBaseOffset)
+}
+
+func removeEmptyMarkerPairsDetailedWithTokens(body string, tokens []cal.Token, changedLines map[int]bool, cfg *config.Config, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []textEdit, []Diagnostic) {
+	pairs := emptyMarkerPairs(body, tokens, changedLines, cfg)
 	if len(pairs) == 0 {
 		return body, nil, nil
 	}
@@ -974,10 +990,14 @@ func linesAllChanged(changed map[int]bool, first, last int) bool {
 // re-spaced (task 6.3). Lines with code + inline {...} are NOT protected so
 // their code tokens and block openers (e.g. BEGIN) are still formatted normally.
 func blockCommentLineSet(text string) map[int]bool {
+	return blockCommentLineSetWithCache(text, nil)
+}
+
+func blockCommentLineSetWithCache(text string, cache *unitBodyCache) map[int]bool {
 	if strings.IndexByte(text, '{') == -1 {
 		return nil
 	}
-	return blockCommentLineSetFromTokens(cal.Lex(text))
+	return blockCommentLineSetFromTokens(cache.tokensFor(text))
 }
 
 // blockCommentLineSetFromTokens builds the same protected-line set as

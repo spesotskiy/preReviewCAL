@@ -704,9 +704,8 @@ func hoverRawOptionValues(doc *docSemantic, schema *objectfile.TableSchema, fiel
 	// External object from the workspace snapshot.
 	if doc.WS != nil && schema != nil && schema.TableID > 0 {
 		if entry := doc.WS.Entry(hoverSchemaDisplayType(schema), schema.TableID); entry != nil && len(entry.Raw) > 0 {
-			head, _ := objectfile.SplitRawLayoutTail(entry.Raw)
-			if obj, err := objectfile.Parse(head); err == nil && obj != nil {
-				return hoverOptionValuesFromObj(obj, fieldName)
+			if parsed, ok := parsedEntryForDoc(doc, entry); ok && parsed != nil && parsed.ParseErr == nil && parsed.Obj != nil {
+				return hoverOptionValuesFromObj(parsed.Obj, fieldName)
 			}
 		}
 	}

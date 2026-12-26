@@ -104,23 +104,15 @@ func (s *Server) handleOnTypeFormatting(ctx context.Context, params json.RawMess
 	return edits, nil
 }
 
-// onTypeObjectFile returns the parsed object for the snapshot text raw (BOM
-// stripped). It reuses the semantic cache only when that entry was built from
-// the same text, and never writes to the cache, so that a keystroke does not
+// onTypeObjectFile returns the parsed object for the snapshot via the shared
+// parsed-document cache. It never writes to semCache, so a keystroke does not
 // trigger the full semantic.Bind.
-func (s *Server) onTypeObjectFile(snap DocumentSnapshot, raw string) (*objectfile.ObjectFile, bool) {
-	s.semMu.Lock()
-	cached := s.semCache[CanonicalURI(snap.URI)]
-	s.semMu.Unlock()
-	if cached != nil && cached.Version == snap.Version && cached.Text == snap.Text && cached.Obj != nil {
-		return cached.Obj, true
-	}
-	head, _ := objectfile.SplitRawLayoutTail([]byte(raw))
-	obj, err := objectfile.Parse(head)
-	if err != nil || obj == nil {
+func (s *Server) onTypeObjectFile(snap DocumentSnapshot, _ string) (*objectfile.ObjectFile, bool) {
+	parsed, ok := s.parsedDocForSnapshot(snap)
+	if !ok || parsed == nil || parsed.ParseErr != nil || parsed.Obj == nil {
 		return nil, false
 	}
-	return obj, true
+	return parsed.Obj, true
 }
 
 // onTypeWorkspaceIndex returns the workspace symbol index of st, or nil when

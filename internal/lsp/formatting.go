@@ -112,7 +112,7 @@ func (s *Server) computeFormatting(ctx context.Context, uri string, rng *Range) 
 		if end < start {
 			return edits, nil
 		}
-		units, ok := formattingUnits(snap.Text)
+		units, ok := s.formattingUnitsForSnapshot(snap)
 		if !ok {
 			return edits, nil
 		}
@@ -197,18 +197,28 @@ func formattingConfig(cfg *config.Config, matchPath string) *config.Config {
 	return &out
 }
 
+// formattingUnitsForSnapshot returns the whole-line spans of the CODE
+// procedures and embedded triggers of snap, reusing the shared parsed-document
+// cache instead of reparsing the document.
+func (s *Server) formattingUnitsForSnapshot(snap DocumentSnapshot) ([]formattingSpan, bool) {
+	parsed, ok := s.parsedDocForSnapshot(snap)
+	if !ok || parsed == nil || parsed.ParseErr != nil || parsed.Obj == nil {
+		return nil, false
+	}
+	return formattingSpansForObj(snap.Text, parsed.BOM, parsed.Obj), true
+}
+
 // formattingUnits returns the whole-line spans of the CODE procedures and the
 // embedded triggers of text. ok is false when text does not parse as an object.
 func formattingUnits(text string) ([]formattingSpan, bool) {
-	head, _ := objectfile.SplitRawLayoutTail([]byte(text))
-	obj, err := objectfile.Parse(head)
-	if err != nil {
+	parsed, ok := parsedDocForRaw("", text)
+	if !ok || parsed.ParseErr != nil || parsed.Obj == nil {
 		return nil, false
 	}
-	bom := 0
-	if obj.HadBOM {
-		bom = len("\uFEFF")
-	}
+	return formattingSpansForObj(text, parsed.BOM, parsed.Obj), true
+}
+
+func formattingSpansForObj(text string, bom int, obj *objectfile.ObjectFile) []formattingSpan {
 	var spans []formattingSpan
 	add := func(start, end int) {
 		if start < 0 || end <= start || end > len(text) {
@@ -227,7 +237,7 @@ func formattingUnits(text string) ([]formattingSpan, bool) {
 	for _, tr := range obj.Triggers {
 		add(bom+tr.StartOffset, bom+tr.EndOffset)
 	}
-	return spans, true
+	return spans
 }
 
 // formattingLineSpan widens [start, end) to whole lines, including the

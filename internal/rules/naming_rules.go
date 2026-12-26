@@ -26,11 +26,15 @@ func conflictsGlobalBuiltin(name string) bool {
 // plus task 1.5 renames for names colliding with system functions
 // (local/Return Value -> +L, parameter -> +P, global -> +G, always with a warning).
 func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runSuffixRulesWithCache(obj, cfg, fscope, nil)
+}
+
+func runSuffixRulesWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	localSuffix := cfg.LocalVarSuffix()
 	paramSuffix := cfg.ParamSuffix()
@@ -121,7 +125,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 
 	// 1. Embedded triggers (only local vars, CAL010).
 	if enableLocal {
-		for _, tr := range obj.Triggers {
+		for ti, tr := range obj.Triggers {
 			us := fscope.TriggerScope(tr)
 			if us.Mode == diffscope.ModeSkip {
 				continue
@@ -181,13 +185,18 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 			}
 
 			if len(renames) > 0 {
-				body := tr.Raw[td.BodyStart:td.BodyEnd]
-				for _, be := range identifierRenameEdits(body, renames, buildLocalScope(nil, nil, td.LocalVars, osym)) {
-					edits = append(edits, textEdit{
-						start:   td.BodyStart + be.start,
-						end:     td.BodyStart + be.end,
-						newText: be.newText,
-					})
+				bodyStart, bodyEnd := triggerBodySpan(tr, td)
+				if bodyStart >= 0 && bodyEnd > bodyStart {
+					body := tr.Raw[bodyStart:bodyEnd]
+					tokens := cache.tokensForUnit(obj, unitTrigger, ti, body)
+					scope := cache.scopeForUnit(obj, unitTrigger, ti, nil, nil, td.LocalVars, osym)
+					for _, be := range identifierRenameEditsTokens(tokens, renames, scope) {
+						edits = append(edits, textEdit{
+							start:   bodyStart + be.start,
+							end:     bodyStart + be.end,
+							newText: be.newText,
+						})
+					}
 				}
 				spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
 			}
@@ -197,7 +206,7 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 	// 2. CODE section procedures (CAL010 & CAL011).
 	if obj.Code != nil && cs != nil {
 		var codeEdits []textEdit
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
@@ -347,14 +356,19 @@ func runSuffixRules(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diff
 				}
 			}
 
-			if len(renames) > 0 && proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
-				body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-				for _, be := range identifierRenameEdits(body, renames, buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)) {
-					codeEdits = append(codeEdits, textEdit{
-						start:   proc.BodyStart + be.start,
-						end:     proc.BodyStart + be.end,
-						newText: be.newText,
-					})
+			if len(renames) > 0 {
+				bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+				if bodyStart >= 0 && bodyEnd > bodyStart {
+					body := obj.Code.Raw[bodyStart:bodyEnd]
+					tokens := cache.tokensForUnit(obj, unitProcedure, pi, body)
+					scope := cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+					for _, be := range identifierRenameEditsTokens(tokens, renames, scope) {
+						codeEdits = append(codeEdits, textEdit{
+							start:   bodyStart + be.start,
+							end:     bodyStart + be.end,
+							newText: be.newText,
+						})
+					}
 				}
 			}
 		}
@@ -377,41 +391,52 @@ func runIdentifierCasingRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Conf
 	return diags
 }
 
-func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runIdentifierCasingRuleModeWithCache(obj, cfg, fscope, analyze, nil)
+}
+
+func runIdentifierCasingRuleAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
+	_, diags := runIdentifierCasingRuleModeWithCache(obj, cfg, fscope, true, cache)
+	return diags
+}
+
+func runIdentifierCasingRuleModeWithCache(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
 	// Embedded triggers.
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		scope := cache.scopeForUnit(obj, unitTrigger, ti, nil, nil, td.LocalVars, osym)
+		body := tr.Raw[bodyStart:bodyEnd]
+		tokens := cache.tokensForUnit(obj, unitTrigger, ti, body)
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, tr.StartOffset+td.BodyStart, analyze)
+		bodyEdits, d := fixIdentifierCasingEditsWithTokens(tokens, scope, changedLines, obj, tr.StartOffset+bodyStart, analyze)
 		diags = append(diags, d...)
-		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
+		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+bodyStart, bodyEdits)...)
 	}
 
 	// CODE procedures.
 	if obj.Code != nil && cs != nil {
 		var codeEdits []textEdit
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
@@ -425,21 +450,23 @@ func runIdentifierCasingRuleMode(obj *objectfile.ObjectFile, _ *config.Config, f
 						withSpan(obj.Code.StartOffset+proc.NameStart, obj.Code.StartOffset+proc.NameEnd))
 				}
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyStart < 0 || bodyEnd <= bodyStart {
 				continue
 			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			scope := cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			body := obj.Code.Raw[bodyStart:bodyEnd]
+			tokens := cache.tokensForUnit(obj, unitProcedure, pi, body)
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			bodyEdits, d := fixIdentifierCasingEdits(body, scope, changedLines, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
+			bodyEdits, d := fixIdentifierCasingEditsWithTokens(tokens, scope, changedLines, obj, obj.Code.StartOffset+bodyStart, analyze)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart + be.start,
-					end:     proc.BodyStart + be.end,
+					start:   bodyStart + be.start,
+					end:     bodyStart + be.end,
 					newText: be.newText,
 				})
 			}
@@ -568,7 +595,10 @@ func applyIdentifierRenames(body string, renames map[string]string, scope *local
 // body (offsets relative to body), so callers can emit granular SpanEdits
 // instead of a whole-body replacement.
 func identifierRenameEdits(body string, renames map[string]string, scope *localScope) []textEdit {
-	tokens := cal.Lex(body)
+	return identifierRenameEditsTokens(cal.Lex(body), renames, scope)
+}
+
+func identifierRenameEditsTokens(tokens []cal.Token, renames map[string]string, scope *localScope) []textEdit {
 	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
 	for i, tok := range tokens {
@@ -618,7 +648,10 @@ func fixIdentifierCasing(body string, scope *localScope, changedLines map[int]bo
 // fixIdentifierCasingEdits returns one single-line textEdit per miscased token
 // in body (offsets relative to body).
 func fixIdentifierCasingEdits(body string, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
-	tokens := cal.Lex(body)
+	return fixIdentifierCasingEditsWithTokens(cal.Lex(body), scope, changedLines, obj, fileBaseOffset, analyze)
+}
+
+func fixIdentifierCasingEditsWithTokens(tokens []cal.Token, scope *localScope, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
 	fieldArgs := recordFieldArgumentTokens(tokens, scope)
 	var edits []textEdit
 	var diags []Diagnostic

@@ -26,60 +26,73 @@ func runCallParensRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, fs
 	return diags
 }
 
-func runCallParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runCallParensRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runCallParensRuleModeWithCache(obj, cfg, fscope, analyze, nil)
+}
+
+func runCallParensRuleAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
+	_, diags := runCallParensRuleModeWithCache(obj, cfg, fscope, true, cache)
+	return diags
+}
+
+func runCallParensRuleModeWithCache(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	var cs *cal.CodeSection
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
 	// Embedded triggers.
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		scope := cache.scopeForUnit(obj, unitTrigger, ti, nil, nil, td.LocalVars, osym)
+		body := tr.Raw[bodyStart:bodyEnd]
+		tokens := cache.tokensForUnit(obj, unitTrigger, ti, body)
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, tr.StartOffset+td.BodyStart, analyze)
+		bodyEdits, d := fixCallParensEditsWithTokens(tokens, scope, osym, changedLines, obj, tr.StartOffset+bodyStart, analyze)
 		diags = append(diags, d...)
-		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
+		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+bodyStart, bodyEdits)...)
 	}
 
 	// CODE procedures.
 	if obj.Code != nil && cs != nil {
 		var codeEdits []textEdit
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyStart < 0 || bodyEnd <= bodyStart {
 				continue
 			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			scope := cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			body := obj.Code.Raw[bodyStart:bodyEnd]
+			tokens := cache.tokensForUnit(obj, unitProcedure, pi, body)
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			bodyEdits, d := fixCallParensEdits(body, scope, osym, changedLines, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
+			bodyEdits, d := fixCallParensEditsWithTokens(tokens, scope, osym, changedLines, obj, obj.Code.StartOffset+bodyStart, analyze)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart + be.start,
-					end:     proc.BodyStart + be.end,
+					start:   bodyStart + be.start,
+					end:     bodyStart + be.end,
 					newText: be.newText,
 				})
 			}
@@ -98,7 +111,10 @@ func fixCallParensInBody(body string, scope *localScope, osym *objectSymbols, ch
 // fixCallParensEdits returns one single-line textEdit per call-paren fix in
 // body (offsets relative to body).
 func fixCallParensEdits(body string, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
-	tokens := cal.Lex(body)
+	return fixCallParensEditsWithTokens(cal.Lex(body), scope, osym, changedLines, obj, fileBaseOffset, analyze)
+}
+
+func fixCallParensEditsWithTokens(tokens []cal.Token, scope *localScope, osym *objectSymbols, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
 	var edits []textEdit
 	var diags []Diagnostic
 
@@ -301,7 +317,16 @@ func runRedundantParensRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Confi
 	return diags
 }
 
-func runRedundantParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+func runRedundantParensRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runRedundantParensRuleModeWithCache(obj, cfg, fscope, analyze, nil)
+}
+
+func runRedundantParensRuleAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
+	_, diags := runRedundantParensRuleModeWithCache(obj, cfg, fscope, true, cache)
+	return diags
+}
+
+func runRedundantParensRuleModeWithCache(obj *objectfile.ObjectFile, _ *config.Config, fscope *diffscope.FileScope, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
@@ -312,13 +337,14 @@ func runRedundantParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fs
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		body := tr.Raw[td.BodyStart:td.BodyEnd]
-		bodyEdits, d := fixRedundantParensEdits(body, us, obj, tr.StartOffset+td.BodyStart, analyze)
+		body := tr.Raw[bodyStart:bodyEnd]
+		bodyEdits, d := fixRedundantParensEditsWithCache(body, us, obj, tr.StartOffset+bodyStart, analyze, cache)
 		diags = append(diags, d...)
-		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+td.BodyStart, bodyEdits)...)
+		spanEdits = append(spanEdits, textEditsToSpanEdits(body, tr.StartOffset+bodyStart, bodyEdits)...)
 	}
 
 	// CODE procedures.
@@ -330,16 +356,17 @@ func runRedundantParensRuleMode(obj *objectfile.ObjectFile, _ *config.Config, fs
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyStart < 0 || bodyEnd <= bodyStart {
 				continue
 			}
-			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
-			bodyEdits, d := fixRedundantParensEdits(body, us, obj, obj.Code.StartOffset+proc.BodyStart, analyze)
+			body := obj.Code.Raw[bodyStart:bodyEnd]
+			bodyEdits, d := fixRedundantParensEditsWithCache(body, us, obj, obj.Code.StartOffset+bodyStart, analyze, cache)
 			diags = append(diags, d...)
 			for _, be := range bodyEdits {
 				codeEdits = append(codeEdits, textEdit{
-					start:   proc.BodyStart + be.start,
-					end:     proc.BodyStart + be.end,
+					start:   bodyStart + be.start,
+					end:     bodyStart + be.end,
 					newText: be.newText,
 				})
 			}
@@ -361,12 +388,16 @@ func fixRedundantParensInBody(body string, us *diffscope.UnitScope, obj *objectf
 // already-rewritten text, so its edits are composed onto the accumulated
 // orig -> cur layer with composeTextEdits.
 func fixRedundantParensEdits(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool) ([]textEdit, []Diagnostic) {
+	return fixRedundantParensEditsWithCache(body, us, obj, fileBaseOffset, analyze, nil)
+}
+
+func fixRedundantParensEditsWithCache(body string, us *diffscope.UnitScope, obj *objectfile.ObjectFile, fileBaseOffset int, analyze bool, cache *unitBodyCache) ([]textEdit, []Diagnostic) {
 	var diags []Diagnostic
 	var origEdits []textEdit
 	cur := body
 
 	for {
-		tokens := cal.Lex(cur)
+		tokens := cache.tokensFor(cur)
 		var changedLines map[int]bool
 		if us != nil && us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(cur)

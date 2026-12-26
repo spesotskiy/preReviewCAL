@@ -60,7 +60,7 @@ func analyzeGit(cfg *config.Config, p gitRunParams, apply, keepOutput bool) (*gi
 	processParallel(len(targets), func(i int) {
 		tf := targets[i]
 		renum := analysis.plan.ActionFor(tf.RelPath)
-		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum})
+		res, err := rules.ProcessDiffWithOptions(tf.Base, tf.Current, cfg, ws, rules.ProcessOptions{FilePath: tf.RelPath, Renumber: renum, CollectProfile: p.profile})
 		if err == nil && (!keepOutput || !res.Changed) {
 			res.Output = nil
 		}

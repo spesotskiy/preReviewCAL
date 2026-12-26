@@ -85,8 +85,7 @@ func (s *Server) reloadConfigForWatchedFiles(ctx context.Context) {
 		s.tier2Scheduler.cancelURI(key)
 		delete(s.analysis, key)
 		s.analysisMu.Unlock()
-		s.dropIncrementalCache(key)
-		s.dropSemanticCache(key)
+		s.dropDocCacheForURI(key)
 	}
 	if s.isExplicitStore() {
 		s.reloadExplicitStore(snaps)
