@@ -20,8 +20,8 @@ var ErrSQLStatusUnsupported = errors.New("finsql: SQL object status query is sup
 
 // ObjectKey identifies a NAV object by canonical type name (e.g. "Codeunit") and numeric ID.
 type ObjectKey struct {
-	Type string
-	ID   int
+	Type string `json:"type"`
+	ID   int    `json:"id"`
 }
 
 // ObjectStatus holds read-only metadata for one object from NAV dbo.[Object].
