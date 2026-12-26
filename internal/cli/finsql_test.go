@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 
 	"prereviewcal/internal/codec"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/finsql"
 	"prereviewcal/internal/navlock"
 )
 
@@ -693,6 +695,187 @@ func TestFinsqlCLINavLock(t *testing.T) {
 		}
 		if caps := readCLICaptures(t, capturePath); len(caps) != 2 {
 			t.Fatalf("captures = %+v, want import and compile", caps)
+		}
+	})
+}
+
+func TestCLIFinsqlNeverRan(t *testing.T) {
+	cases := []struct {
+		name string
+		res  finsql.Result
+		err  error
+		want bool
+	}{
+		{"unrepresentable encoding", finsql.Result{OK: false}, nil, true},
+		{"successful run", finsql.Result{OK: true}, nil, false},
+		{"failed run with command result", finsql.Result{OK: false, CommandResult: "The command failed."}, nil, false},
+		{"prelaunch error", finsql.Result{OK: false}, errors.New("missing binary"), true},
+		{"cancelled error", finsql.Result{OK: false}, context.Canceled, false},
+		{"deadline error", finsql.Result{OK: false}, context.DeadlineExceeded, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := finsqlNeverRan(tc.res, tc.err); got != tc.want {
+				t.Fatalf("finsqlNeverRan(%+v, %v) = %v, want %v", tc.res, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// seedCLINavSyncState writes a NAV Sync state.json with one tracked object
+// for the CLI test database ("." / "Demo Database NAV (10-0)") and returns
+// the state file path.
+func seedCLINavSyncState(t *testing.T, fin config.FinsqlConfig) string {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("PREREVIEWCAL_NAV_DATA_DIR"), navlock.DatabaseID(fin))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 50100}
+	state := map[string]any{
+		"Version": 1, "Revision": 1, "Active": "",
+		"Objects": map[string]any{
+			"Codeunit-50100": map[string]any{
+				"Key": key, "Branch": "master", "Repository": "repo", "Worktree": "repo",
+				"Commit": strings.Repeat("0", 40), "Source": "import",
+				"DBHash": "abc", "RowVersion": "0001", "Modified": false, "Compiled": true,
+			},
+		},
+		"Pairs": map[string]any{},
+	}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readCLINavSyncRecord(t *testing.T, path string) (rowVersion, source string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Objects map[string]struct {
+			RowVersion string
+			Source     string
+		}
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	rec := st.Objects["Codeunit-50100"]
+	return rec.RowVersion, rec.Source
+}
+
+func cliInvalidateTestFin() config.FinsqlConfig {
+	fin := config.DefaultFinsql()
+	fin.ServerName = "."
+	fin.Database = "Demo Database NAV (10-0)"
+	fin.TimeoutSeconds = 30
+	return fin
+}
+
+func TestFinsqlCLIInvalidateSkippedWhenNeverRan(t *testing.T) {
+	fakeExe := buildFakeFinsqlCLI(t)
+
+	setupState := func(t *testing.T) string {
+		t.Helper()
+		t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", t.TempDir())
+		return seedCLINavSyncState(t, cliInvalidateTestFin())
+	}
+
+	t.Run("unrepresentable encoding does not invalidate", func(t *testing.T) {
+		statePath := setupState(t)
+		tmp := t.TempDir()
+		cfgPath := writeCLIConfig(t, tmp, "")
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		content := strings.Replace(cliSampleObject, "MESSAGE('Привет');", "MESSAGE('Price €');", 1)
+		if err := os.WriteFile(workFile, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		capturePath := filepath.Join(tmp, "capture.jsonl")
+		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("exit=%d want 1 (stderr=%s stdout=%s)", code, stderr.String(), stdout.String())
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 0 {
+			t.Fatalf("finsql must not be invoked, captures=%+v", caps)
+		}
+		rv, source := readCLINavSyncRecord(t, statePath)
+		if rv != "0001" || source != "import" {
+			t.Fatalf("state = rowVersion %q source %q, want 0001/import (unchanged)", rv, source)
+		}
+	})
+
+	t.Run("actual finsql failure does invalidate", func(t *testing.T) {
+		statePath := setupState(t)
+		tmp := t.TempDir()
+		cfgPath := writeCLIConfig(t, tmp, "")
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(cliSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		capturePath := filepath.Join(tmp, "capture.jsonl")
+		writeCLIScenario(t, scenarioPath, cliFakeScenario{
+			CompileLogPath:       cliFixturePath(t, "enu_compile_error.log"),
+			CompileNavResultPath: cliFixturePath(t, "navcommandresult_failure_enu.txt"),
+		})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
+		if code != 1 {
+			t.Fatalf("exit=%d want 1 (stderr=%s stdout=%s)", code, stderr.String(), stdout.String())
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 2 {
+			t.Fatalf("captures=%+v, want import+compile", caps)
+		}
+		rv, source := readCLINavSyncRecord(t, statePath)
+		if rv != "" || source != "external" {
+			t.Fatalf("state = rowVersion %q source %q, want empty/external", rv, source)
+		}
+	})
+
+	t.Run("run error is not masked by invalidate failure", func(t *testing.T) {
+		statePath := setupState(t)
+		// Corrupt the state so any Invalidate call would fail.
+		if err := os.WriteFile(statePath, []byte("{invalid json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tmp := t.TempDir()
+		cfgPath := writeCLIConfig(t, tmp, "")
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(cliSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PREREVIEWCAL_FINSQL", filepath.Join(tmp, "no-such-finsql.exe"))
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("exit=%d want 2 (stderr=%s stdout=%s)", code, stderr.String(), stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "error: "+workFile+":") {
+			t.Fatalf("stderr = %q, want original run error for %s", stderr.String(), workFile)
+		}
+		if strings.Contains(stderr.String(), "invalid character") {
+			t.Fatalf("stderr = %q, run error masked by Invalidate failure", stderr.String())
 		}
 	})
 }

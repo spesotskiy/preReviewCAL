@@ -1439,3 +1439,104 @@ func TestNavExportNegativeCases(t *testing.T) {
 		shutdownNavTestClient(t, c)
 	})
 }
+
+// startLazyExportForTest claims the export task slot exactly as
+// evaluateAndPublishAfterExport does, then starts runLazyExport.
+func startLazyExportForTest(t *testing.T, srv *Server, snap DocumentSnapshot, exportFn NavObjectExportFunc) (context.CancelFunc, navHashKey) {
+	t.Helper()
+	target := srv.navStatus.resolveDocTarget(snap)
+	if !target.validObject || !target.configured {
+		t.Fatalf("target not configured: %+v", target)
+	}
+	hashKey := navHashKey{dbKey: target.dbKey, objType: target.objKey.Type, objID: target.objKey.ID, rowVersion: "0001"}
+	expCtx, cancel := context.WithCancel(srv.navStatus.ctx)
+	c := srv.navStatus
+	c.mu.Lock()
+	c.exportGen++
+	gen := c.exportGen
+	c.exportCancel = cancel
+	c.exportKey = hashKey
+	c.exportURI = target.key
+	c.exportActive = true
+	c.activeTasks++
+	c.wg.Add(1)
+	c.mu.Unlock()
+	c.runLazyExport(expCtx, cancel, gen, exportFn, target, hashKey)
+	return cancel, hashKey
+}
+
+func TestNavStatusLazyExportWaitsForNavLock(t *testing.T) {
+	t.Run("held_lock_blocks_then_release_allows", func(t *testing.T) {
+		isolateNavLockDataDir(t)
+		root := t.TempDir()
+		fin := configuredTestFinsql()
+		fin.TimeoutSeconds = 30
+		helper := startLSPLockHelper(t, fin, "", root)
+		srv := newFinsqlTestServer(t, root, fin)
+		t.Cleanup(srv.navStatus.Stop)
+		snap := openFinsqlDoc(t, srv, filepath.Join(root, "Codeunit50100.txt"), finsqlTestObject)
+		entered := make(chan struct{}, 1)
+		var calls atomic.Int32
+		exportFn := func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+			calls.Add(1)
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			return finsqlTestObject, nil
+		}
+		_, hashKey := startLazyExportForTest(t, srv, snap, exportFn)
+		select {
+		case <-entered:
+			t.Fatal("lazy export ran finsql while navlock was held")
+		case <-time.After(400 * time.Millisecond):
+		}
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("export calls while locked = %d, want 0", got)
+		}
+		helper.stop()
+		select {
+		case <-entered:
+		case <-time.After(waitTimeout):
+			t.Fatal("lazy export did not run after lock release")
+		}
+		srv.navStatus.WaitIdle()
+		if got := calls.Load(); got != 1 {
+			t.Fatalf("export calls after release = %d, want 1", got)
+		}
+		srv.navStatus.mu.Lock()
+		gotHash := srv.navStatus.hashes[hashKey]
+		srv.navStatus.mu.Unlock()
+		wantHash, err := finsql.NormalizedObjectHash(finsqlTestObject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotHash != wantHash {
+			t.Fatalf("cached hash = %q, want %q", gotHash, wantHash)
+		}
+	})
+
+	t.Run("cancel_while_waiting_for_lock", func(t *testing.T) {
+		isolateNavLockDataDir(t)
+		root := t.TempDir()
+		fin := configuredTestFinsql()
+		fin.TimeoutSeconds = 30
+		helper := startLSPLockHelper(t, fin, "", root)
+		defer helper.stop()
+		srv := newFinsqlTestServer(t, root, fin)
+		t.Cleanup(srv.navStatus.Stop)
+		snap := openFinsqlDoc(t, srv, filepath.Join(root, "Codeunit50100.txt"), finsqlTestObject)
+		var calls atomic.Int32
+		exportFn := func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+			calls.Add(1)
+			return finsqlTestObject, nil
+		}
+		cancel, _ := startLazyExportForTest(t, srv, snap, exportFn)
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+		srv.navStatus.WaitIdle()
+		if got := calls.Load(); got != 0 {
+			t.Fatalf("export calls after cancel = %d, want 0", got)
+		}
+	})
+}

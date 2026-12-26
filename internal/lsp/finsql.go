@@ -260,9 +260,8 @@ func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
 		c.srv.log.Debug("lsp finsql compile on save skipped for auto-export echo", "uri", snap.URI)
 		return
 	}
-	if c.navSyncSaveBlocked(snap, loaded.Config, true) {
-		return
-	}
+	// The NAV Sync branch check runs git and must not block the LSP read
+	// loop; runCompile performs it asynchronously before taking navlock.
 	if _, err := c.startCompile(snap, true); err != nil {
 		c.srv.log.Debug("lsp finsql compile on save skipped", "uri", snap.URI, "err", err)
 	}
@@ -277,9 +276,15 @@ func (c *FinsqlController) navSyncSaveBlocked(snap DocumentSnapshot, cfg *config
 	if c.srv == nil || cfg == nil {
 		return false
 	}
-	workspace := c.srv.workspaceFolderForPathOrDefault(snap.Path)
-	if strings.TrimSpace(workspace) == "" && snap.Path != "" {
+	// Resolve the repository from the document itself first: a file from an
+	// external worktree or a nested repository must be checked against its
+	// own branch, never against an unrelated workspace folder.
+	workspace := ""
+	if snap.Path != "" {
 		workspace = filepath.Dir(snap.Path)
+	}
+	if strings.TrimSpace(workspace) == "" {
+		workspace = c.srv.workspaceFolderForPath(snap.Path)
 	}
 	if strings.TrimSpace(workspace) == "" {
 		return false
@@ -399,6 +404,14 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 			return
 		}
 	}
+	if fromSave {
+		// Pre-lock branch check, moved off the LSP read loop. The same check
+		// runs again under navlock inside compileDocument.
+		if loaded, err := c.srv.ResolveConfig(snap.Path); err == nil && loaded.Config != nil &&
+			c.navSyncSaveBlocked(snap, loaded.Config, true) {
+			return
+		}
+	}
 	select {
 	case c.opSem <- struct{}{}:
 	case <-ctx.Done():
@@ -492,14 +505,31 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 		finsql.WithWorkingDir(baseDir),
 	)
 	res, err := runner.CompileFile(ctx, source)
-	if e := navsync.Invalidate(cfg, finsql.ObjectKey{Type: objType, ID: objID}); e != nil {
-		c.srv.log.Warn("lsp navsync invalidation failed", "err", e)
+	if !finsqlNeverRan(res, err) {
+		if e := navsync.Invalidate(cfg, finsql.ObjectKey{Type: objType, ID: objID}); e != nil {
+			c.srv.log.Warn("lsp navsync invalidation failed", "err", e)
+		}
 	}
 	if err == nil {
 		c.recordResultFile(finsql.ResultPath(resultDir, objType, objID))
 	}
 	env := finsqlCompileEnv{cfg: cfg.Finsql, lang: cfg.LanguageValue(), baseDir: baseDir}
 	return res, env, release, err
+}
+
+// finsqlNeverRan reports whether finsql.exe clearly never ran, so NAV Sync
+// tracking state must not be invalidated: an unrepresentable-encoding result
+// (runErr == nil, not OK, no exit code or command result) or a pre-launch
+// error such as a missing binary or password (runErr != nil with no exit
+// code or command result, and not a cancellation).
+func finsqlNeverRan(res finsql.Result, runErr error) bool {
+	if res.ExitCode != 0 || res.CommandResult != "" {
+		return false
+	}
+	if runErr == nil {
+		return !res.OK
+	}
+	return !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded)
 }
 
 // navLockWorktree returns the path passed to navlock for an operation on the
@@ -573,6 +603,14 @@ func (c *FinsqlController) applyResult(ctx context.Context, snap DocumentSnapsho
 	}
 	c.publishDiagnostics(snap.URI, convertFinsqlDiagnostics(snap, c.srv.PositionEncoding(), res.Diagnostics))
 	return true
+}
+
+// PublishDiagnostics stores and publishes diagnostics under pubMu, so external
+// callers (NAV Sync apply) cannot race compile result application.
+func (c *FinsqlController) PublishDiagnostics(uri string, diags []LSPDiagnostic) {
+	c.pubMu.Lock()
+	defer c.pubMu.Unlock()
+	c.publishDiagnostics(uri, diags)
 }
 
 func (c *FinsqlController) publishDiagnostics(uri string, diags []LSPDiagnostic) {

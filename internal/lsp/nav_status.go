@@ -1397,6 +1397,18 @@ func (c *NavStatusController) runLazyExport(expCtx context.Context, cancel conte
 		}
 		defer release()
 
+		// Serialize with NAV Sync/CLI/MCP writers, following the same
+		// opSem -> navlock order as ExportObjectForURI and compileDocument.
+		lockCfg := target.lockCfg
+		if lockCfg.ServerName == "" && lockCfg.Database == "" {
+			lockCfg = target.cfg
+		}
+		releaseLock, err := navlock.Acquire(expCtx, lockCfg, "")
+		if err != nil {
+			return
+		}
+		defer releaseLock()
+
 		if expCtx.Err() != nil {
 			return
 		}

@@ -4,31 +4,32 @@ package i18n
 // summaries). Stable NAV Sync machine codes and their localized texts live
 // in catalog_navsync.go and are reused here.
 const (
-	UINavCLIErrorLine                = "ui.cli.nav.error-line"
-	UINavCLIInvalidArgument          = "ui.cli.nav.invalid-argument"
-	UINavCLIDetailEmptySelection     = "ui.cli.nav.detail.empty-selection"
-	UINavCLIDetailSelectionConflict  = "ui.cli.nav.detail.selection-conflict"
-	UINavCLIDetailInvalidObject      = "ui.cli.nav.detail.invalid-object"
-	UINavCLIDetailInvalidMode        = "ui.cli.nav.detail.invalid-mode"
-	UINavCLIDetailInvalidBool        = "ui.cli.nav.detail.invalid-bool"
-	UINavCLIDetailNoPositional       = "ui.cli.nav.detail.no-positional"
-	UINavCLIDetailExactlyOneObject   = "ui.cli.nav.detail.exactly-one-object"
-	UINavCLIDetailFlagRequired       = "ui.cli.nav.detail.flag-required"
-	UINavCLIDetailInvalidID          = "ui.cli.nav.detail.invalid-id"
-	UINavCLIDetailIDConflict         = "ui.cli.nav.detail.id-conflict"
-	UINavCLIDetailYesRequired        = "ui.cli.nav.detail.yes-required"
-	UINavCLIDetailFlagNotApplicable  = "ui.cli.nav.detail.flag-not-applicable"
-	UINavCLIDetailResolveNotSelected = "ui.cli.nav.detail.resolve-not-selected"
-	UINavCLIDetailDuplicateObject    = "ui.cli.nav.detail.duplicate-object"
-	UINavCLIDetailInvalidLimit       = "ui.cli.nav.detail.invalid-limit"
-	UINavCLIDetailInvalidWorkspace   = "ui.cli.nav.detail.invalid-workspace"
-	UINavCLIDetailUnknownCommand     = "ui.cli.nav.detail.unknown-command"
-	UINavCLIDetailInvalidLanguage    = "ui.cli.nav.detail.invalid-language"
-	UINavCLIProgress                 = "ui.cli.nav.progress"
-	UINavCLIStatusLine               = "ui.cli.nav.status-line"
-	UINavCLIPlanLine                 = "ui.cli.nav.plan-line"
-	UINavCLIActionLine               = "ui.cli.nav.action-line"
-	UINavCLIOperationLine            = "ui.cli.nav.operation-line"
+	UINavCLIErrorLine                      = "ui.cli.nav.error-line"
+	UINavCLIInvalidArgument                = "ui.cli.nav.invalid-argument"
+	UINavCLIDetailEmptySelection           = "ui.cli.nav.detail.empty-selection"
+	UINavCLIDetailSelectionConflict        = "ui.cli.nav.detail.selection-conflict"
+	UINavCLIDetailInvalidObject            = "ui.cli.nav.detail.invalid-object"
+	UINavCLIDetailInvalidMode              = "ui.cli.nav.detail.invalid-mode"
+	UINavCLIDetailInvalidBool              = "ui.cli.nav.detail.invalid-bool"
+	UINavCLIDetailNoPositional             = "ui.cli.nav.detail.no-positional"
+	UINavCLIDetailExactlyOneObject         = "ui.cli.nav.detail.exactly-one-object"
+	UINavCLIDetailFlagRequired             = "ui.cli.nav.detail.flag-required"
+	UINavCLIDetailInvalidID                = "ui.cli.nav.detail.invalid-id"
+	UINavCLIDetailIDConflict               = "ui.cli.nav.detail.id-conflict"
+	UINavCLIDetailYesRequired              = "ui.cli.nav.detail.yes-required"
+	UINavCLIDetailFlagNotApplicableCommand = "ui.cli.nav.detail.flag-not-applicable-command"
+	UINavCLIDetailFlagNotApplicableMode    = "ui.cli.nav.detail.flag-not-applicable-mode"
+	UINavCLIDetailResolveNotSelected       = "ui.cli.nav.detail.resolve-not-selected"
+	UINavCLIDetailDuplicateObject          = "ui.cli.nav.detail.duplicate-object"
+	UINavCLIDetailInvalidLimit             = "ui.cli.nav.detail.invalid-limit"
+	UINavCLIDetailInvalidWorkspace         = "ui.cli.nav.detail.invalid-workspace"
+	UINavCLIDetailUnknownCommand           = "ui.cli.nav.detail.unknown-command"
+	UINavCLIDetailInvalidLanguage          = "ui.cli.nav.detail.invalid-language"
+	UINavCLIProgress                       = "ui.cli.nav.progress"
+	UINavCLIStatusLine                     = "ui.cli.nav.status-line"
+	UINavCLIPlanLine                       = "ui.cli.nav.plan-line"
+	UINavCLIActionLine                     = "ui.cli.nav.action-line"
+	UINavCLIOperationLine                  = "ui.cli.nav.operation-line"
 )
 
 func init() {
@@ -85,9 +86,13 @@ func init() {
 			ENU: "applying a plan requires --yes (plan %s)",
 			RUS: "применение плана требует --yes (план %s)",
 		},
-		UINavCLIDetailFlagNotApplicable: {
-			ENU: "flag %s is not applicable to %s %s",
-			RUS: "флаг %s неприменим к %s %s",
+		UINavCLIDetailFlagNotApplicableCommand: {
+			ENU: "flag %s is not applicable to command %s",
+			RUS: "флаг %s неприменим к команде %s",
+		},
+		UINavCLIDetailFlagNotApplicableMode: {
+			ENU: "flag %s is not applicable to mode %s",
+			RUS: "флаг %s неприменим к режиму %s",
 		},
 		UINavCLIDetailResolveNotSelected: {
 			ENU: "--resolve %s is not part of the --object selection",

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
@@ -127,9 +129,14 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 		return navFail(stdout, stderr, opts.jsonMode || jsonMode, lang, sub, "INVALID_REQUEST",
 			navInvalid(lang, err.Error()))
 	}
-	// Also honor --json written after a positional argument (flag parsing
-	// stops there), so the envelope decision matches the user's request.
-	jsonMode = opts.jsonMode || navJSONRequested(args[1:])
+	// When parsing consumed every argument, opts.jsonMode is authoritative
+	// (last --json wins). Only with trailing positionals (flag parsing stops
+	// there) fall back to scanning, so --json after a positional still counts.
+	if fs.NArg() == 0 {
+		jsonMode = opts.jsonMode
+	} else {
+		jsonMode = opts.jsonMode || navJSONRequested(args[1:])
+	}
 	visited := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 
@@ -158,7 +165,7 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 	if path := filepath.Join(opts.workspace, ".prereviewcal.json"); fileExists(path) {
 		loaded, err := config.Load(path)
 		if err != nil {
-			return fail("INVALID_CONFIG", i18n.NavSyncMessage(lang, "INVALID_CONFIG"))
+			return fail("INVALID_CONFIG", i18n.NavSyncMessage(lang, "INVALID_CONFIG")+": "+err.Error())
 		}
 		cfg = loaded
 	}
@@ -171,7 +178,7 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 	allowed := navAllowedFlags(sub)
 	for name := range visited {
 		if !allowed[name] {
-			return failInvalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicable, "--"+name, "command", sub))
+			return failInvalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableCommand, "--"+name, sub))
 		}
 	}
 	if fs.NArg() > 0 {
@@ -201,7 +208,8 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 		return navFailErr(stdout, stderr, jsonMode, lang, sub, err)
 	}
 
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	succeed := func(data any, text string, exit int) int {
 		if jsonMode {
 			if err := navEncode(stdout, navEnvelope{SchemaVersion: 1, Command: sub, OK: exit == 0, Data: data}); err != nil {
@@ -287,7 +295,7 @@ func navAllowedFlags(sub string) map[string]bool {
 	allowed := map[string]bool{"workspace": true, "json": true, "language": true}
 	switch sub {
 	case "list":
-		allowed["mode"], allowed["base-ref"], allowed["object"] = true, true, true
+		allowed["mode"], allowed["base-ref"], allowed["object"], allowed["backup-id"] = true, true, true, true
 	case "diff":
 		allowed["base-ref"], allowed["object"] = true, true
 	case "plan":
@@ -333,7 +341,26 @@ func navValidate(sub string, opts *navOpts, visited map[string]bool, lang string
 			return navsync.Request{}, finsql.ObjectKey{}, "", f
 		}
 		if sub == "list" {
-			return navsync.Request{Mode: mode, BaseRef: opts.baseRef, Keys: keys}, finsql.ObjectKey{}, "", nil
+			if mode == navsync.ExportByID && len(keys) == 0 {
+				return navsync.Request{}, finsql.ObjectKey{}, "",
+					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagRequired, "--object"))
+			}
+			req := navsync.Request{Mode: mode, BaseRef: opts.baseRef, Keys: keys}
+			if mode == navsync.Backup {
+				if !visited["backup-id"] || opts.backupID == "" {
+					return navsync.Request{}, finsql.ObjectKey{}, "",
+						invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagRequired, "--backup-id"))
+				}
+				if !navValidID(opts.backupID) {
+					return navsync.Request{}, finsql.ObjectKey{}, "",
+						invalid(i18n.Format(lang, i18n.UINavCLIDetailInvalidID, opts.backupID, "--backup-id"))
+				}
+				req.BackupID = opts.backupID
+			} else if visited["backup-id"] {
+				return navsync.Request{}, finsql.ObjectKey{}, "",
+					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableMode, "--backup-id", mode))
+			}
+			return req, finsql.ObjectKey{}, "", nil
 		}
 		resolved, f := navParseObjects(opts.resolve, lang)
 		if f != nil {
@@ -341,7 +368,7 @@ func navValidate(sub string, opts *navOpts, visited map[string]bool, lang string
 		}
 		if mode == navsync.ExportByID && opts.allEligible {
 			return navsync.Request{}, finsql.ObjectKey{}, "",
-				invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicable, "--all-eligible", "mode", mode))
+				invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableMode, "--all-eligible", mode))
 		}
 		if opts.allEligible && len(keys) > 0 {
 			return navsync.Request{}, finsql.ObjectKey{}, "",
@@ -366,7 +393,7 @@ func navValidate(sub string, opts *navOpts, visited map[string]bool, lang string
 		if visited["modified"] {
 			if mode != navsync.Import && mode != navsync.Switch {
 				return navsync.Request{}, finsql.ObjectKey{}, "",
-					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicable, "--modified", "mode", mode))
+					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableMode, "--modified", mode))
 			}
 			v, f := navParseBool("--modified", opts.modified, lang)
 			if f != nil {
@@ -377,7 +404,7 @@ func navValidate(sub string, opts *navOpts, visited map[string]bool, lang string
 		if visited["restore-modified"] {
 			if mode != navsync.Restore && mode != navsync.Switch && mode != navsync.Backup {
 				return navsync.Request{}, finsql.ObjectKey{}, "",
-					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicable, "--restore-modified", "mode", mode))
+					invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableMode, "--restore-modified", mode))
 			}
 			v, f := navParseBool("--restore-modified", opts.restoreModified, lang)
 			if f != nil {
@@ -397,7 +424,7 @@ func navValidate(sub string, opts *navOpts, visited map[string]bool, lang string
 			req.BackupID = opts.backupID
 		} else if visited["backup-id"] {
 			return navsync.Request{}, finsql.ObjectKey{}, "",
-				invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicable, "--backup-id", "mode", mode))
+				invalid(i18n.Format(lang, i18n.UINavCLIDetailFlagNotApplicableMode, "--backup-id", mode))
 		}
 		return req, finsql.ObjectKey{}, "", nil
 	case "diff":
@@ -536,43 +563,92 @@ func navInvalid(lang, detail string) string {
 	return i18n.Format(lang, i18n.UINavCLIInvalidArgument, detail)
 }
 
+// navValueFlags are the flags that consume the following argument as their
+// value; provisional scanners must skip those values so a value such as
+// "--json" (e.g. after --base-ref) is never mistaken for a flag.
+var navValueFlags = map[string]bool{
+	"workspace": true, "language": true, "mode": true, "base-ref": true,
+	"object": true, "resolve": true, "modified": true, "restore-modified": true,
+	"backup-id": true, "plan-id": true, "operation-id": true, "limit": true,
+}
+
+// navFlagToken splits a "-name", "--name=value" style token. ok is false for
+// positional arguments and a lone "-".
+func navFlagToken(a string) (name, value string, hasValue, ok bool) {
+	if len(a) < 2 || a[0] != '-' {
+		return "", "", false, false
+	}
+	s := a[1:]
+	if strings.HasPrefix(s, "-") {
+		s = s[1:]
+	}
+	if s == "" {
+		return "", "", false, false
+	}
+	if n, v, found := strings.Cut(s, "="); found {
+		return n, v, true, true
+	}
+	return s, "", false, true
+}
+
 func navJSONRequested(args []string) bool {
-	for _, a := range args {
-		if a == "--json" || a == "-json" {
-			return true
+	result := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
 		}
-		for _, p := range []string{"--json=", "-json="} {
-			if strings.HasPrefix(a, p) {
-				v := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(a, p)))
-				return v != "false" && v != "0" && v != "no"
+		name, value, hasValue, isFlag := navFlagToken(a)
+		if !isFlag {
+			continue
+		}
+		if name == "json" {
+			if !hasValue {
+				result = true
+			} else if b, err := strconv.ParseBool(strings.TrimSpace(value)); err == nil {
+				result = b
+			} else {
+				result = false
 			}
+			continue
+		}
+		if navValueFlags[name] && !hasValue {
+			i++ // skip this flag's value
 		}
 	}
-	return false
+	return result
 }
 
 // navProvisionalLanguage best-effort reads --language before config loading.
+// The last occurrence wins, matching flag-package parsing.
 func navProvisionalLanguage(args []string) string {
-	for i, a := range args {
-		value := ""
-		switch {
-		case a == "--language" || a == "-language":
-			if i+1 < len(args) {
-				value = args[i+1]
-			}
-		case strings.HasPrefix(a, "--language="):
-			value = strings.TrimPrefix(a, "--language=")
-		case strings.HasPrefix(a, "-language="):
-			value = strings.TrimPrefix(a, "-language=")
-		default:
+	result := i18n.DefaultLang
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		name, value, hasValue, isFlag := navFlagToken(a)
+		if !isFlag {
 			continue
 		}
-		if norm, ok := config.NormalizeLanguage(value); ok {
-			return norm
+		if name == "language" {
+			if !hasValue && i+1 < len(args) {
+				value = args[i+1]
+				i++
+			}
+			if norm, ok := config.NormalizeLanguage(value); ok {
+				result = norm
+			} else {
+				result = i18n.DefaultLang
+			}
+			continue
 		}
-		return i18n.DefaultLang
+		if navValueFlags[name] && !hasValue {
+			i++ // skip this flag's value
+		}
 	}
-	return i18n.DefaultLang
+	return result
 }
 
 func fileExists(path string) bool {
