@@ -183,6 +183,11 @@ func compCompleteWithContext(doc *docSemantic, offset int, cfg *config.Config, t
 	if triggerChar == ";" && !compInProcedureParamList(doc, offset) {
 		return compEmptyList()
 	}
+	// An attribute bracket only opens completion in the top-level declaration
+	// slot; array bounds, properties, strings and comments never trigger it.
+	if triggerChar == "[" && !procTopLevelTriggerAllowed(doc, offset) {
+		return compEmptyList()
+	}
 	formatOnType := cfg == nil || cfg.LSP.EffectiveFormatOnType()
 	if doc.Obj == nil {
 		items := csideTemplateCompletions(doc, offset, cfg)
@@ -370,6 +375,11 @@ func compCompleteCode(doc *docSemantic, offset, regionStart, regionEnd int, isTr
 	}
 
 	allSig := compSignificant(tokens)
+	if !isTrigger {
+		if zone, ok := procDetectTopLevel(doc, offset, regionEnd, allSig); ok {
+			return procCompletions(doc, offset, regionStart, regionEnd, zone)
+		}
+	}
 	if varPos := varDetectSection(allSig, offset, isTrigger); varPos.inVar {
 		opts := varNameOpts{}
 		if !varPos.isGlobal && effCfg.IsRuleEnabled(config.RuleLocalVarSuffix) {
