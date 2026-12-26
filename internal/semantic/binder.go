@@ -570,12 +570,7 @@ func (m *Model) bindUnitTokens(unit *Unit) {
 		if tok.Kind == cal.TokIdent && cal.IsStatementKeyword(tok.Text) {
 			continue
 		}
-		scope := unit.Scope
-		for _, inner := range unit.WithScopes {
-			if inner.Start <= tok.Start && tok.Start < inner.End && inner.Depth > scope.Depth {
-				scope = inner
-			}
-		}
+		scope := unit.scopeAt(tok.Start)
 		prev := prevSignificantIndex(toks, i)
 		if prev >= 0 && toks[prev].Kind == cal.TokDot {
 			recvEnd := prevSignificantIndex(toks, prev)
@@ -806,6 +801,26 @@ func (m *Model) TokensRelative(startAbs, endAbs int) []cal.Token {
 		return nil
 	}
 	return TokenizeCode(m.Obj.Raw[startAbs:endAbs])
+}
+
+// scopeAt only searches WITH scopes in this unit.
+func (u *Unit) scopeAt(offset int) *Scope {
+	scope := u.Scope
+	for _, inner := range u.WithScopes {
+		if inner.Start <= offset && offset < inner.End && inner.Depth > scope.Depth {
+			scope = inner
+		}
+	}
+	return scope
+}
+
+// TypeOfTokens infers the type of an expression in u.Significant without
+// looking up its unit or copying the token range.
+func (u *Unit) TypeOfTokens(toks []cal.Token) Type {
+	if u == nil || u.Scope == nil || u.Model == nil || u.Model.Obj == nil || len(toks) == 0 {
+		return Type{}
+	}
+	return u.Model.typeOfTokens(u.scopeAt(toks[0].Start), toks)
 }
 
 // TypeOfExpression infers the type of the expression in the absolute byte

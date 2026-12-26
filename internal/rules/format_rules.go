@@ -77,9 +77,10 @@ func formatTrigger(tr objectfile.TriggerBlock, cfg *config.Config, obj *objectfi
 			bodySliceStart = ls
 		}
 	}
-	if hasBalancedBody(cur, td.BodyStart, td.BodyEnd, false) && !strings.EqualFold(codeTailWord(obj.Raw, tr.EndOffset), "END") {
+	bodyTokens, balanced := balancedBodyTokens(cur, bodySliceStart, td.BodyStart, td.BodyEnd, false)
+	if balanced && !strings.EqualFold(codeTailWord(obj.Raw, tr.EndOffset), "END") {
 		body := cur[bodySliceStart:td.BodyEnd]
-		newBody, bodyDiags := formatCodeBody(body, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
+		newBody, bodyDiags := formatCodeBodyWithTokens(body, bodyTokens, tr.BaseIndent, bodyFirstLineNoIndent, cfg, obj, ws, us, tr.StartOffset+bodySliceStart, scope, osym)
 		diags = append(diags, bodyDiags...)
 		if newBody != body {
 			edits = append(edits, textEdit{start: bodySliceStart, end: td.BodyEnd, newText: newBody})
@@ -138,14 +139,17 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 		}
 
 		// Procedure body (Documentation block at cs.DocStart..cs.DocEnd is untouched!).
-		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart && hasBalancedBody(cb.Raw, proc.BodyStart, proc.BodyEnd, true) {
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
 			bodyLineStart := lineStartPos(cb.Raw, proc.BodyStart)
-			body := cb.Raw[bodyLineStart:proc.BodyEnd]
-			newBody, bodyDiags := formatCodeBody(body, 4, false, cfg, obj, ws, us, cb.StartOffset+bodyLineStart, scope, osym)
-			diags = append(diags, bodyDiags...)
-			if newBody != body {
-				edits = append(edits, textEdit{start: bodyLineStart, end: proc.BodyEnd, newText: newBody})
+			bodyTokens, balanced := balancedBodyTokens(cb.Raw, bodyLineStart, proc.BodyStart, proc.BodyEnd, true)
+			if balanced {
+				scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+				body := cb.Raw[bodyLineStart:proc.BodyEnd]
+				newBody, bodyDiags := formatCodeBodyWithTokens(body, bodyTokens, 4, false, cfg, obj, ws, us, cb.StartOffset+bodyLineStart, scope, osym)
+				diags = append(diags, bodyDiags...)
+				if newBody != body {
+					edits = append(edits, textEdit{start: bodyLineStart, end: proc.BodyEnd, newText: newBody})
+				}
 			}
 		}
 	}
@@ -153,17 +157,27 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 	return edits, diags
 }
 
-// hasBalancedBody reports whether raw[bodyStart:bodyEnd] is one complete
+// Include indentation in the shared stream so offsets match the formatter.
+// If BEGIN shares its line with a header, check only the body and let the
+// formatter lex its wider slice independently.
+func balancedBodyTokens(raw string, sliceStart, bodyStart, bodyEnd int, allowTrailingTopLevel bool) ([]cal.Token, bool) {
+	if sliceStart < 0 || sliceStart > bodyStart || bodyStart >= bodyEnd || bodyEnd > len(raw) {
+		return nil, false
+	}
+	if strings.Trim(raw[sliceStart:bodyStart], " \t") != "" {
+		return nil, hasBalancedBody(raw, bodyEnd, cal.Lex(raw[bodyStart:bodyEnd]), allowTrailingTopLevel)
+	}
+	toks := cal.Lex(raw[sliceStart:bodyEnd])
+	return toks, hasBalancedBody(raw, bodyEnd, toks, allowTrailingTopLevel)
+}
+
+// hasBalancedBody reports whether the token stream is one complete
 // BEGIN ... END block (only semicolons may follow its closing END) and whether
 // the text after it is a valid continuation. Trailing code must be a top-level
 // start when allowTrailingTopLevel is set (CODE section procedures) and nothing
 // at all otherwise (triggers). Unbalanced bodies are skipped by formatting so a
 // stray END cannot drag the rest of the procedure out of its block.
-func hasBalancedBody(raw string, bodyStart, bodyEnd int, allowTrailingTopLevel bool) bool {
-	if bodyStart < 0 || bodyEnd > len(raw) || bodyStart >= bodyEnd {
-		return false
-	}
-	toks := cal.Lex(raw[bodyStart:bodyEnd])
+func hasBalancedBody(raw string, bodyEnd int, toks []cal.Token, allowTrailingTopLevel bool) bool {
 	depth := 0
 	closed := false
 	started := false
@@ -341,8 +355,16 @@ func formatVarSection(raw string, baseIndent int, firstLineNoIndent bool, cfg *c
 }
 
 func formatCodeBody(body string, baseIndent int, firstLineNoIndent bool, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, fileBaseOffset int, scope *localScope, osym *objectSymbols) (string, []Diagnostic) {
+	return formatCodeBodyWithTokens(body, nil, baseIndent, firstLineNoIndent, cfg, obj, ws, us, fileBaseOffset, scope, osym)
+}
+
+// formatCodeBodyWithTokens implements formatCodeBody. When tokens is non-nil it
+// is the primary token stream lexed from body and already used by the caller's
+// balance check. Any text change resets it so later passes never observe stale
+// offsets.
+func formatCodeBodyWithTokens(body string, tokens []cal.Token, baseIndent int, firstLineNoIndent bool, cfg *config.Config, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, us *diffscope.UnitScope, fileBaseOffset int, scope *localScope, osym *objectSymbols) (string, []Diagnostic) {
 	cur := body
-	var curTokens []cal.Token
+	curTokens := tokens
 	var diags []Diagnostic
 	eol := obj.LineEnding
 	isPartial := us != nil && us.Mode == diffscope.ModePartial

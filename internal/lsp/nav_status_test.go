@@ -791,23 +791,29 @@ func TestNavStatusNegativeCases(t *testing.T) {
 			})
 		})
 		initNavTestClient(t, c, root, false)
-		sendDidOpen(t, c, cu12URI, navTestCU12)
-		c.notify(NotificationNavFocus, NavFocusParams{URI: cu12URI})
-		n, _ := waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
-			return CanonicalURI(n.URI) == CanonicalURI(cu12URI) && n.SyncState == "unknown"
-		})
-		srv.navStatus.WaitIdle()
-		if n.State != "uncompiled" {
-			t.Fatalf("state after export error = %q, want uncompiled (not offline)", n.State)
+		waitStatus := func(wantSync string) {
+			t.Helper()
+			n, _ := waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+				return CanonicalURI(n.URI) == CanonicalURI(cu12URI)
+			})
+			if n.State != "uncompiled" || n.SyncState != wantSync {
+				t.Fatalf("status = %q/%q, want uncompiled/%s", n.State, n.SyncState, wantSync)
+			}
 		}
+		// didOpen and a failed export both publish "unknown". Consume the
+		// initial status before focus so it cannot satisfy the export check.
+		sendDidOpen(t, c, cu12URI, navTestCU12)
+		waitStatus("unknown")
+		c.notify(NotificationNavFocus, NavFocusParams{URI: cu12URI})
+		waitStatus("checking")
+		waitStatus("unknown")
+		srv.navStatus.WaitIdle()
 		if got := exportCnt.Load(); got != 1 {
 			t.Fatalf("export count = %d, want 1", got)
 		}
 		// Focus again with same rowVersion: must not loop export.
 		c.notify(NotificationNavFocus, NavFocusParams{URI: cu12URI})
-		waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
-			return CanonicalURI(n.URI) == CanonicalURI(cu12URI) && n.State == "uncompiled"
-		})
+		waitStatus("unknown")
 		srv.navStatus.WaitIdle()
 		if got := exportCnt.Load(); got != 1 {
 			t.Fatalf("export count after repeated focus = %d, want 1", got)
