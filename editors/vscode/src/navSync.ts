@@ -846,8 +846,8 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       const diffOptions = normalizeDiffOptions(options);
       const isRestore =
         diffOptions.action === "restore" ||
-        diffOptions.mode === NavSyncModes.Restore ||
-        diffOptions.mode === NavSyncModes.Switch;
+        (diffOptions.action === undefined &&
+          (diffOptions.mode === NavSyncModes.Restore || diffOptions.mode === NavSyncModes.Switch));
       if (isRestore && diff.base !== "") {
         const baseUri = buildNavSyncUri(ui.uriBuilder, "Base", key.type, key.id, workspaceUri);
         ui.contentProvider.setContent(dbUri, diff.db);

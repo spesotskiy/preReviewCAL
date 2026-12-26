@@ -522,6 +522,14 @@ export function activate(context: vscode.ExtensionContext): void {
         context.workspaceUri ?? currentNavSyncWorkspace,
       );
     }),
+  );
+  const hasWorkspaceProjectConfig = (): boolean =>
+    (vscode.workspace.workspaceFolders ?? []).some(
+      (folder) =>
+        folder.uri.scheme === "file" &&
+        fs.existsSync(path.join(folder.uri.fsPath, configName)),
+    );
+  context.subscriptions.push(
     vscode.commands.registerCommand(navSyncCommands.refresh, () => syncController.refreshAll()),
     vscode.commands.registerCommand(navSyncCommands.menu, () => syncController.openMenu()),
     vscode.commands.registerCommand(navSyncCommands.diff, (arg?: unknown) => {
@@ -537,7 +545,10 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncViewProvider.setWorkspaceUri(currentNavSyncWorkspace);
       syncController.setWorkspaceUri(currentNavSyncWorkspace);
       navSyncViewProvider.refresh();
-      void syncController.refreshStatus(undefined, true);
+      if (started || hasWorkspaceProjectConfig()) {
+        navSyncStatusItem?.show();
+        void syncController.refreshStatus(undefined, true);
+      }
     }),
     vscode.workspace.onDidCloseTextDocument((document) => {
       handleNavDbDocumentClosed(dbContentProvider, document);
@@ -558,12 +569,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
   );
   vscode.workspace.textDocuments.forEach(onOpen);
-  const hasProjectConfig = (vscode.workspace.workspaceFolders ?? []).some(
-    (folder) =>
-      folder.uri.scheme === "file" &&
-      fs.existsSync(path.join(folder.uri.fsPath, configName)),
-  );
-  if (hasProjectConfig) {
+  if (hasWorkspaceProjectConfig()) {
     navSyncStatusItem?.show();
     void ensureStarted()
       .then(() => navSyncController?.refreshStatus(undefined, true))

@@ -1366,6 +1366,7 @@ test("showDiff maps restore actions to NAV DB <-> Base and keeps import/export o
     [{ action: "restore" }, true],
     ["restore", true],
     [{ mode: NavSyncModes.Switch }, true],
+    [{ mode: NavSyncModes.Switch, action: "import" }, false],
     [{ action: "import" }, false],
     [{ action: "export" }, false],
   ];
