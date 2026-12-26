@@ -76,60 +76,74 @@ type ElementID struct {
 
 // ObjectFile is the lossless Level-1 representation of a NAV 2017 .txt object file.
 type ObjectFile struct {
-	Raw              string
-	LineEnding       string // "\r\n" or "\n"
-	HadBOM           bool
-	ObjectType       string
-	ObjectID         int
-	ObjectIDStart    int // byte offset of the OBJECT header ID digits (0 when unknown)
-	ObjectIDEnd      int
-	ObjectName       string
-	ObjectSubtype    string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
-	SourceTable      int    // TableNo / SourceTable ID if present (or ObjectID for Table)
-	Sections         []Section
-	Code             *CodeBlock
-	Triggers         []TriggerBlock
-	TableFields      []TableField
-	PrimaryKey       []string // primary key field names in declared order (first entry in Table KEYS)
-	DataItems        []DataItemDecl
-	ElementIDs       []ElementID     // all numeric IDs with byte offsets (CAL040)
-	ExternalRefs     map[string]bool // lowercased identifiers referenced in non-C/AL sections
-	HasRDLData       bool
-	schema           *TableSchema                      // lazily built and cached by SchemaFromObject
-	codeSection      *cal.CodeSection                  // lazily parsed and cached by CodeSection
-	triggerDecls     map[int]*cal.TriggerDecl          // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
-	lineIndex        *textpos.LineIndex                // lazily built line index for O(log L) LineOfOffset
-	anchorsCollected bool                              // true once collectTextConstAnchors has populated ElementIDs
-	cachedSymbols    atomic.Pointer[cachedSymbolEntry] // per-CodeSection value memoized by CachedSymbols
+	Raw           string
+	LineEnding    string // "\r\n" or "\n"
+	HadBOM        bool
+	ObjectType    string
+	ObjectID      int
+	ObjectIDStart int // byte offset of the OBJECT header ID digits (0 when unknown)
+	ObjectIDEnd   int
+	ObjectName    string
+	ObjectSubtype string // PROPERTIES Subtype=... (e.g. "Test", "TestRunner")
+	SourceTable   int    // TableNo / SourceTable ID if present (or ObjectID for Table)
+	Sections      []Section
+	Code          *CodeBlock
+	Triggers      []TriggerBlock
+	TableFields   []TableField
+	PrimaryKey    []string // primary key field names in declared order (first entry in Table KEYS)
+	DataItems     []DataItemDecl
+	ElementIDs    []ElementID     // all numeric IDs with byte offsets (CAL040)
+	ExternalRefs  map[string]bool // lowercased identifiers referenced in non-C/AL sections
+	HasRDLData    bool
+	schema        *TableSchema                      // lazily built and cached by SchemaFromObject
+	schemaOnce    sync.Once                         // guards schema
+	codeSection   *cal.CodeSection                  // lazily parsed and cached by CodeSection
+	codeOnce      sync.Once                         // guards codeSection
+	triggerMu     sync.RWMutex                      // guards triggerDecls
+	triggerDecls  map[int]*cal.TriggerDecl          // lazily parsed and cached by ParseTrigger (keyed by StartOffset)
+	lineIndex     *textpos.LineIndex                // lazily built line index for O(log L) LineOfOffset
+	lineOnce      sync.Once                         // guards lineIndex
+	anchorsOnce   sync.Once                         // guards collectTextConstAnchors (populates ElementIDs)
+	cachedSymbols atomic.Pointer[cachedSymbolEntry] // per-CodeSection value memoized by CachedSymbols
 }
 
 // CodeSection returns the parsed CODE section for this ObjectFile, caching the
 // result so multiple rules/passes sharing the same ObjectFile parse CODE once.
+// Safe for concurrent use.
 func (o *ObjectFile) CodeSection() *cal.CodeSection {
 	if o == nil || o.Code == nil {
 		return nil
 	}
-	if o.codeSection == nil {
+	o.codeOnce.Do(func() {
 		o.codeSection = cal.ParseCodeSection(o.Code.Raw)
-	}
+	})
 	return o.codeSection
 }
 
 // ParseTrigger returns the parsed TriggerDecl for tr, caching the result on
-// this ObjectFile keyed by tr.StartOffset.
+// this ObjectFile keyed by tr.StartOffset. Safe for concurrent use: racing
+// callers for the same key all receive the same cached pointer.
 func (o *ObjectFile) ParseTrigger(tr TriggerBlock) *cal.TriggerDecl {
 	if o == nil {
 		return cal.ParseTrigger(tr.Raw)
 	}
-	if o.triggerDecls == nil {
-		o.triggerDecls = make(map[int]*cal.TriggerDecl, len(o.Triggers))
+	o.triggerMu.RLock()
+	td, ok := o.triggerDecls[tr.StartOffset]
+	o.triggerMu.RUnlock()
+	if ok {
+		return td
 	}
+	parsed := cal.ParseTrigger(tr.Raw)
+	o.triggerMu.Lock()
+	defer o.triggerMu.Unlock()
 	if td, ok := o.triggerDecls[tr.StartOffset]; ok {
 		return td
 	}
-	td := cal.ParseTrigger(tr.Raw)
-	o.triggerDecls[tr.StartOffset] = td
-	return td
+	if o.triggerDecls == nil {
+		o.triggerDecls = make(map[int]*cal.TriggerDecl, len(o.Triggers))
+	}
+	o.triggerDecls[tr.StartOffset] = parsed
+	return parsed
 }
 
 // cachedSymbolEntry memoizes one CachedSymbols value for a single CodeSection.
@@ -337,13 +351,14 @@ func (o *ObjectFile) ApplyEdits(edits []SpanEdit) []byte {
 }
 
 // LineOfOffset returns 1-based line number for a byte offset in Raw.
+// Safe for concurrent use.
 func (o *ObjectFile) LineOfOffset(offset int) int {
 	if o == nil {
 		return 1
 	}
-	if o.lineIndex == nil {
+	o.lineOnce.Do(func() {
 		o.lineIndex = textpos.NewLineIndex(o.Raw)
-	}
+	})
 	return o.lineIndex.Line1Based(offset)
 }
 

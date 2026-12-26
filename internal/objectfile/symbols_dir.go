@@ -161,14 +161,19 @@ func (idx *WorkspaceIndex) ListObjects() []IndexedObject {
 
 // SchemaFromObject builds a TableSchema directly from a parsed ObjectFile
 // (fields + primary key + public, non-local procedures). Used for the object
-// being processed itself and for lazily loaded workspace objects.
+// being processed itself and for lazily loaded workspace objects. The result
+// is built once per ObjectFile and is safe for concurrent use.
 func SchemaFromObject(obj *ObjectFile) *TableSchema {
 	if obj == nil {
 		return nil
 	}
-	if obj.schema != nil {
-		return obj.schema
-	}
+	obj.schemaOnce.Do(func() {
+		obj.schema = buildSchemaFromObject(obj)
+	})
+	return obj.schema
+}
+
+func buildSchemaFromObject(obj *ObjectFile) *TableSchema {
 	fields := make(map[string]string, len(obj.TableFields))
 	fieldDefs := make(map[string]*TableField, len(obj.TableFields))
 	fieldsByID := make(map[int]*TableField, len(obj.TableFields))
@@ -211,7 +216,6 @@ func SchemaFromObject(obj *ObjectFile) *TableSchema {
 		EventPublishers: ExtractEventPublishersMap(obj),
 		FieldOptions:    extractFieldOptions(obj),
 	}
-	obj.schema = ts
 	return ts
 }
 
