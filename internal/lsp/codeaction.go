@@ -60,11 +60,15 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 			}
 			return actions, nil
 		}
-		raw, cfg, showFormat, ok := s.codeActionAnalysis(snap, enc)
+		raw, cfg, showFormat, tier1LSP, ok := s.codeActionAnalysis(snap, enc)
 		if !ok {
 			continue
 		}
-		actions := buildCodeActions(snap, p, raw, cfg, showFormat, enc, diffFixAllDiags, hasDiffFixAll)
+		var loaded LoadedConfig
+		if wantQuick && showFormat {
+			loaded = s.resolveLoadedConfig(snap)
+		}
+		actions := buildCodeActions(ctx, snap, p, raw, cfg, showFormat, enc, tier1LSP, loaded, diffFixAllDiags, hasDiffFixAll)
 		if wantQuick || wantExtract {
 			if doc, docOK := s.semanticForURI(snap.URI); docOK && doc != nil && doc.Version == snap.Version {
 				if wantQuick {
@@ -182,23 +186,24 @@ func fixAllAction(snap DocumentSnapshot, diags []rules.Diagnostic, enc PositionE
 	}, true
 }
 
-// codeActionAnalysis returns raw diagnostics and effective config for snap. It
-// uses the per-version cache when available, otherwise runs a synchronous
-// ModeAnalyze pass. ok is false when the snapshot became stale while computing.
-func (s *Server) codeActionAnalysis(snap DocumentSnapshot, enc PositionEncoding) (raw []rules.Diagnostic, cfg *config.Config, showFormat bool, ok bool) {
-	if raw, cfg, showFormat, ok := s.cachedAnalysisFor(snap); ok {
-		return raw, cfg, showFormat, true
+// codeActionAnalysis returns raw diagnostics, effective config and published
+// Tier-1 LSP diagnostics for snap. It uses the per-version cache when available,
+// otherwise runs a synchronous ModeAnalyze pass. ok is false when the snapshot
+// became stale while computing.
+func (s *Server) codeActionAnalysis(snap DocumentSnapshot, enc PositionEncoding) (raw []rules.Diagnostic, cfg *config.Config, showFormat bool, tier1LSP []LSPDiagnostic, ok bool) {
+	if raw, cfg, showFormat, tier1LSP, ok := s.cachedCodeActionAnalysisFor(snap); ok {
+		return raw, cfg, showFormat, tier1LSP, true
 	}
 	loaded := s.resolveLoadedConfig(snap)
 	analysis := s.analyzeSnapshot(snap, loaded, enc)
 	cur, exists := s.documents.Get(snap.URI)
 	if !exists || cur.Version != snap.Version || cur.Text != snap.Text {
-		return nil, nil, false, false
+		return nil, nil, false, nil, false
 	}
-	return analysis.raw, analysis.cfg, analysis.showFormat, true
+	return analysis.raw, analysis.cfg, analysis.showFormat, analysis.lsp, true
 }
 
-func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Diagnostic, cfg *config.Config, showFormat bool, enc PositionEncoding, diffFixAllDiags []rules.Diagnostic, hasDiffFixAll bool) []CodeAction {
+func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionParams, raw []rules.Diagnostic, cfg *config.Config, showFormat bool, enc PositionEncoding, tier1LSP []LSPDiagnostic, loaded LoadedConfig, diffFixAllDiags []rules.Diagnostic, hasDiffFixAll bool) []CodeAction {
 	actions := make([]CodeAction, 0)
 	wantQuickFix := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
 	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
@@ -255,6 +260,9 @@ func buildCodeActions(snap DocumentSnapshot, p CodeActionParams, raw []rules.Dia
 					},
 				})
 			}
+		}
+		if showFormat {
+			actions = append(actions, formatQuickFixActions(ctx, snap, p, raw, tier1LSP, cfg, loaded, showFormat, enc)...)
 		}
 	}
 

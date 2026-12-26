@@ -298,7 +298,7 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 	if raw == nil {
 		raw = []rules.Diagnostic{}
 	}
-	ruleDiags := ConvertDiagnostics(snap.Text, raw, effective, enc, showFormat)
+	ruleDiags := convertDiagnosticsForURI(snap.URI, snap.Text, raw, effective, enc, showFormat, loaded.LSP.EffectiveFormatGroupThreshold(), false)
 	return documentAnalysis{
 		raw:        raw,
 		lsp:        combineLSPDiagnostics(syntaxDiags, ruleDiags),
@@ -383,20 +383,7 @@ func ConvertDiagnostics(text string, diags []rules.Diagnostic, cfg *config.Confi
 // convertDiagnosticsWithOptions converts raw diagnostics; includeWorkspace
 // controls whether ScopeWorkspace rules are kept (true for Tier-2 results).
 func convertDiagnosticsWithOptions(text string, diags []rules.Diagnostic, cfg *config.Config, enc PositionEncoding, showFormatDiagnostics bool, includeWorkspace bool) []LSPDiagnostic {
-	if cfg == nil {
-		cfg = config.Default()
-	}
-	conv := NewConverter(text, enc)
-	idx := conv.idx
-	out := make([]LSPDiagnostic, 0, len(diags))
-	for _, d := range diags {
-		lspDiag, ok := convertDiagnostic(d, cfg, conv, idx, len(text), showFormatDiagnostics, includeWorkspace)
-		if !ok {
-			continue
-		}
-		out = append(out, lspDiag)
-	}
-	return out
+	return convertDiagnosticsForURI("", text, diags, cfg, enc, showFormatDiagnostics, 0, includeWorkspace)
 }
 
 func convertDiagnostic(d rules.Diagnostic, cfg *config.Config, conv *Converter, idx *textpos.LineIndex, textLen int, showFormatDiagnostics bool, includeWorkspace bool) (LSPDiagnostic, bool) {
