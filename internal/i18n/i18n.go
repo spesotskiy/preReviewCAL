@@ -161,6 +161,27 @@ func ProblemMessage(lang, key string, args []any, fallback string) string {
 	return fallback
 }
 
+// NavSyncMessage renders the localized human-readable text for a stable NAV
+// Sync machine code (see catalog_navsync.go) in lang ("rus"/"enu", with the
+// usual fallback to Russian). The code is trimmed and upper-cased, so
+// matching is case-insensitive. An empty or unknown code renders the UNKNOWN
+// message instead of leaking the raw code to the user.
+func NavSyncMessage(lang, code string) string {
+	key, ok := navSyncCodeToKey[strings.ToUpper(strings.TrimSpace(code))]
+	if !ok {
+		key = navSyncCodeToKey[NavSyncCodeUnknown]
+	}
+	return Format(lang, key)
+}
+
+// NavSyncCodes returns every stable NAV Sync machine code in contract order.
+// The returned slice is a copy; mutating it does not affect the catalog.
+func NavSyncCodes() []string {
+	codes := make([]string, len(navSyncCodeOrder))
+	copy(codes, navSyncCodeOrder)
+	return codes
+}
+
 // AllKeys returns every registered catalog key in sorted order.
 func AllKeys() []string {
 	keys := make([]string, 0, len(catalog))
