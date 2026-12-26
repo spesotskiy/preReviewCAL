@@ -36,7 +36,7 @@ func (s *Server) handleDidOpen(_ context.Context, params json.RawMessage) error 
 	s.analysisMu.Unlock()
 	// Open runs synchronously: initial diagnostics are immediate and ordered
 	// before any subsequent notification is processed.
-	s.dropIncrementalCache(key)
+	s.dropDocCacheForURI(key)
 	s.scheduler.runImmediate(key, func(ctx context.Context, gen uint64) {
 		s.runTier1(ctx, key, snap, gen)
 	})
@@ -132,12 +132,11 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	}
 	s.documents.Close(p.TextDocument.URI)
 	delete(s.analysis, key)
-	s.dropSemanticCache(key)
 	// Publishing under analysisMu guarantees a cancelled in-flight run cannot
 	// publish stale diagnostics after the close notification.
 	s.publishDiagnosticsNow(uri, nil, []LSPDiagnostic{})
 	s.analysisMu.Unlock()
-	s.dropIncrementalCache(key)
+	s.dropDocCacheForURI(key)
 	s.onWorkspaceOverlayClosed(key)
 	if s.finsql != nil {
 		s.finsql.OnDidClose(key)

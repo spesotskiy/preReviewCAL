@@ -204,7 +204,7 @@ func navCrossFileRefs(doc *docSemantic, self navObjKey, target navTarget) []Loca
 		if key == self || !navMayReference(e, target.lower) {
 			continue
 		}
-		m := navBindEntry(e, doc.WSIdx)
+		m := navBindEntry(doc, e, doc.WSIdx)
 		if m == nil {
 			continue
 		}
@@ -225,14 +225,15 @@ func navMayReference(e *workspace.Entry, lower string) bool {
 	return strings.Contains(strings.ToLower(string(e.Raw)), lower)
 }
 
-// navBindEntry parses and binds a workspace entry in BOM-stripped coordinates.
-func navBindEntry(e *workspace.Entry, idx *objectfile.WorkspaceIndex) *semantic.Model {
-	head, _ := objectfile.SplitRawLayoutTail([]byte(navStripBOM(string(e.Raw))))
-	obj, err := objectfile.Parse(head)
-	if err != nil || obj == nil {
+// navBindEntry parses and binds a workspace entry in BOM-stripped coordinates,
+// reusing the shared parsed-document cache when the entry belongs to an open
+// document.
+func navBindEntry(doc *docSemantic, e *workspace.Entry, idx *objectfile.WorkspaceIndex) *semantic.Model {
+	parsed, ok := parsedEntryForDoc(doc, e)
+	if !ok || parsed == nil || parsed.ParseErr != nil || parsed.Obj == nil {
 		return nil
 	}
-	return semantic.Bind(obj, idx)
+	return semantic.Bind(parsed.Obj, idx)
 }
 
 func navStripBOM(s string) string {
@@ -262,7 +263,7 @@ func navExternalDecl(doc *docSemantic, sym *semantic.Symbol) (Location, bool) {
 		return Location{}, false
 	}
 	var decl *semantic.Symbol
-	if m := navBindEntry(entry, doc.WSIdx); m != nil && m.Symbols != nil {
+	if m := navBindEntry(doc, entry, doc.WSIdx); m != nil && m.Symbols != nil {
 		switch sym.Kind {
 		case semantic.SymProcedure:
 			decl = m.Symbols.LookupProc(sym.Lower)

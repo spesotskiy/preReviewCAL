@@ -67,15 +67,9 @@ type Server struct {
 	// navStatus tracks read-only NAV DB object status and diff cache.
 	navStatus *NavStatusController
 
-	// analysisMu guards the per-document analysis cache. Lock ordering:
-	// analysisMu -> scheduler.mu -> documents.mu.
-	analysisMu sync.Mutex
-	analysis   map[string]*analysisState
-
-	// semMu guards the per-document parsed/semantic cache shared by E11.1
-	// navigation, hover, completion, rename, inlayHint and semanticTokens.
-	semMu    sync.Mutex
-	semCache map[string]*docSemantic
+	// docCache is the single per-document cache (parsed layer, semantic bind
+	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
+	*docCache
 
 	// state is touched only by the Serve read loop.
 	state lifecycle
@@ -120,8 +114,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		documents:      NewDocumentStore(),
 		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
 		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
-		analysis:       make(map[string]*analysisState),
-		semCache:       make(map[string]*docSemantic),
+		docCache:       newDocCache(),
 		encoding:       PositionEncodingUTF16,
 		pending:        make(map[string]*inflight),
 		workspaces:     make(map[string]*workspaceEntry),

@@ -397,10 +397,16 @@ func TestWave10CapabilitiesAndEndToEnd(t *testing.T) {
 	}
 	<-readDone
 
-	incCaches.mu.Lock()
-	_, leaked := incCaches.servers[srv]
-	incCaches.mu.Unlock()
+	srv.docCache.docMu.Lock()
+	leaked := len(srv.docCache.inc) > 0 || len(srv.docCache.tier2) > 0 || len(srv.docCache.parsed) > 0
+	srv.docCache.docMu.Unlock()
+	srv.semMu.Lock()
+	leaked = leaked || len(srv.semCache) > 0
+	srv.semMu.Unlock()
+	srv.analysisMu.Lock()
+	leaked = leaked || len(srv.analysis) > 0
+	srv.analysisMu.Unlock()
 	if leaked {
-		t.Fatal("incremental cache map entry leaked after Serve exit")
+		t.Fatal("document cache maps leaked after Serve exit")
 	}
 }

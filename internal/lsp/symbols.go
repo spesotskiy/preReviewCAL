@@ -64,7 +64,11 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params json.RawMessag
 	if !ok {
 		return []DocumentSymbol{}, nil
 	}
-	return BuildDocumentSymbols(snap.Text, s.PositionEncoding()), nil
+	parsed, ok := s.parsedDocForSnapshot(snap)
+	if !ok || parsed == nil || parsed.ParseErr != nil || parsed.Obj == nil {
+		return []DocumentSymbol{}, nil
+	}
+	return buildDocumentSymbolsFromObj(snap.Text, parsed.BOM, parsed.Obj, s.PositionEncoding()), nil
 }
 
 // BuildDocumentSymbols builds the documentSymbol hierarchy for one NAV 2017
@@ -72,15 +76,14 @@ func (s *Server) handleDocumentSymbol(ctx context.Context, params json.RawMessag
 // Positions honour enc; byte offsets coming from objectfile (which strips a
 // UTF-8 BOM) are shifted back by the BOM width before conversion.
 func BuildDocumentSymbols(text string, enc PositionEncoding) []DocumentSymbol {
-	bom := 0
-	if strings.HasPrefix(text, "\xef\xbb\xbf") {
-		bom = 3
-	}
-	head, _ := objectfile.SplitRawLayoutTail([]byte(text))
-	obj, err := objectfile.Parse(head)
-	if err != nil || obj == nil {
+	parsed, ok := parsedDocForRaw("", text)
+	if !ok || parsed.ParseErr != nil || parsed.Obj == nil {
 		return []DocumentSymbol{}
 	}
+	return buildDocumentSymbolsFromObj(text, parsed.BOM, parsed.Obj, enc)
+}
+
+func buildDocumentSymbolsFromObj(text string, bom int, obj *objectfile.ObjectFile, enc PositionEncoding) []DocumentSymbol {
 	b := &symbolBuilder{
 		obj:  obj,
 		conv: NewConverter(text, enc),

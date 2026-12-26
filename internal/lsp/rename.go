@@ -452,7 +452,7 @@ func renameWorkspaceFiles(doc *docSemantic, sym *semantic.Symbol, newText string
 		if !strings.Contains(strings.ToLower(string(e.Raw)), sym.Lower) {
 			continue
 		}
-		m := renameBindRaw(e.Raw, doc.WSIdx)
+		m := renameBindEntry(doc, e, doc.WSIdx)
 		if m == nil {
 			continue
 		}
@@ -494,16 +494,21 @@ func renameEntryURI(e *workspace.Entry) string {
 // renameBindRaw parses and binds one workspace object the same way the open
 // document is bound, so offsets are relative to the BOM-stripped layout head.
 func renameBindRaw(raw []byte, wsIdx *objectfile.WorkspaceIndex) *semantic.Model {
-	text := string(raw)
-	if strings.HasPrefix(text, renameBOM) {
-		text = text[len(renameBOM):]
-	}
-	head, _ := objectfile.SplitRawLayoutTail([]byte(text))
-	obj, _ := objectfile.Parse(head)
-	if obj == nil {
+	parsed, ok := parsedDocForRaw("", string(raw))
+	if !ok || parsed.ParseErr != nil || parsed.Obj == nil {
 		return nil
 	}
-	return semantic.Bind(obj, wsIdx)
+	return semantic.Bind(parsed.Obj, wsIdx)
+}
+
+// renameBindEntry binds a workspace entry, reusing the parsed-document cache
+// for open overlay entries.
+func renameBindEntry(doc *docSemantic, e *workspace.Entry, wsIdx *objectfile.WorkspaceIndex) *semantic.Model {
+	parsed, ok := parsedEntryForDoc(doc, e)
+	if !ok || parsed == nil || parsed.ParseErr != nil || parsed.Obj == nil {
+		return nil
+	}
+	return semantic.Bind(parsed.Obj, wsIdx)
 }
 
 func renameEntryFile(e *workspace.Entry, spans []renameSpan, enc PositionEncoding) renameFile {
