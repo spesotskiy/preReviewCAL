@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 )
 
 const navTestCU12 = `OBJECT Codeunit 12 Gen. Jnl.-Post Line
@@ -114,8 +116,16 @@ func configuredTestFinsql() config.FinsqlConfig {
 
 func boolPtr(v bool) *bool { return &v }
 
+func isolateNavLockDataDir(t *testing.T) {
+	t.Helper()
+	if os.Getenv("PREREVIEWCAL_NAV_DATA_DIR") == "" {
+		t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", t.TempDir())
+	}
+}
+
 func startNavTestServer(t *testing.T, root string, fin config.FinsqlConfig, configure func(*Server)) (*testClient, *Server) {
 	t.Helper()
+	isolateNavLockDataDir(t)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s
@@ -1147,6 +1157,141 @@ func TestNavExportToFileCommand(t *testing.T) {
 			shutdownNavTestClient(t, c)
 		})
 	}
+}
+
+func navCanonicalForTest(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+func TestNavExportToFileWaitsForNavLocks(t *testing.T) {
+	t.Run("database_lock", func(t *testing.T) {
+		root := t.TempDir()
+		cu13Path := filepath.Join(root, "Codeunit13.txt")
+		if err := os.WriteFile(cu13Path, []byte(navTestCU13Modified), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cu13URI := PathToFileURI(cu13Path)
+		fin := configuredTestFinsql()
+		fin.TimeoutSeconds = 1
+
+		var exportCnt atomic.Int32
+		c, srv := startNavTestServer(t, root, fin, func(s *Server) {
+			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+				return map[finsql.ObjectKey]finsql.ObjectStatus{
+					{Type: "Codeunit", ID: 13}: {
+						Type:       "Codeunit",
+						ID:         13,
+						Compiled:   true,
+						RowVersion: "00D1",
+					},
+				}, nil
+			})
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, cu13URI, navTestCU13Modified)
+		waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+			return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "unknown"
+		})
+		srv.navStatus.WaitIdle()
+
+		helperCfg := fin
+		helperCfg.TimeoutSeconds = 30
+		helper := startLSPLockHelper(t, helperCfg, root, root)
+		defer helper.stop()
+
+		_, _, errResp := sendExecuteCommandResult(t, c, 2, CommandNavExportToFile, cu13URI)
+		wantErr := fmt.Sprintf("navlock: database lock %s: %v", navlock.DatabaseID(helperCfg), navlock.ErrTimeout)
+		if errResp == nil || errResp.Code != CodeInternalError || errResp.Message != wantErr {
+			t.Fatalf("exportToFile error = %+v, want CodeInternalError %q", errResp, wantErr)
+		}
+		if got := exportCnt.Load(); got != 0 {
+			t.Fatalf("export ran while the database lock was held: %d calls", got)
+		}
+		disk, err := os.ReadFile(cu13Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(disk) != navTestCU13Modified {
+			t.Fatal("disk file was modified while the database lock was held")
+		}
+
+		helper.stop()
+		raw, _, errResp := sendExecuteCommandResult(t, c, 3, CommandNavExportToFile, cu13URI)
+		if errResp != nil {
+			t.Fatalf("exportToFile after release error = %+v", errResp)
+		}
+		var res NavExportObjectResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		if !res.Written || res.Text != navTestCU13 || exportCnt.Load() != 1 {
+			t.Fatalf("exportToFile after release = %+v, exports=%d", res, exportCnt.Load())
+		}
+		shutdownNavTestClient(t, c)
+	})
+
+	t.Run("worktree_lock", func(t *testing.T) {
+		root := t.TempDir()
+		cu13Path := filepath.Join(root, "Codeunit13.txt")
+		if err := os.WriteFile(cu13Path, []byte(navTestCU13Modified), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cu13URI := PathToFileURI(cu13Path)
+		fin := configuredTestFinsql()
+		fin.TimeoutSeconds = 1
+
+		var exportCnt atomic.Int32
+		c, srv := startNavTestServer(t, root, fin, func(s *Server) {
+			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+				return map[finsql.ObjectKey]finsql.ObjectStatus{
+					{Type: "Codeunit", ID: 13}: {
+						Type:       "Codeunit",
+						ID:         13,
+						Compiled:   true,
+						RowVersion: "00D2",
+					},
+				}, nil
+			})
+			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+				exportCnt.Add(1)
+				return navTestCU13, nil
+			})
+		})
+		initNavTestClient(t, c, root, false)
+		sendDidOpen(t, c, cu13URI, navTestCU13Modified)
+		waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+			return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "unknown"
+		})
+		srv.navStatus.WaitIdle()
+
+		helperCfg := fin
+		helperCfg.Database = "OTHER_NAV_DB"
+		helperCfg.TimeoutSeconds = 30
+		helper := startLSPLockHelper(t, helperCfg, root, root)
+		defer helper.stop()
+
+		_, _, errResp := sendExecuteCommandResult(t, c, 2, CommandNavExportToFile, cu13URI)
+		wantErr := fmt.Sprintf("navlock: worktree lock %s: %v", navCanonicalForTest(t, root), navlock.ErrTimeout)
+		if errResp == nil || errResp.Code != CodeInternalError || errResp.Message != wantErr {
+			t.Fatalf("exportToFile error = %+v, want CodeInternalError %q", errResp, wantErr)
+		}
+		if got := exportCnt.Load(); got != 0 {
+			t.Fatalf("export ran while the worktree lock was held: %d calls", got)
+		}
+		shutdownNavTestClient(t, c)
+	})
 }
 
 func TestNavExportNegativeCases(t *testing.T) {

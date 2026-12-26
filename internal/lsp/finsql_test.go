@@ -1,9 +1,11 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,7 +19,79 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 )
+
+func TestLSPNavlockHelperProcess(t *testing.T) {
+	if os.Getenv("LSP_NAVLOCK_HELPER") != "1" {
+		return
+	}
+	var cfg config.FinsqlConfig
+	if err := json.Unmarshal([]byte(os.Getenv("LSP_NAVLOCK_HELPER_CFG")), &cfg); err != nil {
+		os.Exit(2)
+	}
+	release, err := navlock.Acquire(context.Background(), cfg, os.Getenv("LSP_NAVLOCK_HELPER_WORKTREE"))
+	if err != nil {
+		os.Exit(2)
+	}
+	defer release()
+	if err := os.WriteFile(os.Getenv("LSP_NAVLOCK_HELPER_READY"), []byte("ready"), 0o600); err != nil {
+		os.Exit(2)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+type lspLockHelper struct {
+	cmd    *exec.Cmd
+	ready  string
+	stderr bytes.Buffer
+	once   sync.Once
+}
+
+func (h *lspLockHelper) stop() {
+	h.once.Do(func() {
+		if h.cmd != nil && h.cmd.Process != nil {
+			_ = h.cmd.Process.Kill()
+			_ = h.cmd.Wait()
+		}
+	})
+}
+
+func startLSPLockHelper(t *testing.T, cfg config.FinsqlConfig, worktree, dir string) *lspLockHelper {
+	t.Helper()
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLSPNavlockHelperProcess$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"LSP_NAVLOCK_HELPER=1",
+		"LSP_NAVLOCK_HELPER_CFG="+string(payload),
+		"LSP_NAVLOCK_HELPER_WORKTREE="+worktree,
+		"LSP_NAVLOCK_HELPER_READY="+ready,
+	)
+	h := &lspLockHelper{cmd: cmd, ready: ready}
+	cmd.Stderr = &h.stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start lock helper: %v", err)
+	}
+	t.Cleanup(h.stop)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return h
+		}
+		if time.Now().After(deadline) {
+			h.stop()
+			t.Fatalf("lock helper did not become ready: stderr=%s", h.stderr.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
 
 const finsqlTestObject = `OBJECT Codeunit 50100 Sales Helper
 {
@@ -177,6 +251,7 @@ func configureFinsqlTestServer(srv *Server, root string, fin config.FinsqlConfig
 
 func newFinsqlTestServer(t *testing.T, root string, fin config.FinsqlConfig) *Server {
 	t.Helper()
+	isolateNavLockDataDir(t)
 	srv := NewServer(io.Discard, nil)
 	configureFinsqlTestServer(srv, root, fin)
 	return srv
@@ -803,6 +878,57 @@ func TestFinsqlManualCompileNeverOverwritesDisk(t *testing.T) {
 				t.Fatalf("manual compile exported %d times, want 0", got)
 			}
 		})
+	}
+}
+
+func TestFinsqlCompileWaitsForNavLock(t *testing.T) {
+	fake := buildFakeFinsql(t)
+	root := t.TempDir()
+	fin := configuredTestFinsql()
+	fin.TimeoutSeconds = 1
+	srv := newFinsqlTestServer(t, root, fin)
+	snap := openFinsqlDoc(t, srv, filepath.Join(root, "Codeunit50100.txt"), finsqlTestObject)
+	ctrl, events := newFinsqlTestController(t, srv)
+
+	scenarioPath := filepath.Join(root, "scenario.json")
+	eventLog := filepath.Join(root, "events.log")
+	writeFinsqlScenario(t, scenarioPath, finsqlFakeScenario{})
+	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+	t.Setenv("FINSQL_FAKE_EVENTLOG", eventLog)
+
+	helperCfg := fin
+	helperCfg.TimeoutSeconds = 30
+	helper := startLSPLockHelper(t, helperCfg, root, root)
+	defer helper.stop()
+
+	out, err := ctrl.CompileURI(snap.URI)
+	if err != nil {
+		t.Fatalf("CompileURI: %v", err)
+	}
+	wantErr := fmt.Sprintf("navlock: database lock %s: %v", navlock.DatabaseID(helperCfg), navlock.ErrTimeout)
+	var res finsql.Result
+	select {
+	case got, ok := <-out:
+		if !ok {
+			t.Fatal("compile channel closed without a result")
+		}
+		res = got
+	case <-time.After(5 * time.Second):
+		t.Fatal("compile did not finish while waiting for the NAV lock")
+	}
+	if res.OK {
+		t.Fatalf("compile result = %+v, want failure", res)
+	}
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Message != wantErr {
+		t.Fatalf("compile diagnostics = %+v, want one %q", res.Diagnostics, wantErr)
+	}
+	ev := waitFinsqlEvent(t, events)
+	if ev.uri != snap.URI || len(ev.diags) != 1 || ev.diags[0].Message != "Compilation error: "+wantErr {
+		t.Fatalf("compile event = %+v, want %q", ev, wantErr)
+	}
+	if data, err := os.ReadFile(eventLog); err == nil && len(data) != 0 {
+		t.Fatalf("finsql ran while the database lock was held: %s", data)
 	}
 }
 

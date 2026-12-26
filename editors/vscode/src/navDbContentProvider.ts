@@ -76,6 +76,21 @@ export function buildNavDbUri<T extends NavDbUriLike = NavDbUriLike>(
   });
 }
 
+// Virtual document for NAV Sync diff sides (NAV DB, base, or empty file).
+export function buildNavSyncUri<T extends NavDbUriLike = NavDbUriLike>(
+  uriBuilder: NavDbUriBuilder<T>,
+  label: string,
+  objectType: string,
+  objectId: number,
+  sourceUri: string,
+): T {
+  return uriBuilder({
+    scheme: navDbScheme,
+    path: `/${objectType} ${objectId} (${label}).txt`,
+    query: `src=${encodeURIComponent(sourceUri)}&navSync=1`,
+  });
+}
+
 export function createNavDbContentProvider<T extends NavDbUriLike = NavDbUriLike>(
   eventEmitterFactory?: () => NavDbEventEmitter<T>,
 ): NavDbContentProvider<T> {

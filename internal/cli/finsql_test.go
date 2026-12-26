@@ -2,8 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,10 +13,76 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"prereviewcal/internal/codec"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/navlock"
 )
+
+func TestFinsqlLockHelperProcess(t *testing.T) {
+	if os.Getenv("CLI_NAVLOCK_HELPER") != "1" {
+		return
+	}
+	var cfg config.FinsqlConfig
+	if err := json.Unmarshal([]byte(os.Getenv("CLI_NAVLOCK_HELPER_CFG")), &cfg); err != nil {
+		os.Exit(2)
+	}
+	release, err := navlock.Acquire(context.Background(), cfg, os.Getenv("CLI_NAVLOCK_HELPER_WORKTREE"))
+	if err != nil {
+		os.Exit(2)
+	}
+	defer release()
+	if err := os.WriteFile(os.Getenv("CLI_NAVLOCK_HELPER_READY"), []byte("ready"), 0o600); err != nil {
+		os.Exit(2)
+	}
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+func startFinsqlLockHelper(t *testing.T, cfg config.FinsqlConfig, worktree, dir string) *exec.Cmd {
+	t.Helper()
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFinsqlLockHelperProcess$")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"CLI_NAVLOCK_HELPER=1",
+		"CLI_NAVLOCK_HELPER_CFG="+string(payload),
+		"CLI_NAVLOCK_HELPER_WORKTREE="+worktree,
+		"CLI_NAVLOCK_HELPER_READY="+ready,
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start lock helper: %v", err)
+	}
+	t.Cleanup(func() { stopFinsqlLockHelper(cmd) })
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			return cmd
+		}
+		if time.Now().After(deadline) {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("lock helper did not become ready: stderr=%s", stderr.String())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func stopFinsqlLockHelper(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+}
 
 func buildFakeFinsqlCLI(t *testing.T) string {
 	t.Helper()
@@ -160,6 +228,7 @@ func writeCLIConfig(t *testing.T, dir, extra string) string {
 }
 
 func TestFinsqlCLI(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", t.TempDir())
 	fakeExe := buildFakeFinsqlCLI(t)
 
 	t.Run("help_and_usage_errors", func(t *testing.T) {
@@ -490,6 +559,140 @@ func TestFinsqlCLI(t *testing.T) {
 		}
 		if baseDir == "" {
 			t.Fatalf("baseDir must not be empty")
+		}
+	})
+}
+
+func cliNavlockTestConfig(server, database string) config.FinsqlConfig {
+	fin := config.DefaultFinsql()
+	fin.ServerName = server
+	fin.Database = database
+	fin.TimeoutSeconds = 30
+	return fin
+}
+
+func cliCanonicalForTest(t *testing.T, path string) string {
+	t.Helper()
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
+}
+
+func TestFinsqlCLINavLock(t *testing.T) {
+	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", t.TempDir())
+	fakeExe := buildFakeFinsqlCLI(t)
+
+	t.Run("compile_waits_for_database_lock", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := writeCLIConfig(t, tmp, "")
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(cliSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		capturePath := filepath.Join(tmp, "capture.jsonl")
+		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		helperCfg := cliNavlockTestConfig(".", "Demo Database NAV (10-0)")
+		helper := startFinsqlLockHelper(t, helperCfg, tmp, tmp)
+		_ = helper
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, "--timeout", "1", workFile}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("compile exit code = %d, want 2 (stderr=%s)", code, stderr.String())
+		}
+		wantErr := fmt.Sprintf("error acquiring finsql lock: navlock: database lock %s: %v", navlock.DatabaseID(helperCfg), navlock.ErrTimeout)
+		if strings.TrimSpace(stderr.String()) != wantErr {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), wantErr)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("stdout = %q, want empty", stdout.String())
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 0 {
+			t.Fatalf("finsql ran while the database lock was held: %+v", caps)
+		}
+
+		stopFinsqlLockHelper(helper)
+		stdout.Reset()
+		stderr.Reset()
+		code = runFinsqlCommand([]string{"compile", "--config", cfgPath, "--timeout", "1", workFile}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("compile after release exit code = %d, stderr=%s", code, stderr.String())
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 2 || caps[0].Command != "importobjects" || caps[1].Command != "compileobjects" {
+			t.Fatalf("captures after release = %+v", caps)
+		}
+	})
+
+	t.Run("export_waits_for_shared_output_folder", func(t *testing.T) {
+		tmp := t.TempDir()
+		outDir := filepath.Join(tmp, "shared-out")
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := writeCLIConfig(t, tmp, "")
+		cfgContent := strings.Replace(readFile(t, cfgPath), `"Demo Database NAV (10-0)"`, `"CLI_EXPORT_OTHER_DB"`, 1)
+		if err := os.WriteFile(cfgPath, []byte(cfgContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		capturePath := filepath.Join(tmp, "capture.jsonl")
+		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		helperCfg := cliNavlockTestConfig(".", "CLI_EXPORT_HELD_DB")
+		helper := startFinsqlLockHelper(t, helperCfg, outDir, tmp)
+		_ = helper
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"export", "--config", cfgPath, "--out-dir", outDir, "--timeout", "1", "--filter", "Type=Codeunit;ID=50100"}, &stdout, &stderr)
+		if code != 2 {
+			t.Fatalf("export exit code = %d, want 2 (stderr=%s)", code, stderr.String())
+		}
+		wantErr := fmt.Sprintf("error acquiring finsql lock: navlock: worktree lock %s: %v", cliCanonicalForTest(t, outDir), navlock.ErrTimeout)
+		if strings.TrimSpace(stderr.String()) != wantErr {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), wantErr)
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 0 {
+			t.Fatalf("finsql export ran while the worktree lock was held: %+v", caps)
+		}
+	})
+
+	t.Run("compile_without_database_config", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, ".prereviewcal.json")
+		if err := os.WriteFile(cfgPath, []byte(`{"language":"rus","finsql":{"encoding":"cp866","timeoutSeconds":30}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		workFile := filepath.Join(tmp, "c50100 - Sales Helper.txt")
+		if err := os.WriteFile(workFile, []byte(cliSampleObject), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		scenarioPath := filepath.Join(tmp, "scenario.json")
+		capturePath := filepath.Join(tmp, "capture.jsonl")
+		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+
+		var stdout, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
+		if code != 0 {
+			t.Fatalf("compile without database exit code = %d, stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		}
+		if caps := readCLICaptures(t, capturePath); len(caps) != 2 {
+			t.Fatalf("captures = %+v, want import and compile", caps)
 		}
 	})
 }

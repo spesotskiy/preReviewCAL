@@ -524,6 +524,7 @@ type Config struct {
 	Review        ReviewConfig          `json:"review"`
 	Finsql        FinsqlConfig          `json:"finsql"`
 	LSP           LSPConfig             `json:"lsp"`
+	NavSync       NavSyncConfig         `json:"navSync"`
 	Rules         map[string]RuleConfig `json:"rules"`
 }
 
@@ -593,9 +594,10 @@ func Default() *Config {
 			PostSummaryWhenClean: boolPtr(true),
 			FailOn:               FailOnError,
 		},
-		Finsql: DefaultFinsql(),
-		LSP:    DefaultLSP(),
-		Rules:  rules,
+		Finsql:  DefaultFinsql(),
+		LSP:     DefaultLSP(),
+		NavSync: DefaultNavSync(),
+		Rules:   rules,
 	}
 }
 
@@ -660,9 +662,10 @@ func Parse(data []byte) (*Config, error) {
 			FailOn               string `json:"failOn"`
 			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
-		Finsql json.RawMessage          `json:"finsql"`
-		LSP    json.RawMessage          `json:"lsp"`
-		Rules  map[string]rawRuleConfig `json:"rules"`
+		Finsql  json.RawMessage          `json:"finsql"`
+		LSP     json.RawMessage          `json:"lsp"`
+		NavSync json.RawMessage          `json:"navSync"`
+		Rules   map[string]rawRuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
@@ -816,6 +819,13 @@ func Parse(data []byte) (*Config, error) {
 			return nil, err
 		}
 		cfg.LSP = lspCfg
+	}
+	if trimmed := strings.TrimSpace(string(raw.NavSync)); trimmed != "" && trimmed != "null" {
+		navSyncCfg, err := MergeNavSync(cfg.NavSync, raw.NavSync)
+		if err != nil {
+			return nil, err
+		}
+		cfg.NavSync = navSyncCfg
 	}
 	for code, rc := range raw.Rules {
 		upper := strings.ToUpper(strings.TrimSpace(code))

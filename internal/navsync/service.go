@@ -1,0 +1,247 @@
+package navsync
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/gitdiff"
+	"prereviewcal/internal/i18n"
+	"prereviewcal/internal/navlock"
+	"prereviewcal/internal/objectfile"
+)
+
+type liveDB struct{ *finsql.Runner }
+
+func (d liveDB) Statuses(ctx context.Context) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+	return finsql.QueryObjectStatuses(ctx, d.Config())
+}
+
+func (s *Service) one(ctx context.Context, k key) (finsql.ObjectStatus, bool, error) {
+	if live, ok := s.db.(liveDB); ok {
+		return finsql.QueryOneStatus(ctx, live.Config(), k)
+	}
+	db, err := s.db.Statuses(ctx)
+	meta, ok := db[k]
+	return meta, ok, err
+}
+
+type Service struct {
+	opts       Options
+	db         database
+	store      store
+	now        func() time.Time
+	lockConfig config.FinsqlConfig
+}
+
+func New(opts Options) (*Service, error) {
+	if opts.Config == nil || opts.Workspace == "" || opts.Owner == "" {
+		return nil, &Error{"INVALID_REQUEST", i18n.NavSyncMessage("", "INVALID_REQUEST")}
+	}
+	s := &Service{opts: opts, now: time.Now}
+	cfg := opts.Config
+	f := cfg.Finsql
+	if cfg.NavSync.Validate() != nil || f.Validate() != nil || strings.TrimSpace(f.ServerName) == "" || strings.TrimSpace(f.Database) == "" {
+		return nil, s.fail("INVALID_CONFIG")
+	}
+	root, err := gitdiff.RepoRoot(opts.Workspace)
+	if err != nil {
+		return nil, s.fail("INVALID_GIT")
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, s.fail("INVALID_GIT")
+	}
+	wd, err := filepath.Abs(opts.Workspace)
+	if err != nil {
+		return nil, s.fail("INVALID_GIT")
+	}
+	wd, err = filepath.EvalSymlinks(wd)
+	if err != nil || wd != root {
+		return nil, s.fail("INVALID_GIT")
+	}
+	s.opts.Workspace = root
+	s.store, err = deploymentStore(cfg)
+	if err != nil {
+		return nil, s.fail("STORAGE_ERROR")
+	}
+	s.lockConfig = navlock.Profile(f, cfg.NavSync)
+	// Keep finsql's transient navcommandresult.txt out of the worktree.
+	if err = os.MkdirAll(s.store.dir, 0700); err != nil {
+		return nil, s.fail("STORAGE_ERROR")
+	}
+	s.db = liveDB{finsql.NewRunner(f, finsql.WithLanguage(cfg.Language), finsql.WithWorkingDir(s.store.dir))}
+	return s, nil
+}
+
+func (s *Service) fail(code string) error { return &Error{code, s.message(code)} }
+func (s *Service) message(code string) string {
+	return i18n.NavSyncMessage(s.opts.Config.Language, code)
+}
+func (s *Service) lock(ctx context.Context) (func(), error) {
+	unlock, err := navlock.Acquire(ctx, s.lockConfig, s.opts.Workspace)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, s.fail("CANCELLED")
+		}
+		return nil, s.fail("DB_BUSY")
+	}
+	return unlock, nil
+}
+func (s *Service) progress(i, n int, k finsql.ObjectKey, step string) {
+	if fn := s.opts.Progress; fn != nil {
+		fn(i, n, k, step)
+	}
+}
+
+func validKey(key finsql.ObjectKey) bool {
+	t, ok := finsql.NAVIntFromObjectType(key.Type)
+	name, _ := finsql.ObjectTypeFromNAVInt(t)
+	return ok && name == key.Type && key.ID > 0
+}
+
+func (s *Service) snapshot(ctx context.Context, ref string, extra []key) (GitSnapshot, error) {
+	settings := s.opts.Config.NavSync
+	if ref != "" {
+		settings.BaseRef = ref
+	}
+	if settings.Validate() != nil {
+		return GitSnapshot{}, s.fail("INVALID_REQUEST")
+	}
+	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
+	if err != nil {
+		return GitSnapshot{}, s.fail("INVALID_GIT")
+	}
+	return g, nil
+}
+
+func (s *Service) status(g GitSnapshot, st state, ref string) Status {
+	if ref == "" {
+		ref = s.opts.Config.NavSync.EffectiveBaseRef()
+	}
+	branch := branchLabel(g.CommonDir, st, ref)
+	f := s.opts.Config.Finsql
+	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: ref, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+}
+
+func branchLabel(common string, st state, ref string) string {
+	branch := ""
+	if st.Active != "" || st.Partial {
+		branch = "mixed"
+	}
+	for _, r := range st.Objects {
+		if r.Repository != common || r.Branch == "" || r.Source == "uncertain" {
+			branch = "mixed"
+			break
+		}
+		if r.Source == "restore" {
+			continue
+		}
+		if branch == "" {
+			branch = r.Branch
+		}
+		if branch != r.Branch {
+			branch = "mixed"
+			break
+		}
+	}
+	if branch == "" {
+		if len(st.Objects) == 0 {
+			branch = "unknown"
+		} else {
+			branch = ref
+		}
+	}
+	return branch
+}
+
+func (s *Service) Status(ctx context.Context) (Status, error) {
+	g, err := ReadIdentity(ctx, s.opts.Workspace, s.opts.Config.NavSync.EffectiveBaseRef())
+	if err != nil {
+		return Status{}, s.fail("INVALID_GIT")
+	}
+	st, err := s.store.load()
+	if err != nil {
+		return Status{}, s.fail("STORAGE_ERROR")
+	}
+	return s.status(g, st, ""), nil
+}
+
+func (s *Service) Operation(token string) (Result, error) {
+	var a archive
+	if err := loadJSON(s.store.path("operations", token), &a); err != nil {
+		if !validID(token) || errors.Is(err, os.ErrNotExist) {
+			return Result{}, s.fail("NOT_FOUND")
+		}
+		return Result{}, s.fail("STORAGE_ERROR")
+	}
+	if a.Owner != s.opts.Owner || a.Workspace != s.opts.Workspace {
+		return Result{}, s.fail("ACCESS_DENIED")
+	}
+	return a.Result, nil
+}
+func (s *Service) History(limit int) ([]Result, error) {
+	results, err := s.store.history(s.opts.Owner, s.opts.Workspace, limit)
+	if err != nil {
+		return nil, s.fail("STORAGE_ERROR")
+	}
+	return results, nil
+}
+
+func (s *Service) export(ctx context.Context, k finsql.ObjectKey) (string, error) {
+	text, err := s.db.ExportObject(ctx, k.Type, k.ID)
+	if err != nil {
+		return "", s.fail("EXPORT_FAILED")
+	}
+	obj, err := objectfile.Parse([]byte(text))
+	if err != nil || obj.ObjectType != k.Type || obj.ObjectID != k.ID {
+		return "", s.fail("VERIFY_FAILED")
+	}
+	return text, nil
+}
+
+func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string) (Diff, error) {
+	if !validKey(k) {
+		return Diff{}, s.fail("INVALID_REQUEST")
+	}
+	unlock, err := s.lock(ctx)
+	if err != nil {
+		return Diff{}, err
+	}
+	defer unlock()
+	g, err := s.snapshot(ctx, ref, []key{k})
+	if err != nil {
+		return Diff{}, err
+	}
+	db, err := s.db.Statuses(ctx)
+	if err != nil {
+		return Diff{}, s.fail("DB_UNAVAILABLE")
+	}
+	d := Diff{Key: k, Path: g.Current[k].Path, File: g.Current[k].Text, Base: g.Base[k].Text}
+	if _, exists := db[k]; exists {
+		d.DB, err = s.export(ctx, k)
+	} else if d.File == "" && d.Base == "" {
+		err = s.fail("NOT_FOUND")
+	}
+	return d, err
+}
+
+func (s *Service) GetPlan(token string) (Plan, error) {
+	sp, err := s.saved(token)
+	return sp.Plan, err
+}
+func (s *Service) saved(token string) (savedPlan, error) {
+	var sp savedPlan
+	if !validID(token) || loadJSON(s.store.path("plans", token), &sp) != nil || sp.Plan.PlanID != token || sp.Plan.SchemaVersion != format {
+		return savedPlan{}, s.fail("NOT_FOUND")
+	}
+	if sp.Owner != s.opts.Owner || sp.Plan.Workspace != s.opts.Workspace {
+		return savedPlan{}, s.fail("ACCESS_DENIED")
+	}
+	return sp, nil
+}

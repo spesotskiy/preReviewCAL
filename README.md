@@ -76,6 +76,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 ```
 
 ### LSP-сервер и интеграция с `finsql.exe` (NAV 2017)
+
+Для работы с одной БД из нескольких веток или worktree используйте [NAV Sync](docs/NAV_SYNC.md). Команды `prereviewcal nav` позволяют сравнить объекты, проверить план импорта, восстановить версии из основной ветки и забрать изменения C/SIDE.
 ```powershell
 .\prereviewcal.exe lsp --log prereviewcal-lsp.log
 .\prereviewcal.exe finsql import "./objects/c50000 - My Object.txt"

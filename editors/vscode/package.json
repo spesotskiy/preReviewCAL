@@ -29,7 +29,8 @@
   ],
   "activationEvents": [
     "onLanguage:cal",
-    "onLanguage:plaintext"
+    "onLanguage:plaintext",
+    "onView:prereviewcal.navSync"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -147,8 +148,144 @@
       {
         "command": "prereviewcal.exportFromNav",
         "title": "PreReviewCAL: Export from NAV to Repo"
+      },
+      {
+        "command": "prereviewcal.navSync.importBranch",
+        "title": "PreReviewCAL: NAV: Import Branch Changes…"
+      },
+      {
+        "command": "prereviewcal.navSync.restoreBase",
+        "title": "PreReviewCAL: NAV: Restore from Master…"
+      },
+      {
+        "command": "prereviewcal.navSync.exportModified",
+        "title": "PreReviewCAL: NAV: Export Modified Objects…"
+      },
+      {
+        "command": "prereviewcal.navSync.clearModified",
+        "title": "PreReviewCAL: NAV: Clear Modified for Matching Objects…"
+      },
+      {
+        "command": "prereviewcal.navSync.compareBranch",
+        "title": "PreReviewCAL: NAV: Compare Branch with DB"
+      },
+      {
+        "command": "prereviewcal.navSync.switchBranch",
+        "title": "PreReviewCAL: NAV: Switch DB to Current Branch…"
+      },
+      {
+        "command": "prereviewcal.navSync.exportChanged",
+        "title": "PreReviewCAL: NAV: Export Changed Since Last Sync…"
+      },
+      {
+        "command": "prereviewcal.navSync.exportById",
+        "title": "PreReviewCAL: NAV: Export Object by Type + ID…"
+      },
+      {
+        "command": "prereviewcal.navSync.compileExisting",
+        "title": "PreReviewCAL: NAV: Compile Uncompiled Objects…"
+      },
+      {
+        "command": "prereviewcal.navSync.restoreBackup",
+        "title": "PreReviewCAL: NAV: Restore from Backup…"
+      },
+      {
+        "command": "prereviewcal.navSync.history",
+        "title": "PreReviewCAL: NAV: History…"
+      },
+      {
+        "command": "prereviewcal.navSync.copyFilter",
+        "title": "PreReviewCAL: NAV: Copy ID Filter"
+      },
+      {
+        "command": "prereviewcal.navSync.refresh",
+        "title": "PreReviewCAL: NAV Sync: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "prereviewcal.navSync.diff",
+        "title": "PreReviewCAL: NAV Sync: Show Diff"
+      },
+      {
+        "command": "prereviewcal.navSync.menu",
+        "title": "PreReviewCAL: NAV Sync: Menu"
       }
-    ]
+    ],
+    "views": {
+      "scm": [
+        {
+          "id": "prereviewcal.navSync",
+          "name": "NAV Sync",
+          "contextualTitle": "PreReviewCAL NAV Sync"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "prereviewcal.navSync.refresh",
+          "when": "view == prereviewcal.navSync",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "prereviewcal.navSync.diff",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "inline"
+        },
+        {
+          "command": "prereviewcal.navSync.copyFilter",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@1"
+        },
+        {
+          "command": "prereviewcal.navSync.importBranch",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@2"
+        },
+        {
+          "command": "prereviewcal.navSync.restoreBase",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@3"
+        },
+        {
+          "command": "prereviewcal.navSync.exportModified",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@4"
+        },
+        {
+          "command": "prereviewcal.navSync.compareBranch",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@5"
+        },
+        {
+          "command": "prereviewcal.navSync.switchBranch",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@6"
+        },
+        {
+          "command": "prereviewcal.navSync.exportChanged",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@7"
+        },
+        {
+          "command": "prereviewcal.navSync.compileExisting",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "group": "navSync@8"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "prereviewcal.navSync.diff",
+          "when": "false"
+        },
+        {
+          "command": "prereviewcal.navSync.menu",
+          "when": "false"
+        }
+      ]
+    }
   },
   "scripts": {
     "compile": "tsc -p ./",

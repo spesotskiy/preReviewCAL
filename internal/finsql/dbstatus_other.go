@@ -8,6 +8,6 @@ import (
 	"prereviewcal/internal/config"
 )
 
-func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig) (map[ObjectKey]ObjectStatus, error) {
+func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig, key *ObjectKey) (map[ObjectKey]ObjectStatus, error) {
 	return nil, ErrSQLStatusUnsupported
 }
