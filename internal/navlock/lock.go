@@ -67,8 +67,8 @@ func DataDir() (string, error) {
 
 // Profile maps SQL server aliases only for coordination, never for a connection.
 func Profile(f config.FinsqlConfig, sync config.NavSyncConfig) config.FinsqlConfig {
-	if sync.DatabaseAlias != "" {
-		f.ServerName = sync.DatabaseAlias
+	if alias := strings.TrimSpace(sync.DatabaseAlias); alias != "" {
+		f.ServerName = alias
 	}
 	return f
 }

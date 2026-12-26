@@ -47,7 +47,7 @@ func TestJournalScopeAndRetention(t *testing.T) {
 		if i == 2 {
 			workspace = "b"
 		}
-		entry := archive{owner, workspace, Result{OperationID: token, Started: now.Add(time.Duration(i) * time.Minute)}}
+		entry := archive{Owner: owner, Workspace: workspace, Result: Result{OperationID: token, Started: now.Add(time.Duration(i) * time.Minute)}}
 		if err := saveJSON(s.path("operations", token), entry); err != nil {
 			t.Fatal(err)
 		}

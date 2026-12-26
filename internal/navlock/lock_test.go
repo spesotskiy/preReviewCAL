@@ -35,6 +35,19 @@ func isolateDataDir(t *testing.T) string {
 	return dir
 }
 
+func TestProfileTrimsDatabaseAlias(t *testing.T) {
+	f := testConfig("sql-server", "navdb")
+	if got := Profile(f, config.NavSyncConfig{DatabaseAlias: "  shared-dev  "}).ServerName; got != "shared-dev" {
+		t.Fatalf("alias with spaces: ServerName = %q, want %q", got, "shared-dev")
+	}
+	if got := Profile(f, config.NavSyncConfig{DatabaseAlias: "   "}).ServerName; got != "sql-server" {
+		t.Fatalf("blank alias: ServerName = %q, want %q", got, "sql-server")
+	}
+	if got := Profile(f, config.NavSyncConfig{}).ServerName; got != "sql-server" {
+		t.Fatalf("no alias: ServerName = %q, want %q", got, "sql-server")
+	}
+}
+
 func TestNavlockHelperProcess(t *testing.T) {
 	if os.Getenv("NAVLOCK_HELPER") != "1" {
 		return

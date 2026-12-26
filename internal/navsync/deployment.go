@@ -2,7 +2,6 @@ package navsync
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,19 +27,20 @@ func DeploymentBranch(workspace string, cfg *config.Config) (branch, dbBranch st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir", "--abbrev-ref", "HEAD")
-	cmd.Dir = workspace
+	cmd := gitCommand(ctx, workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	data, err := cmd.Output()
 	if err != nil {
 		return "", "mixed", err
 	}
-	dir, name, found := strings.Cut(strings.TrimSpace(string(data)), "\n")
-	if !found {
-		return "", "mixed", nil
-	}
-	common, err := filepath.EvalSymlinks(filepath.FromSlash(strings.TrimSpace(dir)))
+	common, err := filepath.EvalSymlinks(filepath.FromSlash(strings.TrimSpace(string(data))))
 	if err != nil {
 		return "", "mixed", err
+	}
+	// symbolic-ref exits 1 on a detached HEAD, which is reported as "" rather
+	// than as the literal name "HEAD".
+	name := ""
+	if out, err := gitCommand(ctx, workspace, "symbolic-ref", "--quiet", "--short", "HEAD").Output(); err == nil {
+		name = strings.TrimSpace(string(out))
 	}
 	return name, branchLabel(common, st, cfg.NavSync.EffectiveBaseRef()), nil
 }

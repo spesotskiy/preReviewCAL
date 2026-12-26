@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -120,7 +121,7 @@ func (r *Runner) prepareSnapshot(text string, key ObjectKey, modified bool) (sna
 		return snapshot{}, fmt.Errorf("finsql: snapshot %s %d is not valid UTF-8", canonKey.Type, canonKey.ID)
 	}
 	// Never let an additional object bypass the approved Type/ID selection.
-	if len(exportHeaderRe.FindAllStringIndex(strings.TrimPrefix(text, "\uFEFF"), 2)) > 1 {
+	if !singleNAVObject(text) {
 		return snapshot{}, fmt.Errorf("finsql: expected a single NAV object")
 	}
 	obj, err := objectfile.Parse([]byte(text))
@@ -139,14 +140,78 @@ func (r *Runner) prepareSnapshot(text string, key ObjectKey, modified bool) (sna
 	encoding := r.cfg.EffectiveEncoding()
 	encoded, unrep, err := codec.Encode(prepared, encoding)
 	if len(unrep) > 0 {
-		diags := unrepresentableDiagnostics(text, encoding)
+		// The dateFormat may introduce characters that the original text did
+		// not contain, so diagnostics are computed on the prepared text.
+		msg := fmt.Sprintf("character %q (U+%04X) at byte offset %d is not representable in %s",
+			unrep[0].Rune, unrep[0].Rune, unrep[0].Offset, encoding)
+		if diags := unrepresentableDiagnostics(prepared, encoding); len(diags) > 0 {
+			msg = diags[0].Message
+		}
 		return snapshot{}, fmt.Errorf("finsql: snapshot %s %d cannot be encoded (%d unrepresentable characters): %s",
-			canonKey.Type, canonKey.ID, len(unrep), diags[0].Message)
+			canonKey.Type, canonKey.ID, len(unrep), msg)
 	}
 	if err != nil {
 		return snapshot{}, fmt.Errorf("encode snapshot %s %d: %w", canonKey.Type, canonKey.ID, err)
 	}
 	return snapshot{key: canonKey, obj: obj, encoded: encoded}, nil
+}
+
+// objectHeaderLineRe matches a line that starts an OBJECT header. It requires
+// whitespace after OBJECT so that the OBJECT-PROPERTIES section is not counted.
+var objectHeaderLineRe = regexp.MustCompile(`(?im)^[ \t]*OBJECT[ \t]+\S`)
+
+// singleNAVObject reports whether text holds exactly one NAV object. Line
+// endings are normalized first, so a bare CR cannot hide a second header. A
+// second header is tolerated only inside a nested block (a comment, a section
+// or RDLDATA/WORDLAYOUT data). A header at the object's top level, before the
+// object opens, or after its closing brace is a second object.
+func singleNAVObject(text string) bool {
+	norm := strings.TrimPrefix(text, "\uFEFF")
+	norm = strings.ReplaceAll(strings.ReplaceAll(norm, "\r\n", "\n"), "\r", "\n")
+	if len(objectHeaderLineRe.FindAllStringIndex(norm, 2)) <= 1 {
+		return true
+	}
+	depth, headers, opened, closed := 0, 0, false, false
+	rawEnd := ""
+	for _, line := range strings.Split(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if closed {
+			if trimmed != "" {
+				return false
+			}
+			continue
+		}
+		if rawEnd != "" {
+			if trimmed == rawEnd {
+				rawEnd = ""
+			}
+			continue
+		}
+		if objectHeaderLineRe.MatchString(line) {
+			headers++
+			if headers > 1 && depth < 2 {
+				return false
+			}
+		}
+		if depth >= 1 && (trimmed == "RDLDATA" || trimmed == "WORDLAYOUT") {
+			rawEnd = "END_OF_" + trimmed
+			continue
+		}
+		for i := 0; i < len(line); i++ {
+			switch line[i] {
+			case '{':
+				depth++
+				opened = true
+			case '}':
+				depth--
+			}
+		}
+		if depth < 0 {
+			return false
+		}
+		closed = opened && depth == 0
+	}
+	return closed
 }
 
 // validateSnapshotConfig checks the runner configuration and requires

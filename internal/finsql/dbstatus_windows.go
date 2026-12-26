@@ -103,8 +103,8 @@ try {
       $nameVal = if ($reader.IsDBNull(2)) { '' } else { [string]$reader.GetValue(2) }
       $compiledVal = (-not $reader.IsDBNull(3)) -and ([bool]$reader.GetValue(3))
       $modifiedVal = (-not $reader.IsDBNull(4)) -and ([bool]$reader.GetValue(4))
-      $dateVal = if ($reader.IsDBNull(5)) { '' } else { ([datetime]$reader.GetValue(5)).ToString('yyyy-MM-dd') }
-      $timeVal = if ($reader.IsDBNull(6)) { '' } else { ([datetime]$reader.GetValue(6)).ToString('HH:mm:ss') }
+      $dateVal = if ($reader.IsDBNull(5)) { '' } else { ([datetime]$reader.GetValue(5)).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) }
+      $timeVal = if ($reader.IsDBNull(6)) { '' } else { ([datetime]$reader.GetValue(6)).ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) }
       $verVal = if ($reader.IsDBNull(7)) { '' } else { [string]$reader.GetValue(7) }
       $lockedVal = (-not $reader.IsDBNull(8)) -and ([bool]$reader.GetValue(8))
       $lockedByVal = if ($reader.IsDBNull(9)) { '' } else { [string]$reader.GetValue(9) }

@@ -391,8 +391,8 @@ func readNavWorktreeFile(root, rel string, safeDirs map[string]bool) ([]byte, bo
 				}
 				return nil, false, fmt.Errorf("stat %s: %w", rel, err)
 			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil, false, fmt.Errorf("%s: symlink is not allowed in git snapshot", rel)
+			if err := checkNavWorktreeEntry(rel, info); err != nil {
+				return nil, false, err
 			}
 			if !info.IsDir() {
 				return nil, false, nil
@@ -407,8 +407,8 @@ func readNavWorktreeFile(root, rel string, safeDirs map[string]bool) ([]byte, bo
 			}
 			return nil, false, fmt.Errorf("stat %s: %w", rel, err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil, false, fmt.Errorf("%s: symlink is not allowed in git snapshot", rel)
+		if err := checkNavWorktreeEntry(rel, info); err != nil {
+			return nil, false, err
 		}
 		if info.IsDir() {
 			return nil, false, nil
@@ -426,6 +426,19 @@ func readNavWorktreeFile(root, rel string, safeDirs map[string]bool) ([]byte, bo
 		return data, true, nil
 	}
 	return nil, false, nil
+}
+
+// checkNavWorktreeEntry rejects symlinks and irregular entries. Go reports
+// Windows NTFS directory junctions as ModeIrregular, not as directories, so
+// they must fail loudly instead of being skipped as missing files.
+func checkNavWorktreeEntry(rel string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s: symlink is not allowed in git snapshot", rel)
+	}
+	if info.Mode()&os.ModeIrregular != 0 {
+		return fmt.Errorf("%s: irregular entry (junction or reparse point) is not allowed in git snapshot", rel)
+	}
+	return nil
 }
 
 func readNavTreeFiles(ctx context.Context, root, commit string, naming config.FileNamingConfig, batch *BlobReader) ([]NavGitFile, error) {
