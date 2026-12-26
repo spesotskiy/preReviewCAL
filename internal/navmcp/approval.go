@@ -13,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"prereviewcal/internal/finsql"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/navsync"
 )
@@ -55,7 +57,29 @@ func (a approvalStore) grant(p navsync.Plan, now time.Time) error {
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		return err
 	}
+	a.prune(now)
 	return writePrivate(filepath.Join(a.dir, p.PlanID+".json"), data)
+}
+
+// prune deletes records that have expired or cannot be read. Such a record can
+// never authorize a plan again, so keeping it would only accumulate files.
+func (a approvalStore) prune(now time.Time) {
+	entries, err := os.ReadDir(a.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(a.dir, e.Name())
+		data, err := os.ReadFile(path)
+		var rec approvalRecord
+		if err == nil && json.Unmarshal(data, &rec) == nil && now.Before(rec.Expires) {
+			continue
+		}
+		_ = os.Remove(path)
+	}
 }
 
 // allows is the Authorize check. The plan's own approved fields are never
@@ -64,6 +88,7 @@ func (a approvalStore) allows(p navsync.Plan, now time.Time) bool {
 	if !validID(p.PlanID) {
 		return false
 	}
+	a.prune(now)
 	data, err := os.ReadFile(filepath.Join(a.dir, p.PlanID+".json"))
 	if err != nil {
 		return false
@@ -110,10 +135,16 @@ func approve(c core, store approvalStore, planID string, in io.Reader, stderr io
 		return fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
 	}
 	printPlan(stderr, lang, p)
+	ran, err := executed(c, planID)
+	if err != nil {
+		return fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
+	}
 	now := time.Now()
 	switch {
 	case !p.CanApply:
 		return fail(lang, ExitNotApproved, i18n.MsgNavMCPApproveNotApply)
+	case ran:
+		return fail(lang, ExitNotApproved, i18n.MsgNavMCPApproveExecuted)
 	case !now.Before(p.Expires):
 		return fail(lang, ExitNotApproved, i18n.MsgNavMCPApproveExpired)
 	case !interactive:
@@ -124,6 +155,11 @@ func approve(c core, store approvalStore, planID string, in io.Reader, stderr io
 	if strings.Trim(line, "\r\n") != "APPROVE "+planID {
 		return fail(lang, ExitNotApproved, i18n.MsgNavMCPApproveRefused)
 	}
+	// The prompt may have waited past the deadline, so the clock is read again.
+	now = time.Now()
+	if !now.Before(p.Expires) {
+		return fail(lang, ExitNotApproved, i18n.MsgNavMCPApproveExpired)
+	}
 	if err := store.grant(p, now); err != nil {
 		return fail(lang, ExitFailed, i18n.MsgNavMCPInternal)
 	}
@@ -131,16 +167,50 @@ func approve(c core, store approvalStore, planID string, in io.Reader, stderr io
 	return nil
 }
 
+// executed reports whether an operation already exists for the plan. Such a
+// plan has run, or is running, and must not be approved again.
+func executed(c core, planID string) (bool, error) {
+	_, err := c.Operation(planID)
+	if err == nil {
+		return true, nil
+	}
+	var ne *navsync.Error
+	if errors.As(err, &ne) && ne.Code == i18n.NavSyncCodeNotFound {
+		return false, nil
+	}
+	return false, err
+}
+
+// safeText escapes control and format characters, including ANSI escapes and
+// bidirectional overrides, so that untrusted plan text cannot hide content or
+// control the terminal.
+func safeText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			fmt.Fprintf(&b, `\u%04X`, r)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func printPlan(w io.Writer, lang string, p navsync.Plan) {
 	expires := p.Expires.UTC().Format(time.RFC3339)
-	fmt.Fprintln(w, i18n.Format(lang, i18n.MsgNavMCPApproveHeader, p.PlanID, p.Request.Mode, p.Database, p.Branch, p.Workspace, expires, strconv.FormatBool(p.CanApply)))
-	fmt.Fprintf(w, "  server=%q HEAD=%s base=%q@%s\n", p.Server, p.HeadSHA, p.BaseRef, p.BaseTipSHA)
+	fmt.Fprintln(w, i18n.Format(lang, i18n.MsgNavMCPApproveHeader, safeText(p.PlanID), safeText(p.Request.Mode), safeText(p.Database), safeText(p.Branch), safeText(p.Workspace), expires, strconv.FormatBool(p.CanApply)))
+	fmt.Fprintf(w, "  server=%s HEAD=%s base=%s@%s backupId=%s resolve=%d\n", safeText(p.Server), safeText(p.HeadSHA), safeText(p.BaseRef), safeText(p.BaseTipSHA), safeText(p.Request.BackupID), len(p.Request.Resolve))
+	forced := map[finsql.ObjectKey]bool{}
+	for _, k := range p.Request.Resolve {
+		forced[k] = true
+	}
 	for _, a := range p.Actions {
 		modified := "-"
 		if a.Modified != nil {
 			modified = strconv.FormatBool(*a.Modified)
 		}
-		fmt.Fprintf(w, "  %s %d  %s  %s  selected=%t  %q  Modified=%s compile=%t schema=%s\n", a.Key.Type, a.Key.ID, a.Action, a.Code, a.Selected, a.Path, modified, a.Compile, a.SchemaSync)
+		fmt.Fprintf(w, "  %s %d  %s  %s  selected=%t  path=%q  name=%q Modified=%s compile=%t schema=%s indexDiff=%t outsideBranch=%t resolveForced=%t\n",
+			safeText(a.Key.Type), a.Key.ID, safeText(a.Action), safeText(a.Code), a.Selected, a.Path, a.Name, modified, a.Compile, safeText(a.SchemaSync), a.IndexDiff, a.OutsideBranch, forced[a.Key])
 	}
 }
 

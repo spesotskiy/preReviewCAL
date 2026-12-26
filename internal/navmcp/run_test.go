@@ -12,8 +12,9 @@ import (
 )
 
 // isolateState points the NAV Sync data directory at a temporary profile and
-// clears the environment overrides that Run must refuse.
-func isolateState(t *testing.T) {
+// clears the environment overrides that Run must refuse. It returns the profile
+// directory, which holds the user configuration directory.
+func isolateState(t *testing.T) string {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("APPDATA", base)
@@ -21,6 +22,7 @@ func isolateState(t *testing.T) {
 	t.Setenv("HOME", base)
 	t.Setenv("PREREVIEWCAL_FINSQL", "")
 	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", "")
+	return base
 }
 
 // gitRepo creates a repository whose master branch is the base and whose

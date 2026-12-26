@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"strconv"
 	"sync"
 
 	"prereviewcal/internal/i18n"
@@ -18,6 +20,7 @@ const (
 	legacyVersion   = "2025-11-25"
 	modernVersion   = "2026-07-28"
 	maxMessageBytes = 1 << 20
+	maxInflight     = 32
 	keyVersion      = "io.modelcontextprotocol/protocolVersion"
 	keyCapabilities = "io.modelcontextprotocol/clientCapabilities"
 	keyServerInfo   = "io.modelcontextprotocol/serverInfo"
@@ -28,6 +31,7 @@ const (
 	errInvalidReq   = -32600
 	errNoMethod     = -32601
 	errInvalidParam = -32602
+	errBusy         = -32000
 	errUnsupported  = -32022
 )
 
@@ -35,13 +39,6 @@ type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data,omitempty"`
-}
-
-type rpcMessage struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method,omitempty"`
-	Params  json.RawMessage `json:"params,omitempty"`
 }
 
 type rpcResponse struct {
@@ -57,17 +54,24 @@ type rpcNotification struct {
 	Params  any    `json:"params"`
 }
 
+// inflight is a tool call that has not answered yet. cancelled is guarded by
+// server.imu.
 type inflight struct {
 	cancel    context.CancelFunc
 	cancelled bool
 }
 
 // server speaks newline-delimited JSON-RPC on stdin and stdout. Tool calls run
-// in their own goroutines so that cancellation and pings are read promptly.
+// in their own goroutines so that cancellation and pings are read promptly. A
+// call is registered on the reader goroutine before its worker starts, so a
+// cancellation that follows it at once always finds it.
 type server struct {
-	h   *host
-	out io.Writer
-	wmu sync.Mutex
+	h    *host
+	out  io.Writer
+	stop context.CancelFunc
+
+	wmu  sync.Mutex
+	werr error
 
 	imu    sync.Mutex
 	active map[string]*inflight
@@ -78,64 +82,159 @@ type server struct {
 }
 
 // serve processes messages until in ends. It then waits for running tool calls
-// and returns the first read error, if any.
+// and returns the first read or write error, if any.
 func serve(ctx context.Context, h *host, in io.Reader, out io.Writer) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
-	s := &server{h: h, out: out, active: map[string]*inflight{}}
+	s := &server{h: h, out: out, stop: stop, active: map[string]*inflight{}}
 	h.notify = s.notify
 	var wg sync.WaitGroup
-	sc := bufio.NewScanner(in)
-	sc.Buffer(make([]byte, 64<<10), maxMessageBytes)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
-			continue
+	br := bufio.NewReaderSize(in, 64<<10)
+	var readErr error
+	for ctx.Err() == nil {
+		line, tooLong, err := readLine(br, maxMessageBytes)
+		if tooLong {
+			s.reply(nil, nil, &rpcError{Code: errInvalidReq, Message: "message is larger than 1 MiB"})
+		} else if line = bytes.TrimSpace(line); len(line) > 0 {
+			s.dispatch(ctx, &wg, line)
 		}
-		s.dispatch(ctx, &wg, append([]byte(nil), line...))
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
 	}
-	err := sc.Err()
-	if err != nil {
+	if readErr != nil {
 		stop()
 	}
 	wg.Wait()
-	return err
+	s.wmu.Lock()
+	werr := s.werr
+	s.wmu.Unlock()
+	if readErr != nil {
+		return readErr
+	}
+	return werr
 }
 
+// readLine returns the next line with its terminator. A line longer than limit
+// is drained without being kept, so memory stays bounded and the session goes on.
+// The error is io.EOF after the last line.
+func readLine(r *bufio.Reader, limit int) (line []byte, tooLong bool, err error) {
+	for {
+		chunk, rerr := r.ReadSlice('\n')
+		if !tooLong {
+			if len(line)+len(chunk) > limit {
+				tooLong, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return line, tooLong, rerr
+	}
+}
+
+// dispatch validates one message as a JSON-RPC 2.0 request or notification.
+// Invalid messages are answered with -32600 and, when the id is usable, that id.
 func (s *server) dispatch(ctx context.Context, wg *sync.WaitGroup, line []byte) {
 	if line[0] == '[' {
 		s.reply(nil, nil, &rpcError{Code: errInvalidReq, Message: "batch requests are not supported"})
 		return
 	}
-	var m rpcMessage
-	if err := json.Unmarshal(line, &m); err != nil {
+	if line[0] != '{' {
+		s.reply(nil, nil, &rpcError{Code: errInvalidReq, Message: "message must be a JSON object"})
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(line, &fields); err != nil {
 		s.reply(nil, nil, &rpcError{Code: errParse, Message: "parse error"})
 		return
 	}
-	if m.Method == "" {
+	var id json.RawMessage
+	key, hasID := "", false
+	if rawID, ok := fields["id"]; ok {
+		k, valid := canonicalID(rawID)
+		if !valid {
+			s.reply(nil, nil, &rpcError{Code: errInvalidReq, Message: "request id must be a string or integer"})
+			return
+		}
+		hasID, key, id = true, k, rawID
+	}
+	var ver string
+	if json.Unmarshal(fields["jsonrpc"], &ver) != nil || ver != "2.0" {
+		s.reply(id, nil, &rpcError{Code: errInvalidReq, Message: `jsonrpc must be "2.0"`})
 		return
 	}
-	if len(m.ID) == 0 {
-		s.notification(m)
+	rawMethod, hasMethod := fields["method"]
+	if !hasMethod {
+		_, isResult := fields["result"]
+		_, isError := fields["error"]
+		if isResult || isError {
+			// A response to a request this server never sends. Nothing to do.
+			return
+		}
+		s.reply(id, nil, &rpcError{Code: errInvalidReq, Message: "method is required"})
 		return
 	}
-	if string(m.ID) == "null" {
-		s.reply(nil, nil, &rpcError{Code: errInvalidReq, Message: "request id must not be null"})
+	var method string
+	if json.Unmarshal(rawMethod, &method) != nil || method == "" {
+		s.reply(id, nil, &rpcError{Code: errInvalidReq, Message: "method must be a non-empty string"})
 		return
 	}
-	s.request(ctx, wg, m)
+	params := fields["params"]
+	if !hasID {
+		s.notification(method, params)
+		return
+	}
+	s.request(ctx, wg, id, key, method, params)
 }
 
-func (s *server) notification(m rpcMessage) {
-	switch m.Method {
+// canonicalID maps a request id or progress token to a comparison key. Only a
+// JSON string or an integer is valid. Escapes are decoded first, so "\u0031"
+// and "1" name the same string id, while the number 1 is a different id.
+func canonicalID(raw json.RawMessage) (string, bool) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return "", false
+	}
+	switch {
+	case raw[0] == '"':
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			return "", false
+		}
+		return "s:" + s, true
+	case raw[0] == '-' || raw[0] >= '0' && raw[0] <= '9':
+		var n json.Number
+		if json.Unmarshal(raw, &n) != nil {
+			return "", false
+		}
+		i, err := strconv.ParseInt(n.String(), 10, 64)
+		if err != nil {
+			return "", false
+		}
+		return "n:" + strconv.FormatInt(i, 10), true
+	}
+	return "", false
+}
+
+func (s *server) notification(method string, params json.RawMessage) {
+	switch method {
 	case "notifications/initialized":
 		s.ready = s.inited
 	case "notifications/cancelled":
 		var p struct {
 			RequestID json.RawMessage `json:"requestId"`
 		}
-		if json.Unmarshal(m.Params, &p) == nil {
-			s.cancel(string(p.RequestID))
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		if key, ok := canonicalID(p.RequestID); ok {
+			s.cancel(key)
 		}
 	}
 }
@@ -149,32 +248,26 @@ func (s *server) cancel(key string) {
 	}
 }
 
-func (s *server) request(ctx context.Context, wg *sync.WaitGroup, m rpcMessage) {
-	switch m.Method {
+func (s *server) request(ctx context.Context, wg *sync.WaitGroup, id json.RawMessage, key, method string, params json.RawMessage) {
+	switch method {
 	case "initialize":
-		res, rerr := s.initialize(m.Params)
-		s.reply(m.ID, res, rerr)
+		res, rerr := s.initialize(params)
+		s.reply(id, res, rerr)
 	case "ping":
-		s.reply(m.ID, raw(map[string]any{}), nil)
+		s.reply(id, raw(map[string]any{}), nil)
 	case "server/discover":
-		s.reply(m.ID, s.discover(), nil)
-	case "tools/list", "tools/call":
-		modern, rerr := s.era(m.Params)
+		s.reply(id, s.discover(), nil)
+	case "tools/list":
+		modern, rerr := s.era(params)
 		if rerr != nil {
-			s.reply(m.ID, nil, rerr)
+			s.reply(id, nil, rerr)
 			return
 		}
-		if m.Method == "tools/list" {
-			s.reply(m.ID, s.h.listTools(modern), nil)
-			return
-		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			s.callTool(ctx, m.ID, modern, m.Params)
-		}()
+		s.reply(id, s.h.listTools(modern), nil)
+	case "tools/call":
+		s.toolCall(ctx, wg, id, key, params)
 	default:
-		s.reply(m.ID, nil, &rpcError{Code: errNoMethod, Message: "method not found"})
+		s.reply(id, nil, &rpcError{Code: errNoMethod, Message: "method not found"})
 	}
 }
 
@@ -224,8 +317,8 @@ func (s *server) era(params json.RawMessage) (bool, *rpcError) {
 		if ver != modernVersion {
 			return false, &rpcError{Code: errUnsupported, Message: "Unsupported protocol version", Data: map[string]any{"supported": []string{modernVersion}, "requested": ver}}
 		}
-		if _, ok := p.Meta[keyCapabilities]; !ok {
-			return false, &rpcError{Code: errInvalidParam, Message: "clientCapabilities is required"}
+		if !isObject(p.Meta[keyCapabilities]) {
+			return false, &rpcError{Code: errInvalidParam, Message: "clientCapabilities must be a JSON object"}
 		}
 		return true, nil
 	}
@@ -235,7 +328,20 @@ func (s *server) era(params json.RawMessage) (bool, *rpcError) {
 	return false, nil
 }
 
-func (s *server) callTool(ctx context.Context, id json.RawMessage, modern bool, params json.RawMessage) {
+// isObject reports whether raw is a JSON object. Absent values, null and scalars are not.
+func isObject(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && t[0] == '{'
+}
+
+// toolCall validates a tools/call request and starts it. The call is registered
+// here, on the reader goroutine, so that a later cancellation always finds it.
+func (s *server) toolCall(ctx context.Context, wg *sync.WaitGroup, id json.RawMessage, key string, params json.RawMessage) {
+	modern, rerr := s.era(params)
+	if rerr != nil {
+		s.reply(id, nil, rerr)
+		return
+	}
 	var p struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -252,24 +358,55 @@ func (s *server) callTool(ctx context.Context, id json.RawMessage, modern bool, 
 		s.reply(id, nil, &rpcError{Code: errInvalidParam, Message: "Unknown tool: " + p.Name})
 		return
 	}
-	rctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	key := string(id)
-	f := &inflight{cancel: cancel}
+	// Only a string or an integer token can be echoed in progress notifications.
+	token := p.Meta.ProgressToken
+	if _, ok := canonicalID(token); !ok {
+		token = nil
+	}
 	s.imu.Lock()
+	if _, busy := s.active[key]; busy {
+		s.imu.Unlock()
+		s.reply(id, nil, &rpcError{Code: errInvalidReq, Message: "request id is already in flight"})
+		return
+	}
+	if len(s.active) >= maxInflight {
+		s.imu.Unlock()
+		s.reply(id, nil, &rpcError{Code: errBusy, Message: "too many tool calls in progress"})
+		return
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	f := &inflight{cancel: cancel}
 	s.active[key] = f
 	s.imu.Unlock()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.callTool(rctx, id, key, f, t, modern, p.Arguments, token)
+	}()
+}
 
-	result := s.h.call(rctx, t, p.Arguments, p.Meta.ProgressToken)
-
+func (s *server) callTool(ctx context.Context, id json.RawMessage, key string, f *inflight, t *tool, modern bool, args, token json.RawMessage) {
+	result := s.safeCall(ctx, t, args, token)
 	s.imu.Lock()
 	delete(s.active, key)
 	cancelled := f.cancelled
 	s.imu.Unlock()
+	f.cancel()
 	// A cancelled request gets no response, as the cancellation rules require.
 	if !cancelled {
 		s.reply(id, envelope(modern, result), nil)
 	}
+}
+
+// safeCall runs a tool and turns a panic into an INTERNAL tool failure, so that
+// one faulty tool does not end the session.
+func (s *server) safeCall(ctx context.Context, t *tool, args, token json.RawMessage) (result map[string]any) {
+	defer func() {
+		if r := recover(); r != nil {
+			result = failureResult("INTERNAL", i18n.Format(s.h.t.lang, i18n.MsgNavMCPInternal))
+		}
+	}()
+	return s.h.call(ctx, t, args, token)
 }
 
 func (s *server) reply(id, result json.RawMessage, rerr *rpcError) {
@@ -281,7 +418,8 @@ func (s *server) notify(method string, params any) {
 }
 
 // write sends one message as a single line. A failed write is not retried,
-// because tool calls have already run and must not be repeated.
+// because tool calls have already run and must not be repeated. It also ends
+// the session, since a client that cannot receive responses cannot be served.
 func (s *server) write(v any) {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -289,7 +427,13 @@ func (s *server) write(v any) {
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	_, _ = s.out.Write(append(b, '\n'))
+	if s.werr != nil {
+		return
+	}
+	if _, err := s.out.Write(append(b, '\n')); err != nil {
+		s.werr = err
+		s.stop()
+	}
 }
 
 func raw(v any) json.RawMessage {
