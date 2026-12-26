@@ -24,6 +24,24 @@ func TestValidateNavBaseRef(t *testing.T) {
 	}
 }
 
+// irregularInfo mimics what Go reports for an NTFS directory junction.
+type irregularInfo struct{ os.FileInfo }
+
+func (irregularInfo) Mode() os.FileMode { return os.ModeIrregular | os.ModeDir }
+
+func TestCheckNavWorktreeEntryRejectsIrregularEntries(t *testing.T) {
+	if err := checkNavWorktreeEntry("objects/junction", irregularInfo{}); err == nil {
+		t.Fatal("irregular junction accepted")
+	}
+	if err := checkNavWorktreeEntry("objects/link", symlinkInfo{}); err == nil {
+		t.Fatal("symlink accepted")
+	}
+}
+
+type symlinkInfo struct{ os.FileInfo }
+
+func (symlinkInfo) Mode() os.FileMode { return os.ModeSymlink }
+
 func TestReadNavGitRawSnapshot(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")

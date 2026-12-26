@@ -45,21 +45,56 @@ func DefaultNavSync() NavSyncConfig {
 }
 
 // EffectiveBaseRef returns the configured base ref, or the default when the
-// value is empty or invalid.
+// value is empty or invalid. It is independent of ExportDir and DatabaseAlias.
 func (c NavSyncConfig) EffectiveBaseRef() string {
-	if n, err := c.normalized(); err == nil {
-		return n.BaseRef
+	if ref, err := normalizeNavSyncBaseRef(c.BaseRef); err == nil {
+		return ref
 	}
 	return DefaultNavSyncBaseRef
 }
 
 // EffectiveExportDir returns the normalized project-relative export
-// directory, or the default when the value is empty or invalid.
+// directory, or the default when the value is empty or invalid. It is
+// independent of BaseRef and DatabaseAlias.
 func (c NavSyncConfig) EffectiveExportDir() string {
-	if n, err := c.normalized(); err == nil {
-		return n.ExportDir
+	if dir, err := normalizeNavSyncExportDir(c.ExportDir); err == nil {
+		return dir
 	}
 	return DefaultNavSyncExportDir
+}
+
+// windowsReservedNames are device names that Windows resolves to devices in
+// every directory, with or without an extension.
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// ValidNavSyncPathSegment reports whether one path element is safe to create
+// or follow on every platform. It rejects ".git" (also as ".git." or ".git "
+// which Windows resolves to .git), trailing dots and spaces, characters that
+// Windows forbids in names, control characters and reserved device names.
+// "." and ".." are not handled here; callers reject or clean them.
+func ValidNavSyncPathSegment(part string) bool {
+	if part == "" || strings.EqualFold(strings.TrimRight(part, ". "), ".git") {
+		return false
+	}
+	if strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") {
+		return false
+	}
+	for _, r := range part {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`*?"<>|:\`, r) {
+			return false
+		}
+	}
+	base := strings.ToUpper(part)
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	return !windowsReservedNames[strings.TrimRight(base, " ")]
 }
 
 // Validate checks the NAV Sync configuration. Empty BaseRef/ExportDir are
@@ -186,6 +221,13 @@ func normalizeNavSyncExportDir(v string) (string, error) {
 	cleaned := path.Clean(slash)
 	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || path.IsAbs(cleaned) {
 		return fail("path must stay inside the project")
+	}
+	if cleaned != "." {
+		for _, component := range strings.Split(cleaned, "/") {
+			if !ValidNavSyncPathSegment(component) {
+				return fail("path contains a component that is not allowed (.git, trailing dot or space, reserved or illegal name)")
+			}
+		}
 	}
 	return cleaned, nil
 }

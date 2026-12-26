@@ -21,6 +21,39 @@ func navSyncJSON(t *testing.T, sections map[string]any) []byte {
 	return data
 }
 
+func TestNavSyncExportDirRejectsWindowsAliases(t *testing.T) {
+	for _, dir := range []string{
+		".git", ".GIT", ".git.", ".git ", "src/.git.", "src/.git/hooks", "a/CON", "NUL", "src/nul.txt",
+		"objects/COM1.bak", "lpt9", "trailing.", "src/trailing./x", "src/trailing /x", "bad*name", "bad?name", "bad|name",
+	} {
+		if err := (NavSyncConfig{ExportDir: dir}).Validate(); err == nil {
+			t.Errorf("ExportDir %q accepted, want rejection", dir)
+		}
+	}
+	for _, dir := range []string{".github", "objects/codeunits", "src/CONFIG", "COM10", "src/.gitignore", "./src/objects/"} {
+		if err := (NavSyncConfig{ExportDir: dir}).Validate(); err != nil {
+			t.Errorf("ExportDir %q rejected: %v", dir, err)
+		}
+	}
+}
+
+func TestEffectiveFieldsAreDecoupled(t *testing.T) {
+	c := NavSyncConfig{BaseRef: "origin/release", ExportDir: "../escape"}
+	if got := c.EffectiveBaseRef(); got != "origin/release" {
+		t.Errorf("EffectiveBaseRef() = %q, want the valid BaseRef despite invalid ExportDir", got)
+	}
+	if got := c.EffectiveExportDir(); got != DefaultNavSyncExportDir {
+		t.Errorf("EffectiveExportDir() = %q, want default for invalid ExportDir", got)
+	}
+	c = NavSyncConfig{BaseRef: "-bad", ExportDir: "objects/codeunits"}
+	if got := c.EffectiveExportDir(); got != "objects/codeunits" {
+		t.Errorf("EffectiveExportDir() = %q, want the valid ExportDir despite invalid BaseRef", got)
+	}
+	if got := c.EffectiveBaseRef(); got != DefaultNavSyncBaseRef {
+		t.Errorf("EffectiveBaseRef() = %q, want default for invalid BaseRef", got)
+	}
+}
+
 func TestNavSyncDefaults(t *testing.T) {
 	want := NavSyncConfig{BaseRef: "master", ExportDir: ".", DatabaseAlias: ""}
 	if got := DefaultNavSync(); got != want {

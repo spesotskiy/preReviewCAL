@@ -59,6 +59,9 @@ type savedPlan struct {
 type archive struct {
 	Owner, Workspace string
 	Result           Result
+	// CommonDir identifies the repository that owned the operation's writes.
+	// Archives written before this field existed leave it empty.
+	CommonDir string `json:",omitempty"`
 }
 type store struct{ dir string }
 
@@ -138,7 +141,28 @@ func replace(path string, data []byte, mode fs.FileMode) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return renameWithRetry(tmp.Name(), path)
+}
+
+// renameWithRetry retries a rename that Windows refuses while another process
+// holds the destination open (sharing violation) or while it is read-only. A
+// short bounded backoff is enough for editors and indexers to release the file.
+func renameWithRetry(from, to string) error {
+	const attempts = 6
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = os.Rename(from, to); err == nil {
+			return nil
+		}
+		if !retryableRenameError(err) {
+			return err
+		}
+		if info, statErr := os.Stat(to); statErr == nil && info.Mode().Perm()&0o200 == 0 {
+			_ = os.Chmod(to, 0o600)
+		}
+		time.Sleep(time.Duration(i+1) * 15 * time.Millisecond)
+	}
+	return err
 }
 
 // Purge only known, expired artifacts, under the database lock.
@@ -184,8 +208,9 @@ func (s store) history(owner, workspace string, limit int) ([]Result, error) {
 			continue
 		}
 		var a archive
+		// A vanished, corrupt or foreign entry must not hide the valid history.
 		if err := loadJSON(s.path("operations", token), &a); err != nil {
-			return nil, err
+			continue
 		}
 		if a.Workspace == workspace && a.Owner == owner {
 			out = append(out, a.Result)

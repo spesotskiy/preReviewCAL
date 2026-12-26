@@ -89,7 +89,10 @@ func (s *Service) lock(ctx context.Context) (func(), error) {
 		if ctx.Err() != nil {
 			return nil, s.fail("CANCELLED")
 		}
-		return nil, s.fail("DB_BUSY")
+		if errors.Is(err, navlock.ErrTimeout) {
+			return nil, s.fail("DB_BUSY")
+		}
+		return nil, s.fail("STORAGE_ERROR")
 	}
 	return unlock, nil
 }
@@ -135,7 +138,7 @@ func branchLabel(common string, st state, ref string) string {
 		branch = "mixed"
 	}
 	for _, r := range st.Objects {
-		if r.Repository != common || r.Branch == "" || r.Source == "uncertain" {
+		if r.Repository != common || r.Branch == "" || r.Source == "uncertain" || r.Source == "external" {
 			branch = "mixed"
 			break
 		}
@@ -218,12 +221,12 @@ func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string
 	if err != nil {
 		return Diff{}, err
 	}
-	db, err := s.db.Statuses(ctx)
+	_, exists, err := s.one(ctx, k)
 	if err != nil {
 		return Diff{}, s.fail("DB_UNAVAILABLE")
 	}
 	d := Diff{Key: k, Path: g.Current[k].Path, File: g.Current[k].Text, Base: g.Base[k].Text}
-	if _, exists := db[k]; exists {
+	if exists {
 		d.DB, err = s.export(ctx, k)
 	} else if d.File == "" && d.Base == "" {
 		err = s.fail("NOT_FOUND")

@@ -3,6 +3,8 @@ package navsync
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -13,6 +15,16 @@ import (
 	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/objectfile"
 )
+
+// gitCommand runs a read-only git query without optional index refreshes and
+// without credential prompts, so NAV Sync never blocks on or rewrites the
+// repository while inspecting it.
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	return cmd
+}
 
 // GitFile is one NAV object file from a Git worktree or tree snapshot.
 // Path is relative to the Git root and uses forward slashes; Text is the

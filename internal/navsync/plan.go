@@ -3,13 +3,13 @@ package navsync
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
 )
 
@@ -46,6 +46,13 @@ func (s *Service) Plan(ctx context.Context, r Request) (Plan, error) {
 		return Plan{}, err
 	}
 	defer release()
+	// A crashed operation leaves Active set. Settle it first, so the plan is not
+	// built from facts that the interrupted writes may have changed.
+	if st, err := s.store.load(); err == nil && st.Active != "" {
+		if err := s.recover(&st, st.Active); err != nil {
+			return Plan{}, err
+		}
+	}
 	p, err := s.prepare(ctx, r, false)
 	if err != nil {
 		return Plan{}, err
@@ -105,6 +112,9 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		}
 	}
 	candidates := map[key]string{}
+	// Where each backed-up export was written; a restore must use that path
+	// even when the object's file has since been moved or removed.
+	backupPaths := map[key]string{}
 	switch r.Mode {
 	case Export, Changed, Compile, ClearModified:
 		for k, meta := range db {
@@ -147,6 +157,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			if step.BackedUp {
 				if step.Action == "export" {
 					candidates[step.Key] = "export"
+					backupPaths[step.Key] = step.Path
 				} else {
 					candidates[step.Key] = "restore"
 				}
@@ -154,8 +165,14 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		}
 	}
 	extra := slices.Clone(r.Keys)
+	// Without any baseline, untracked objects of a blind scan are refused as
+	// UNKNOWN_HISTORY and never need their text, so they are not read.
+	blindScan := r.Mode == Changed && !hasBaseline && (list || r.AllEligible && len(r.Resolve) == 0)
 	if len(extra) == 0 {
 		for k := range candidates {
+			if _, known := st.Objects[objectID(k)]; blindScan && !known {
+				continue
+			}
 			extra = append(extra, k)
 		}
 		if r.Mode == Switch {
@@ -205,12 +222,11 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		return keys[i].Type < keys[j].Type
 	})
 	blocked := false
+	exportPaths := map[string]bool{}
 	// Report when the selected disk snapshot differs from the staged text.
 	unstaged := map[string]bool{}
 	if r.Mode == Import || r.Mode == Switch || r.Mode == Compare {
-		cmd := exec.CommandContext(ctx, "git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--")
-		cmd.Dir = g.Root
-		diff, err := cmd.Output()
+		diff, err := gitCommand(ctx, g.Root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--").Output()
 		if err != nil {
 			return p, s.fail("INVALID_GIT")
 		}
@@ -250,16 +266,28 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			a.FileHash = digest(file.Text)
 			a.IndexDiff = unstaged[file.Path]
 		}
+		// Restoring a local export never writes to NAV, so it needs neither a
+		// current DB object nor an unlocked one.
+		backupExport := r.Mode == Backup && action == "export"
 		if action == "export" && a.Path == "" {
-			filename := s.opts.Config.FileNaming.FormatFilename(k.Type, k.ID, a.Name)
-			if filename != filepath.Base(filename) || strings.ContainsAny(filename, "/\\:") {
-				return p, s.fail("INVALID_CONFIG")
+			if backupExport && backupPaths[k] != "" {
+				a.Path = backupPaths[k]
+			} else {
+				filename := s.opts.Config.FileNaming.FormatFilename(k.Type, k.ID, a.Name)
+				if filename != filepath.Base(filename) || strings.ContainsAny(filename, "/\\:") {
+					return p, s.fail("INVALID_CONFIG")
+				}
+				a.Path = filepath.ToSlash(filepath.Join(s.opts.Config.NavSync.EffectiveExportDir(), filename))
 			}
-			a.Path = filepath.ToSlash(filepath.Join(s.opts.Config.NavSync.EffectiveExportDir(), filename))
 		}
 		switch {
-		case meta.Locked && r.Mode != Compare:
+		case meta.Locked && r.Mode != Compare && !backupExport:
 			a.Code = "OBJECT_LOCKED"
+		case r.Mode == Switch && action == "restore" && g.Base[k].Path == "" && !exists:
+			// The object was deleted from NAV by hand after this branch imported
+			// it. Drop the stale record so the switch is not blocked forever.
+			a.Action, a.Code, a.Selected, a.Compile, a.SchemaSync = "untrack", "DELETED", true, false, ""
+			a.Modified, a.Path, a.FileHash = nil, "", ""
 		case action == "restore" && g.Base[k].Path == "" && r.Mode != Backup:
 			a.Code = "NO_BASE_OBJECT"
 		case action == "import" && file.Path == "":
@@ -284,6 +312,20 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 				return p, err
 			}
 		}
+		// Catch problems Apply would only report late as PLAN_STALE or CONFLICT.
+		if !list && a.Selected && a.Action == "export" && a.Path != "" {
+			lower := strings.ToLower(a.Path)
+			_, statErr := os.Lstat(filepath.Join(g.Root, a.Path))
+			if exportPaths[lower] || (a.FileHash == "" && statErr == nil) {
+				a.Code, a.Selected, blocked = "CONFLICT", false, true
+			}
+			exportPaths[lower] = true
+		}
+		if !list && a.Selected && r.Mode != Compare && (a.Action == "import" || a.Action == "restore") && a.Modified != nil {
+			if s.db.ValidateSnapshot(p.source[k], k, *a.Modified) != nil {
+				a.Code, a.Selected, blocked = "IMPORT_FAILED", false, true
+			}
+		}
 		if a.Code != "" {
 			a.Message = s.message(a.Code)
 		}
@@ -297,25 +339,51 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	return p, nil
 }
 
+// safePath reports whether rel can be read or created inside root. Every
+// segment must be a plain name that Windows also resolves literally (no
+// ".git" alias, trailing dot or space, reserved device name). Existing
+// components must be real directories, and the final existing entry a regular
+// file. Symlinks and irregular entries such as NTFS junctions are refused, and
+// the deepest existing ancestor must still resolve inside the real root.
 func safePath(root, rel string) bool {
 	if !filepath.IsLocal(rel) || strings.Contains(rel, ":") {
 		return false
 	}
-	path := root
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		if part == "" || part == ".." || part == "." || strings.EqualFold(part, ".git") {
-			return false
-		}
-		path = filepath.Join(path, part)
-		st, err := os.Lstat(path)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil || st.Mode()&os.ModeSymlink != 0 {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for _, part := range parts {
+		if part == "." || part == ".." || !config.ValidNavSyncPathSegment(part) {
 			return false
 		}
 	}
-	return true
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	path, deepest := root, root
+	for i, part := range parts {
+		path = filepath.Join(path, part)
+		st, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil || st.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+			return false
+		}
+		if i < len(parts)-1 {
+			if !st.IsDir() {
+				return false
+			}
+		} else if !st.Mode().IsRegular() {
+			return false
+		}
+		deepest = path
+	}
+	realDeepest, err := filepath.EvalSymlinks(deepest)
+	if err != nil {
+		return false
+	}
+	inside, err := filepath.Rel(realRoot, realDeepest)
+	return err == nil && filepath.IsLocal(inside)
 }
 
 func pairID(g GitSnapshot, k key) string {
