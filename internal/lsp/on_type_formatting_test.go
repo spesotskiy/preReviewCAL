@@ -769,6 +769,119 @@ func BenchmarkOnTypeFormattingSpace(b *testing.B) {
 	})
 }
 
+const onTypeProcHeaderUnit = `OBJECT Codeunit 50600 OnType Proc Header
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+%s  }
+}
+`
+
+func TestOnTypeFormattingProcedureHeaderNewline(t *testing.T) {
+	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50600 - OnType Proc Header.txt"))
+	for _, eol := range onTypeEOLs {
+		for _, enc := range formattingEncodings {
+			t.Run(eol.name+"/"+string(enc), func(t *testing.T) {
+				body := "    PROCEDURE Foo@1();\n    \n"
+				text := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, body), "\n", eol.eol)
+				headerIdx := strings.Index(text, "    PROCEDURE Foo@1();")
+				headerLine := strings.Count(text[:headerIdx], "\n")
+				curLine := headerLine + 1
+				curLineStart := headerIdx + len("    PROCEDURE Foo@1();") + len(eol.eol)
+				offset := curLineStart + 4
+				pos := NewConverter(text, enc).OffsetToPosition(offset)
+
+				want := []FormattingTextEdit{
+					onTypeEdit(curLine, 0, 4, "    BEGIN"+eol.eol+"      "),
+					onTypeEdit(curLine+1, 0, 0, "    END;"+eol.eol),
+				}
+				wantBody := "    PROCEDURE Foo@1();\n    BEGIN\n      \n    END;\n"
+				wantText := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, wantBody), "\n", eol.eol)
+
+				s := newOnTypeServer(uri, text, enc, config.Default())
+				onTypeCheck(t, s, uri, text, enc, pos, "\n", want, wantText)
+
+				got := onTypeEdits(t, s, uri, pos, "\n")
+				if len(got) != 2 {
+					t.Fatalf("got %d edits, want 2: %+v", len(got), got)
+				}
+				if got[0].Range.Start != (Position{Line: curLine, Character: 0}) {
+					t.Fatalf("edit 0 start = %+v, want line %d char 0", got[0].Range.Start, curLine)
+				}
+				if got[0].Range.End != (Position{Line: curLine, Character: 4}) {
+					t.Fatalf("edit 0 end = %+v, want line %d char 4", got[0].Range.End, curLine)
+				}
+				if got[1].Range.Start != (Position{Line: curLine + 1, Character: 0}) ||
+					got[1].Range.End != (Position{Line: curLine + 1, Character: 0}) {
+					t.Fatalf("edit 1 range = %+v..%+v, want insertion at line %d char 0", got[1].Range.Start, got[1].Range.End, curLine+1)
+				}
+				if !(got[0].Range.End.Line < got[1].Range.Start.Line) {
+					t.Fatalf("edits are not separated by the untouched EOL: edit0.End=%+v edit1.Start=%+v", got[0].Range.End, got[1].Range.Start)
+				}
+			})
+
+			t.Run(eol.name+"/"+string(enc)+"/missing semicolon", func(t *testing.T) {
+				body := "    PROCEDURE Bar@2()\n    \n"
+				text := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, body), "\n", eol.eol)
+				headerIdx := strings.Index(text, "    PROCEDURE Bar@2()")
+				headerLine := strings.Count(text[:headerIdx], "\n")
+				curLine := headerLine + 1
+				curLineStart := headerIdx + len("    PROCEDURE Bar@2()") + len(eol.eol)
+				offset := curLineStart + 4
+				pos := NewConverter(text, enc).OffsetToPosition(offset)
+
+				want := []FormattingTextEdit{
+					onTypeEdit(headerLine, len("    PROCEDURE Bar@2()"), len("    PROCEDURE Bar@2()"), ";"),
+					onTypeEdit(curLine, 0, 4, "    BEGIN"+eol.eol+"      "),
+					onTypeEdit(curLine+1, 0, 0, "    END;"+eol.eol),
+				}
+				wantBody := "    PROCEDURE Bar@2();\n    BEGIN\n      \n    END;\n"
+				wantText := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, wantBody), "\n", eol.eol)
+
+				s := newOnTypeServer(uri, text, enc, config.Default())
+				onTypeCheck(t, s, uri, text, enc, pos, "\n", want, wantText)
+
+				got := onTypeEdits(t, s, uri, pos, "\n")
+				if len(got) != 3 {
+					t.Fatalf("got %d edits, want 3: %+v", len(got), got)
+				}
+				if !(got[1].Range.End.Line < got[2].Range.Start.Line) {
+					t.Fatalf("BEGIN/END edits are not separated by the untouched EOL: edit1.End=%+v edit2.Start=%+v", got[1].Range.End, got[2].Range.Start)
+				}
+			})
+		}
+	}
+}
+
+func TestOnTypeFormattingProcedureHeaderDisabled(t *testing.T) {
+	for _, eol := range onTypeEOLs {
+		t.Run(eol.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeTestFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"lsp": {"formatOnType": false}}`)
+			uri := PathToFileURI(filepath.Join(dir, "c50600 - OnType Proc Header.txt"))
+			body := "    PROCEDURE Foo@1();\n    \n"
+			text := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, body), "\n", eol.eol)
+			headerIdx := strings.Index(text, "    PROCEDURE Foo@1();")
+			curLineStart := headerIdx + len("    PROCEDURE Foo@1();") + len(eol.eol)
+			offset := curLineStart + 4
+			pos := NewConverter(text, PositionEncodingUTF16).OffsetToPosition(offset)
+
+			s := newOnTypeServer(uri, text, PositionEncodingUTF16, nil)
+			onTypeCheck(t, s, uri, text, PositionEncodingUTF16, pos, "\n", []FormattingTextEdit{}, text)
+		})
+	}
+}
+
 func TestOnTypeFormattingUnclosedTriggerAndZeroArgRecordID(t *testing.T) {
 	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50602 - OnType Unclosed.txt"))
 

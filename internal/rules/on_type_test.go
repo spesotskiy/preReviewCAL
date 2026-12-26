@@ -94,11 +94,13 @@ func insertOnTypeMarker(s, insert string) string {
 
 func adjustOnTypeCursor(offset int, edits []TextEdit) int {
 	cur := offset
+	shift := 0
 	for _, ed := range edits {
-		if ed.Start <= cur && cur <= ed.End {
-			cur = ed.Start + len(ed.NewText)
-		} else if ed.End < cur {
-			cur += len(ed.NewText) - (ed.End - ed.Start)
+		if ed.Start <= offset && offset <= ed.End {
+			cur = ed.Start + shift + len(ed.NewText)
+		} else if ed.End < offset {
+			shift += len(ed.NewText) - (ed.End - ed.Start)
+			cur = offset + shift
 		}
 	}
 	return cur
@@ -1029,6 +1031,408 @@ func TestFormatOnTypeProcVarOtherCharacters(t *testing.T) {
 				t.Fatalf("ch %q returned %+v, want no edits", tc.ch, edits)
 			}
 		})
+	}
+}
+
+func TestFormatOnTypeNewlineProcedureHeader(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	beginEnd := "    BEGIN\n      \n    END;\n"
+	cases := []struct {
+		name      string
+		body      string
+		want      string
+		wantEdits int
+	}{
+		{
+			name:      "simple header",
+			body:      "    PROCEDURE Foo@1();|\n",
+			want:      "    PROCEDURE Foo@1();\n" + beginEnd,
+			wantEdits: 2,
+		},
+		{
+			name:      "local procedure with params and return",
+			body:      "    LOCAL PROCEDURE Calc@2(Qty@1000 : Decimal) : Boolean;|\n",
+			want:      "    LOCAL PROCEDURE Calc@2(Qty@1000 : Decimal) : Boolean;\n" + beginEnd,
+			wantEdits: 2,
+		},
+		{
+			name:      "event header",
+			body:      "    EVENT Customer@1000::OnValidate@1001(Rec@1000 : Record 18);|\n",
+			want:      "    EVENT Customer@1000::OnValidate@1001(Rec@1000 : Record 18);\n" + beginEnd,
+			wantEdits: 2,
+		},
+		{
+			name:      "header without semicolon after params",
+			body:      "    LOCAL PROCEDURE Foo@1()|\n",
+			want:      "    LOCAL PROCEDURE Foo@1();\n" + beginEnd,
+			wantEdits: 3,
+		},
+		{
+			name:      "header without semicolon after return type",
+			body:      "    PROCEDURE Bar@2() : Integer|\n",
+			want:      "    PROCEDURE Bar@2() : Integer;\n" + beginEnd,
+			wantEdits: 3,
+		},
+		{
+			name:      "header without semicolon before trailing comment",
+			body:      "    PROCEDURE Baz@3() Result : Code[20] // note|\n",
+			want:      "    PROCEDURE Baz@3() Result : Code[20]; // note\n" + beginEnd,
+			wantEdits: 3,
+		},
+		{
+			name:      "multi-line parameter list",
+			body:      "    PROCEDURE Multi@4(\n      A@1000 : Integer;\n      B@1001 : Integer);|\n",
+			want:      "    PROCEDURE Multi@4(\n      A@1000 : Integer;\n      B@1001 : Integer);\n" + beginEnd,
+			wantEdits: 2,
+		},
+		{
+			name:      "procedure above documentation trigger",
+			body:      "    PROCEDURE Top@5();|\n    BEGIN\n    END.\n",
+			want:      "    PROCEDURE Top@5();\n" + beginEnd + "    BEGIN\n    END.\n",
+			wantEdits: 2,
+		},
+		{
+			name:      "procedure between existing procedures",
+			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();|\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();\n" + beginEnd + "    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			wantEdits: 2,
+		},
+		{
+			name:      "procedure with attribute",
+			body:      "    [Test]\n    PROCEDURE TestFoo@1();|\n",
+			want:      "    [Test]\n    PROCEDURE TestFoo@1();\n" + beginEnd,
+			wantEdits: 2,
+		},
+		{
+			name:      "lowercase header at column zero",
+			body:      "local procedure Foo@1();|\n",
+			want:      "    LOCAL PROCEDURE Foo@1();\n" + beginEnd,
+			wantEdits: 3,
+		},
+		{
+			name:      "lowercase header keywords with params and return",
+			body:      "local procedure Foo@1(var Qty@1000 : array of Integer) : temporary;|\n",
+			want:      "    LOCAL PROCEDURE Foo@1(VAR Qty@1000 : ARRAY OF Integer) : TEMPORARY;\n" + beginEnd,
+			wantEdits: 3,
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, "\n", tc.want)
+				if len(edits) != tc.wantEdits {
+					t.Fatalf("got %d edits, want %d: %+v", len(edits), tc.wantEdits, edits)
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeNewlineProcedureHeaderCursorPreserving(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, autoIndent := range []string{"", "    "} {
+			name := map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]
+			if autoIndent != "" {
+				name += "/auto-indent"
+			}
+			t.Run(name, func(t *testing.T) {
+				raw := onTypeFullObject("    PROCEDURE Foo@1();\n"+autoIndent+"\n", eol)
+				headerEnd := strings.Index(raw, "PROCEDURE Foo@1();") + len("PROCEDURE Foo@1();")
+				curLineStart := headerEnd + len(eol)
+				curLineTextEnd := curLineStart + len(autoIndent)
+				curLineEnd := curLineTextEnd + len(eol)
+				offset := curLineTextEnd
+				obj, err := objectfile.Parse([]byte(raw))
+				if err != nil {
+					t.Fatalf("Parse raw: %v", err)
+				}
+				edits := FormatOnType(obj, offset, "\n", cfg, ws)
+				validateOnTypeEdits(t, raw, edits)
+				if len(edits) != 2 {
+					t.Fatalf("got %d edits, want 2: %+v", len(edits), edits)
+				}
+				if edits[0].Start != curLineStart || edits[0].End != curLineTextEnd {
+					t.Fatalf("edit 0 range = [%d,%d), want [%d,%d)", edits[0].Start, edits[0].End, curLineStart, curLineTextEnd)
+				}
+				if edits[0].NewText != "    BEGIN"+eol+"      " {
+					t.Fatalf("edit 0 NewText = %q, want %q", edits[0].NewText, "    BEGIN"+eol+"      ")
+				}
+				if edits[1].Start != curLineEnd || edits[1].End != curLineEnd {
+					t.Fatalf("edit 1 range = [%d,%d), want insertion at %d", edits[1].Start, edits[1].End, curLineEnd)
+				}
+				if edits[1].NewText != "    END;"+eol {
+					t.Fatalf("edit 1 NewText = %q, want %q", edits[1].NewText, "    END;"+eol)
+				}
+				if !(edits[0].End < edits[1].Start) {
+					t.Fatalf("edits are not separated by the untouched EOL: edit0.End=%d edit1.Start=%d", edits[0].End, edits[1].Start)
+				}
+				want := onTypeFullObject("    PROCEDURE Foo@1();\n    BEGIN\n      \n    END;\n", eol)
+				out := string(ApplyTextEditsBytes([]byte(raw), edits))
+				if out != want {
+					t.Fatalf("output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+				}
+				newOffset := curLineStart + len("    BEGIN"+eol+"      ")
+				obj2, err := objectfile.Parse([]byte(out))
+				if err != nil {
+					t.Fatalf("Parse output: %v", err)
+				}
+				if edits2 := FormatOnType(obj2, newOffset, "\n", cfg, ws); len(edits2) != 0 {
+					t.Fatalf("not idempotent: second call returned %+v", edits2)
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeNewlineProcedureHeaderNegative(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "enter inside multi-line parameter list",
+			body: "    PROCEDURE Foo@1(\n      Qty@1000 : Decimal;|\n    );\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "enter after header without parens",
+			body: "    PROCEDURE Foo|\n",
+		},
+		{
+			name: "enter after header with incomplete return type",
+			body: "    PROCEDURE Foo@1() :|\n",
+		},
+		{
+			name: "enter after header with local VAR",
+			body: "    PROCEDURE Foo@1();|\n    VAR\n      X@1000 : Integer;\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "enter inside line comment",
+			body: "    // PROCEDURE Foo@1();|\n",
+		},
+		{
+			name: "enter inside block comment",
+			body: "    { PROCEDURE Foo@1();| }\n",
+		},
+		{
+			name: "enter inside string",
+			body: "    PROCEDURE TestProc@1000();\n    BEGIN\n      x := 'PROCEDURE Foo@1();|';\n    END;\n",
+		},
+		{
+			name: "enter inside documentation trigger",
+			body: "    PROCEDURE TestProc@1000();\n    BEGIN\n    END;\n\n    BEGIN\n    PROCEDURE Foo@1();|\n    END.\n",
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				want := insertOnTypeMarker(tc.body, "\n")
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, "\n", want)
+				if len(edits) != 0 {
+					t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+				}
+			})
+		}
+	}
+
+	t.Run("enter inside embedded trigger OnRun", func(t *testing.T) {
+		tpl := `OBJECT Codeunit 50001 OnType Proc Trigger
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+    OnRun=BEGIN
+            PROCEDURE Foo@1();|
+          END;
+  }
+  CODE
+  {
+  }
+}
+`
+		markerIdx := strings.Index(tpl, "|")
+		raw := tpl[:markerIdx] + "\n" + tpl[markerIdx+1:]
+		obj, err := objectfile.Parse([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		edits := FormatOnType(obj, markerIdx+1, "\n", cfg, ws)
+		validateOnTypeEdits(t, raw, edits)
+		for _, ed := range edits {
+			if strings.Contains(ed.NewText, "BEGIN") || strings.Contains(ed.NewText, "END;") {
+				t.Fatalf("trigger newline inserted BEGIN/END: %+v", edits)
+			}
+		}
+	})
+}
+
+func TestFormatOnTypeIncompleteHeaderToken(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "local at column zero",
+			body: "local|\n",
+			want: "    LOCAL \n",
+		},
+		{
+			name: "procedure at column zero",
+			body: "procedure|\n",
+			want: "    PROCEDURE \n",
+		},
+		{
+			name: "local already indented",
+			body: "    local|\n",
+			want: "    LOCAL \n",
+		},
+		{
+			name: "procedure already indented",
+			body: "    procedure|\n",
+			want: "    PROCEDURE \n",
+		},
+		{
+			name: "local procedure at column zero",
+			body: "local procedure|\n",
+			want: "    LOCAL PROCEDURE \n",
+		},
+		{
+			name: "local procedure already indented",
+			body: "    local procedure|\n",
+			want: "    LOCAL PROCEDURE \n",
+		},
+		{
+			name: "uppercase local at column zero gets indent",
+			body: "LOCAL|\n",
+			want: "    LOCAL \n",
+		},
+		{
+			name: "local after global VAR block",
+			body: "    VAR\n      X@1000 : Integer;\nlocal|\n",
+			want: "    VAR\n      X@1000 : Integer;\n    LOCAL \n",
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, " ", tc.want)
+				if len(edits) != 1 {
+					t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+				}
+			})
+		}
+	}
+
+	t.Run("keyword casing disabled keeps lowercase", func(t *testing.T) {
+		noCasing := onTypeConfig()
+		noCasing.SetRuleEnabled(config.RuleKeywordCasing, false)
+		edits := runOnTypeBodyCase(t, noCasing, ws, "\n", "local|\n", " ", "    local \n")
+		if len(edits) != 1 || edits[0].Start != edits[0].End || edits[0].NewText != "    " {
+			t.Fatalf("want one indent insertion of 4 spaces, got %+v", edits)
+		}
+	})
+
+	t.Run("indentation disabled keeps column zero", func(t *testing.T) {
+		noIndent := onTypeConfig()
+		noIndent.SetRuleEnabled(config.RuleIndentation, false)
+		edits := runOnTypeBodyCase(t, noIndent, ws, "\n", "local|\n", " ", "LOCAL \n")
+		if len(edits) != 1 || edits[0].NewText != "LOCAL" {
+			t.Fatalf("want one casing edit, got %+v", edits)
+		}
+	})
+
+	negatives := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "inside procedure body",
+			body: onTypeDefaultProc("      local|"),
+		},
+		{
+			name: "inside line comment",
+			body: "    // local|\n",
+		},
+		{
+			name: "inside block comment",
+			body: "    { local| }\n",
+		},
+		{
+			name: "inside global VAR",
+			body: "    VAR\n      local|\n",
+		},
+		{
+			name: "inside local VAR",
+			body: "    PROCEDURE Foo@1();\n    VAR\n      local|\n    BEGIN\n    END;\n",
+		},
+		{
+			name: "inside documentation trigger",
+			body: "    PROCEDURE TestProc@1000();\n    BEGIN\n    END;\n\n    BEGIN\n    local|\n    END.\n",
+		},
+		{
+			name: "inside string",
+			body: "    PROCEDURE TestProc@1000();\n    BEGIN\n      x := 'local|';\n    END;\n",
+		},
+		{
+			name: "parameter name in incomplete header",
+			body: "    PROCEDURE Foo@1(\n      local|\n",
+		},
+	}
+	for _, tc := range negatives {
+		t.Run("negative/"+tc.name, func(t *testing.T) {
+			want := insertOnTypeMarker(tc.body, " ")
+			edits := runOnTypeBodyCase(t, cfg, ws, "\n", tc.body, " ", want)
+			if len(edits) != 0 {
+				t.Fatalf("got %d edits, want 0: %+v", len(edits), edits)
+			}
+		})
+	}
+}
+
+func TestFormatOnTypeNewlineProcedureHeaderHandsOffExistingBodyToProcVar(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "existing body inserts VAR instead of duplicate BEGIN/END",
+			body: "    PROCEDURE Foo@1();|\n    BEGIN\n    END;\n",
+			want: "    PROCEDURE Foo@1();\n    VAR\n      \n    BEGIN\n    END;\n",
+		},
+		{
+			name: "existing body above documentation inserts VAR instead of duplicate BEGIN/END",
+			body: "    PROCEDURE Foo@1();|\n    BEGIN\n    END;\n\n    BEGIN\n    END.\n",
+			want: "    PROCEDURE Foo@1();\n    VAR\n      \n    BEGIN\n    END;\n\n    BEGIN\n    END.\n",
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				edits := runOnTypeBodyCase(t, cfg, ws, eol, tc.body, "\n", tc.want)
+				if len(edits) != 1 {
+					t.Fatalf("got %d edits, want 1 VAR edit: %+v", len(edits), edits)
+				}
+				if strings.Contains(edits[0].NewText, "BEGIN") || strings.Contains(edits[0].NewText, "END;") {
+					t.Fatalf("unexpected duplicate BEGIN/END edit: %+v", edits[0])
+				}
+			})
+		}
 	}
 }
 
