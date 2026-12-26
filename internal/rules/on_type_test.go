@@ -986,7 +986,7 @@ func TestFormatOnTypeProcVarNegative(t *testing.T) {
 		{
 			name:     "procedure without BEGIN",
 			body:     "    PROCEDURE X@1();\n|\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
-			wantBody: "    PROCEDURE X@1();\n    BEGIN\n      \n    END;\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    BEGIN\n      \n    END;\n\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
 		},
 		{
 			name:     "comment line between header and BEGIN",
@@ -1095,13 +1095,25 @@ func TestFormatOnTypeNewlineProcedureHeader(t *testing.T) {
 		{
 			name:      "procedure between existing procedures",
 			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();|\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
-			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();\n" + beginEnd + "    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();\n" + beginEnd + "\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
 			wantEdits: 2,
 		},
 		{
 			name:      "procedure missing semicolon between existing procedures",
 			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Middle@2()|\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
-			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Middle@2();\n" + beginEnd + "    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Middle@2();\n" + beginEnd + "\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			wantEdits: 3,
+		},
+		{
+			name:      "header occupies the only blank line between procedures",
+			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n    PROCEDURE GetSome@1470001(VAR Flag@1000 : Boolean) : Boolean;|\n    [Test]\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE GetSome@1470001(VAR Flag@1000 : Boolean) : Boolean;\n" + beginEnd + "\n    [Test]\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			wantEdits: 3,
+		},
+		{
+			name:      "separate before attributes and keep existing trailing blank",
+			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n    [Test]\n    PROCEDURE Middle@2();|\n\n    LOCAL PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    [Test]\n    PROCEDURE Middle@2();\n" + beginEnd + "\n    LOCAL PROCEDURE Last@3();\n    BEGIN\n    END;\n",
 			wantEdits: 3,
 		},
 		{
@@ -1133,6 +1145,16 @@ func TestFormatOnTypeNewlineProcedureHeader(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFormatOnTypeProcedureSeparatorsDisabled(t *testing.T) {
+	cfg := onTypeConfig()
+	cfg.SetRuleEnabled(config.RuleBlankLinesAndSemicols, false)
+	const first = "    PROCEDURE First@1();\n    BEGIN\n    END;\n"
+	const last = "    PROCEDURE Last@3();\n    BEGIN\n    END;\n"
+	runOnTypeBodyCase(t, cfg, onTypeWorkspace(t, cfg), "\n",
+		first+"    PROCEDURE Middle@2();|\n"+last, "\n",
+		first+"    PROCEDURE Middle@2();\n    BEGIN\n      \n    END;\n"+last)
 }
 
 func TestFormatOnTypeNewlineProcedureHeaderCursorPreserving(t *testing.T) {
