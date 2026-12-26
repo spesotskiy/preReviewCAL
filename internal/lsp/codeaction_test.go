@@ -772,6 +772,58 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 	}
 }
 
+// TestQuickFixFollowsContextDiagnosticSource checks that a per-diagnostic
+// Quick Fix is offered only when context.diagnostics carries a prereviewcal
+// diagnostic of the same rule, so a finsql diagnostic on the same line never
+// exposes it.
+func TestQuickFixFollowsContextDiagnosticSource(t *testing.T) {
+	uri := "file:///C:/work/context-source.txt"
+	s := diffScopeTestServer(t, uri, cal020QuickFixDoc, onlyRulesConfigLoader(config.RuleCallParens))
+	snap, _ := s.DocumentSnapshot(uri)
+	diags := s.computeDiagnostics(snap, s.resolveLoadedConfig(snap), PositionEncodingUTF16)
+	cal020 := formatGroupDiagsByCode(diags, config.RuleCallParens)
+	if len(cal020) != 1 {
+		t.Fatalf("CAL020 diagnostics = %+v, want one", diags)
+	}
+	lineRange := formatGroupLineRange(cal020QuickFixDoc, 9)
+
+	finsqlDiag := LSPDiagnostic{
+		Range:    lineRange,
+		Severity: DiagnosticSeverityError,
+		Source:   "finsql",
+		Message:  "Compilation error: [23462105] A value or an expression was expected.",
+	}
+	otherRuleDiag := LSPDiagnostic{
+		Range:    lineRange,
+		Severity: DiagnosticSeverityInformation,
+		Code:     config.RuleUnusedLocalVar,
+		Source:   "prereviewcal",
+		Message:  "unused",
+	}
+	cases := []struct {
+		name string
+		ctx  []LSPDiagnostic
+		want bool
+	}{
+		{name: "empty context", ctx: nil, want: true},
+		{name: "own prereviewcal diagnostic", ctx: []LSPDiagnostic{cal020[0]}, want: true},
+		{name: "finsql diagnostic only", ctx: []LSPDiagnostic{finsqlDiag}, want: false},
+		{name: "other prereviewcal rule", ctx: []LSPDiagnostic{otherRuleDiag}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := formatGroupCodeAction(t, s, uri, lineRange, []string{CodeActionKindQuickFix}, tc.ctx)
+			_, ok := findQuickFixByCode(actions, config.RuleCallParens)
+			if ok != tc.want {
+				t.Fatalf("CAL020 Quick Fix present = %v, want %v: %+v", ok, tc.want, actions)
+			}
+			if !tc.want && len(actions) != 0 {
+				t.Fatalf("context %q returned Quick Fixes = %+v, want none", tc.name, actions)
+			}
+		})
+	}
+}
+
 // The comment before the declaration puts Cyrillic bytes on the insertion line,
 // so the UTF-16 and UTF-8 columns differ.
 const tempMarkerQuickFixDoc = `OBJECT Codeunit 50240 TempMarker

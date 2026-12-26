@@ -219,8 +219,15 @@ func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionPa
 	textLen := len(snap.Text)
 
 	if wantQuickFix {
+		var contextRules map[string]bool
+		if len(p.Context.Diagnostics) > 0 {
+			contextRules = prereviewcalContextRules(p.Context.Diagnostics)
+		}
 		for _, d := range raw {
 			if len(d.Fixes) == 0 {
+				continue
+			}
+			if contextRules != nil && !contextRules[strings.ToUpper(strings.TrimSpace(d.Rule))] {
 				continue
 			}
 			dRange := diagnosticRange(d, conv, idx, textLen)
@@ -287,6 +294,24 @@ func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionPa
 		}
 	}
 	return actions
+}
+
+// prereviewcalContextRules returns the upper-cased rule codes of the
+// prereviewcal diagnostics in ctxDiags. Diagnostics from other sources, such as
+// finsql, contribute nothing, so their ranges never admit rule Quick Fixes.
+func prereviewcalContextRules(ctxDiags []LSPDiagnostic) map[string]bool {
+	codes := make(map[string]bool, len(ctxDiags))
+	for _, cd := range ctxDiags {
+		if cd.Source != "" && cd.Source != "prereviewcal" {
+			continue
+		}
+		code := strings.ToUpper(strings.TrimSpace(cd.Code))
+		if code == "" {
+			continue
+		}
+		codes[code] = true
+	}
+	return codes
 }
 
 // onlyAllowsKind reports whether requested kinds permit kind. An empty only
