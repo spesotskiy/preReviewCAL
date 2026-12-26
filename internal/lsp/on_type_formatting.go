@@ -72,7 +72,8 @@ func (s *Server) handleOnTypeFormatting(ctx context.Context, params json.RawMess
 	}
 
 	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
-	rawEdits := rules.FormatOnType(obj, rawOffset, p.Ch, loaded.Config.ForFile(matchPath), onTypeWorkspaceIndex(s.workspaceStoreForPath(snap.Path)))
+	store := s.workspaceStoreForPathWithConfig(snap.Path, &loaded)
+	rawEdits := rules.FormatOnType(obj, rawOffset, p.Ch, loaded.Config.ForFile(matchPath), onTypeWorkspaceIndex(store))
 	if len(rawEdits) == 0 {
 		return edits, nil
 	}

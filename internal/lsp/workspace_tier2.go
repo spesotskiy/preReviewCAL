@@ -359,8 +359,14 @@ func (s *Server) refreshPrimaryWorkspaceLocked() {
 
 // workspaceStoreForPath returns the store responsible for docPath, lazily
 // loading its project workspace when necessary. An explicit store is returned
-// as is for full backward compatibility with injected test stores.
+// as is for full backward compatibility with injected test stores, without
+// loading any configuration.
 func (s *Server) workspaceStoreForPath(docPath string) *workspace.Store {
+	return s.workspaceStoreForPathWithConfig(docPath, nil)
+}
+
+// Pass a request's existing config to avoid a second filesystem lookup.
+func (s *Server) workspaceStoreForPathWithConfig(docPath string, loaded *LoadedConfig) *workspace.Store {
 	s.mu.Lock()
 	if s.explicitStore {
 		st := s.workspaceStore
@@ -369,12 +375,15 @@ func (s *Server) workspaceStoreForPath(docPath string) *workspace.Store {
 	}
 	s.mu.Unlock()
 
-	loaded := s.resolveLoadedConfigForPath(docPath)
-	root := s.projectRootForPath(docPath, loaded)
+	if loaded == nil {
+		cfg := s.resolveLoadedConfigForPath(docPath)
+		loaded = &cfg
+	}
+	root := s.projectRootForPath(docPath, *loaded)
 	if root == "" {
 		return nil
 	}
-	entry := s.ensureWorkspace(root, loaded, nil)
+	entry := s.ensureWorkspace(root, *loaded, nil)
 	if entry == nil {
 		return nil
 	}
