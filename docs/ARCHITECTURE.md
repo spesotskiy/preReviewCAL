@@ -176,8 +176,8 @@ PreReviewCAL анализирует и исправляет текстовые �
 |---|---|---|---|
 | `BenchmarkPipelineCodeunit400Fix` (387 612 байт, 400 процедур) | 171,2 мс/op · 237,5 MB/op · 1 056 317 allocs/op | 202,6 мс · 278,7 MB · 1 132 276 allocs | −15,5% время, −14,8% память, −6,7% аллокаций |
 | `BenchmarkPipelineCodeunit400Analyze` (холодный путь) | 137,0 мс/op · 197,4 MB/op · 966 042 allocs/op | 197,9 мс · 253,0 MB · 1 075 370 allocs | −30,8% время, −22,0% память, −10,2% аллокаций |
-| `BenchmarkPipelineIncrementalSingleProc` (быстрый путь `AnalyzeCache`) | 21,3 мс/op · 27,6 MB/op · 104 441 allocs/op | — | — |
-| `BenchmarkCAL040BaselineWorktree` / `BaselineGitRef` (200 объектов) | 47,1 мс / 50,5 мс | — | `BuildPlan`: 0,14 мс |
+| `BenchmarkPipelineIncrementalSingleProc` (быстрый путь `AnalyzeCache`) | 21,3 мс/op · 27,6 MB/op · 104 441 allocs/op | 20,4 мс · 27,7 MB · 104 675 allocs | на уровне шума (в пределах погрешности) |
+| `BenchmarkCAL040BaselineWorktree` / `BaselineGitRef` (200 объектов) | 47,1 мс / 50,5 мс | 47,1 мс / 47,8 мс | `BuildPlan`: 0,14 мс (без регрессии) |
 
 ### Осознанный технический долг: двойной парсер и две модели токенов
 
@@ -186,7 +186,7 @@ PreReviewCAL анализирует и исправляет текстовые �
 - `objectfile.Parse` + `cal.Lex` / `cal.ParseCodeSection` обслуживают правила конвейера и семантику (`rules`, `semantic.Bind`);
 - `syntax.Parse` строит CST с сохранением исходных байтов и обслуживает диагностику `SYNTAX` в LSP и проверку `CAL085` в CLI.
 
-При этом `syntax/views.go` сейчас делегирует в старый парсер (`objectfile.Parse` / `cal.ParseCodeSection`), а мост `semantic.BindTree` в рабочем коде не вызывается (только тесты); `semantic/lexer.go` — лишь тонкая обёртка `TokenizeCode` над `cal.Lex`. Цена — двойная поддержка лексики, синтаксиса, координат и восстановления после ошибок в двух моделях.
+При этом `syntax/views.go` сейчас делегирует в старый парсер (`objectfile.Parse` / `cal.ParseCodeSection`), а мост `semantic.BindTree` и маппинг токенов `syntax.Token` → `cal.Token` в `semantic/lexer.go` (270 строк, за вычетом однострочной обёртки `TokenizeCode` над `cal.Lex`) в рабочем коде не вызываются (только тесты). Цена — двойная поддержка лексики, синтаксиса, координат и восстановления после ошибок в двух моделях.
 
 Миграция на единый CST (пункт `2.4` плана) и CST-форматтер (пункт `2.5`) в цикле Волн 0–4 осознанно отложены: риски `ModePartial`, якорного отступа Variant A, legacy-кода и недописанного синтаксиса on-type слишком высоки относительно выигрыша, а необходимо сохранить BOM, байтовые координаты, хвост `RDLDATA`/`WORDLAYOUT` и метаданные NAV. К объединению целесообразно возвращаться, когда единый CST научится парсить все эталонные примеры `testdata/cases` без потери координат и когда форматтер на CST пройдёт паритетные тесты с текущим `format_core.go` на неполном коде.
 

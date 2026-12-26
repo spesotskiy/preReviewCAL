@@ -25,8 +25,8 @@
 |---|---|---|---|
 | `BenchmarkPipelineCodeunit400Fix` | 202,6 мс · 278,7 MB · 1 132 276 allocs/op | 171,2 мс · 237,5 MB · 1 056 317 allocs/op | −15,5% время, −14,8% память, −6,7% аллокаций |
 | `BenchmarkPipelineCodeunit400Analyze` | 197,9 мс · 253,0 MB · 1 075 370 allocs/op | 137,0 мс · 197,4 MB · 966 042 allocs/op | −30,8% время, −22,0% память, −10,2% аллокаций |
-| `BenchmarkPipelineIncrementalSingleProc` | — | 21,3 мс · 27,6 MB · 104 441 allocs/op | быстрый путь `AnalyzeCache` |
-| `BenchmarkCAL040Baseline*` (200 объектов) | — | 47,1 мс (worktree) / 50,5 мс (GitRef); `BuildPlan` 0,14 мс | — |
+| `BenchmarkPipelineIncrementalSingleProc` | 20,4 мс · 27,7 MB · 104 675 allocs/op | 21,3 мс · 27,6 MB · 104 441 allocs/op | без регрессии (быстрый путь `AnalyzeCache`) |
+| `BenchmarkCAL040Baseline*` (200 объектов) | 47,1 мс / 47,8 мс; `BuildPlan` 0,13 мс | 47,1 мс / 50,5 мс; `BuildPlan` 0,14 мс | без регрессии |
 
 Отметка по пунктам: **A1–A7** и Top-3 (**T1–T3**) выполнены; пункты, не прошедшие отбор (единый CST `2.4`, CST-форматтер `2.5`, пакет `internal/diag`, группировка правок `ModeFix`, разбиение `lsp`), осознанно отложены и зафиксированы как технический долг в разделе 5 [ARCHITECTURE.md](ARCHITECTURE.md).
 
