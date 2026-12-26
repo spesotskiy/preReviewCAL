@@ -95,6 +95,15 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	if err != nil {
 		return p, s.fail("DB_UNAVAILABLE")
 	}
+	// Capture metadata before writes. This is persisted only during Apply,
+	// and never advances for objects the user left out of the operation.
+	hasBaseline := st.Baseline != nil
+	if !hasBaseline {
+		st.Baseline = make(map[string]string, len(db))
+		for k, meta := range db {
+			st.Baseline[objectID(k)] = meta.RowVersion
+		}
+	}
 	candidates := map[key]string{}
 	switch r.Mode {
 	case Export, Changed, Compile, ClearModified:
@@ -109,7 +118,12 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 					candidates[k] = "export"
 				}
 			case Changed:
-				if prev, ok := st.Objects[objectID(k)]; !ok || prev.RowVersion != meta.RowVersion || meta.RowVersion == "" {
+				version := st.Baseline[objectID(k)]
+				prev, known := st.Objects[objectID(k)]
+				if known {
+					version = prev.RowVersion
+				}
+				if (!hasBaseline && !known) || version != meta.RowVersion || meta.RowVersion == "" {
 					candidates[k] = "export"
 				}
 			case Compile:
@@ -206,6 +220,10 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			}
 		}
 	}
+	branchKeys := make(map[key]bool, len(g.Changed))
+	for _, k := range g.Changed {
+		branchKeys[k] = true
+	}
 	for i, k := range keys {
 		if ctx.Err() != nil {
 			return p, s.fail("CANCELLED")
@@ -218,8 +236,10 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			s.progress(i, len(keys), k, "plan")
 		}
 		meta, exists := db[k]
+		_, hasRecord := st.Objects[objectID(k)]
 		file := g.Current[k]
 		a := Action{Key: k, Name: file.Name, Path: file.Path, Action: action, Compiled: meta.Compiled, DBModified: meta.Modified, RowVersion: meta.RowVersion, LockedBy: meta.LockedBy}
+		a.OutsideBranch = action == "export" && !branchKeys[k]
 		if a.Name == "" {
 			a.Name = meta.Name
 		}
@@ -248,6 +268,10 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			a.Code = "ACCESS_DENIED"
 		case a.Path != "" && s.opts.Guard != nil && s.opts.Guard(filepath.Join(g.Root, a.Path)) != nil:
 			a.Code = "UNSAVED_DOCUMENT"
+		case r.Mode == Changed && !hasBaseline && !hasRecord && (list || r.AllEligible && !slices.Contains(r.Resolve, k)):
+			// A first blind scan must not start thousands of finsql processes.
+			a.Code = "UNKNOWN_HISTORY"
+			a.Resolvable = !list
 		default:
 			if list {
 				a.Selected = true

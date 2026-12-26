@@ -49,6 +49,8 @@ type state struct {
 	Active   string
 	Objects  map[string]record
 	Pairs    map[string]pair
+	// Initial SQL versions for objects without a verified file/database pair.
+	Baseline map[string]string `json:",omitempty"`
 }
 type savedPlan struct {
 	Plan                         Plan

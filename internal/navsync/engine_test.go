@@ -276,3 +276,38 @@ func TestClearModifiedRequiresEqualText(t *testing.T) {
 		t.Fatal(result, err)
 	}
 }
+
+func TestChangedBaselineIsSavedOnlyByApply(t *testing.T) {
+	s, db, k, _ := setupSync(t)
+	ctx := context.Background()
+	other := key{Type: "Codeunit", ID: 50002}
+	meta := finsql.ObjectStatus{Type: other.Type, ID: other.ID, Name: "Other", Modified: true, Compiled: true, RowVersion: "10"}
+	db.meta[other] = meta
+	// No text available: a blind plan must not launch an export for unknown history.
+	p, err := s.Plan(ctx, Request{Mode: Changed, AllEligible: true})
+	if err != nil || p.CanApply || len(p.Actions) != 1 || p.Actions[0].Code != "UNKNOWN_HISTORY" || !p.Actions[0].OutsideBranch {
+		t.Fatal(p, err)
+	}
+	p, err = s.Plan(ctx, Request{Mode: Import, Keys: []key{k}})
+	if err != nil || !p.CanApply || !p.Actions[0].IndexDiff {
+		t.Fatal(p, err)
+	}
+	st, err := s.store.load()
+	if err != nil || st.Baseline != nil {
+		t.Fatal(st, err)
+	}
+	res, err := s.Apply(ctx, p.PlanID)
+	if err != nil || res.Status != "succeeded" {
+		t.Fatal(res, err)
+	}
+	p, err = s.List(ctx, Request{Mode: Changed})
+	if err != nil || len(p.Actions) != 0 {
+		t.Fatal(p, err)
+	}
+	meta.RowVersion = "11"
+	db.meta[other] = meta
+	p, err = s.List(ctx, Request{Mode: Changed})
+	if err != nil || len(p.Actions) != 1 || p.Actions[0].Key != other || !p.Actions[0].OutsideBranch {
+		t.Fatal(p, err)
+	}
+}

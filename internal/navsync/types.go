@@ -71,25 +71,26 @@ type Status struct {
 }
 
 type Action struct {
-	Key        finsql.ObjectKey `json:"key"`
-	Name       string           `json:"name"`
-	Path       string           `json:"path,omitempty"`
-	Action     string           `json:"action"` // import, restore, export, compile or skip
-	Code       string           `json:"code"`
-	Message    string           `json:"message"`
-	Selected   bool             `json:"selected"`
-	Resolvable bool             `json:"resolvable,omitempty"`
-	Compiled   bool             `json:"compiled"`
-	DBModified bool             `json:"dbModified"`
-	LockedBy   string           `json:"lockedBy,omitempty"`
-	Modified   *bool            `json:"modified,omitempty"`
-	Compile    bool             `json:"compile"`
-	SchemaSync string           `json:"schemaSync,omitempty"`
-	RowVersion string           `json:"rowVersion,omitempty"`
-	FileHash   string           `json:"fileHash,omitempty"`
-	IndexDiff  bool             `json:"indexDiff,omitempty"`
-	DBHash     string           `json:"dbHash,omitempty"`
-	SourceHash string           `json:"sourceHash,omitempty"`
+	Key           finsql.ObjectKey `json:"key"`
+	Name          string           `json:"name"`
+	Path          string           `json:"path,omitempty"`
+	Action        string           `json:"action"` // import, restore, export, compile or skip
+	Code          string           `json:"code"`
+	Message       string           `json:"message"`
+	Selected      bool             `json:"selected"`
+	Resolvable    bool             `json:"resolvable,omitempty"`
+	Compiled      bool             `json:"compiled"`
+	DBModified    bool             `json:"dbModified"`
+	LockedBy      string           `json:"lockedBy,omitempty"`
+	Modified      *bool            `json:"modified,omitempty"`
+	Compile       bool             `json:"compile"`
+	SchemaSync    string           `json:"schemaSync,omitempty"`
+	RowVersion    string           `json:"rowVersion,omitempty"`
+	FileHash      string           `json:"fileHash,omitempty"`
+	IndexDiff     bool             `json:"indexDiff,omitempty"`
+	OutsideBranch bool             `json:"outsideBranch,omitempty"`
+	DBHash        string           `json:"dbHash,omitempty"`
+	SourceHash    string           `json:"sourceHash,omitempty"`
 }
 
 type Plan struct {
