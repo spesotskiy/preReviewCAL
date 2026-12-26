@@ -1,17 +1,14 @@
 package gitdiff
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 
 	"prereviewcal/internal/config"
@@ -124,10 +121,14 @@ func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.Fi
 		Current:      current,
 	}
 
-	batch := &navBlobBatch{ctx: ctx, dir: root}
+	batch := &BlobReader{ctx: ctx, dir: root}
 	defer batch.Close()
 	if snap.Base, err = readNavTreeFiles(ctx, root, baseTipSHA, naming, batch); err != nil {
 		return NavGitSnapshot{}, fmt.Errorf("read base tree %s: %w", baseTipSHA, err)
+	}
+	if baseTipSHA == mergeBaseSHA {
+		snap.MergeBase = snap.Base
+		return snap, nil
 	}
 	if snap.MergeBase, err = readNavTreeFiles(ctx, root, mergeBaseSHA, naming, batch); err != nil {
 		return NavGitSnapshot{}, fmt.Errorf("read merge-base tree %s: %w", mergeBaseSHA, err)
@@ -236,34 +237,11 @@ func checkNoUnmergedIndex(ctx context.Context, root string) error {
 }
 
 func validateNavBaseRef(ref string) error {
-	if ref == "" {
-		return fmt.Errorf("base ref is empty")
-	}
-	if len(ref) > 1024 {
-		return fmt.Errorf("base ref %q is too long", ref)
-	}
-	if ref == "@" || strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") {
+	if ref == "" || strings.TrimSpace(ref) != ref {
 		return fmt.Errorf("invalid base ref %q", ref)
 	}
-	if strings.HasSuffix(ref, ".") || strings.Contains(ref, "//") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
-		return fmt.Errorf("invalid base ref %q", ref)
-	}
-	if strings.ContainsAny(ref, "~^:?*[\\") {
-		return fmt.Errorf("invalid base ref %q", ref)
-	}
-	for _, r := range ref {
-		if r <= 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid base ref %q", ref)
-		}
-	}
-	for _, part := range strings.Split(ref, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
-			return fmt.Errorf("invalid base ref %q", ref)
-		}
-	}
-	return nil
+	return (config.NavSyncConfig{BaseRef: ref}).Validate()
 }
-
 func isNavHexSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
@@ -339,7 +317,7 @@ func readNavWorktreeFiles(ctx context.Context, root string, naming config.FileNa
 		seen[rawPath] = true
 		paths = append(paths, rawPath)
 	}
-	sortNavStrings(paths)
+	sort.Strings(paths)
 
 	safeDirs := make(map[string]bool)
 	files := make([]NavGitFile, 0, len(paths))
@@ -413,7 +391,7 @@ func readNavWorktreeFile(root, rel string, safeDirs map[string]bool) ([]byte, bo
 	return nil, false, nil
 }
 
-func readNavTreeFiles(ctx context.Context, root, commit string, naming config.FileNamingConfig, batch *navBlobBatch) ([]NavGitFile, error) {
+func readNavTreeFiles(ctx context.Context, root, commit string, naming config.FileNamingConfig, batch *BlobReader) ([]NavGitFile, error) {
 	entries, err := listNavTree(ctx, root, commit, naming)
 	if err != nil {
 		return nil, err
@@ -434,7 +412,6 @@ func readNavTreeFiles(ctx context.Context, root, commit string, naming config.Fi
 		}
 		files = append(files, NavGitFile{Path: entry.Path, Data: data})
 	}
-	sortNavFiles(files)
 	return files, nil
 }
 
@@ -477,134 +454,4 @@ func listNavTree(ctx context.Context, root, commit string, naming config.FileNam
 		entries = append(entries, navTreeEntry{Path: rel, OID: oid})
 	}
 	return entries, nil
-}
-
-func sortNavStrings(values []string) {
-	sort.Strings(values)
-}
-
-func sortNavFiles(files []NavGitFile) {
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-}
-
-// navBlobBatch keeps one `git cat-file --batch` process for all blob reads.
-type navBlobBatch struct {
-	ctx    context.Context
-	dir    string
-	cmd    *exec.Cmd
-	in     io.WriteCloser
-	out    *bufio.Reader
-	errOut bytes.Buffer
-	closed bool
-}
-
-func (b *navBlobBatch) start() error {
-	cmd := navGitCommand(b.ctx, b.dir, "cat-file", "--batch")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = in.Close()
-		return err
-	}
-	cmd.Stderr = &b.errOut
-	if err := cmd.Start(); err != nil {
-		_ = in.Close()
-		return err
-	}
-	b.cmd = cmd
-	b.in = in
-	b.out = bufio.NewReader(stdout)
-	return nil
-}
-
-func (b *navBlobBatch) Read(oid string) ([]byte, error) {
-	if b.closed {
-		return nil, fmt.Errorf("git blob batch is closed")
-	}
-	if !isNavHexSHA(oid) {
-		return nil, fmt.Errorf("invalid git object id %q", oid)
-	}
-	if b.cmd == nil {
-		if err := b.start(); err != nil {
-			if ctxErr := b.ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
-			}
-			return nil, err
-		}
-	}
-	if _, err := io.WriteString(b.in, oid+"\n"); err != nil {
-		return nil, b.fail(err)
-	}
-	line, err := b.out.ReadString('\n')
-	if err != nil {
-		return nil, b.fail(err)
-	}
-	line = strings.TrimSuffix(line, "\n")
-	if strings.HasSuffix(line, " missing") || strings.HasSuffix(line, " ambiguous") {
-		return nil, fmt.Errorf("git cat-file %s", line)
-	}
-	fields := strings.Fields(line)
-	if len(fields) != 3 {
-		return nil, b.fail(fmt.Errorf("unexpected cat-file response %q", line))
-	}
-	if fields[1] != "blob" {
-		return nil, fmt.Errorf("git cat-file %s: expected blob, got %s", oid, fields[1])
-	}
-	size, err := strconv.ParseInt(fields[2], 10, 64)
-	if err != nil || size < 0 {
-		return nil, b.fail(fmt.Errorf("invalid cat-file blob size %q", fields[2]))
-	}
-	data := make([]byte, size)
-	if _, err := io.ReadFull(b.out, data); err != nil {
-		return nil, b.fail(err)
-	}
-	end, err := b.out.ReadByte()
-	if err != nil || end != '\n' {
-		return nil, b.fail(fmt.Errorf("invalid cat-file blob terminator"))
-	}
-	return data, nil
-}
-
-func (b *navBlobBatch) fail(err error) error {
-	b.closed = true
-	if b.in != nil {
-		_ = b.in.Close()
-	}
-	if b.cmd != nil {
-		_ = b.cmd.Wait()
-	}
-	if ctxErr := b.ctx.Err(); ctxErr != nil {
-		return ctxErr
-	}
-	msg := strings.TrimSpace(b.errOut.String())
-	if msg != "" {
-		return fmt.Errorf("git cat-file --batch: %w (%s)", err, msg)
-	}
-	return fmt.Errorf("git cat-file --batch: %w", err)
-}
-
-func (b *navBlobBatch) Close() error {
-	if b.closed {
-		return nil
-	}
-	b.closed = true
-	if b.cmd == nil {
-		return nil
-	}
-	_ = b.in.Close()
-	err := b.cmd.Wait()
-	if err != nil {
-		if ctxErr := b.ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		msg := strings.TrimSpace(b.errOut.String())
-		if msg != "" {
-			return fmt.Errorf("git cat-file --batch: %w (%s)", err, msg)
-		}
-		return fmt.Errorf("git cat-file --batch: %w", err)
-	}
-	return nil
 }

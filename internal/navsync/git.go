@@ -54,7 +54,10 @@ func ReadGit(ctx context.Context, workspace, baseRef string, naming config.FileN
 	if err != nil {
 		return GitSnapshot{}, fmt.Errorf("base tree: %w", err)
 	}
-	mergeBase, err := indexGitFiles(raw.MergeBase, naming)
+	mergeBase := base
+	if raw.MergeBaseSHA != raw.BaseTipSHA {
+		mergeBase, err = indexGitFiles(raw.MergeBase, naming)
+	}
 	if err != nil {
 		return GitSnapshot{}, fmt.Errorf("merge-base tree: %w", err)
 	}
@@ -78,6 +81,11 @@ func indexGitFiles(files []gitdiff.NavGitFile, naming config.FileNamingConfig) (
 	out := make(map[finsql.ObjectKey]GitFile, len(sorted))
 	for _, file := range sorted {
 		objType, id, name, ok := objectfile.ParseHeader(file.Data)
+		if !ok && !strings.HasPrefix(strings.TrimSpace(string(file.Data)), "OBJECT ") {
+			if _, _, _, parsed := naming.ParseFilename(path.Base(file.Path)); !parsed {
+				continue
+			}
+		}
 		if !ok || objType == "" || id <= 0 || strings.TrimSpace(name) == "" {
 			return nil, fmt.Errorf("%s: invalid NAV object header", file.Path)
 		}
@@ -109,7 +117,7 @@ func changedGitKeys(current, mergeBase map[finsql.ObjectKey]GitFile) []finsql.Ob
 	changed := make(map[finsql.ObjectKey]struct{})
 	for key, cur := range current {
 		old, ok := mergeBase[key]
-		if !ok || old.Text != cur.Text {
+		if !ok || (old.Text != cur.Text && strings.ReplaceAll(old.Text, "\r\n", "\n") != strings.ReplaceAll(cur.Text, "\r\n", "\n")) {
 			changed[key] = struct{}{}
 		}
 	}

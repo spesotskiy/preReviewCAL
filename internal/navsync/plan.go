@@ -1,0 +1,391 @@
+package navsync
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"prereviewcal/internal/finsql"
+)
+
+type key = finsql.ObjectKey
+
+func permission(mode string) Access {
+	switch mode {
+	case Export, Changed, ExportByID:
+		return ExportAccess
+	case Import, Compile:
+		return WriteAccess
+	default:
+		return Full
+	}
+}
+
+type prepared struct {
+	Plan
+	git    GitSnapshot
+	state  state
+	dbText map[key]string
+	source map[key]string
+}
+
+// List returns metadata without starting a finsql export per row.
+func (s *Service) List(ctx context.Context, r Request) (Plan, error) {
+	p, err := s.prepare(ctx, r, true)
+	return p.Plan, err
+}
+
+func (s *Service) Plan(ctx context.Context, r Request) (Plan, error) {
+	release, err := s.lock(ctx)
+	if err != nil {
+		return Plan{}, err
+	}
+	defer release()
+	p, err := s.prepare(ctx, r, false)
+	if err != nil {
+		return Plan{}, err
+	}
+	if r.Mode != Compare && p.CanApply {
+		p.PlanID = id()
+		p.Expires = s.now().UTC().Add(15 * time.Minute)
+		sp := savedPlan{p.Plan, s.opts.Owner, fingerprint(s.opts.Config), p.git.CommonDir}
+		if err := saveJSON(s.store.path("plans", p.PlanID), sp); err != nil {
+			return Plan{}, s.fail("STORAGE_ERROR")
+		}
+	}
+	return p.Plan, nil
+}
+
+func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, error) {
+	var p prepared
+	if !list && (r.AllEligible == (len(r.Keys) > 0)) {
+		return p, s.fail("INVALID_REQUEST")
+	}
+	if r.Mode == ExportByID && len(r.Keys) == 0 {
+		return p, s.fail("INVALID_REQUEST")
+	}
+	for _, keys := range [][]key{r.Keys, r.Resolve} {
+		seen := map[key]bool{}
+		for _, k := range keys {
+			if !validKey(k) || seen[k] {
+				return p, s.fail("INVALID_REQUEST")
+			}
+			seen[k] = true
+		}
+	}
+	if r.Mode != Compare && permission(r.Mode) >= WriteAccess && s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges() != "yes" && !list {
+		return p, s.fail("INVALID_CONFIG")
+	}
+	g, err := s.snapshot(ctx, r.BaseRef)
+	if err != nil {
+		return p, err
+	}
+	st, err := s.store.load()
+	if err != nil {
+		return p, s.fail("STORAGE_ERROR")
+	}
+	db, err := s.db.Statuses(ctx)
+	if err != nil {
+		return p, s.fail("DB_UNAVAILABLE")
+	}
+	p = prepared{Plan: Plan{Status: s.status(g, st, r.BaseRef), Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
+	candidates := map[key]string{}
+	switch r.Mode {
+	case Import, Compare, Restore, Switch:
+		if r.Mode == Switch {
+			for _, rec := range st.Objects {
+				if rec.Source != "restore" && rec.Repository == g.CommonDir {
+					candidates[rec.Key] = "restore"
+				}
+			}
+		}
+		for _, k := range g.Changed {
+			candidates[k] = "import"
+			if r.Mode == Restore {
+				candidates[k] = "restore"
+			}
+		}
+	case Export, Changed, Compile:
+		for k, meta := range db {
+			switch r.Mode {
+			case Export:
+				if meta.Modified {
+					candidates[k] = "export"
+				}
+			case Changed:
+				if prev, ok := st.Objects[objectID(k)]; !ok || prev.RowVersion != meta.RowVersion || meta.RowVersion == "" {
+					candidates[k] = "export"
+				}
+			case Compile:
+				if !meta.Compiled || slices.Contains(r.Keys, k) {
+					candidates[k] = "compile"
+				}
+			}
+		}
+	case ExportByID:
+		for _, k := range r.Keys {
+			if _, ok := db[k]; ok {
+				candidates[k] = "export"
+			}
+		}
+	case Backup:
+		op, err := s.Operation(r.BackupID)
+		if err != nil {
+			return p, err
+		}
+		for _, step := range op.Steps {
+			if step.BackedUp {
+				if step.Action == "export" {
+					candidates[step.Key] = "export"
+				} else {
+					candidates[step.Key] = "restore"
+				}
+			}
+		}
+	default:
+		return p, s.fail("INVALID_REQUEST")
+	}
+	keys := slices.Clone(r.Keys)
+	if len(keys) == 0 {
+		for k := range candidates {
+			keys = append(keys, k)
+		}
+	}
+	for _, k := range r.Resolve {
+		if !slices.Contains(keys, k) {
+			return p, s.fail("INVALID_REQUEST")
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Type == keys[j].Type {
+			return keys[i].ID < keys[j].ID
+		}
+		return keys[i].Type < keys[j].Type
+	})
+	blocked := false
+	for i, k := range keys {
+		if ctx.Err() != nil {
+			return p, s.fail("CANCELLED")
+		}
+		action, ok := candidates[k]
+		if !ok {
+			return p, s.fail("INVALID_REQUEST")
+		}
+		if !list {
+			s.progress(i, len(keys), k, "plan")
+		}
+		meta, exists := db[k]
+		file := g.Current[k]
+		a := Action{Key: k, Name: file.Name, Path: file.Path, Action: action, Compiled: meta.Compiled, DBModified: meta.Modified, RowVersion: meta.RowVersion, LockedBy: meta.LockedBy}
+		if a.Name == "" {
+			a.Name = meta.Name
+		}
+		if a.Name == "" {
+			a.Name = g.Base[k].Name
+		}
+		if file.Path != "" {
+			a.FileHash = digest(file.Text)
+		}
+		if action == "export" && a.Path == "" {
+			filename := s.opts.Config.FileNaming.FormatFilename(k.Type, k.ID, a.Name)
+			if filename != filepath.Base(filename) || strings.ContainsAny(filename, "/\\:") {
+				return p, s.fail("INVALID_CONFIG")
+			}
+			a.Path = filepath.ToSlash(filepath.Join(s.opts.Config.NavSync.EffectiveExportDir(), filename))
+		}
+		switch {
+		case meta.Locked:
+			a.Code = "OBJECT_LOCKED"
+		case action == "restore" && g.Base[k].Path == "" && r.Mode != Backup:
+			a.Code = "NO_BASE_OBJECT"
+		case action == "import" && file.Path == "":
+			a.Code = "DELETED"
+		case a.Path != "" && !safePath(g.Root, a.Path):
+			a.Code = "ACCESS_DENIED"
+		case a.Path != "" && s.opts.Guard != nil && s.opts.Guard(filepath.Join(g.Root, a.Path)) != nil:
+			a.Code = "UNSAVED_DOCUMENT"
+		default:
+			if list {
+				a.Selected = true
+				if !exists || file.Path == "" {
+					a.Code = "NEW_OBJECT"
+				} else if !meta.Compiled {
+					a.Code = "UNCOMPILED"
+				}
+			} else if err := s.inspect(ctx, &p, &a, exists); err != nil {
+				return p, err
+			}
+		}
+		if a.Code != "" {
+			a.Message = s.message(a.Code)
+		}
+		if !a.Selected && a.Code != "MATCH" && (r.Mode == Switch || len(r.Keys) > 0) {
+			blocked = true
+		}
+		p.Actions = append(p.Actions, a)
+		p.CanApply = p.CanApply || a.Selected
+	}
+	p.CanApply = p.CanApply && !blocked && !list && r.Mode != Compare && g.Branch != "" && s.opts.Access >= permission(r.Mode)
+	return p, nil
+}
+
+func safePath(root, rel string) bool {
+	if !filepath.IsLocal(rel) || strings.Contains(rel, ":") {
+		return false
+	}
+	path := root
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || part == ".." || part == "." || strings.EqualFold(part, ".git") {
+			return false
+		}
+		path = filepath.Join(path, part)
+		st, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func pairID(g GitSnapshot, k key) string {
+	return fingerprint([]string{g.CommonDir, g.Root, g.Branch, objectID(k)})
+}
+
+func normalized(text string) string {
+	if text == "" {
+		return ""
+	}
+	hash, _ := finsql.NormalizedObjectHash(text)
+	return hash
+}
+
+func classify(local, remote string, prev pair) string {
+	switch {
+	case local == remote:
+		return "MATCH"
+	case prev.File == "" || prev.DB == "":
+		return "UNKNOWN_HISTORY"
+	case prev.File == local && prev.DB == remote:
+		return "NEEDS_REVIEW"
+	case prev.File == local:
+		return "DB_CHANGED"
+	case prev.DB == remote:
+		return "FILE_CHANGED"
+	default:
+		return "CONFLICT"
+	}
+}
+
+func (s *Service) inspect(ctx context.Context, p *prepared, a *Action, exists bool) error {
+	k := a.Key
+	g, r := p.git, p.Request
+	file := g.Current[k]
+	if exists {
+		if a.RowVersion == "" {
+			return s.fail("DB_UNAVAILABLE")
+		}
+		text, err := s.export(ctx, k)
+		if err != nil {
+			return err
+		}
+		p.dbText[k] = text
+		a.DBHash = normalized(text)
+	}
+	if a.Action == "compile" {
+		a.Selected = true
+		a.Compile = true
+		a.SchemaSync = "yes"
+		a.Code = "UNCOMPILED"
+		return nil
+	}
+	src := file.Text
+	modified := true
+	switch a.Action {
+	case "export":
+		src = p.dbText[k]
+	case "restore":
+		src = g.Base[k].Text
+		modified = r.RestoreModified != nil && *r.RestoreModified
+	default:
+		if r.Modified != nil {
+			modified = *r.Modified
+		}
+	}
+	if r.Mode == Backup {
+		data, err := os.ReadFile(s.store.snapshot(r.BackupID, k))
+		if err != nil {
+			return s.fail("NOT_FOUND")
+		}
+		src = string(data)
+	}
+	p.source[k] = src
+	a.SourceHash = digest(src)
+	if a.Action != "export" {
+		a.Modified = &modified
+		a.Compile = true
+		a.SchemaSync = "yes"
+	}
+	local := normalized(file.Text)
+	prev := p.state.Pairs[pairID(g, k)]
+	rec, known := p.state.Objects[objectID(k)]
+	a.Code = classify(local, a.DBHash, prev)
+	if r.Mode == Compare {
+		if !exists || file.Path == "" {
+			a.Code = "NEW_OBJECT"
+		}
+		return nil
+	}
+	if a.Action == "export" {
+		if normalized(src) == local {
+			a.Code = "MATCH"
+			return nil
+		}
+		if file.Path == "" && prev.File == "" {
+			a.Code = "NEW_OBJECT"
+			a.Selected = true
+		}
+		if a.Code == "DB_CHANGED" && file.Path != "" {
+			a.Selected = true
+		}
+		if r.Mode == Changed && known && rec.DBHash == a.DBHash {
+			a.Code = "MATCH"
+			a.Selected = false
+			return nil
+		}
+	} else {
+		switch {
+		case normalized(src) == a.DBHash:
+			a.Code = "MATCH"
+			if a.DBModified == modified && a.Compiled {
+				return nil
+			}
+			a.Selected = true
+		case !exists && !known && prev.DB == "":
+			a.Code = "NEW_OBJECT"
+			a.Selected = true
+		case exists && known && rec.DBHash == a.DBHash && rec.Repository == g.CommonDir && rec.Source != "uncertain":
+			a.Code = "FILE_CHANGED"
+			a.Selected = true
+		case exists && a.Code == "MATCH":
+			a.Selected = true
+		case !exists:
+			a.Code = "DELETED"
+		}
+	}
+	if r.Mode == Backup {
+		a.Selected = false
+		a.Code = "NEEDS_REVIEW"
+	}
+	if !a.Selected {
+		a.Resolvable = true
+		a.Selected = slices.Contains(r.Resolve, k)
+	}
+	return nil
+}

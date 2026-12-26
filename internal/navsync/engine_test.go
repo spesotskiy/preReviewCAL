@@ -1,0 +1,146 @@
+package navsync
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/finsql"
+)
+
+type memDB struct {
+	meta   map[key]finsql.ObjectStatus
+	texts  map[key]string
+	writes []string
+	fail   key
+}
+
+func (d *memDB) Statuses(context.Context) (map[key]finsql.ObjectStatus, error) { return d.meta, nil }
+func (d *memDB) ExportObject(_ context.Context, typ string, id int) (string, error) {
+	return d.texts[key{Type: typ, ID: id}], nil
+}
+func (d *memDB) ValidateSnapshot(string, key, bool) error { return nil }
+func (d *memDB) ImportSnapshot(_ context.Context, k key, text string, m bool) (finsql.Result, error) {
+	d.writes = append(d.writes, "import "+objectID(k))
+	d.texts[k] = text
+	d.meta[k] = finsql.ObjectStatus{Name: "Demo", Type: k.Type, ID: k.ID, Modified: m, RowVersion: fmt.Sprint(len(d.writes))}
+	return finsql.Result{OK: true}, nil
+}
+func (d *memDB) CompileExisting(_ context.Context, k key) (finsql.Result, error) {
+	d.writes = append(d.writes, "compile "+objectID(k))
+	st := d.meta[k]
+	st.Compiled = d.fail != k
+	st.RowVersion = fmt.Sprint(len(d.writes))
+	d.meta[k] = st
+	return finsql.Result{OK: st.Compiled}, nil
+}
+func setupSync(t *testing.T) (*Service, *memDB, key, string) {
+	t.Helper()
+	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", t.TempDir())
+	dir := navsyncInitRepo(t)
+	cfg := config.Default()
+	cfg.Finsql.ServerName = "db"
+	cfg.Finsql.Database = "test"
+	k := key{Type: "Codeunit", ID: 50000}
+	rel := cfg.FileNaming.FormatFilename(k.Type, k.ID, "Demo")
+	navsyncWriteFile(t, dir, rel, navsyncObject(k.Type, k.ID, "Demo", "master"))
+	navsyncCommitAll(t, dir, "base")
+	navsyncGit(t, dir, "switch", "-c", "feature")
+	navsyncWriteFile(t, dir, rel, navsyncObject(k.Type, k.ID, "Demo", "branch"))
+	svc, err := New(Options{Workspace: dir, Config: cfg, Owner: "test", Access: Full, Authorize: func(Plan) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := &memDB{meta: map[key]finsql.ObjectStatus{}, texts: map[key]string{}}
+	svc.db = db
+	return svc, db, k, rel
+}
+func TestSyncLifecycle(t *testing.T) {
+	s, d, k, path := setupSync(t)
+	ctx := context.Background()
+	run := func(r Request) Result {
+		t.Helper()
+		before := len(d.writes)
+		p, err := s.Plan(ctx, r)
+		if err != nil || !p.CanApply || len(d.writes) != before {
+			t.Fatal(p, err)
+		}
+		res, err := s.Apply(ctx, p.PlanID)
+		if err != nil || res.Status != "succeeded" || res.Succeeded != 1 || res.Failed != 0 {
+			t.Fatal(res, err)
+		}
+		return res
+	}
+	res := run(Request{Mode: Import, AllEligible: true})
+	again, err := s.Apply(ctx, res.PlanID)
+	if err != nil || again.Status != "succeeded" || !d.meta[k].Modified || !reflect.DeepEqual(d.writes, []string{"import Codeunit-50000", "compile Codeunit-50000"}) {
+		t.Fatal(again, err, d.writes)
+	}
+	run(Request{Mode: Restore, Keys: []key{k}})
+	if d.meta[k].Modified || d.texts[k] != navsyncObject(k.Type, k.ID, "Demo", "master") {
+		t.Fatal(d)
+	}
+	local, err := os.ReadFile(filepath.Join(s.opts.Workspace, path))
+	if err != nil || string(local) != navsyncObject(k.Type, k.ID, "Demo", "branch") {
+		t.Fatal(string(local), err)
+	}
+	run(Request{Mode: Import, Keys: []key{k}})
+	_, _ = d.ImportSnapshot(ctx, k, navsyncObject(k.Type, k.ID, "Demo", "C/SIDE"), true)
+	res = run(Request{Mode: Export, Keys: []key{k}})
+	local, err = os.ReadFile(filepath.Join(s.opts.Workspace, path))
+	if err != nil || string(local) != d.texts[k] || !res.Steps[0].BackedUp {
+		t.Fatal(res, string(local), err)
+	}
+}
+
+func TestRefuseStaleAndUnapproved(t *testing.T) {
+	s, d, k, path := setupSync(t)
+	ctx := context.Background()
+	if _, err := s.Plan(ctx, Request{Mode: Import}); err == nil {
+		t.Fatal("empty selection")
+	}
+	p, err := s.Plan(ctx, Request{Mode: Import, Keys: []key{k}})
+	if err != nil || !p.CanApply {
+		t.Fatal(err, p)
+	}
+	for _, code := range []string{"ACCESS_DENIED", "APPROVAL_REQUIRED", "PLAN_STALE"} {
+		switch code {
+		case "ACCESS_DENIED":
+			s.opts.Access = ReadOnly
+		case "APPROVAL_REQUIRED":
+			s.opts.Access = Full
+			s.opts.Authorize = nil
+		case "PLAN_STALE":
+			s.opts.Authorize = func(Plan) bool { return true }
+			navsyncWriteFile(t, s.opts.Workspace, path, navsyncObject(k.Type, k.ID, "Demo", "other"))
+		}
+		_, err = s.Apply(ctx, p.PlanID)
+		if e, ok := err.(*Error); !ok || e.Code != code || len(d.writes) != 0 {
+			t.Fatalf("want %s, got %v, %v", code, err, d.writes)
+		}
+	}
+}
+func TestPartialCompileAndConflict(t *testing.T) {
+	s, d, k, _ := setupSync(t)
+	ctx := context.Background()
+	other := key{Type: "Codeunit", ID: 50001}
+	navsyncWriteFile(t, s.opts.Workspace, "c50001 - Second.txt", navsyncObject(other.Type, other.ID, "Second", "next"))
+	d.fail = other
+	p, err := s.Plan(ctx, Request{Mode: Import, AllEligible: true})
+	if err != nil || !p.CanApply {
+		t.Fatal(p, err)
+	}
+	res, err := s.Apply(ctx, p.PlanID)
+	if err != nil || res.Status != "partial" || res.Succeeded != 1 || res.Failed != 1 || res.Steps[1].Code != "COMPILE_FAILED" || !reflect.DeepEqual(d.writes, []string{"import Codeunit-50000", "import Codeunit-50001", "compile Codeunit-50000", "compile Codeunit-50001"}) {
+		t.Fatal(res, d.writes, err)
+	}
+	_, _ = d.ImportSnapshot(ctx, k, navsyncObject(k.Type, k.ID, "Demo", "changed"), true)
+	p, err = s.Plan(ctx, Request{Mode: Restore, Keys: []key{k}})
+	if err != nil || p.CanApply || !p.Actions[0].Resolvable || p.Actions[0].Code != "DB_CHANGED" {
+		t.Fatal(p, err)
+	}
+}
