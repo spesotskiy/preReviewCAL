@@ -94,6 +94,7 @@ editors/vscode/
 | `prereviewcal.serverPath` | `""` | Путь к `prereviewcal` или `prereviewcal.exe`. Пусто: `prereviewcal` из `PATH`. Область `machine`: задаётся в пользовательских настройках, рабочая папка переопределить её не может. |
 | `prereviewcal.logPath` | `""` | Путь к журналу сервера. Для пути из пользовательских настроек расширение создаёт недостающие каталоги. Для пути из настроек проекта каталог должен существовать. При ошибке проверки пути расширение предупреждает и запускает сервер без `--log`. Пустое значение отключает запись в файл. |
 | `prereviewcal.showFormatDiagnostics` | `false` | Показывать диагностики форматирования (`CAL030`–`CAL034`). Если значение в VS Code не задано явно, сервер читает `lsp.showFormatDiagnostics` из `.prereviewcal.json`. Явные `true` и `false` в VS Code имеют приоритет. |
+| `prereviewcal.formatGroupThreshold` | `5` | Порог группировки форматных диагностик в окне **Проблемы**. При включённом `prereviewcal.showFormatDiagnostics` автоисправляемые замечания одного правила форматирования (`CAL030`–`CAL034`), начиная с этого числа на файл, сворачиваются в одну строку с раскрывающимся списком мест и двумя Quick Fix (для изменённых процедур и для всего файла). `0` отключает группировку. Если значение в VS Code не задано явно, сервер использует `lsp.formatGroupThreshold` из `.prereviewcal.json`. |
 
 Пример `settings.json` (Ctrl+Shift+P → **Preferences: Open User Settings (JSON)**):
 
