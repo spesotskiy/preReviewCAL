@@ -87,6 +87,62 @@ func buildFakeFinsql(t *testing.T) string {
 	return exe
 }
 
+func TestFinsqlMessageSeverityPrefix(t *testing.T) {
+	cases := []struct {
+		name string
+		diag finsql.Diagnostic
+		want string
+	}{
+		{
+			name: "error gets prefix",
+			diag: finsql.Diagnostic{Message: "[23462105] A value or an expression was expected. For example:", Severity: "error"},
+			want: "Compilation error: [23462105] A value or an expression was expected. For example:",
+		},
+		{
+			name: "empty message uses fallback",
+			diag: finsql.Diagnostic{Message: "   ", Severity: "error"},
+			want: "Compilation error: finsql reported an error",
+		},
+		{
+			name: "warning gets warning prefix",
+			diag: finsql.Diagnostic{Message: "Variable is never used", Severity: "Warning"},
+			want: "Compilation warning: Variable is never used",
+		},
+		{
+			name: "existing error prefix is not duplicated",
+			diag: finsql.Diagnostic{Message: "compilation ERROR: Undefined variable", Severity: "error"},
+			want: "compilation ERROR: Undefined variable",
+		},
+		{
+			name: "existing warning prefix is not duplicated",
+			diag: finsql.Diagnostic{Message: "Compilation warning: Unused", Severity: "warning"},
+			want: "Compilation warning: Unused",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := finsqlMessage(tc.diag); got != tc.want {
+				t.Fatalf("finsqlMessage() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	snap := DocumentSnapshot{URI: "file:///C:/work/Codeunit50100.txt", Text: finsqlTestObject}
+	out := convertFinsqlDiagnostics(snap, PositionEncodingUTF16, []finsql.Diagnostic{
+		{Message: "Undefined variable", Severity: "error", Line: 1, Start: -1, End: -1},
+		{Message: "Unused variable", Severity: "warning", Line: 1, Start: -1, End: -1},
+	})
+	if len(out) != 2 {
+		t.Fatalf("convertFinsqlDiagnostics = %d diagnostics, want 2", len(out))
+	}
+	if out[0].Source != "finsql" || out[0].Message != "Compilation error: Undefined variable" || out[0].Severity != DiagnosticSeverityError {
+		t.Fatalf("error diagnostic = %+v, want finsql source, Compilation error prefix, error severity", out[0])
+	}
+	if out[1].Source != "finsql" || out[1].Message != "Compilation warning: Unused variable" || out[1].Severity != DiagnosticSeverityWarning {
+		t.Fatalf("warning diagnostic = %+v, want finsql source, Compilation warning prefix, warning severity", out[1])
+	}
+}
+
 func finsqlFixture(t *testing.T, name string) string {
 	t.Helper()
 	abs, err := filepath.Abs(filepath.Join("..", "..", "testdata", "finsql", name))

@@ -24,10 +24,11 @@ type formatDiagEntry struct {
 
 // convertDiagnosticsForURI converts raw rule diagnostics to LSP diagnostics
 // for one document URI. Auto-fixable CategoryFormat diagnostics of a single
-// rule are grouped into one summary diagnostic on the first document line when
-// showFormatDiagnostics is true, formatGroupThreshold > 0 and uri is non-empty,
-// and at least formatGroupThreshold findings of that rule exist. All other
-// diagnostics stay individual.
+// rule are grouped into one summary diagnostic on the range of the first
+// finding of that rule when showFormatDiagnostics is true,
+// formatGroupThreshold > 0 and uri is non-empty, and at least
+// formatGroupThreshold findings of that rule exist. All other diagnostics stay
+// individual.
 func convertDiagnosticsForURI(uri, text string, diags []rules.Diagnostic, cfg *config.Config, enc PositionEncoding, showFormatDiagnostics bool, formatGroupThreshold int, includeWorkspace bool) []LSPDiagnostic {
 	if cfg == nil {
 		cfg = config.Default()
@@ -93,12 +94,8 @@ func convertDiagnosticsForURI(uri, text string, diags []rules.Diagnostic, cfg *c
 		out = append(out, e.lsp)
 	}
 
-	firstLineRange := Range{
-		Start: Position{Line: 0, Character: 0},
-		End:   conv.OffsetToPosition(idx.LineEnd(0)),
-	}
 	for _, code := range summaryRules {
-		out = append(out, buildFormatGroupSummary(uri, code, byRule[code], cfg, lang, firstLineRange))
+		out = append(out, buildFormatGroupSummary(uri, code, byRule[code], cfg, lang))
 	}
 	return out
 }
@@ -184,7 +181,9 @@ func rangeSortLess(a, b Range) bool {
 	return a.End.Character < b.End.Character
 }
 
-func buildFormatGroupSummary(uri, ruleCode string, items []formatDiagEntry, cfg *config.Config, lang string, range0 Range) LSPDiagnostic {
+// buildFormatGroupSummary anchors the summary on the first finding of ruleCode
+// in document order, so it never lands on an unrelated line such as OBJECT.
+func buildFormatGroupSummary(uri, ruleCode string, items []formatDiagEntry, cfg *config.Config, lang string) LSPDiagnostic {
 	ordered := make([]formatDiagEntry, len(items))
 	copy(ordered, items)
 	sort.SliceStable(ordered, func(i, j int) bool {
@@ -213,7 +212,7 @@ func buildFormatGroupSummary(uri, ruleCode string, items []formatDiagEntry, cfg 
 
 	firstRaw := items[0].raw
 	return LSPDiagnostic{
-		Range:              range0,
+		Range:              ordered[0].lsp.Range,
 		Severity:           mapDiagnosticSeverity(cfg.RuleSeverity(ruleCode, string(firstRaw.Severity))),
 		Code:               ruleCode,
 		Source:             "prereviewcal",

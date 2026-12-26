@@ -698,9 +698,21 @@ func finsqlSeverity(sev string) int {
 	}
 }
 
+// finsqlMessage prefixes the finsql text with its severity so it stands apart
+// from static analysis findings in the Problems panel. A text that already
+// starts with the prefix is returned unchanged.
 func finsqlMessage(d finsql.Diagnostic) string {
-	if msg := strings.TrimSpace(d.Message); msg != "" {
+	prefix := "Compilation error: "
+	if strings.EqualFold(strings.TrimSpace(d.Severity), "warning") {
+		prefix = "Compilation warning: "
+	}
+	msg := strings.TrimSpace(d.Message)
+	if msg == "" {
+		msg = "finsql reported an error"
+	}
+	lower := strings.ToLower(msg)
+	if strings.HasPrefix(lower, "compilation error") || strings.HasPrefix(lower, "compilation warning") {
 		return msg
 	}
-	return "finsql reported an error"
+	return prefix + msg
 }

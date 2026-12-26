@@ -188,9 +188,9 @@ func TestFormatGroupThresholdsDefaultCustomAndDisabled(t *testing.T) {
 			t.Fatalf("CAL032 diagnostics = %d, want 1 grouped diagnostic", len(cal032))
 		}
 		d := cal032[0]
-		wantRange := formatGroupLineRange(doc, 0)
+		wantRange := formatGroupLineRange(doc, 8)
 		if d.Range != wantRange {
-			t.Fatalf("grouped range = %+v, want first line %+v", d.Range, wantRange)
+			t.Fatalf("grouped range = %+v, want first finding line 8 %+v", d.Range, wantRange)
 		}
 		if len(d.RelatedInformation) != 5 {
 			t.Fatalf("grouped relatedInformation = %d, want 5", len(d.RelatedInformation))
@@ -541,9 +541,82 @@ func TestFormatQuickFixContextDiagnosticsFiltering(t *testing.T) {
 	noFormat := formatGroupCodeAction(t, s, uri, grouped032.Range, []string{CodeActionKindQuickFix}, []LSPDiagnostic{cal001Context})
 	assertNoFormatQuickFixes(t, noFormat)
 
-	all := formatGroupCodeAction(t, s, uri, grouped032.Range, []string{CodeActionKindQuickFix}, nil)
+	// Summaries of different rules sit on their own first findings, so a
+	// whole-file request is needed to reach both.
+	all := formatGroupCodeAction(t, s, uri, diffScopeFullRange(), []string{CodeActionKindQuickFix}, nil)
 	if len(formatGroupActionsByCode(all, config.RuleSpacing)) == 0 || len(formatGroupActionsByCode(all, config.RuleIndentation)) == 0 {
 		t.Fatalf("empty context must offer both CAL030 and CAL032 fixes: %+v", all)
+	}
+}
+
+// TestFormatGroupSummaryNotOnObjectHeader guards the finsql regression: the
+// grouped CAL032 summary must not share the OBJECT header range, otherwise a
+// finsql diagnostic on that line exposes the "Fix all CAL032" Quick Fix.
+func TestFormatGroupSummaryNotOnObjectHeader(t *testing.T) {
+	doc := formatGroupSpacingDoc(5)
+	uri := "file:///C:/work/format-group-header.txt"
+	s := formatGroupShowServer(t, uri, doc, config.Default())
+	snap, _ := s.DocumentSnapshot(uri)
+	diags := s.computeDiagnostics(snap, s.resolveLoadedConfig(snap), PositionEncodingUTF16)
+	cal032 := formatGroupDiagsByCode(diags, config.RuleSpacing)
+	if len(cal032) != 1 {
+		t.Fatalf("CAL032 diagnostics = %d, want 1 grouped", len(cal032))
+	}
+	headerRange := formatGroupLineRange(doc, 0)
+	if cal032[0].Range == headerRange {
+		t.Fatalf("grouped CAL032 anchored on OBJECT header: %+v", cal032[0])
+	}
+
+	headerCursor := Range{Start: Position{Line: 0, Character: 0}, End: Position{Line: 0, Character: 0}}
+	finsqlDiag := LSPDiagnostic{
+		Range:    headerRange,
+		Severity: DiagnosticSeverityError,
+		Source:   "finsql",
+		Message:  "Compilation error: [23462105] A value or an expression was expected.",
+	}
+	withFinsql := formatGroupCodeAction(t, s, uri, headerCursor, []string{CodeActionKindQuickFix}, []LSPDiagnostic{finsqlDiag})
+	assertNoFormatQuickFixes(t, withFinsql)
+	if len(withFinsql) != 0 {
+		t.Fatalf("finsql context on OBJECT header returned actions: %+v", withFinsql)
+	}
+	noContext := formatGroupCodeAction(t, s, uri, headerCursor, []string{CodeActionKindQuickFix}, nil)
+	assertNoFormatQuickFixes(t, noContext)
+	if len(noContext) != 0 {
+		t.Fatalf("empty context on OBJECT header returned actions: %+v", noContext)
+	}
+}
+
+// TestFormatGroupSummaryRangeQuickFixFixesAllFindings checks the positive path:
+// requesting Quick Fix on the grouped summary range still offers the full-file
+// CAL032 fix, and applying it resolves every finding.
+func TestFormatGroupSummaryRangeQuickFixFixesAllFindings(t *testing.T) {
+	doc := formatGroupSpacingDoc(5)
+	uri := "file:///C:/work/format-group-summary-fix.txt"
+	s := formatGroupShowServer(t, uri, doc, config.Default())
+	snap, _ := s.DocumentSnapshot(uri)
+	diags := s.computeDiagnostics(snap, s.resolveLoadedConfig(snap), PositionEncodingUTF16)
+	cal032 := formatGroupDiagsByCode(diags, config.RuleSpacing)
+	if len(cal032) != 1 {
+		t.Fatalf("CAL032 diagnostics = %d, want 1 grouped", len(cal032))
+	}
+	summary := cal032[0]
+
+	actions := formatGroupActionsByCode(
+		formatGroupCodeAction(t, s, uri, summary.Range, []string{CodeActionKindQuickFix}, []LSPDiagnostic{summary}),
+		config.RuleSpacing,
+	)
+	if len(actions) != 1 || actions[0].Title != "Исправить все CAL032 во всём файле" || actions[0].Edit == nil {
+		t.Fatalf("summary range CAL032 actions = %+v, want one full-file action", actions)
+	}
+	applied := applyLSPEdits(t, doc, actions[0].Edit.Changes[uri], PositionEncodingUTF16)
+	for i := 1; i <= 5; i++ {
+		want := fmt.Sprintf("IntL := %d;", i)
+		if !strings.Contains(applied, want) {
+			t.Fatalf("applied text missing %q:\n%s", want, applied)
+		}
+	}
+	if strings.Contains(applied, "IntL:=") {
+		t.Fatalf("full-file fix from summary range left CAL032:\n%s", applied)
 	}
 }
 
