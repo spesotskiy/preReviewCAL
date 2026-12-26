@@ -33,6 +33,12 @@ func TestEncodePowerShellUTF16LE(t *testing.T) {
 	}
 }
 
+func TestSQLStatusScriptReadsCommittedRows(t *testing.T) {
+	if strings.Contains(strings.ToUpper(sqlStatusScript), "NOLOCK") {
+		t.Fatal("object status query must not use NOLOCK: dirty reads would make the pre-write check inconsistent")
+	}
+}
+
 func TestQueryObjectStatusesUnreachableServerReturnsError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

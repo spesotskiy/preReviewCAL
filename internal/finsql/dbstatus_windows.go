@@ -85,7 +85,7 @@ try {
   try {
     $conn.Open()
     $cmd = $conn.CreateCommand()
-    $cmd.CommandText = 'SELECT [Type], [ID], [Name], [Compiled], [Modified], [Date], [Time], [Version List], [Locked], [Locked By], CONVERT(varchar(16), CONVERT(varbinary(8), [timestamp]), 2) AS RowVersion FROM [dbo].[Object] WITH (NOLOCK) WHERE [Type] > 0'
+    $cmd.CommandText = 'SELECT [Type], [ID], [Name], [Compiled], [Modified], [Date], [Time], [Version List], [Locked], [Locked By], CONVERT(varchar(16), CONVERT(varbinary(8), [timestamp]), 2) AS RowVersion FROM [dbo].[Object] WHERE [Type] > 0'
     $reader = $cmd.ExecuteReader()
     $sb = New-Object System.Text.StringBuilder 262144
     [void]$sb.Append('[')

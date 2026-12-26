@@ -11,12 +11,22 @@ import (
 // CRLF with the current Date, Time and Modified=Yes; injected into the
 // OBJECT-PROPERTIES section. The input working text is never modified.
 func PrepareForImport(text, dateFormat string, now time.Time) (string, error) {
+	return PrepareForImportWithModified(text, dateFormat, now, true)
+}
+
+// PrepareForImportWithModified is PrepareForImport with an explicit Modified
+// value: Modified=Yes when modified is true, Modified=No otherwise.
+func PrepareForImportWithModified(text, dateFormat string, now time.Time, modified bool) (string, error) {
 	layout, err := config.DateFormatToGoLayout(dateFormat)
 	if err != nil {
 		return "", err
 	}
 	dateValue := now.Format(layout)
 	timeValue := now.Format("15:04:05")
+	modifiedValue := "Modified=No;"
+	if modified {
+		modifiedValue = "Modified=Yes;"
+	}
 
 	lines := splitLogicalLines(stripBOM(text))
 	openIdx, closeIdx, ok := findObjectPropertiesBlock(lines)
@@ -60,7 +70,7 @@ func PrepareForImport(text, dateFormat string, now time.Time) (string, error) {
 
 	updateOrInsert("Date=", "Date="+dateValue+";", nil)
 	updateOrInsert("Time=", "Time="+timeValue+";", []string{"Date="})
-	updateOrInsert("Modified=", "Modified=Yes;", []string{"Time="})
+	updateOrInsert("Modified=", modifiedValue, []string{"Time="})
 
 	return strings.Join(lines, "\r\n"), nil
 }
