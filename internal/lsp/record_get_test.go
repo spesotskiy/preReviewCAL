@@ -146,10 +146,10 @@ func TestRecordGetContexts(t *testing.T) {
 		{"codeunit", getCaller, "CU.GET(|);", "", 0},
 		{"outside", getCaller, "SalesLine.GET(1)|;", "", 0},
 		{"comment", getCaller, "// SalesLine.GET(|);", "", 0},
-		{"string", getCaller, "MESSAGE('SalesLine.GET(|)');", "", 0},
-		{"nested", getCaller, "SalesLine.GET(COPYSTR('x', |));", "", 0},
+		{"string", getCaller, "MESSAGE('SalesLine.GET(|)');", "MESSAGE(String: Text, [Value1, ...]: Any)", 0},
+		{"nested", getCaller, "SalesLine.GET(COPYSTR('x', |));", "COPYSTR(String: Text, Position: Integer, [Length]: Integer): Text", 1},
 		{"extra", getCaller, "Customer.GET(1, |);", "", 0},
-		{"own procedure", strings.Replace(getTable, "    PROCEDURE Probe", "    PROCEDURE GET@9();\n    BEGIN\n    END;\n\n    PROCEDURE Probe", 1), "GET(|);", "", 0},
+		{"own procedure", strings.Replace(getTable, "    PROCEDURE Probe", "    PROCEDURE GET@9();\n    BEGIN\n    END;\n\n    PROCEDURE Probe", 1), "GET(|);", "GET()", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := strings.Index(tc.base, "    BEGIN\n      ") + len("    BEGIN\n      ")
