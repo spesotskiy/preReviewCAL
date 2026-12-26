@@ -121,13 +121,13 @@ func varTestWorkspaceStore(t *testing.T) *workspace.Store {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"t18 - Customer.txt":                                       compTestTable18,
-		"t36 - Sales Header.txt":                                   compTestTable36,
-		"t37 - Sales Line.txt":                                     varTestTable37,
-		"t370 - Excel Buffer.txt":                                  varTestTable370,
-		"t371 - VAT Entry.txt":                                     varTestTable371,
+		"t18 - Customer.txt":      compTestTable18,
+		"t36 - Sales Header.txt":  compTestTable36,
+		"t37 - Sales Line.txt":    varTestTable37,
+		"t370 - Excel Buffer.txt": varTestTable370,
+		"t371 - VAT Entry.txt":    varTestTable371,
 		"t50000 - Very Long Sales Document Line Archive Entry.txt": varTestTable50000Long,
-		"c80 - Sales-Post.txt":                                     compTestCodeunit80,
+		"c80 - Sales-Post.txt": compTestCodeunit80,
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
@@ -240,7 +240,7 @@ func TestVarCompletionTypePrefixRec(t *testing.T) {
 		t.Fatalf("expected RecordRef snippet format, got %d", refItem.InsertTextFormat)
 	}
 	afterRef := varApplyTextEdit(t, marked, refItem.TextEdit)
-	if !strings.Contains(afterRef, "      ${1:RecRef}@1001 : RecordRef;$0\n") {
+	if !strings.Contains(afterRef, "      ${1:RecRefL}@1001 : RecordRef;$0\n") {
 		t.Fatalf("unexpected RecordRef edit result:\n%s", afterRef)
 	}
 
@@ -294,7 +294,7 @@ func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
 			t.Fatalf("FilterText = %q, want %q", item37.FilterText, "Record 37 Sales Line")
 		}
 		after := varApplyTextEdit(t, marked, item37.TextEdit)
-		if !strings.Contains(after, "      ${1:SalesLine}@1001 : Record 37;$0\n") {
+		if !strings.Contains(after, "      ${1:SalesLineL}@1001 : Record 37;$0\n") {
 			t.Fatalf("unexpected result after selecting table 37:\n%s", after)
 		}
 	})
@@ -317,7 +317,7 @@ func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
 			}
 		}
 		after := varApplyTextEdit(t, marked, list.Items[0].TextEdit)
-		if !strings.Contains(after, "      ${1:SalesLine}@1001 : Record 37;$0\n") {
+		if !strings.Contains(after, "      ${1:SalesLineL}@1001 : Record 37;$0\n") {
 			t.Fatalf("unexpected result after selecting 37:\n%s", after)
 		}
 	})
@@ -341,7 +341,7 @@ func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
 		}
 		after := varApplyTextEdit(t, marked, itemLong.TextEdit)
 		// Auto-generated name must respect the 30-char C/AL identifier limit.
-		if !strings.Contains(after, "${1:VeryLongSalesDocumentLineArchi}@1001 : Record 50000;$0") {
+		if !strings.Contains(after, "${1:VeryLongSalesDocumentLineArchL}@1001 : Record 50000;$0") {
 			t.Fatalf("expected 30-char truncated auto-name, got:\n%s", after)
 		}
 	})
@@ -350,34 +350,34 @@ func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
 func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
 	st := varTestWorkspaceStore(t)
 	cases := []struct {
-		name           string
-		extraDecl      string
-		line           string
-		wantLine       string
-		wantAddEdits   int
+		name         string
+		extraDecl    string
+		line         string
+		wantLine     string
+		wantAddEdits int
 	}{
 		{
 			name:         "lowercase t with trailing space before Record adds Temp prefix",
 			line:         "      SalesLine@1001 : t| Record 37;",
-			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempSalesLineL@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
 			name:         "uppercase T immediately before Record without space adds Temp prefix",
 			line:         "      SalesLine@1001 : T|Record 37;",
-			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempSalesLineL@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
 			name:         "t right after colon without spaces adds Temp prefix",
 			line:         "      SalesLine@1001 :t|Record 37;",
-			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempSalesLineL@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
 			name:         "empty prefix directly before Record adds Temp prefix",
 			line:         "      SalesLine@1001 : |Record 37;",
-			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempSalesLineL@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
@@ -395,26 +395,26 @@ func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
 		{
 			name:         "Template word gets Temp prefix",
 			line:         "      Template@1001 : t| Record 37;",
-			wantLine:     "      TempTemplate@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempTemplateL@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
-			name:         "collision with existing TempSalesLine appends suffix 2",
-			extraDecl:    "      TempSalesLine@1000 : TEMPORARY Record 37;\n",
+			name:         "collision with existing TempSalesLineL appends suffix 2 before L",
+			extraDecl:    "      TempSalesLineL@1000 : TEMPORARY Record 37;\n",
 			line:         "      SalesLine@1001 : t| Record 37;",
-			wantLine:     "      TempSalesLine2@1001 : TEMPORARY Record 37;",
+			wantLine:     "      TempSalesLine2L@1001 : TEMPORARY Record 37;",
 			wantAddEdits: 1,
 		},
 		{
 			name:         "quoted identifier preserves quotes and gets Temp prefix",
 			line:         `      "Sales Line"@1001 : t| Record 37;`,
-			wantLine:     `      "TempSales Line"@1001 : TEMPORARY Record 37;`,
+			wantLine:     `      "TempSales LineL"@1001 : TEMPORARY Record 37;`,
 			wantAddEdits: 1,
 		},
 		{
-			name:         "30-char name stays within 30 chars after Temp prefix",
+			name:         "30-char name stays within 30 chars after Temp prefix and keeps L",
 			line:         "      VeryLongSalesDocumentLineArchi@1001 : t| Record 50000;",
-			wantLine:     "      TempVeryLongSalesDocumentLineA@1001 : TEMPORARY Record 50000;",
+			wantLine:     "      TempVeryLongSalesDocumentLineL@1001 : TEMPORARY Record 50000;",
 			wantAddEdits: 1,
 		},
 	}
@@ -583,7 +583,7 @@ func TestVarCompletionMiddleOfVarAvoidsNameAndIDCollision(t *testing.T) {
     VAR
       Cust@1001 : Record 18;
       Record 37|
-      SalesLine@1005 : Record 37;
+      SalesLineL@1005 : Record 37;
     BEGIN
     END;
 
@@ -598,8 +598,8 @@ func TestVarCompletionMiddleOfVarAvoidsNameAndIDCollision(t *testing.T) {
 		t.Fatalf("expected 37 Sales Line in %v", compLabels(list.Items))
 	}
 	after := varApplyTextEdit(t, marked, item37.TextEdit)
-	if !strings.Contains(after, "      ${1:SalesLine2}@1006 : Record 37;$0\n") {
-		t.Fatalf("expected SalesLine2@1006 avoiding collision with SalesLine@1005 below, got:\n%s", after)
+	if !strings.Contains(after, "      ${1:SalesLine2L}@1006 : Record 37;$0\n") {
+		t.Fatalf("expected SalesLine2L@1006 avoiding collision with SalesLineL@1005 below, got:\n%s", after)
 	}
 }
 
@@ -627,7 +627,7 @@ func TestVarCompletionTriggerAndTemporaryShortcut(t *testing.T) {
 		t.Fatalf("expected 37 Sales Line in trigger VAR, got %v", compLabels(list.Items))
 	}
 	after := varApplyTextEdit(t, marked, item37.TextEdit)
-	if !strings.Contains(after, "            ${1:TempSalesLine}@1000 : TEMPORARY Record 37;$0\n") {
+	if !strings.Contains(after, "            ${1:TempSalesLineL}@1000 : TEMPORARY Record 37;$0\n") {
 		t.Fatalf("unexpected trigger TEMPORARY Record result:\n%s", after)
 	}
 }
@@ -687,6 +687,118 @@ func TestVarCompletionDoesNotFireInCodeBodyOrAfterSemicolon(t *testing.T) {
 		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
 		if len(list.Items) != 0 {
 			t.Fatalf("expected empty completion after semicolon in VAR, got %v", compLabels(list.Items))
+		}
+	})
+}
+
+func TestVarCompletionLocalVarSuffixConfigAndScope(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+
+	const localDoc = `OBJECT Codeunit 50100 Var Demo
+{
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      Record 37|
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+	t.Run("CAL010 disabled omits L", func(t *testing.T) {
+		cfg := config.Default()
+		cfg.SetRuleEnabled(config.RuleLocalVarSuffix, false)
+		list := paramCompleteMarked(t, st, cfg, "", localDoc, "")
+		item37, ok := compFindItem(list.Items, "37 Sales Line")
+		if !ok {
+			t.Fatalf("missing table 37 in %v", compLabels(list.Items))
+		}
+		after := varApplyTextEdit(t, localDoc, item37.TextEdit)
+		if !strings.Contains(after, "      ${1:SalesLine}@1000 : Record 37;$0\n") {
+			t.Fatalf("unexpected CAL010-disabled result:\n%s", after)
+		}
+	})
+
+	t.Run("CAL010 disabled omits L from scalar default name", func(t *testing.T) {
+		marked := strings.Replace(localDoc, "Record 37|", "rec|", 1)
+		cfg := config.Default()
+		cfg.SetRuleEnabled(config.RuleLocalVarSuffix, false)
+		list := paramCompleteMarked(t, st, cfg, "", marked, "")
+		ref, ok := compFindItem(list.Items, "RecordRef")
+		if !ok {
+			t.Fatalf("missing RecordRef in %v", compLabels(list.Items))
+		}
+		after := varApplyTextEdit(t, marked, ref.TextEdit)
+		if !strings.Contains(after, "      ${1:RecRef}@1000 : RecordRef;$0\n") {
+			t.Fatalf("unexpected CAL010-disabled scalar result:\n%s", after)
+		}
+	})
+
+	t.Run("CAL010 disabled Temp rename keeps no L", func(t *testing.T) {
+		marked := `OBJECT Codeunit 50100 Var Demo
+{
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      SalesLine@1000 : t| Record 37;
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+		cfg := config.Default()
+		cfg.SetRuleEnabled(config.RuleLocalVarSuffix, false)
+		list := paramCompleteMarked(t, st, cfg, "", marked, "")
+		if len(list.Items) != 1 || list.Items[0].Label != "TEMPORARY" {
+			t.Fatalf("items = %v, want single TEMPORARY", compLabels(list.Items))
+		}
+		after := varApplyCompletionItem(t, marked, list.Items[0])
+		if !strings.Contains(after, "      TempSalesLine@1000 : TEMPORARY Record 37;\n") {
+			t.Fatalf("unexpected CAL010-disabled Temp rename:\n%s", after)
+		}
+	})
+
+	t.Run("file under TEST omits L", func(t *testing.T) {
+		list := paramCompleteMarked(t, st, nil, "file:///C:/work/TEST/var_completion_test.txt", localDoc, "")
+		item37, ok := compFindItem(list.Items, "37 Sales Line")
+		if !ok {
+			t.Fatalf("missing table 37 in %v", compLabels(list.Items))
+		}
+		after := varApplyTextEdit(t, localDoc, item37.TextEdit)
+		if !strings.Contains(after, "      ${1:SalesLine}@1000 : Record 37;$0\n") {
+			t.Fatalf("unexpected TEST-excluded result:\n%s", after)
+		}
+	})
+
+	t.Run("global VAR never gets L even when CAL010 enabled", func(t *testing.T) {
+		const globalDoc = `OBJECT Codeunit 50100 Var Demo
+{
+  CODE
+  {
+    VAR
+      Record 37|
+    BEGIN
+    END.
+  }
+}
+`
+		list := paramCompleteMarked(t, st, nil, "", globalDoc, "")
+		item37, ok := compFindItem(list.Items, "37 Sales Line")
+		if !ok {
+			t.Fatalf("missing table 37 in %v", compLabels(list.Items))
+		}
+		after := varApplyTextEdit(t, globalDoc, item37.TextEdit)
+		if !strings.Contains(after, "      ${1:SalesLine}@1000 : Record 37;$0\n") {
+			t.Fatalf("unexpected global VAR result:\n%s", after)
 		}
 	})
 }
