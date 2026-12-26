@@ -1,0 +1,253 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const {
+  createNavSyncViewProvider,
+  formatNavSyncHeader,
+  navSyncViewGroups,
+} = require("../out/navSyncView.js");
+const { navSyncCommands, navSyncMethods } = require("../out/navSyncTypes.js");
+
+const key = (type, id) => ({ type, id });
+const status = (over = {}) => ({
+  schemaVersion: 1,
+  workspace: "C:\\work\\orders",
+  server: "NAV-SERVER",
+  database: "DEV_NAV",
+  branch: "feature/orders",
+  dbBranch: "mixed",
+  baseRef: "master",
+  baseTipSHA: "abc1234",
+  headSHA: "def5678",
+  revision: 2,
+  ...over,
+});
+const action = (type, id, over = {}) => ({
+  key: key(type, id),
+  name: `Name ${id}`,
+  path: `src/${type} ${id}.txt`,
+  action: "import",
+  code: "",
+  message: "",
+  selected: true,
+  compiled: true,
+  dbModified: false,
+  compile: true,
+  ...over,
+});
+const plan = (over = {}) => ({
+  ...status(),
+  planId: "plan-1",
+  expires: "2026-12-26T01:00:00Z",
+  request: { mode: "importBranch" },
+  actions: [],
+  canApply: true,
+  ...over,
+});
+
+function harness(overrides = {}) {
+  const calls = { requests: [], statusChanges: [] };
+  const responses = overrides.responses ?? {};
+  const provider = createNavSyncViewProvider({
+    sendRequest: async (method, params) => {
+      calls.requests.push({ method, params });
+      const handler = responses[method];
+      if (handler === undefined) {
+        throw new Error(`unexpected request ${method}`);
+      }
+      return typeof handler === "function" ? handler(params) : handler;
+    },
+    getWorkspaceUri: () =>
+      "workspaceUri" in overrides ? overrides.workspaceUri : "file:///C:/work/orders",
+    getDirtyUris: () => overrides.dirtyUris ?? ["file:///dirty"],
+    onStatusChange: (value, header) => calls.statusChanges.push({ value, header }),
+  });
+  return { provider, calls };
+}
+
+test("panel groups are lazy, cached and use list without requesting status", async () => {
+  const branchActions = [action("Codeunit", 1), action("Table", 2, { code: "NEW_OBJECT" })];
+  const { provider, calls } = harness({
+    responses: {
+      [navSyncMethods.list]: (params) => {
+        assert.equal(params.workspaceUri, "file:///C:/work/orders");
+        assert.deepEqual(params.dirtyUris, ["file:///dirty"]);
+        return plan({ actions: params.request.mode === "importBranch" ? branchActions : [action("Page", 3)] });
+      },
+    },
+  });
+
+  const groups = await provider.getChildren();
+  assert.deepEqual(
+    groups.map((group) => group.label),
+    navSyncViewGroups.map((group) => group.label),
+  );
+  assert.deepEqual(groups.map((group) => group.label), [
+    "Branch Changes",
+    "Modified in NAV",
+    "Conflicts",
+    "Uncompiled",
+  ]);
+  assert.equal(calls.requests.length, 0);
+  assert.equal(provider.getTreeItem(groups[0]).collapsibleState, 1);
+
+  const branchNodes = await provider.getChildren(groups[0]);
+  assert.equal(calls.requests.length, 1);
+  assert.equal(calls.requests[0].method, navSyncMethods.list);
+  assert.deepEqual(calls.requests[0].params.request, { mode: "importBranch" });
+  assert.equal(calls.requests.some((request) => request.method === navSyncMethods.status), false);
+  assert.deepEqual(branchNodes.map((node) => node.label), [
+    "Codeunit 1 Name 1",
+    "Table 2 Name 2",
+  ]);
+  assert.equal(branchNodes[0].contextValue, "navSyncAction");
+  assert.equal(branchNodes[0].workspaceUri, "file:///C:/work/orders");
+  const item = provider.getTreeItem(branchNodes[0]);
+  assert.equal(item.contextValue, "navSyncAction");
+  assert.deepEqual(item.command, {
+    command: navSyncCommands.diff,
+    title: "Show Diff",
+    arguments: [{ workspaceUri: "file:///C:/work/orders", key: key("Codeunit", 1) }],
+  });
+  assert.match(item.description, /import/);
+
+  // Cached group does not issue another list request.
+  await provider.getChildren(groups[0]);
+  assert.equal(calls.requests.length, 1);
+
+  const modifiedNodes = await provider.getChildren(groups[1]);
+  const uncompiledNodes = await provider.getChildren(groups[3]);
+  assert.equal(calls.requests.length, 3);
+  assert.deepEqual(calls.requests[1].params.request, { mode: "exportModified" });
+  assert.deepEqual(calls.requests[2].params.request, { mode: "compileExisting" });
+  assert.equal(modifiedNodes.length, 1);
+  assert.equal(uncompiledNodes.length, 1);
+  assert.equal(calls.requests.some((request) => request.method === navSyncMethods.status), false);
+});
+
+test("conflicts group shows the last comparison/plan result and never calls the server", async () => {
+  const { provider, calls } = harness();
+  const groups = await provider.getChildren();
+  const conflictsGroup = groups[2];
+  let nodes = await provider.getChildren(conflictsGroup);
+  assert.equal(nodes[0].kind, "placeholder");
+  assert.match(nodes[0].label, /Run Compare Branch with DB or a plan/);
+  assert.equal(calls.requests.length, 0);
+
+  provider.setLastPlan(
+    plan({
+      actions: [
+        action("Codeunit", 1, { selected: false, resolvable: true, code: "CONFLICT", message: "Both changed" }),
+        action("Table", 2),
+        action("Page", 3, { selected: false, code: "OBJECT_LOCKED", message: "Locked" }),
+      ],
+    }),
+  );
+  nodes = await provider.getChildren(conflictsGroup);
+  assert.deepEqual(nodes.map((node) => node.action.key), [key("Codeunit", 1), key("Page", 3)]);
+  assert.match(provider.getTreeItem(nodes[0]).description, /CONFLICT/);
+  assert.match(provider.getTreeItem(nodes[0]).description, /Both changed/);
+  assert.equal(provider.getTreeItem(conflictsGroup).description, "2");
+  assert.equal(calls.requests.length, 0);
+
+  provider.setLastPlan(plan({ actions: [action("Table", 2)] }));
+  nodes = await provider.getChildren(conflictsGroup);
+  assert.equal(nodes[0].kind, "placeholder");
+  assert.match(nodes[0].label, /No conflicts/);
+  assert.equal(calls.requests.length, 0);
+});
+
+test("header shows database and DBBranch unknown/mixed; status refresh not called by group loads", async () => {
+  assert.equal(formatNavSyncHeader(undefined), "NAV Sync");
+  assert.equal(formatNavSyncHeader(status({ dbBranch: "unknown" })), "DB: DEV_NAV · DB branch: unknown");
+  assert.equal(formatNavSyncHeader(status({ dbBranch: "mixed" })), "DB: DEV_NAV · DB branch: mixed");
+
+  const { provider, calls } = harness({
+    responses: {
+      [navSyncMethods.status]: status({ dbBranch: "unknown" }),
+    },
+  });
+  provider.setWorkspaceUri("file:///C:/work/orders");
+  assert.equal(provider.getHeader(), "NAV Sync");
+  const loaded = await provider.refreshStatus();
+  assert.equal(loaded.dbBranch, "unknown");
+  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: unknown");
+  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: unknown");
+  assert.deepEqual(calls.requests, [
+    { method: navSyncMethods.status, params: { workspaceUri: "file:///C:/work/orders" } },
+  ]);
+  provider.setStatus(status({ dbBranch: "mixed" }));
+  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed");
+  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: mixed");
+});
+
+test("errors become placeholders, are cached until refresh, and missing workspace does not request", async () => {
+  const { provider, calls } = harness({
+    responses: {
+      [navSyncMethods.list]: () => {
+        throw new Error("DB down");
+      },
+    },
+  });
+  const groups = await provider.getChildren();
+  let nodes = await provider.getChildren(groups[0]);
+  assert.equal(nodes[0].kind, "placeholder");
+  assert.match(nodes[0].label, /Error: DB down/);
+  await provider.getChildren(groups[0]);
+  assert.equal(calls.requests.length, 1);
+  assert.equal(provider.getTreeItem(groups[0]).description, "error");
+
+  let changes = 0;
+  const sub = provider.onDidChangeTreeData(() => {
+    changes += 1;
+  });
+  provider.refresh();
+  assert.equal(changes, 1);
+  nodes = await provider.getChildren(groups[0]);
+  assert.match(nodes[0].label, /Error: DB down/);
+  assert.equal(calls.requests.length, 2);
+  sub.dispose();
+
+  const noWorkspace = harness({ workspaceUri: undefined });
+  const emptyGroups = await noWorkspace.provider.getChildren();
+  const noWsNodes = await noWorkspace.provider.getChildren(emptyGroups[0]);
+  assert.equal(noWsNodes[0].kind, "placeholder");
+  assert.match(noWsNodes[0].label, /Open a workspace folder/);
+  assert.equal(noWorkspace.calls.requests.length, 0);
+});
+
+test("multiple selection, workspace changes, refresh and dispose clear cached state", async () => {
+  const { provider, calls } = harness({
+    responses: {
+      [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1), action("Table", 2)] }),
+    },
+  });
+  provider.setWorkspaceUri("file:///C:/work/orders");
+  const groups = await provider.getChildren();
+  const nodes = await provider.getChildren(groups[0]);
+  provider.handleSelectionChange([nodes[0], nodes[1], nodes[1], groups[0]]);
+  assert.deepEqual(provider.getSelectionKeys(), [key("Codeunit", 1), key("Table", 2)]);
+
+  provider.setLastPlan(plan({ actions: [action("Codeunit", 1, { selected: false, resolvable: true, code: "CONFLICT" })] }));
+  let changes = 0;
+  const sub = provider.onDidChangeTreeData(() => {
+    changes += 1;
+  });
+  provider.setWorkspaceUri("file:///C:/work/other");
+  assert.equal(changes, 1);
+  assert.deepEqual(provider.getSelectionKeys(), []);
+  assert.equal(provider.getStatus(), undefined);
+  assert.equal(provider.getHeader(), "NAV Sync");
+  const conflicts = await provider.getChildren(groups[2]);
+  assert.match(conflicts[0].label, /Run Compare Branch with DB or a plan/);
+
+  await provider.getChildren(groups[0]);
+  assert.equal(calls.requests.length, 2);
+  provider.refresh();
+  assert.equal(changes, 2);
+  await provider.getChildren(groups[0]);
+  assert.equal(calls.requests.length, 3);
+
+  provider.dispose();
+  sub.dispose();
+  assert.deepEqual(provider.getSelectionKeys(), []);
+});
