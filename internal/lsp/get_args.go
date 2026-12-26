@@ -20,11 +20,10 @@ type getDelim struct {
 	getIndex int
 }
 
-// activeGetArgument finds the innermost enclosing GET call at offset and the
-// 0-based argument under the cursor. tokens are significant tokens (no trivia)
-// with absolute offsets. A nested call of another function masks an outer GET
-// while the cursor is inside it.
-func activeGetArgument(tokens []cal.Token, offset int) (getIndex, argument int, ok bool) {
+// activeCallArgument finds the innermost enclosing call at offset and returns
+// the callee token index in tokens plus the 0-based argument index under the
+// cursor. tokens are significant tokens (no trivia) with absolute offsets.
+func activeCallArgument(tokens []cal.Token, offset int) (calleeIndex, argument int, ok bool) {
 	// Only scan the statement under the cursor. A procedure can contain
 	// thousands of unrelated calls.
 	end := sort.Search(len(tokens), func(i int) bool { return tokens[i].End > offset })
@@ -73,20 +72,30 @@ func activeGetArgument(tokens []cal.Token, offset int) (getIndex, argument int, 
 				}
 			}
 		case cal.TokComma:
-			if n := len(stack); n > 0 && stack[n-1].kind == getDelimGet {
+			if n := len(stack); n > 0 && (stack[n-1].kind == getDelimCall || stack[n-1].kind == getDelimGet) {
 				stack[n-1].args++
 			}
 		}
 	}
 	for i := len(stack) - 1; i >= 0; i-- {
 		switch stack[i].kind {
-		case getDelimGet:
+		case getDelimCall, getDelimGet:
 			return stack[i].getIndex, stack[i].args, true
-		case getDelimCall:
-			return 0, 0, false
 		}
 	}
 	return 0, 0, false
+}
+
+// activeGetArgument finds the innermost enclosing GET call at offset and the
+// 0-based argument under the cursor. tokens are significant tokens (no trivia)
+// with absolute offsets. A nested call of another function masks an outer GET
+// while the cursor is inside it.
+func activeGetArgument(tokens []cal.Token, offset int) (getIndex, argument int, ok bool) {
+	i, arg, ok := activeCallArgument(tokens, offset)
+	if !ok || !tokens[i].IsWord("GET") {
+		return 0, 0, false
+	}
+	return i, arg, true
 }
 
 func getBreaksCall(tokens []cal.Token, i int) bool {

@@ -1,8 +1,6 @@
 package lsp
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -101,32 +99,4 @@ func (key getKey) signature(active int) *SignatureHelp {
 		Parameters:    params,
 	}
 	return &SignatureHelp{Signatures: []SignatureInformation{sig}, ActiveParameter: active}
-}
-
-func (s *Server) handleSignatureHelp(ctx context.Context, params json.RawMessage) (any, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var p TextDocumentPositionParams
-	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, &ResponseError{Code: CodeInvalidParams, Message: "invalid signatureHelp params: " + err.Error()}
-	}
-	doc, ok := s.semanticForURI(p.TextDocument.URI)
-	if !ok || doc.Model == nil {
-		return nil, nil
-	}
-	off := doc.OffsetAt(p.Position)
-	unit := doc.Model.UnitAt(off)
-	if unit == nil {
-		return nil, nil
-	}
-	i, active, ok := activeGetArgument(unit.Significant, off)
-	if !ok {
-		return nil, nil
-	}
-	key, ok := recordGetKey(doc.Model.ReferenceAt(unit.Significant[i].Start))
-	if !ok || active >= len(key.fields) {
-		return nil, nil
-	}
-	return key.signature(active), nil
 }
