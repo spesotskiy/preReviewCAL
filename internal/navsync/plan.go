@@ -3,6 +3,7 @@ package navsync
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -177,6 +178,21 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		return keys[i].Type < keys[j].Type
 	})
 	blocked := false
+	// Report when the selected disk snapshot differs from the staged text.
+	unstaged := map[string]bool{}
+	if r.Mode == Import || r.Mode == Switch || r.Mode == Compare {
+		cmd := exec.CommandContext(ctx, "git", "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", "--")
+		cmd.Dir = g.Root
+		diff, err := cmd.Output()
+		if err != nil {
+			return p, s.fail("INVALID_GIT")
+		}
+		for _, name := range strings.Split(string(diff), "\x00") {
+			if name != "" {
+				unstaged[name] = true
+			}
+		}
+	}
 	for i, k := range keys {
 		if ctx.Err() != nil {
 			return p, s.fail("CANCELLED")
@@ -199,6 +215,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		}
 		if file.Path != "" {
 			a.FileHash = digest(file.Text)
+			a.IndexDiff = unstaged[file.Path]
 		}
 		if action == "export" && a.Path == "" {
 			filename := s.opts.Config.FileNaming.FormatFilename(k.Type, k.ID, a.Name)

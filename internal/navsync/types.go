@@ -87,6 +87,7 @@ type Action struct {
 	SchemaSync string           `json:"schemaSync,omitempty"`
 	RowVersion string           `json:"rowVersion,omitempty"`
 	FileHash   string           `json:"fileHash,omitempty"`
+	IndexDiff  bool             `json:"indexDiff,omitempty"`
 	DBHash     string           `json:"dbHash,omitempty"`
 	SourceHash string           `json:"sourceHash,omitempty"`
 }

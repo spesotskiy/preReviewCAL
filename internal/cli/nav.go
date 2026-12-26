@@ -657,6 +657,9 @@ func navPlanText(lang string, p navsync.Plan) string {
 		if a.Modified != nil {
 			fmt.Fprintf(&b, "    Modified=%t\n", *a.Modified)
 		}
+		if a.IndexDiff {
+			fmt.Fprintln(&b, "    indexDiff=true source=worktree")
+		}
 		if a.Compile {
 			fmt.Fprintf(&b, "    compile=true synchronizeschemachanges=%s\n", a.SchemaSync)
 		}
