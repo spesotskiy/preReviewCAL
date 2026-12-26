@@ -43,6 +43,7 @@ type record struct {
 	Modified, Compiled                           bool
 }
 type state struct {
+	Partial  bool
 	Version  int
 	Revision uint64
 	Active   string

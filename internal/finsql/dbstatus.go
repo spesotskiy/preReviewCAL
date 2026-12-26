@@ -193,6 +193,21 @@ func ParseObjectStatusJSON(data []byte) (map[ObjectKey]ObjectStatus, error) {
 // configured NAV SQL Server database and returns all object statuses keyed by
 // ObjectKey.
 func QueryObjectStatuses(ctx context.Context, cfg config.FinsqlConfig) (map[ObjectKey]ObjectStatus, error) {
+	return queryStatuses(ctx, cfg, nil)
+}
+
+// QueryOneStatus avoids fetching the entire NAV catalog for a write guard.
+func QueryOneStatus(ctx context.Context, cfg config.FinsqlConfig, key ObjectKey) (ObjectStatus, bool, error) {
+	k, err := canonicalObjectKey(key)
+	if err != nil {
+		return ObjectStatus{}, false, err
+	}
+	rows, err := queryStatuses(ctx, cfg, &k)
+	st, ok := rows[k]
+	return st, ok, err
+}
+
+func queryStatuses(ctx context.Context, cfg config.FinsqlConfig, key *ObjectKey) (map[ObjectKey]ObjectStatus, error) {
 	if strings.TrimSpace(cfg.ServerName) == "" {
 		return nil, fmt.Errorf("finsql: servername is required for SQL object status query")
 	}
@@ -205,5 +220,5 @@ func QueryObjectStatuses(ctx context.Context, cfg config.FinsqlConfig) (map[Obje
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return queryObjectStatusesPlatform(ctx, cfg)
+	return queryObjectStatusesPlatform(ctx, cfg, key)
 }

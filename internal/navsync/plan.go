@@ -68,6 +68,9 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	if r.Mode == ExportByID && len(r.Keys) == 0 {
 		return p, s.fail("INVALID_REQUEST")
 	}
+	if (r.Mode == Backup) != validID(r.BackupID) || (r.Mode != Backup && r.BackupID != "") {
+		return p, s.fail("INVALID_REQUEST")
+	}
 	for _, keys := range [][]key{r.Keys, r.Resolve} {
 		seen := map[key]bool{}
 		for _, k := range keys {
@@ -76,6 +79,9 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			}
 			seen[k] = true
 		}
+	}
+	if !slices.Contains([]string{Import, Restore, Switch, Export, Changed, Compare, ExportByID, Compile, Backup}, r.Mode) {
+		return p, s.fail("INVALID_REQUEST")
 	}
 	if r.Mode != Compare && permission(r.Mode) >= WriteAccess && s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges() != "yes" && !list {
 		return p, s.fail("INVALID_CONFIG")
@@ -198,7 +204,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			a.Path = filepath.ToSlash(filepath.Join(s.opts.Config.NavSync.EffectiveExportDir(), filename))
 		}
 		switch {
-		case meta.Locked:
+		case meta.Locked && r.Mode != Compare:
 			a.Code = "OBJECT_LOCKED"
 		case action == "restore" && g.Base[k].Path == "" && r.Mode != Backup:
 			a.Code = "NO_BASE_OBJECT"
@@ -223,7 +229,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 		if a.Code != "" {
 			a.Message = s.message(a.Code)
 		}
-		if !a.Selected && a.Code != "MATCH" && (r.Mode == Switch || len(r.Keys) > 0) {
+		if !a.Selected && (a.Code != "MATCH" || a.Resolvable) && (r.Mode == Switch || len(r.Keys) > 0) {
 			blocked = true
 		}
 		p.Actions = append(p.Actions, a)
@@ -347,12 +353,16 @@ func (s *Service) inspect(ctx context.Context, p *prepared, a *Action, exists bo
 			a.Code = "MATCH"
 			return nil
 		}
-		if file.Path == "" && prev.File == "" {
+		if file.Path == "" && prev.File == "" && g.Base[k].Path == "" {
 			a.Code = "NEW_OBJECT"
 			a.Selected = true
 		}
-		if a.Code == "DB_CHANGED" && file.Path != "" {
+		if a.Code == "DB_CHANGED" && file.Path != "" && rec.Source != "restore" && rec.Worktree == g.Root && rec.Branch == g.Branch {
 			a.Selected = true
+		}
+		if r.Mode == Changed && !known {
+			a.Code = "UNKNOWN_HISTORY"
+			a.Selected = false
 		}
 		if r.Mode == Changed && known && rec.DBHash == a.DBHash {
 			a.Code = "MATCH"

@@ -31,7 +31,7 @@ func (s *Service) Apply(ctx context.Context, token string) (Result, error) {
 			prior.Status = "needsReview"
 		}
 		return prior, nil
-	} else if !os.IsNotExist(storageErr(s.store.path("operations", token))) {
+	} else if e, ok := err.(*Error); !ok || e.Code != "NOT_FOUND" {
 		return Result{}, err
 	}
 	if s.opts.Authorize == nil || !s.opts.Authorize(old) {
@@ -59,8 +59,6 @@ func (s *Service) Apply(ctx context.Context, token string) (Result, error) {
 	}
 	return s.execute(ctx, &p)
 }
-
-func storageErr(path string) error { _, err := os.Stat(path); return err }
 
 func (s *Service) recover(st *state) error {
 	path := s.store.path("operations", st.Active)
@@ -106,11 +104,10 @@ func (s *Service) checkFile(p *prepared, a Action) error {
 }
 
 func (s *Service) checkDB(ctx context.Context, a Action) error {
-	db, err := s.db.Statuses(ctx)
+	meta, ok, err := s.one(ctx, a.Key)
 	if err != nil {
 		return s.fail("DB_UNAVAILABLE")
 	}
-	meta, ok := db[a.Key]
 	if ok != (a.RowVersion != "") || meta.RowVersion != a.RowVersion || meta.Locked {
 		return s.fail("PLAN_STALE")
 	}
@@ -201,11 +198,11 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 				s.reject(step, s.fail("IMPORT_FAILED"))
 			} else {
 				step.Import = "ok"
-				db, err := s.db.Statuses(ctx)
-				if err != nil || db[a.Key].RowVersion == "" {
+				meta, _, err := s.one(ctx, a.Key)
+				if err != nil || meta.RowVersion == "" {
 					s.reject(step, s.fail("VERIFY_FAILED"))
 				} else {
-					actions[i].RowVersion = db[a.Key].RowVersion
+					actions[i].RowVersion = meta.RowVersion
 				}
 			}
 		}
@@ -298,6 +295,15 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 	}
 	t := s.now().UTC()
 	result.Finished = &t
+	switch p.Request.Mode {
+	case Import, Restore, Switch:
+		p.state.Partial = result.Failed != 0 || len(p.Actions) < len(p.git.Changed)
+		for _, action := range p.Actions {
+			if !action.Selected && action.Code != "MATCH" {
+				p.state.Partial = true
+			}
+		}
+	}
 	// Persist facts first. A crash before the final journal entry leaves Active set.
 	if s.store.save(&p.state) != nil {
 		return result, s.fail("STORAGE_ERROR")

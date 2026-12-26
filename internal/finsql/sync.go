@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -117,6 +118,10 @@ func (r *Runner) prepareSnapshot(text string, key ObjectKey, modified bool) (sna
 	}
 	if !utf8.ValidString(text) {
 		return snapshot{}, fmt.Errorf("finsql: snapshot %s %d is not valid UTF-8", canonKey.Type, canonKey.ID)
+	}
+	// Never let an additional object bypass the approved Type/ID selection.
+	if len(exportHeaderRe.FindAllStringIndex(strings.TrimPrefix(text, "\uFEFF"), 2)) > 1 {
+		return snapshot{}, fmt.Errorf("finsql: expected a single NAV object")
 	}
 	obj, err := objectfile.Parse([]byte(text))
 	if err != nil {

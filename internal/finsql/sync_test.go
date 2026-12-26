@@ -301,6 +301,7 @@ func TestSnapshotRejectsInvalidInputWithoutSideEffects(t *testing.T) {
 		wantErr  string
 		wantSync bool
 	}{
+		{name: "second_object", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: okText + "\r\n" + snapshotObjectText(50101, "Other"), wantErr: "single NAV object"},
 		{name: "wrong_id", key: ObjectKey{Type: "Codeunit", ID: 50101}, text: okText, wantErr: "does not match key"},
 		{name: "wrong_type", key: ObjectKey{Type: "Table", ID: 50100}, text: okText, wantErr: "does not match key"},
 		{name: "zero_id", key: ObjectKey{Type: "Codeunit", ID: 0}, text: okText, wantErr: "must be > 0"},

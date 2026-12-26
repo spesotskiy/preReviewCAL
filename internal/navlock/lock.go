@@ -62,10 +62,15 @@ func DataDir() (string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("navlock: create data dir: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("navlock: secure data dir: %w", err)
-	}
 	return dir, nil
+}
+
+// Profile maps SQL server aliases only for coordination, never for a connection.
+func Profile(f config.FinsqlConfig, sync config.NavSyncConfig) config.FinsqlConfig {
+	if sync.DatabaseAlias != "" {
+		f.ServerName = sync.DatabaseAlias
+	}
+	return f
 }
 
 // DatabaseID returns a stable lowercase hex identifier of the configured NAV

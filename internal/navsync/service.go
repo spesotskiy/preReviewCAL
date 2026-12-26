@@ -22,6 +22,15 @@ func (d liveDB) Statuses(ctx context.Context) (map[finsql.ObjectKey]finsql.Objec
 	return finsql.QueryObjectStatuses(ctx, d.Config())
 }
 
+func (s *Service) one(ctx context.Context, k key) (finsql.ObjectStatus, bool, error) {
+	if live, ok := s.db.(liveDB); ok {
+		return finsql.QueryOneStatus(ctx, live.Config(), k)
+	}
+	db, err := s.db.Statuses(ctx)
+	meta, ok := db[k]
+	return meta, ok, err
+}
+
 type Service struct {
 	opts       Options
 	db         database
@@ -57,15 +66,11 @@ func New(opts Options) (*Service, error) {
 		return nil, s.fail("INVALID_GIT")
 	}
 	s.opts.Workspace = root
-	dir, err := navlock.DataDir()
+	s.store, err = deploymentStore(cfg)
 	if err != nil {
 		return nil, s.fail("STORAGE_ERROR")
 	}
-	s.lockConfig = f
-	if cfg.NavSync.DatabaseAlias != "" {
-		s.lockConfig.ServerName = cfg.NavSync.DatabaseAlias
-	}
-	s.store = store{filepath.Join(dir, navlock.DatabaseID(s.lockConfig))}
+	s.lockConfig = navlock.Profile(f, cfg.NavSync)
 	// Keep finsql's transient navcommandresult.txt out of the worktree.
 	if err = os.MkdirAll(s.store.dir, 0700); err != nil {
 		return nil, s.fail("STORAGE_ERROR")
@@ -119,12 +124,18 @@ func (s *Service) status(g GitSnapshot, st state, ref string) Status {
 	if ref == "" {
 		ref = s.opts.Config.NavSync.EffectiveBaseRef()
 	}
+	branch := branchLabel(g.CommonDir, st, ref)
+	f := s.opts.Config.Finsql
+	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: ref, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+}
+
+func branchLabel(common string, st state, ref string) string {
 	branch := ""
-	if st.Active != "" {
+	if st.Active != "" || st.Partial {
 		branch = "mixed"
 	}
 	for _, r := range st.Objects {
-		if r.Repository != g.CommonDir || r.Branch == "" || r.Source == "uncertain" {
+		if r.Repository != common || r.Branch == "" || r.Source == "uncertain" {
 			branch = "mixed"
 			break
 		}
@@ -146,8 +157,7 @@ func (s *Service) status(g GitSnapshot, st state, ref string) Status {
 			branch = ref
 		}
 	}
-	f := s.opts.Config.Finsql
-	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: ref, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+	return branch
 }
 
 func (s *Service) Status(ctx context.Context) (Status, error) {

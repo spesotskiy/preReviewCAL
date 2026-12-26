@@ -204,7 +204,7 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 	ctx := context.Background()
 	succeed := func(data any, text string, exit int) int {
 		if jsonMode {
-			if err := navEncode(stdout, navEnvelope{SchemaVersion: 1, Command: sub, OK: true, Data: data}); err != nil {
+			if err := navEncode(stdout, navEnvelope{SchemaVersion: 1, Command: sub, OK: exit == 0, Data: data}); err != nil {
 				fmt.Fprintln(stderr, err)
 				return 1
 			}
@@ -649,17 +649,35 @@ func navStatusText(lang string, s navsync.Status) string {
 
 func navPlanText(lang string, p navsync.Plan) string {
 	var b strings.Builder
+	b.WriteString(navStatusText(lang, p.Status))
 	fmt.Fprintf(&b, "%s\n", i18n.Format(lang, i18n.UINavCLIPlanLine, p.PlanID, p.Request.Mode, p.CanApply, len(p.Actions)))
 	for _, a := range p.Actions {
 		fmt.Fprintf(&b, "%s\n", i18n.Format(lang, i18n.UINavCLIActionLine,
 			a.Key.Type, a.Key.ID, a.Name, a.Action, a.Code, a.Selected, a.Path))
+		if a.Modified != nil {
+			fmt.Fprintf(&b, "    Modified=%t\n", *a.Modified)
+		}
+		if a.Compile {
+			fmt.Fprintf(&b, "    compile=true synchronizeschemachanges=%s\n", a.SchemaSync)
+		}
+		if a.Message != "" {
+			fmt.Fprintf(&b, "    %s\n", a.Message)
+		}
 	}
 	return b.String()
 }
 
 func navOperationText(lang string, r navsync.Result) string {
-	return i18n.Format(lang, i18n.UINavCLIOperationLine,
-		r.OperationID, r.PlanID, r.Status, r.Succeeded, r.Failed) + "\n"
+	var b strings.Builder
+	fmt.Fprintln(&b, i18n.Format(lang, i18n.UINavCLIOperationLine,
+		r.OperationID, r.PlanID, r.Status, r.Succeeded, r.Failed))
+	for _, step := range r.Steps {
+		fmt.Fprintf(&b, "  %s %s %s %s\n", navFormatKey(step.Key), step.Action, step.Code, step.Message)
+		for _, d := range step.Diagnostics {
+			fmt.Fprintf(&b, "    %s %s %s\n", d.Severity, d.Procedure, d.Message)
+		}
+	}
+	return b.String()
 }
 
 func navDiffText(d navsync.Diff) string {
