@@ -72,6 +72,9 @@ func (s *Server) handleDidChange(_ context.Context, params json.RawMessage) erro
 		s.runTier1(ctx, key, snap, gen)
 	})
 	s.onWorkspaceOverlayChanged(key, snap, false)
+	if s.finsql != nil {
+		s.finsql.OnDidChange(snap)
+	}
 	if s.navStatus != nil {
 		s.navStatus.OnDidChange(snap)
 	}
@@ -136,6 +139,9 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	s.analysisMu.Unlock()
 	s.dropIncrementalCache(key)
 	s.onWorkspaceOverlayClosed(key)
+	if s.finsql != nil {
+		s.finsql.OnDidClose(key)
+	}
 	if s.navStatus != nil {
 		s.navStatus.OnDidClose(key)
 	}

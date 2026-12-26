@@ -3,12 +3,15 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -481,4 +484,510 @@ func TestFinsqlCompileOnSaveCancelsPreviousAndReportsProgress(t *testing.T) {
 	if _, err := ctrl.CompileURI(snap.URI); err == nil {
 		t.Fatal("CompileURI after Stop must fail")
 	}
+}
+
+const finsqlAutoExportRowVersion = "0000000000000050"
+
+// finsqlAutoExportEdited is the export of finsqlTestObject after NAV rewrote a
+// line: the same object with different normalized text.
+var finsqlAutoExportEdited = strings.Replace(finsqlTestObject, "MESSAGE('Привет');", "MESSAGE('Hello');", 1)
+
+// finsqlAutoExportVolatile differs from finsqlTestObject only in fields that
+// NormalizedObjectHash ignores.
+var finsqlAutoExportVolatile = strings.NewReplacer(
+	"Date=01.01.25;", "Date=05.05.26;",
+	"Time=01:02:03;", "Time=09:09:09;",
+	"Modified=Yes;", "Modified=No;",
+).Replace(finsqlTestObject)
+
+func finsqlAutoExportQuery(_ context.Context, _ config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+	return map[finsql.ObjectKey]finsql.ObjectStatus{
+		{Type: "Codeunit", ID: 50100}: {
+			Type:       "Codeunit",
+			ID:         50100,
+			Compiled:   true,
+			RowVersion: finsqlAutoExportRowVersion,
+		},
+	}, nil
+}
+
+type manualClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (m *manualClock) Now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.now
+}
+
+func (m *manualClock) Advance(d time.Duration) {
+	m.mu.Lock()
+	m.now = m.now.Add(d)
+	m.mu.Unlock()
+}
+
+// autoExportFixture runs compileOnSave for one open NAV object against the fake
+// finsql. Its exportobjects calls return exported (or exportErr) after onExport
+// has run, and count in exports.
+type autoExportFixture struct {
+	t         *testing.T
+	srv       *Server
+	clock     *manualClock
+	path      string
+	uri       string
+	exports   atomic.Int32
+	exported  string
+	exportErr error
+	onExport  func(f *autoExportFixture)
+}
+
+func newAutoExportFixture(t *testing.T, compileOnSave bool, saved string, scenario finsqlFakeScenario) *autoExportFixture {
+	t.Helper()
+	fake := buildFakeFinsql(t)
+	root := t.TempDir()
+	scenarioPath := filepath.Join(root, "scenario.json")
+	writeFinsqlScenario(t, scenarioPath, scenario)
+	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+
+	fin := configuredTestFinsql()
+	fin.CompileOnSave = compileOnSave
+	srv := newFinsqlTestServer(t, root, fin)
+	t.Cleanup(srv.finsql.Stop)
+	t.Cleanup(srv.navStatus.Stop)
+
+	f := &autoExportFixture{
+		t:        t,
+		srv:      srv,
+		clock:    &manualClock{now: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)},
+		path:     filepath.Join(root, "Codeunit50100.txt"),
+		exported: finsqlAutoExportEdited,
+	}
+	f.uri = PathToFileURI(f.path)
+	srv.finsql.SetClock(f.clock.Now)
+	srv.navStatus.SetQueryFunc(finsqlAutoExportQuery)
+	srv.navStatus.SetExportFunc(func(_ context.Context, _ config.FinsqlConfig, _, _, _ string, _ int) (string, error) {
+		f.exports.Add(1)
+		if f.onExport != nil {
+			f.onExport(f)
+		}
+		if f.exportErr != nil {
+			return "", f.exportErr
+		}
+		return f.exported, nil
+	})
+	openFinsqlDoc(t, srv, f.path, saved)
+	return f
+}
+
+func (f *autoExportFixture) diskText() string {
+	f.t.Helper()
+	data, err := os.ReadFile(f.path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (f *autoExportFixture) writeDisk(text string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.path, []byte(text), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// change applies a full-text didChange, as the editor does after a reload or edit.
+func (f *autoExportFixture) change(version int, text string) {
+	f.t.Helper()
+	params := DidChangeTextDocumentParams{
+		TextDocument: VersionedTextDocumentIdentifier{URI: f.uri, Version: version},
+		ContentChanges: []TextDocumentContentChangeEvent{{
+			Text: text,
+		}},
+	}
+	if err := f.srv.handleDidChange(context.Background(), mustJSON(f.t, params)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// save sends didSave for the current buffer; the editor writes the file first.
+func (f *autoExportFixture) save() {
+	f.t.Helper()
+	params := DidSaveTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: f.uri}}
+	if err := f.srv.handleDidSave(context.Background(), mustJSON(f.t, params)); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// settle waits until every compilation and status task started so far is done.
+// Compilations are awaited through compiles because the result watcher, which
+// the server starts from its document handlers, never exits before Stop.
+func (f *autoExportFixture) settle() {
+	f.srv.finsql.compiles.Wait()
+	f.srv.navStatus.WaitIdle()
+}
+
+func (f *autoExportFixture) syncState() string {
+	n, ok := f.srv.navStatus.CachedStatus(f.uri)
+	if !ok {
+		return ""
+	}
+	return n.SyncState
+}
+
+func TestFinsqlAutoExportOverwritesDiskAfterCompileOnSave(t *testing.T) {
+	fake := buildFakeFinsql(t)
+	root := t.TempDir()
+	scenarioPath := filepath.Join(root, "scenario.json")
+	writeFinsqlScenario(t, scenarioPath, finsqlFakeScenario{})
+	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+
+	path := filepath.Join(root, "Codeunit50100.txt")
+	uri := PathToFileURI(path)
+	if err := os.WriteFile(path, []byte(finsqlTestObject), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fin := configuredTestFinsql()
+	fin.CompileOnSave = true
+	var exports atomic.Int32
+	c, srv := startNavTestServer(t, root, fin, func(s *Server) {
+		s.navStatus.SetQueryFunc(finsqlAutoExportQuery)
+		s.navStatus.SetExportFunc(func(_ context.Context, _ config.FinsqlConfig, _, _, _ string, _ int) (string, error) {
+			exports.Add(1)
+			return finsqlAutoExportEdited, nil
+		})
+	})
+	initNavTestClient(t, c, root, false)
+	sendDidOpen(t, c, uri, finsqlTestObject)
+	c.notify("textDocument/didSave", DidSaveTextDocumentParams{TextDocument: TextDocumentIdentifier{URI: uri}})
+
+	_, seen := waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+		return CanonicalURI(n.URI) == CanonicalURI(uri) && n.SyncState == "match"
+	})
+	for _, m := range seen {
+		if m.Method != NotificationNavObjectStatus {
+			continue
+		}
+		var n NavObjectStatusNotification
+		if err := json.Unmarshal(m.Params, &n); err != nil {
+			t.Fatal(err)
+		}
+		if CanonicalURI(n.URI) == CanonicalURI(uri) && n.SyncState == "diff" {
+			t.Fatalf("status showed diff before match: %+v", n)
+		}
+	}
+	// The "match" status is published after the export and the write, so the
+	// status tasks are the only remaining work. finsql.wg is not awaited here:
+	// initialize starts the result watcher, which runs until shutdown.
+	srv.navStatus.WaitIdle()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != finsqlAutoExportEdited {
+		t.Fatalf("disk after auto-export = %q, want the exported text", data)
+	}
+	snap, ok := srv.Documents().Get(uri)
+	if !ok || snap.savedText != finsqlAutoExportEdited {
+		t.Fatalf("saved text baseline = %q (open %v), want the exported text", snap.savedText, ok)
+	}
+	if got := exports.Load(); got != 1 {
+		t.Fatalf("exportobjects calls = %d, want 1", got)
+	}
+	dbHash, err := finsql.NormalizedObjectHash(finsqlAutoExportEdited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := navHashKey{dbKey: navDBKey(fin), objType: "Codeunit", objID: 50100, rowVersion: finsqlAutoExportRowVersion}
+	srv.navStatus.mu.Lock()
+	cached := srv.navStatus.hashes[key]
+	srv.navStatus.mu.Unlock()
+	if cached != dbHash {
+		t.Fatalf("cached export hash = %q, want %q", cached, dbHash)
+	}
+	if n, ok := srv.navStatus.CachedStatus(uri); !ok || n.SyncState != "match" {
+		t.Fatalf("final status = %+v (found %v), want match", n, ok)
+	}
+	shutdownNavTestClient(t, c)
+}
+
+func TestFinsqlAutoExportKeepsDiskWhenOnlyVolatileFieldsDiffer(t *testing.T) {
+	if !finsqlSameHash(t, finsqlTestObject, finsqlAutoExportVolatile) {
+		t.Fatal("fixture precondition: volatile export must have the same normalized hash")
+	}
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+	f.exported = finsqlAutoExportVolatile
+	past := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(f.path, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	f.save()
+	f.settle()
+
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("disk was rewritten although hashes match:\n%s", got)
+	}
+	info, err := os.Stat(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("file mtime = %v, want untouched %v", info.ModTime(), past)
+	}
+	if got := f.exports.Load(); got != 1 {
+		t.Fatalf("exportobjects calls = %d, want 1", got)
+	}
+	if got := f.syncState(); got != "match" {
+		t.Fatalf("SyncState = %q, want match", got)
+	}
+}
+
+func TestFinsqlAutoExportSkippedWhenCompileFails(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{
+		CompileLogPath:       finsqlFixture(t, "enu_compile_error.log"),
+		CompileNavResultPath: finsqlFixture(t, "navcommandresult_failure_enu.txt"),
+	})
+
+	f.save()
+	f.settle()
+
+	if got := f.exports.Load(); got != 0 {
+		t.Fatalf("exportobjects calls after failed compile = %d, want 0", got)
+	}
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("disk changed after failed compile:\n%s", got)
+	}
+	if got := f.srv.finsql.DiagnosticsForURI(f.uri); len(got) == 0 {
+		t.Fatal("failed compile must keep its finsql diagnostics")
+	}
+}
+
+func TestFinsqlManualCompileNeverOverwritesDisk(t *testing.T) {
+	cases := []struct {
+		name          string
+		compileOnSave bool
+		viaCommand    bool
+	}{
+		{"command with compileOnSave disabled", false, true},
+		{"CompileURI with compileOnSave disabled", false, false},
+		{"command with compileOnSave enabled", true, true},
+		{"CompileURI with compileOnSave enabled", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAutoExportFixture(t, tc.compileOnSave, finsqlTestObject, finsqlFakeScenario{})
+			if tc.viaCommand {
+				if _, err := f.srv.finsql.HandleExecuteCommand(context.Background(), executeFinsqlParams(t, CommandFinsqlCompile, f.uri)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				out, err := f.srv.finsql.CompileURI(f.uri)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res, ok := <-out; !ok || !res.OK {
+					t.Fatalf("manual compile result = %+v (open %v), want OK", res, ok)
+				}
+			}
+			f.settle()
+
+			if got := f.diskText(); got != finsqlTestObject {
+				t.Fatalf("manual compile overwrote disk:\n%s", got)
+			}
+			if got := f.exports.Load(); got != 0 {
+				t.Fatalf("manual compile exported %d times, want 0", got)
+			}
+		})
+	}
+}
+
+func TestFinsqlLoadResultFileNeverOverwritesDisk(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+	compileDir := filepath.Join(filepath.Dir(f.path), ".prereviewcal", "compile")
+	resultPath, err := finsql.WriteResult(compileDir, finsql.Result{
+		ObjectType:    "Codeunit",
+		ObjectID:      50100,
+		FilePath:      f.path,
+		OK:            true,
+		CommandResult: "The command completed successfully.",
+		Diagnostics:   []finsql.Diagnostic{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f.srv.finsql.LoadResultFile(resultPath)
+	f.settle()
+
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("external result overwrote disk:\n%s", got)
+	}
+	if got := f.exports.Load(); got != 0 {
+		t.Fatalf("external result exported %d times, want 0", got)
+	}
+}
+
+func TestFinsqlAutoExportSkippedOnConcurrentEditorChange(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+	// The edit must change the normalized text, or the export would be skipped
+	// by the hash comparison alone.
+	edited := strings.Replace(finsqlTestObject, "MESSAGE('Привет');", "MESSAGE('Ciao');", 1)
+	f.onExport = func(f *autoExportFixture) {
+		if _, err := f.srv.Documents().Change(f.uri, 2, []TextDocumentContentChangeEvent{{Text: edited}}, PositionEncodingUTF16); err != nil {
+			f.t.Errorf("editor change during export: %v", err)
+		}
+	}
+
+	f.save()
+	f.settle()
+
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("export overwrote disk while the buffer changed:\n%s", got)
+	}
+	if got := f.exports.Load(); got != 1 {
+		t.Fatalf("exportobjects calls = %d, want 1", got)
+	}
+	if snap, _ := f.srv.Documents().Get(f.uri); snap.Text != edited {
+		t.Fatalf("buffer = %q, want the editor's change", snap.Text)
+	}
+}
+
+func TestFinsqlAutoExportSkippedOnConcurrentDiskChange(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+	const external = "external edit on disk\n"
+	f.onExport = func(f *autoExportFixture) {
+		if err := os.WriteFile(f.path, []byte(external), 0o644); err != nil {
+			f.t.Errorf("external disk edit: %v", err)
+		}
+	}
+
+	f.save()
+	f.settle()
+
+	if got := f.diskText(); got != external {
+		t.Fatalf("export overwrote a concurrent disk edit: %q", got)
+	}
+	if got := f.exports.Load(); got != 1 {
+		t.Fatalf("exportobjects calls = %d, want 1", got)
+	}
+}
+
+func TestFinsqlAutoExportErrorKeepsCompileResult(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+	f.exportErr = errors.New("exportobjects failed")
+
+	f.save()
+	f.settle()
+
+	if got := f.exports.Load(); got != 1 {
+		t.Fatalf("exportobjects calls = %d, want 1", got)
+	}
+	if got := f.srv.finsql.DiagnosticsForURI(f.uri); len(got) != 0 {
+		t.Fatalf("export failure published finsql diagnostics: %+v", got)
+	}
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("export failure changed disk:\n%s", got)
+	}
+}
+
+func TestFinsqlAutoExportEchoSaveLoopGuard(t *testing.T) {
+	t.Run("echo within window is suppressed once", func(t *testing.T) {
+		f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+		f.save()
+		f.settle()
+		if got := f.diskText(); got != finsqlAutoExportEdited {
+			t.Fatalf("auto-export did not write the export: %q", got)
+		}
+
+		f.change(2, finsqlAutoExportEdited)
+		f.save()
+		f.settle()
+		if got := f.exports.Load(); got != 1 {
+			t.Fatalf("echo didSave compiled again: exportobjects calls = %d, want 1", got)
+		}
+
+		f.save()
+		f.settle()
+		if got := f.exports.Load(); got != 2 {
+			t.Fatalf("second save of the same text: exportobjects calls = %d, want 2 (echo is one-shot)", got)
+		}
+	})
+
+	t.Run("echo after window compiles", func(t *testing.T) {
+		f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+		f.save()
+		f.settle()
+
+		f.clock.Advance(DefaultFinsqlAutoExportEchoWindow + time.Second)
+		f.change(2, finsqlAutoExportEdited)
+		f.save()
+		f.settle()
+		if got := f.exports.Load(); got != 2 {
+			t.Fatalf("echo after the window: exportobjects calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestFinsqlAutoExportOscillationBreaker(t *testing.T) {
+	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
+
+	// Save #1 compiles T_A, NAV exports T_B and the file is rewritten to T_B.
+	f.save()
+	f.settle()
+	if got := f.diskText(); got != finsqlAutoExportEdited {
+		t.Fatalf("save #1 disk = %q, want T_B", got)
+	}
+
+	// The editor reloads T_B, then a formatter reverts the file to T_A.
+	f.change(2, finsqlAutoExportEdited)
+	f.writeDisk(finsqlTestObject)
+	f.change(3, finsqlTestObject)
+	f.save()
+	f.settle()
+
+	if got := f.exports.Load(); got != 2 {
+		t.Fatalf("save #2 exportobjects calls = %d, want 2", got)
+	}
+	if got := f.diskText(); got != finsqlTestObject {
+		t.Fatalf("oscillation breaker wrote disk: %q, want T_A", got)
+	}
+	if got := f.syncState(); got != "diff" {
+		t.Fatalf("SyncState after oscillation = %q, want diff", got)
+	}
+
+	// A genuinely new edit clears the guard, so the next save exports again.
+	// Trailing blank lines are normalized away, so the edit changes a code line.
+	distinct := strings.Replace(finsqlTestObject, "MESSAGE('Привет');", "MESSAGE('Ciao');", 1)
+	f.writeDisk(distinct)
+	f.change(4, distinct)
+	f.save()
+	f.settle()
+
+	if got := f.exports.Load(); got != 3 {
+		t.Fatalf("save #3 exportobjects calls = %d, want 3", got)
+	}
+	if got := f.diskText(); got != finsqlAutoExportEdited {
+		t.Fatalf("auto-export after distinct edit disk = %q, want T_B", got)
+	}
+	if got := f.syncState(); got != "match" {
+		t.Fatalf("SyncState after distinct-edit auto-export = %q, want match", got)
+	}
+}
+
+func finsqlSameHash(t *testing.T, a, b string) bool {
+	t.Helper()
+	ha, err := finsql.NormalizedObjectHash(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, err := finsql.NormalizedObjectHash(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ha == hb
 }

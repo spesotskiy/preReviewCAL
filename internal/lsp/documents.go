@@ -178,6 +178,21 @@ func (s *DocumentStore) Save(uri string, text *string) (DocumentSnapshot, bool) 
 	return doc.snapshot(), true
 }
 
+// MarkSavedText replaces the saved baseline of the document at uri with
+// newSavedText, but only while the document still has expectedVersion and
+// expectedText. It reports whether the baseline was replaced.
+func (s *DocumentStore) MarkSavedText(uri string, expectedVersion int, expectedText, newSavedText string) bool {
+	key := CanonicalURI(uri)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, ok := s.docs[key]
+	if !ok || doc.version != expectedVersion || doc.text != expectedText {
+		return false
+	}
+	doc.savedText = newSavedText
+	return true
+}
+
 // Close removes the document at uri and reports whether it was open.
 func (s *DocumentStore) Close(uri string) bool {
 	key := CanonicalURI(uri)

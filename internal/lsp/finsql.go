@@ -29,6 +29,10 @@ const CodeActionKindFinsqlCompile = "source.compile.prereviewcal"
 // caller passes a non-positive interval.
 const DefaultFinsqlWatchInterval = 500 * time.Millisecond
 
+// DefaultFinsqlAutoExportEchoWindow is how long after an auto-export write a
+// didSave that echoes the written text is ignored.
+const DefaultFinsqlAutoExportEchoWindow = 5 * time.Second
+
 const (
 	finsqlCompileTitle = "Compile in NAV"
 	finsqlSource       = "finsql"
@@ -107,6 +111,9 @@ type FinsqlController struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+	// compiles tracks only the compilation goroutines, so tests can wait for
+	// them while the result watcher keeps running.
+	compiles sync.WaitGroup
 	// opSem serializes finsql operations because NAV locks the database.
 	opSem chan struct{}
 	// pubMu orders result application and publication across compilations
@@ -121,11 +128,36 @@ type FinsqlController struct {
 	seen        map[string]fileSignature
 	watchCancel context.CancelFunc
 	progressSeq int
+	// now and echoWindow drive the echo suppression of autoExportGuards.
+	now        func() time.Time
+	echoWindow time.Duration
+	// autoExportGuards holds, per document URI, the state of the last
+	// auto-export write. It breaks save/compile/export loops.
+	autoExportGuards map[string]autoExportGuard
 }
 
 type finsqlRun struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// autoExportGuard records one auto-export write of a document. sourceHash is
+// the normalized saved text and exportedHash the normalized text written to
+// disk. echoPending allows one didSave that echoes exportedHash within
+// echoWindow after wroteAt.
+type autoExportGuard struct {
+	sourceHash   string
+	exportedHash string
+	wroteAt      time.Time
+	echoPending  bool
+}
+
+// finsqlCompileEnv is the configuration of one compilation, reused by the
+// export that follows a compileOnSave.
+type finsqlCompileEnv struct {
+	cfg     config.FinsqlConfig
+	lang    string
+	baseDir string
 }
 
 type fileSignature struct {
@@ -142,16 +174,30 @@ func signatureOf(info os.FileInfo) fileSignature {
 func NewFinsqlController(srv *Server, onDiagnostics func(uri string, diags []LSPDiagnostic)) *FinsqlController {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &FinsqlController{
-		srv:           srv,
-		onDiagnostics: onDiagnostics,
-		ctx:           ctx,
-		cancel:        cancel,
-		opSem:         make(chan struct{}, 1),
-		runs:          make(map[string]*finsqlRun),
-		objectURI:     make(map[string]string),
-		diags:         make(map[string][]LSPDiagnostic),
-		seen:          make(map[string]fileSignature),
+		srv:              srv,
+		onDiagnostics:    onDiagnostics,
+		ctx:              ctx,
+		cancel:           cancel,
+		opSem:            make(chan struct{}, 1),
+		runs:             make(map[string]*finsqlRun),
+		objectURI:        make(map[string]string),
+		diags:            make(map[string][]LSPDiagnostic),
+		seen:             make(map[string]fileSignature),
+		now:              time.Now,
+		echoWindow:       DefaultFinsqlAutoExportEchoWindow,
+		autoExportGuards: make(map[string]autoExportGuard),
 	}
+}
+
+// SetClock overrides the clock of the auto-export echo window (for tests).
+func (c *FinsqlController) SetClock(now func() time.Time) {
+	c.mu.Lock()
+	if now == nil {
+		c.now = time.Now
+	} else {
+		c.now = now
+	}
+	c.mu.Unlock()
 }
 
 // HandleExecuteCommand handles workspace/executeCommand. The argument of
@@ -193,7 +239,8 @@ func finsqlCommandURI(args []json.RawMessage) (string, error) {
 }
 
 // OnDidSave queues a compilation of the saved document when
-// finsql.compileOnSave is enabled and the document is a NAV object.
+// finsql.compileOnSave is enabled and the document is a NAV object. A save that
+// only echoes the text of the last auto-export is not compiled again.
 func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
 	loaded, err := c.srv.ResolveConfig(snap.Path)
 	if err != nil {
@@ -206,7 +253,11 @@ func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
 	if _, _, ok := parseFinsqlHeader(snap.Text); !ok {
 		return
 	}
-	if _, err := c.CompileURI(snap.URI); err != nil {
+	if c.consumeAutoExportEcho(snap) {
+		c.srv.log.Debug("lsp finsql compile on save skipped for auto-export echo", "uri", snap.URI)
+		return
+	}
+	if _, err := c.startCompile(snap, true); err != nil {
 		c.srv.log.Debug("lsp finsql compile on save skipped", "uri", snap.URI, "err", err)
 	}
 }
@@ -220,9 +271,15 @@ func (c *FinsqlController) CompileURI(uri string) (<-chan finsql.Result, error) 
 	if !ok {
 		return nil, &ResponseError{Code: CodeInvalidParams, Message: "document is not open: " + uri}
 	}
+	return c.startCompile(snap, false)
+}
+
+// startCompile queues a compilation of snap. Only compilations started by a
+// save (fromSave) may write the export back to disk.
+func (c *FinsqlController) startCompile(snap DocumentSnapshot, fromSave bool) (<-chan finsql.Result, error) {
 	objType, objID, ok := parseFinsqlHeader(snap.Text)
 	if !ok {
-		return nil, &ResponseError{Code: CodeInvalidParams, Message: "document has no valid OBJECT header: " + uri}
+		return nil, &ResponseError{Code: CodeInvalidParams, Message: "document has no valid OBJECT header: " + snap.URI}
 	}
 	key := finsqlObjectKey(objType, objID)
 	out := make(chan finsql.Result, 1)
@@ -238,6 +295,7 @@ func (c *FinsqlController) CompileURI(uri string) (<-chan finsql.Result, error) 
 	c.runs[key] = run
 	c.objectURI[key] = CanonicalURI(snap.URI)
 	c.wg.Add(1)
+	c.compiles.Add(1)
 	c.mu.Unlock()
 
 	if prev != nil {
@@ -245,6 +303,7 @@ func (c *FinsqlController) CompileURI(uri string) (<-chan finsql.Result, error) 
 	}
 	go func() {
 		defer c.wg.Done()
+		defer c.compiles.Done()
 		defer close(run.done)
 		defer close(out)
 		defer func() {
@@ -255,7 +314,7 @@ func (c *FinsqlController) CompileURI(uri string) (<-chan finsql.Result, error) 
 			c.mu.Unlock()
 			cancel()
 		}()
-		c.runCompile(ctx, prev, snap, objType, objID, out)
+		c.runCompile(ctx, prev, snap, objType, objID, fromSave, out)
 	}()
 	return out, nil
 }
@@ -283,8 +342,10 @@ func (c *FinsqlController) AcquireOpSem(ctx context.Context) (func(), error) {
 	}
 }
 
-// runCompile executes one queued compilation.
-func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap DocumentSnapshot, objType string, objID int, out chan<- finsql.Result) {
+// runCompile executes one queued compilation. fromSave marks a compileOnSave,
+// after which a successful compilation is exported and the export may replace
+// the saved file.
+func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap DocumentSnapshot, objType string, objID int, fromSave bool, out chan<- finsql.Result) {
 	if prev != nil {
 		select {
 		case <-prev.done:
@@ -301,7 +362,7 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 
 	progress := c.srv.BeginProgress(c.nextProgressToken(), finsqlCompileTitle, fmt.Sprintf("%s %d", objType, objID))
 	progress.Report("running finsql", nil)
-	res, err := c.compileDocument(ctx, snap, objType, objID)
+	res, env, err := c.compileDocument(ctx, snap, objType, objID)
 	if ctx.Err() != nil {
 		progress.End("cancelled")
 		return
@@ -313,6 +374,15 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 		progress.End("cancelled")
 		return
 	}
+	var post *navPostCompileExport
+	if fromSave && err == nil && res.OK && snap.Path != "" {
+		var cancelled bool
+		post, cancelled = c.exportAfterSave(ctx, progress, snap, env, objType, objID)
+		if cancelled {
+			progress.End("cancelled")
+			return
+		}
+	}
 	if res.OK {
 		progress.End("compiled")
 	} else {
@@ -320,14 +390,18 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 	}
 	out <- res
 	if c.srv != nil && c.srv.navStatus != nil {
-		c.srv.navStatus.OnFinsqlCompleted(snap.URI)
+		if post != nil {
+			c.srv.navStatus.OnFinsqlCompletedWithExport(snap.URI, post)
+		} else {
+			c.srv.navStatus.OnFinsqlCompleted(snap.URI)
+		}
 	}
 }
 
-func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, error) {
+func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, error) {
 	loaded, err := c.srv.ResolveConfig(snap.Path)
 	if err != nil {
-		return finsql.Result{}, fmt.Errorf("load configuration: %w", err)
+		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("load configuration: %w", err)
 	}
 	cfg := loaded.Config
 	if cfg == nil {
@@ -335,14 +409,14 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	}
 	baseDir := finsqlBaseDir(loaded.ConfigDir, c.srv.workspaceFolderForPathOrDefault(snap.Path), snap.Path)
 	if baseDir == "" {
-		return finsql.Result{}, errors.New("cannot determine the directory for finsql results")
+		return finsql.Result{}, finsqlCompileEnv{}, errors.New("cannot determine the directory for finsql results")
 	}
 	if snap.Path != "" && !cfg.FileNaming.IsObjectFile(snap.Path) {
-		return finsql.Result{}, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
+		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
 	}
 	source, cleanup, err := finsqlSourceFile(snap, objType, objID, cfg.FileNaming.Extension())
 	if err != nil {
-		return finsql.Result{}, err
+		return finsql.Result{}, finsqlCompileEnv{}, err
 	}
 	defer cleanup()
 
@@ -356,7 +430,8 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	if err == nil {
 		c.recordResultFile(finsql.ResultPath(resultDir, objType, objID))
 	}
-	return res, err
+	env := finsqlCompileEnv{cfg: cfg.Finsql, lang: cfg.LanguageValue(), baseDir: baseDir}
+	return res, env, err
 }
 
 func finsqlBaseDir(configDir, workspaceRoot, docPath string) string {
@@ -427,6 +502,171 @@ func (c *FinsqlController) publishDiagnostics(uri string, diags []LSPDiagnostic)
 	if c.onDiagnostics != nil {
 		c.onDiagnostics(uri, copyDiagnostics(diags))
 	}
+}
+
+// exportAfterSave runs exportobjects after a successful compileOnSave. When the
+// export differs from the saved text, it replaces the file at snap.Path with
+// the export, but only while the document and the file still hold snap.Text.
+// It returns the export for the NAV status controller, or nil when no export
+// was obtained. cancelled reports that ctx ended, in which case nothing is
+// written.
+func (c *FinsqlController) exportAfterSave(ctx context.Context, progress *Progress, snap DocumentSnapshot, env finsqlCompileEnv, objType string, objID int) (post *navPostCompileExport, cancelled bool) {
+	if !c.documentUnchanged(snap) {
+		return nil, false
+	}
+	objKey, ok := canonicalNavObjectKey(objType, objID)
+	if !ok {
+		return nil, false
+	}
+	progress.Report("syncing from NAV", nil)
+	exported, err := c.navExportFunc()(ctx, env.cfg, env.lang, env.baseDir, objType, objID)
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	if err != nil {
+		c.srv.log.Debug("lsp finsql auto-export failed", "uri", snap.URI, "err", err)
+		return nil, false
+	}
+	dbHash, err := finsql.NormalizedObjectHash(exported)
+	if err != nil {
+		c.srv.log.Debug("lsp finsql auto-export hash failed", "uri", snap.URI, "err", err)
+		return nil, false
+	}
+	repoHash, err := finsql.NormalizedObjectHash(snap.Text)
+	if err != nil {
+		c.srv.log.Debug("lsp finsql auto-export hash failed", "uri", snap.URI, "err", err)
+		return nil, false
+	}
+	post = &navPostCompileExport{objKey: objKey, dbHash: dbHash, compileSnap: snap}
+	if repoHash == dbHash {
+		return post, false
+	}
+	key := CanonicalURI(snap.URI)
+	if c.autoExportOscillating(key, repoHash, dbHash) {
+		c.srv.log.Debug("lsp finsql auto-export skipped by oscillation guard", "uri", snap.URI)
+		return post, false
+	}
+	if ctx.Err() != nil {
+		return nil, true
+	}
+	if !c.documentUnchanged(snap) || !savedFileMatches(snap) {
+		c.srv.log.Debug("lsp finsql auto-export skipped after concurrent edit", "uri", snap.URI)
+		return post, false
+	}
+	if err := writeFileAtomic(snap.Path, []byte(exported)); err != nil {
+		c.srv.log.Debug("lsp finsql auto-export write failed", "uri", snap.URI, "err", err)
+		return post, false
+	}
+	post.wroteToDisk = true
+	c.srv.Documents().MarkSavedText(snap.URI, snap.Version, snap.Text, exported)
+	c.recordAutoExportWrite(key, repoHash, dbHash)
+	return post, false
+}
+
+// documentUnchanged reports whether the document at snap.URI is still open with
+// the revision of snap.
+func (c *FinsqlController) documentUnchanged(snap DocumentSnapshot) bool {
+	cur, open := c.srv.Documents().Get(snap.URI)
+	return open && cur.sameRevision(snap)
+}
+
+// savedFileMatches reports whether the file at snap.Path still holds snap.Text.
+// A leading UTF-8 byte order mark is ignored on both sides.
+func savedFileMatches(snap DocumentSnapshot) bool {
+	if snap.Path == "" {
+		return false
+	}
+	data, err := os.ReadFile(snap.Path)
+	if err != nil {
+		return false
+	}
+	return strings.TrimPrefix(string(data), "\uFEFF") == strings.TrimPrefix(snap.Text, "\uFEFF")
+}
+
+func (c *FinsqlController) navExportFunc() NavObjectExportFunc {
+	if c.srv != nil && c.srv.navStatus != nil {
+		return c.srv.navStatus.exportFunc()
+	}
+	return defaultNavObjectExport
+}
+
+// consumeAutoExportEcho reports whether snap is the editor echo of the text
+// written by the last auto-export and, if so, consumes that one-shot echo.
+func (c *FinsqlController) consumeAutoExportEcho(snap DocumentSnapshot) bool {
+	repoHash, err := finsql.NormalizedObjectHash(snap.Text)
+	if err != nil {
+		return false
+	}
+	key := CanonicalURI(snap.URI)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	guard, ok := c.autoExportGuards[key]
+	if !ok || !guard.echoPending || repoHash != guard.exportedHash {
+		return false
+	}
+	if c.now().Sub(guard.wroteAt) > c.echoWindow {
+		return false
+	}
+	guard.echoPending = false
+	c.autoExportGuards[key] = guard
+	return true
+}
+
+// autoExportOscillating reports whether the text with hash repoHash was already
+// exported to exportedHash and written. Writing again would repeat a
+// formatter/C/SIDE cycle.
+func (c *FinsqlController) autoExportOscillating(key, repoHash, exportedHash string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	guard, ok := c.autoExportGuards[key]
+	return ok && guard.sourceHash == repoHash && guard.exportedHash == exportedHash
+}
+
+func (c *FinsqlController) recordAutoExportWrite(key, sourceHash, exportedHash string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.autoExportGuards[key] = autoExportGuard{
+		sourceHash:   sourceHash,
+		exportedHash: exportedHash,
+		wroteAt:      c.now(),
+		echoPending:  true,
+	}
+}
+
+// ClearAutoExportGuard forgets the auto-export write state of the document at
+// uri, so the next compileOnSave may export again.
+func (c *FinsqlController) ClearAutoExportGuard(uri string) {
+	c.mu.Lock()
+	delete(c.autoExportGuards, CanonicalURI(uri))
+	c.mu.Unlock()
+}
+
+// OnDidChange drops the auto-export guard of a document once its buffer differs
+// from both the exported text and the source text. Buffers equal to either are
+// kept: the editor reloads the exported text, or a formatter reverts the source.
+func (c *FinsqlController) OnDidChange(snap DocumentSnapshot) {
+	key := CanonicalURI(snap.URI)
+	c.mu.Lock()
+	_, guarded := c.autoExportGuards[key]
+	c.mu.Unlock()
+	if !guarded {
+		return
+	}
+	curHash, err := finsql.NormalizedObjectHash(snap.Text)
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	guard, ok := c.autoExportGuards[key]
+	if ok && curHash != guard.exportedHash && curHash != guard.sourceHash {
+		delete(c.autoExportGuards, key)
+	}
+}
+
+// OnDidClose forgets the auto-export guard of a closed document.
+func (c *FinsqlController) OnDidClose(uriKey string) {
+	c.ClearAutoExportGuard(uriKey)
 }
 
 // LoadResultFile reads one <Type><ID>.json compile result, stores its finsql
