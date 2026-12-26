@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -22,6 +23,10 @@ const cal081OtherSrc = `OBJECT Codeunit 50200 CAL081 Other
     END;
 
     PROCEDURE PubVoid@2(C@1000 : Integer);
+    BEGIN
+    END;
+
+    PROCEDURE PubTwo@4(A@1000 : Integer;B@1001 : Integer);
     BEGIN
     END;
 
@@ -395,6 +400,155 @@ func TestCAL081DiffScopePartialChangedLinesOnly(t *testing.T) {
 			rus: "аргумент 1 ('DateG') процедуры 'TakeInt' имеет несовместимый тип Date (ожидается Integer)",
 		},
 	)
+}
+
+// cal081MissingProcs declares callees with three parameters, a VAR second
+// parameter, a function with a return value and a parameterless procedure.
+const cal081MissingProcs = `    PROCEDURE TakeThree@70(A@1000 : Integer;B@1001 : Integer;C@1002 : Integer);
+    BEGIN
+    END;
+
+    PROCEDURE TakeMixed@71(A@1000 : Integer;VAR B@1001 : Integer);
+    BEGIN
+    END;
+
+    PROCEDURE Pair@72(A@1000 : Integer;B@1001 : Integer) : Integer;
+    BEGIN
+      EXIT(A + B);
+    END;
+
+    PROCEDURE NoArgs@73();
+    BEGIN
+    END;
+
+`
+
+func cal081MissingWant(needle, span, proc string, k int, param string) cal081Want {
+	return cal081Want{
+		key: "rule.cal081.missing-arg", needle: needle, span: span,
+		enu: fmt.Sprintf("call to procedure '%s' is missing argument #%d '%s'", proc, k, param),
+		rus: fmt.Sprintf("В вызове процедуры '%s' пропущен аргумент №%d '%s'", proc, k, param),
+	}
+}
+
+func TestCAL081MissingArgPurchaseCheckNumberOfLinesLimit(t *testing.T) {
+	src := "OBJECT Codeunit 50100 CAL081 Test\n{\n  PROPERTIES\n  {\n  }\n  CODE\n  {\n" +
+		"    VAR\n      PurchHdrG@1000 : Record 38;\n\n" +
+		"    PROCEDURE PurchaseCheckNumberOfLinesLimit@9(PurchaseHeader@1001 : Record 38;VAR TempSalesLine@1002 : TEMPORARY Record 37) : Boolean;\n    BEGIN\n      EXIT(TRUE);\n    END;\n\n" +
+		"    PROCEDURE Run@50();\n    BEGIN\n      PurchaseCheckNumberOfLinesLimit(PurchHdrG,);\n    END;\n\n" +
+		"    BEGIN\n    END.\n  }\n}\n"
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081Want{
+			key: "rule.cal081.missing-arg", needle: "PurchaseCheckNumberOfLinesLimit(PurchHdrG,)", span: ",",
+			enu: "call to procedure 'PurchaseCheckNumberOfLinesLimit' is missing argument #2 'TempSalesLine'",
+			rus: "В вызове процедуры 'PurchaseCheckNumberOfLinesLimit' пропущен аргумент №2 'TempSalesLine'",
+		},
+	)
+}
+
+func TestCAL081MissingArgPositions(t *testing.T) {
+	body := "      TakeTwo(,1);\n      TakeThree(2,,3);\n      TakeTwo(4,);"
+	src := cal081Src(cal081MissingProcs, body)
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("TakeTwo(,1)", ",", "TakeTwo", 1, "A"),
+		cal081MissingWant("TakeThree(2,,3)", ",", "TakeThree", 2, "B"),
+		cal081MissingWant("TakeTwo(4,)", ",", "TakeTwo", 2, "B"),
+	)
+}
+
+func TestCAL081MissingArgConsecutiveUseDistinctCommas(t *testing.T) {
+	src := cal081Src(cal081MissingProcs, "      TakeThree(,,5);\n      TakeThree(5,,);")
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("TakeThree(,,5)", ",", "TakeThree", 1, "A"),
+		cal081MissingWant(",5)", ",", "TakeThree", 2, "B"),
+		cal081MissingWant("TakeThree(5,,)", ",", "TakeThree", 2, "B"),
+		cal081MissingWant(",);", ",", "TakeThree", 3, "C"),
+	)
+}
+
+func TestCAL081MissingArgAllOmittedSharesComma(t *testing.T) {
+	src := cal081Src("", "      TakeTwo(,);")
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("TakeTwo(,)", ",", "TakeTwo", 1, "A"),
+		cal081MissingWant("TakeTwo(,)", ",", "TakeTwo", 2, "B"),
+	)
+}
+
+func TestCAL081MissingArgWhitespaceAndComments(t *testing.T) {
+	body := "      TakeTwo( IntG ,  );\n      TakeTwo(IntG, { note } );"
+	src := cal081Src("", body)
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("TakeTwo( IntG ,  )", ",", "TakeTwo", 2, "B"),
+		cal081MissingWant("TakeTwo(IntG, { note } )", ",", "TakeTwo", 2, "B"),
+	)
+}
+
+func TestCAL081MissingArgOtherObjectProc(t *testing.T) {
+	body := "      OtherG.PubTwo(,IntG);\n      OtherG.PubTwo(IntG,);"
+	src := cal081Src("", body)
+	cal081Check(t, src, cal081Run(t, src, cal081Workspace(t), nil),
+		cal081MissingWant("OtherG.PubTwo(,IntG)", ",", "PubTwo", 1, "A"),
+		cal081MissingWant("OtherG.PubTwo(IntG,)", ",", "PubTwo", 2, "B"),
+	)
+}
+
+func TestCAL081MissingArgWrongCountNoDuplicate(t *testing.T) {
+	body := "      TakeTwo(,,);\n      TakeInt(,);\n      TakeInt();"
+	src := cal081Src("", body)
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081Want{
+			key: "rule.cal081.arg-count", needle: "TakeTwo(,,)", span: "TakeTwo(,,)",
+			enu: "procedure 'TakeTwo' expects 2 argument(s), got 3",
+			rus: "процедура 'TakeTwo' ожидает аргументов: 2, передано: 3",
+		},
+		cal081Want{
+			key: "rule.cal081.arg-count", needle: "TakeInt(,);", span: "TakeInt(,)",
+			enu: "procedure 'TakeInt' expects 1 argument(s), got 2",
+			rus: "процедура 'TakeInt' ожидает аргументов: 1, передано: 2",
+		},
+		cal081Want{
+			key: "rule.cal081.arg-count", needle: "TakeInt();", span: "TakeInt()",
+			enu: "procedure 'TakeInt' expects 1 argument(s), got 0",
+			rus: "процедура 'TakeInt' ожидает аргументов: 1, передано: 0",
+		},
+	)
+}
+
+func TestCAL081MissingArgKeepsOtherArgChecks(t *testing.T) {
+	body := "      TakeMixed(,123);\n      TakeTwo(,DateG);"
+	src := cal081Src(cal081MissingProcs, body)
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("TakeMixed(,123)", ",", "TakeMixed", 1, "A"),
+		cal081Want{
+			key: "rule.cal081.var-arg-not-assignable", needle: "TakeMixed(,123)", span: "123",
+			enu: "argument 2 ('123') of procedure 'TakeMixed' is passed by VAR and must be a variable or field",
+			rus: "аргумент 2 ('123') процедуры 'TakeMixed' передаётся по VAR и должен быть переменной или полем",
+		},
+		cal081MissingWant("TakeTwo(,DateG)", ",", "TakeTwo", 1, "A"),
+		cal081Want{
+			key: "rule.cal081.arg-type-mismatch", needle: "TakeTwo(,DateG)", span: "DateG",
+			enu: "argument 2 ('DateG') of procedure 'TakeTwo' has incompatible type Date (expected Integer)",
+			rus: "аргумент 2 ('DateG') процедуры 'TakeTwo' имеет несовместимый тип Date (ожидается Integer)",
+		},
+	)
+}
+
+func TestCAL081MissingArgNestedCallCommas(t *testing.T) {
+	body := "      TakeTwo(Pair(IntG,),IntG);\n      TakeTwo(Pair(IntG, IntG),);"
+	src := cal081Src(cal081MissingProcs, body)
+	cal081Check(t, src, cal081Run(t, src, nil, nil),
+		cal081MissingWant("Pair(IntG,),IntG)", ",", "Pair", 2, "B"),
+		cal081MissingWant("IntG),)", ",", "TakeTwo", 2, "B"),
+	)
+}
+
+func TestCAL081ValidCallsNoMissingArgDiag(t *testing.T) {
+	body := "      TakeTwo(Pair(IntG, IntG), IntG);\n" +
+		"      TakeTwo( IntG , IntG );\n" +
+		"      TakeTwo({ note }IntG, IntG);\n" +
+		"      NoArgs();\n" +
+		"      TakeMixed(IntG, LocalI);"
+	cal081NoDiags(t, cal081Run(t, cal081Src(cal081MissingProcs, body), nil, nil))
 }
 
 func TestCAL081NilInputs(t *testing.T) {

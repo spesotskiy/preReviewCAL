@@ -14,8 +14,9 @@ import (
 )
 
 // CAL081 (call-signature, workspace scope, check-only) validates calls to user
-// procedures: argument count, non-lvalue arguments for VAR parameters,
-// provably incompatible argument types, and void procedures used as values.
+// procedures: argument count, omitted arguments, non-lvalue arguments for VAR
+// parameters, provably incompatible argument types, and void procedures used as
+// values.
 // Callees are procedures of the object itself or public procedures of other
 // objects resolved through the WorkspaceIndex. Calls that the semantic model
 // resolved to a system builtin (for example a 2-argument EVALUATE when a
@@ -87,6 +88,7 @@ func runCallSignatureCheck(model *semantic.Model, obj *objectfile.ObjectFile, ws
 
 // cal081Param is one declared parameter of a callee.
 type cal081Param struct {
+	name  string
 	isVar bool
 	typ   semantic.Type
 }
@@ -117,6 +119,7 @@ func cal081Callee(model *semantic.Model, ref *semantic.Reference) (cal081Sig, bo
 				typeText = p.BaseType
 			}
 			sig.params = append(sig.params, cal081Param{
+				name:  p.Name,
 				isVar: p.IsVar,
 				typ:   semantic.ParseTypeText(typeText, model.Obj, model.WS),
 			})
@@ -130,7 +133,7 @@ func cal081Callee(model *semantic.Model, ref *semantic.Reference) (cal081Sig, bo
 	}
 	sig := cal081Sig{name: ps.Name, retType: ps.ReturnType, retText: strings.TrimSpace(ps.ReturnText)}
 	for _, p := range ps.Params {
-		sig.params = append(sig.params, cal081Param{isVar: p.IsVar, typ: p.Type})
+		sig.params = append(sig.params, cal081Param{name: p.Name, isVar: p.IsVar, typ: p.Type})
 	}
 	return sig, true
 }
@@ -191,8 +194,19 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 	if !hasParens || len(args) != len(sig.params) {
 		return diags
 	}
+	lastComma := -1
 	for k, span := range args {
 		if span[0] >= span[1] {
+			// In significant tokens an empty slot ends at ',' or ')'. Prefer
+			// the preceding comma, sharing it only if all slots are empty.
+			comma := span[0] - 1
+			if k == 0 || (comma == lastComma && k+1 < len(args)) {
+				comma = span[0]
+			}
+			lastComma = comma
+			tok := toks[comma]
+			diags = append(diags, newDiag(config.RuleCallSignature, SeverityError, obj.LineOfOffset(tok.Start), false,
+				i18n.MsgCAL081MissingArg, sig.name, k+1, sig.params[k].name).withSpan(tok.Start, tok.End))
 			continue
 		}
 		argToks := toks[span[0]:span[1]]
