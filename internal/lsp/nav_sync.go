@@ -228,7 +228,7 @@ func (c *NavSyncController) prepare(params json.RawMessage) (navSyncContext, err
 		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeAccessDenied)
 	}
 	loaded, err := c.srv.ResolveConfig(target)
-	if err != nil {
+	if err != nil || (loaded.ConfigDir != "" && navSyncPathKey(loaded.ConfigDir) != navSyncPathKey(root)) {
 		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidConfig)
 	}
 	cfg := loaded.Config
