@@ -1,0 +1,606 @@
+package lsp
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"prereviewcal/internal/config"
+	"prereviewcal/internal/workspace"
+)
+
+const varTestTable37 = `OBJECT Table 37 Sales Line
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.25;
+    Time=12:00:00;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Document Type       ;Option         ;OptionString=Quote,Order }
+    { 3   ;   ;Document No.        ;Code20         }
+    { 4   ;   ;Line No.            ;Integer        }
+  }
+  KEYS
+  {
+    {    ;Document Type,Document No.,Line No.     ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const varTestTable370 = `OBJECT Table 370 Excel Buffer
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.25;
+    Time=12:00:00;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Row No.             ;Integer        }
+  }
+  KEYS
+  {
+    {    ;Row No.                                 ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const varTestTable371 = `OBJECT Table 371 VAT Entry
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.25;
+    Time=12:00:00;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer        }
+  }
+  KEYS
+  {
+    {    ;Entry No.                               ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+const varTestTable50000Long = `OBJECT Table 50000 Very Long Sales Document Line Archive Entry
+{
+  OBJECT-PROPERTIES
+  {
+    Date=01.01.25;
+    Time=12:00:00;
+  }
+  PROPERTIES
+  {
+  }
+  FIELDS
+  {
+    { 1   ;   ;Entry No.           ;Integer        }
+  }
+  KEYS
+  {
+    {    ;Entry No.                               ;Clustered=Yes }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+
+func varTestWorkspaceStore(t *testing.T) *workspace.Store {
+	t.Helper()
+	dir := t.TempDir()
+	files := map[string]string{
+		"t18 - Customer.txt":                                       compTestTable18,
+		"t36 - Sales Header.txt":                                   compTestTable36,
+		"t37 - Sales Line.txt":                                     varTestTable37,
+		"t370 - Excel Buffer.txt":                                  varTestTable370,
+		"t371 - VAT Entry.txt":                                     varTestTable371,
+		"t50000 - Very Long Sales Document Line Archive Entry.txt": varTestTable50000Long,
+		"c80 - Sales-Post.txt":                                     compTestCodeunit80,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := workspace.NewStore(config.Default().FileNaming)
+	if _, err := st.LoadDirs(dir); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func varApplyTextEdit(t *testing.T, marked string, edit *TextEdit) string {
+	t.Helper()
+	if edit == nil {
+		t.Fatal("expected non-nil TextEdit")
+	}
+	text, _ := compSplitMarker(t, marked, PositionEncodingUTF16)
+	conv := NewConverter(text, PositionEncodingUTF16)
+	start := conv.PositionToOffset(edit.Range.Start)
+	end := conv.PositionToOffset(edit.Range.End)
+	if start < 0 || end < start || end > len(text) {
+		t.Fatalf("invalid TextEdit range [%d,%d] for len %d", start, end, len(text))
+	}
+	return text[:start] + edit.NewText + text[end:]
+}
+
+func TestVarCompletionTypePrefixRec(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+	const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      Cust@1000 : Record 18;
+      rec|
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+
+	recItem, ok := compFindItem(list.Items, "Record")
+	if !ok {
+		t.Fatalf("expected Record in completion items, got %v", compLabels(list.Items))
+	}
+	if recItem.Command == nil || recItem.Command.Command != "editor.action.triggerSuggest" {
+		t.Fatalf("expected Record item to trigger suggest, got command %+v", recItem.Command)
+	}
+	afterRec := varApplyTextEdit(t, marked, recItem.TextEdit)
+	if !strings.Contains(afterRec, "      Record \n") {
+		t.Fatalf("expected 'Record ' after edit, got:\n%s", afterRec)
+	}
+
+	refItem, ok := compFindItem(list.Items, "RecordRef")
+	if !ok {
+		t.Fatalf("expected RecordRef in completion items, got %v", compLabels(list.Items))
+	}
+	if refItem.InsertTextFormat != InsertTextFormatSnippet {
+		t.Fatalf("expected RecordRef snippet format, got %d", refItem.InsertTextFormat)
+	}
+	afterRef := varApplyTextEdit(t, marked, refItem.TextEdit)
+	if !strings.Contains(afterRef, "      ${1:RecRef}@1001 : RecordRef;$0\n") {
+		t.Fatalf("unexpected RecordRef edit result:\n%s", afterRef)
+	}
+
+	// Code-body items such as statements or variables must NOT appear in VAR.
+	if _, hasRepeat := compFindItem(list.Items, "REPEAT"); hasRepeat {
+		t.Fatalf("unexpected REPEAT keyword in VAR completion: %v", compLabels(list.Items))
+	}
+	if _, hasCust := compFindItem(list.Items, "Cust"); hasCust {
+		t.Fatalf("unexpected Cust variable in VAR completion: %v", compLabels(list.Items))
+	}
+}
+
+func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+	base := `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      Cust@1000 : Record 18;
+      %s
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	t.Run("all tables right after Record space", func(t *testing.T) {
+		marked := strings.Replace(base, "%s", "Record |", 1)
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+
+		if list.IsIncomplete {
+			t.Fatal("expected IsIncomplete=false when subtype query is empty")
+		}
+		item37, ok := compFindItem(list.Items, "37 Sales Line")
+		if !ok {
+			t.Fatalf("expected table 37 Sales Line, got %v", compLabels(list.Items))
+		}
+		if _, hasCU := compFindItem(list.Items, "80 Sales-Post"); hasCU {
+			t.Fatalf("codeunit 80 must not appear in Record table list: %v", compLabels(list.Items))
+		}
+		if item37.FilterText != "Record 37 Sales Line" {
+			t.Fatalf("FilterText = %q, want %q", item37.FilterText, "Record 37 Sales Line")
+		}
+		after := varApplyTextEdit(t, marked, item37.TextEdit)
+		if !strings.Contains(after, "      ${1:SalesLine}@1001 : Record 37;$0\n") {
+			t.Fatalf("unexpected result after selecting table 37:\n%s", after)
+		}
+	})
+
+	t.Run("filter by numeric prefix 37 shows 37, 370, 371 in order", func(t *testing.T) {
+		marked := strings.Replace(base, "%s", "Record 37|", 1)
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+
+		if !list.IsIncomplete {
+			t.Fatal("expected IsIncomplete=true when subtype query is non-empty")
+		}
+		got := compLabels(list.Items)
+		want := []string{"37 Sales Line", "370 Excel Buffer", "371 VAT Entry"}
+		if len(got) != len(want) {
+			t.Fatalf("got labels %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("label[%d] = %q, want %q (all: %v)", i, got[i], want[i], got)
+			}
+		}
+		after := varApplyTextEdit(t, marked, list.Items[0].TextEdit)
+		if !strings.Contains(after, "      ${1:SalesLine}@1001 : Record 37;$0\n") {
+			t.Fatalf("unexpected result after selecting 37:\n%s", after)
+		}
+	})
+
+	t.Run("filter by name substring Sal shows tables matching Sal", func(t *testing.T) {
+		marked := strings.Replace(base, "%s", "Record Sal|", 1)
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+
+		got := compLabels(list.Items)
+		_, ok36 := compFindItem(list.Items, "36 Sales Header")
+		_, ok37 := compFindItem(list.Items, "37 Sales Line")
+		itemLong, okLong := compFindItem(list.Items, "50000 Very Long Sales Document Line Archive Entry")
+		if !ok36 || !ok37 || !okLong {
+			t.Fatalf("expected all Sales tables in %v", got)
+		}
+		if _, has18 := compFindItem(list.Items, "18 Customer"); has18 {
+			t.Fatalf("unexpected non-Sal table 18 in %v", got)
+		}
+		if _, has370 := compFindItem(list.Items, "370 Excel Buffer"); has370 {
+			t.Fatalf("unexpected non-Sal table 370 in %v", got)
+		}
+		after := varApplyTextEdit(t, marked, itemLong.TextEdit)
+		// Auto-generated name must respect the 30-char C/AL identifier limit.
+		if !strings.Contains(after, "${1:VeryLongSalesDocumentLineArchi}@1001 : Record 50000;$0") {
+			t.Fatalf("expected 30-char truncated auto-name, got:\n%s", after)
+		}
+	})
+}
+
+func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+	cases := []struct {
+		name     string
+		line     string
+		wantLine string
+	}{
+		{
+			name:     "lowercase t with trailing space before Record",
+			line:     "      SalesLine@1001 : t| Record 37;",
+			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+		},
+		{
+			name:     "uppercase T immediately before Record without space",
+			line:     "      SalesLine@1001 : T|Record 37;",
+			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+		},
+		{
+			name:     "t right after colon without spaces",
+			line:     "      SalesLine@1001 :t|Record 37;",
+			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+		},
+		{
+			name:     "empty prefix directly before Record",
+			line:     "      SalesLine@1001 : |Record 37;",
+			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			marked := `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+` + tc.line + `
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+			list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+
+			if len(list.Items) != 1 || list.Items[0].Label != "TEMPORARY" {
+				t.Fatalf("expected single TEMPORARY item, got %v", compLabels(list.Items))
+			}
+			after := varApplyTextEdit(t, marked, list.Items[0].TextEdit)
+			if !strings.Contains(after, tc.wantLine+"\n") {
+				t.Fatalf("got:\n%s\nwant line: %q", after, tc.wantLine)
+			}
+		})
+	}
+
+	t.Run("not suggested before Codeunit", func(t *testing.T) {
+		const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      SalesPost@1001 : t| Codeunit 80;
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+		if _, ok := compFindItem(list.Items, "TEMPORARY"); ok {
+			t.Fatalf("TEMPORARY must not be suggested before Codeunit, got %v", compLabels(list.Items))
+		}
+	})
+
+	t.Run("not suggested twice when TEMPORARY already present", func(t *testing.T) {
+		const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      SalesLine@1001 : TEMPORARY t| Record 37;
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+		if _, ok := compFindItem(list.Items, "TEMPORARY"); ok {
+			t.Fatalf("TEMPORARY must not be suggested when already present, got %v", compLabels(list.Items))
+		}
+	})
+}
+
+func TestVarCompletionAfterColonAndCodeunit(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+
+	const markedType = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    VAR
+      MyPost@1000 : co|
+
+    BEGIN
+    END.
+  }
+}
+`
+	list := compCompleteMarked(t, st, PositionEncodingUTF16, markedType)
+	cuItem, ok := compFindItem(list.Items, "Codeunit")
+	if !ok {
+		t.Fatalf("expected Codeunit in %v", compLabels(list.Items))
+	}
+	if cuItem.Command == nil || cuItem.Command.Command != "editor.action.triggerSuggest" {
+		t.Fatalf("expected triggerSuggest on Codeunit, got %+v", cuItem.Command)
+	}
+
+	const markedSub = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    VAR
+      MyPost@1000 : Codeunit Sal|
+
+    BEGIN
+    END.
+  }
+}
+`
+	list2 := compCompleteMarked(t, st, PositionEncodingUTF16, markedSub)
+	item80, ok := compFindItem(list2.Items, "80 Sales-Post")
+	if !ok {
+		t.Fatalf("expected 80 Sales-Post in %v", compLabels(list2.Items))
+	}
+	after := varApplyTextEdit(t, markedSub, item80.TextEdit)
+	if !strings.Contains(after, "      MyPost@1000 : Codeunit 80;\n") {
+		t.Fatalf("unexpected after-colon Codeunit edit:\n%s", after)
+	}
+}
+
+func TestVarCompletionMiddleOfVarAvoidsNameAndIDCollision(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+	const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1(ParamRec@1000 : Record 18);
+    VAR
+      Cust@1001 : Record 18;
+      Record 37|
+      SalesLine@1005 : Record 37;
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+	item37, ok := compFindItem(list.Items, "37 Sales Line")
+	if !ok {
+		t.Fatalf("expected 37 Sales Line in %v", compLabels(list.Items))
+	}
+	after := varApplyTextEdit(t, marked, item37.TextEdit)
+	if !strings.Contains(after, "      ${1:SalesLine2}@1006 : Record 37;$0\n") {
+		t.Fatalf("expected SalesLine2@1006 avoiding collision with SalesLine@1005 below, got:\n%s", after)
+	}
+}
+
+func TestVarCompletionTriggerAndTemporaryShortcut(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+	const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=VAR
+            TEMPORARY Record 37|
+          BEGIN
+          END;
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`
+	list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+	item37, ok := compFindItem(list.Items, "37 Sales Line")
+	if !ok {
+		t.Fatalf("expected 37 Sales Line in trigger VAR, got %v", compLabels(list.Items))
+	}
+	after := varApplyTextEdit(t, marked, item37.TextEdit)
+	if !strings.Contains(after, "            ${1:TempSalesLine}@1000 : TEMPORARY Record 37;$0\n") {
+		t.Fatalf("unexpected trigger TEMPORARY Record result:\n%s", after)
+	}
+}
+
+func TestVarCompletionDoesNotFireInCodeBodyOrAfterSemicolon(t *testing.T) {
+	st := varTestWorkspaceStore(t)
+
+	t.Run("inside BEGIN..END body", func(t *testing.T) {
+		const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1(VAR Cust@1000 : Record 18);
+    VAR
+      SalesLine@1001 : Record 37;
+    BEGIN
+      rec|
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+		if _, ok := compFindItem(list.Items, "RecordRef"); ok {
+			t.Fatalf("VAR type completion must not trigger inside BEGIN..END body: %v", compLabels(list.Items))
+		}
+	})
+
+	t.Run("after completed semicolon on VAR line", func(t *testing.T) {
+		const marked = `OBJECT Codeunit 50100 Var Demo
+{
+  PROPERTIES
+  {
+    OnRun=BEGIN
+          END;
+  }
+  CODE
+  {
+    LOCAL PROCEDURE DoWork@1();
+    VAR
+      SalesLine@1001 : Record 37;|
+    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+		list := compCompleteMarked(t, st, PositionEncodingUTF16, marked)
+		if len(list.Items) != 0 {
+			t.Fatalf("expected empty completion after semicolon in VAR, got %v", compLabels(list.Items))
+		}
+	})
+}

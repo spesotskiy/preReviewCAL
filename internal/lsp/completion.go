@@ -155,7 +155,7 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 	// property area: inside a trigger we complete C/AL code, not properties.
 	for _, tr := range doc.Obj.Triggers {
 		if tr.StartOffset <= offset && offset < tr.EndOffset {
-			return CompletionList{Items: compCompleteCode(doc, offset, tr.StartOffset, formatOnType)}
+			return compCompleteCode(doc, offset, tr.StartOffset, tr.EndOffset, true, formatOnType)
 		}
 	}
 
@@ -169,10 +169,10 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 		if doc.Obj.Code != nil {
 			start = doc.Obj.Code.StartOffset
 		}
-		return CompletionList{Items: compCompleteCode(doc, offset, start, formatOnType)}
+		return compCompleteCode(doc, offset, start, sec.BodyEnd, false, formatOnType)
 	case "FIELDS", "CONTROLS":
 		if trigStart, inTrigger := compOpenTriggerStart(doc.Raw, sec, offset); inTrigger {
-			return CompletionList{Items: compCompleteCode(doc, offset, trigStart, formatOnType)}
+			return compCompleteCode(doc, offset, trigStart, sec.BodyEnd, true, formatOnType)
 		}
 		if compPropertyArea(doc, sec, offset) {
 			items := compCompleteProperties(doc.Raw, offset, sec.Name)
@@ -304,10 +304,15 @@ func compBlockedAtCursor(tokens []cal.Token, offset int) bool {
 	return false
 }
 
-func compCompleteCode(doc *docSemantic, offset, regionStart int, formatOnType bool) []CompletionItem {
+func compCompleteCode(doc *docSemantic, offset, regionStart, regionEnd int, isTrigger, formatOnType bool) CompletionList {
 	tokens := compTokens(doc.Raw, regionStart, offset)
 	if compBlockedAtCursor(tokens, offset) {
-		return []CompletionItem{}
+		return compEmptyList()
+	}
+
+	allSig := compSignificant(tokens)
+	if varPos := varDetectSection(allSig, offset, isTrigger); varPos.inVar {
+		return varSectionCompletions(doc, offset, regionStart, regionEnd, isTrigger, varPos)
 	}
 
 	var prefixTok *cal.Token
@@ -318,7 +323,7 @@ func compCompleteCode(doc *docSemantic, offset, regionStart int, formatOnType bo
 			prefixTok = &t
 		}
 	}
-	sig := compSignificant(tokens)
+	sig := allSig
 	prefixText := ""
 	if prefixTok != nil {
 		if prefixTok.Kind == cal.TokQuotedIdent {
@@ -341,18 +346,18 @@ func compCompleteCode(doc *docSemantic, offset, regionStart int, formatOnType bo
 		case cal.TokDot:
 			recvIdx := len(sig) - 2
 			if recvIdx < 0 {
-				return []CompletionItem{}
+				return compEmptyList()
 			}
-			return compMemberCompletions(doc, scope, sig, recvIdx, prefixText)
+			return CompletionList{Items: compMemberCompletions(doc, scope, sig, recvIdx, prefixText)}
 		case cal.TokScope:
 			recvIdx := len(sig) - 2
 			if recvIdx < 0 {
-				return []CompletionItem{}
+				return compEmptyList()
 			}
-			return compOptionCompletions(doc, offset, scope, sig, recvIdx, prefixText)
+			return CompletionList{Items: compOptionCompletions(doc, offset, scope, sig, recvIdx, prefixText)}
 		}
 	}
-	return compUnqualifiedCompletions(doc, offset, scope, prefixText, formatOnType)
+	return CompletionList{Items: compUnqualifiedCompletions(doc, offset, scope, prefixText, formatOnType)}
 }
 
 func compFinish(items []CompletionItem, prefix string) []CompletionItem {

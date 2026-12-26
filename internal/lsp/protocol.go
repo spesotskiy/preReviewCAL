@@ -571,6 +571,7 @@ type CompletionItem struct {
 	InsertText       string         `json:"insertText,omitempty"`
 	InsertTextFormat int            `json:"insertTextFormat,omitempty"`
 	TextEdit         *TextEdit      `json:"textEdit,omitempty"`
+	Command          *LSPCommand    `json:"command,omitempty"`
 }
 
 // CompletionList is the list response of textDocument/completion.
