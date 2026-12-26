@@ -11,15 +11,16 @@ import (
 )
 
 const (
-	Import     = "importBranch"
-	Restore    = "restoreBase"
-	Export     = "exportModified"
-	Compare    = "compareBranch"
-	Switch     = "switchBranch"
-	Changed    = "exportChanged"
-	ExportByID = "exportById"
-	Compile    = "compileExisting"
-	Backup     = "restoreBackup"
+	Import        = "importBranch"
+	Restore       = "restoreBase"
+	Export        = "exportModified"
+	Compare       = "compareBranch"
+	Switch        = "switchBranch"
+	Changed       = "exportChanged"
+	ExportByID    = "exportById"
+	Compile       = "compileExisting"
+	Backup        = "restoreBackup"
+	ClearModified = "clearModified"
 )
 
 type Access int

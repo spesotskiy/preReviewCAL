@@ -256,3 +256,23 @@ func TestSwitchAdoptsMatchingObjectWithoutImport(t *testing.T) {
 		t.Fatal(p, err)
 	}
 }
+
+func TestClearModifiedRequiresEqualText(t *testing.T) {
+	s, d, k, _ := setupSync(t)
+	ctx := context.Background()
+	r := Request{Mode: ClearModified, Keys: []key{k}, Resolve: []key{k}}
+	_, _ = d.ImportSnapshot(ctx, k, navsyncObject(k.Type, k.ID, "Demo", "remote"), true)
+	p, err := s.Plan(ctx, r)
+	if err != nil || p.CanApply || p.Actions[0].Resolvable || p.Actions[0].Code != "CONFLICT" || !d.meta[k].Modified {
+		t.Fatal(p, err)
+	}
+	_, _ = d.ImportSnapshot(ctx, k, navsyncObject(k.Type, k.ID, "Demo", "branch"), true)
+	p, err = s.Plan(ctx, r)
+	if err != nil || !p.CanApply || *p.Actions[0].Modified {
+		t.Fatal(p, err)
+	}
+	result, err := s.Apply(ctx, p.PlanID)
+	if err != nil || result.Status != "succeeded" || !d.meta[k].Compiled || d.meta[k].Modified || !result.Steps[0].BackedUp {
+		t.Fatal(result, err)
+	}
+}

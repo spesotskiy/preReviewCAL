@@ -73,7 +73,7 @@ type navOpts struct {
 var navModes = []string{
 	navsync.Import, navsync.Restore, navsync.Export, navsync.Compare,
 	navsync.Switch, navsync.Changed, navsync.ExportByID, navsync.Compile,
-	navsync.Backup,
+	navsync.Backup, navsync.ClearModified,
 }
 
 // runNavCommand implements `prereviewcal nav <subcommand>`. Unlike the

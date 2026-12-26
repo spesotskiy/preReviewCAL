@@ -80,7 +80,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			seen[k] = true
 		}
 	}
-	if !slices.Contains([]string{Import, Restore, Switch, Export, Changed, Compare, ExportByID, Compile, Backup}, r.Mode) {
+	if !slices.Contains([]string{Import, Restore, Switch, Export, Changed, Compare, ExportByID, Compile, Backup, ClearModified}, r.Mode) {
 		return p, s.fail("INVALID_REQUEST")
 	}
 	if r.Mode != Compare && permission(r.Mode) >= WriteAccess && s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges() != "yes" && !list {
@@ -115,9 +115,13 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 				candidates[k] = "restore"
 			}
 		}
-	case Export, Changed, Compile:
+	case Export, Changed, Compile, ClearModified:
 		for k, meta := range db {
 			switch r.Mode {
+			case ClearModified:
+				if meta.Modified {
+					candidates[k] = "import"
+				}
 			case Export:
 				if meta.Modified {
 					candidates[k] = "export"
@@ -313,6 +317,16 @@ func (s *Service) inspect(ctx context.Context, p *prepared, a *Action, exists bo
 	}
 	src := file.Text
 	modified := true
+	if r.Mode == ClearModified {
+		// The only allowed source is the just-exported, matching DB object.
+		// There is no overwrite resolution for this operation.
+		if !exists || file.Path == "" || normalized(file.Text) != a.DBHash {
+			a.Code = "CONFLICT"
+			return nil
+		}
+		src = p.dbText[k]
+		modified = false
+	}
 	switch a.Action {
 	case "export":
 		src = p.dbText[k]
@@ -320,7 +334,7 @@ func (s *Service) inspect(ctx context.Context, p *prepared, a *Action, exists bo
 		src = g.Base[k].Text
 		modified = r.RestoreModified != nil && *r.RestoreModified
 	default:
-		if r.Modified != nil {
+		if r.Modified != nil && r.Mode != ClearModified {
 			modified = *r.Modified
 		}
 	}
