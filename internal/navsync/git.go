@@ -80,31 +80,13 @@ func indexGitFiles(files []gitdiff.NavGitFile, naming config.FileNamingConfig) (
 
 	out := make(map[finsql.ObjectKey]GitFile, len(sorted))
 	for _, file := range sorted {
-		objType, id, name, ok := objectfile.ParseHeader(file.Data)
-		if !ok && !strings.HasPrefix(strings.TrimSpace(string(file.Data)), "OBJECT ") {
-			if _, _, _, parsed := naming.ParseFilename(path.Base(file.Path)); !parsed {
-				continue
-			}
+		key, name, included, err := parseGitObjectFile(file.Path, file.Data, naming)
+		if err != nil {
+			return nil, err
 		}
-		if !ok || objType == "" || id <= 0 || strings.TrimSpace(name) == "" {
-			return nil, fmt.Errorf("%s: invalid NAV object header", file.Path)
+		if !included {
+			continue
 		}
-		for _, r := range name {
-			if r < 0x20 || r == 0x7f {
-				return nil, fmt.Errorf("%s: invalid object name %q", file.Path, name)
-			}
-		}
-		baseName := path.Base(file.Path)
-		if parsedType, parsedID, _, parsed := naming.ParseFilename(baseName); parsed {
-			if !strings.EqualFold(parsedType, objType) || parsedID != id {
-				return nil, fmt.Errorf("%s: filename names %s %d but header is %s %d", file.Path, parsedType, parsedID, objType, id)
-			}
-			expected := filepath.Base(naming.FormatFilename(objType, id, name))
-			if !strings.EqualFold(baseName, expected) {
-				return nil, fmt.Errorf("%s: filename conflicts with object header %s %d %q", file.Path, objType, id, name)
-			}
-		}
-		key := finsql.ObjectKey{Type: objType, ID: id}
 		if prev, exists := out[key]; exists {
 			return nil, fmt.Errorf("duplicate NAV object %s %d in %s and %s", key.Type, key.ID, prev.Path, file.Path)
 		}
@@ -113,11 +95,41 @@ func indexGitFiles(files []gitdiff.NavGitFile, naming config.FileNamingConfig) (
 	return out, nil
 }
 
+// parseGitObjectFile validates one NAV object file path/header pair and returns
+// its key. included is false only for a non-object file whose name does not
+// match the configured naming template and whose content has no OBJECT line.
+func parseGitObjectFile(filePath string, data []byte, naming config.FileNamingConfig) (key finsql.ObjectKey, name string, included bool, err error) {
+	objType, id, name, ok := objectfile.ParseHeader(data)
+	baseName := path.Base(filePath)
+	parsedType, parsedID, _, parsed := naming.ParseFilename(baseName)
+	if !ok && !strings.HasPrefix(strings.TrimSpace(string(data)), "OBJECT ") && !parsed {
+		return finsql.ObjectKey{}, "", false, nil
+	}
+	if !ok || objType == "" || id <= 0 || strings.TrimSpace(name) == "" {
+		return finsql.ObjectKey{}, "", false, fmt.Errorf("%s: invalid NAV object header", filePath)
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return finsql.ObjectKey{}, "", false, fmt.Errorf("%s: invalid object name %q", filePath, name)
+		}
+	}
+	if parsed {
+		if !strings.EqualFold(parsedType, objType) || parsedID != id {
+			return finsql.ObjectKey{}, "", false, fmt.Errorf("%s: filename names %s %d but header is %s %d", filePath, parsedType, parsedID, objType, id)
+		}
+		expected := filepath.Base(naming.FormatFilename(objType, id, name))
+		if !strings.EqualFold(baseName, expected) {
+			return finsql.ObjectKey{}, "", false, fmt.Errorf("%s: filename conflicts with object header %s %d %q", filePath, objType, id, name)
+		}
+	}
+	return finsql.ObjectKey{Type: objType, ID: id}, name, true, nil
+}
+
 func changedGitKeys(current, mergeBase map[finsql.ObjectKey]GitFile) []finsql.ObjectKey {
 	changed := make(map[finsql.ObjectKey]struct{})
 	for key, cur := range current {
 		old, ok := mergeBase[key]
-		if !ok || (old.Text != cur.Text && strings.ReplaceAll(old.Text, "\r\n", "\n") != strings.ReplaceAll(cur.Text, "\r\n", "\n")) {
+		if !ok || textChanged(old.Text, cur.Text) {
 			changed[key] = struct{}{}
 		}
 	}
@@ -126,15 +138,5 @@ func changedGitKeys(current, mergeBase map[finsql.ObjectKey]GitFile) []finsql.Ob
 			changed[key] = struct{}{}
 		}
 	}
-	out := make([]finsql.ObjectKey, 0, len(changed))
-	for key := range changed {
-		out = append(out, key)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Type != out[j].Type {
-			return out[i].Type < out[j].Type
-		}
-		return out[i].ID < out[j].ID
-	})
-	return out
+	return sortedObjectKeys(changed)
 }

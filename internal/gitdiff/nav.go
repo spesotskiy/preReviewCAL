@@ -41,6 +41,88 @@ type navTreeEntry struct {
 	OID  string
 }
 
+// NavGitIdentity is the pinned Git revision metadata shared by NAV Sync
+// snapshots. It contains no file content.
+type NavGitIdentity struct {
+	Root         string
+	CommonDir    string
+	Branch       string
+	HeadSHA      string
+	BaseTipSHA   string
+	MergeBaseSHA string
+}
+
+func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return NavGitIdentity{}, err
+	}
+	if workspace == "" {
+		return NavGitIdentity{}, fmt.Errorf("nav git: workspace is required")
+	}
+	if baseRef == "" {
+		baseRef = "master"
+	} else if err := validateNavBaseRef(baseRef); err != nil {
+		return NavGitIdentity{}, err
+	}
+
+	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("nav git root: %w", err)
+	}
+	root, err := canonicalNavPath(strings.TrimRight(string(rootRaw), "\r\n"))
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("canonical git root: %w", err)
+	}
+
+	commonRaw, err := runNavGit(ctx, root, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("nav git common dir: %w", err)
+	}
+	commonPath := strings.TrimRight(string(commonRaw), "\r\n")
+	if commonPath == "" {
+		return NavGitIdentity{}, fmt.Errorf("nav git common dir is empty")
+	}
+	if !filepath.IsAbs(commonPath) {
+		commonPath = filepath.Join(root, commonPath)
+	}
+	commonDir, err := canonicalNavPath(commonPath)
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("canonical git common dir: %w", err)
+	}
+
+	if err := checkNoUnmergedIndex(ctx, root); err != nil {
+		return NavGitIdentity{}, err
+	}
+
+	branch, err := readNavBranch(ctx, root)
+	if err != nil {
+		return NavGitIdentity{}, err
+	}
+	headSHA, err := resolveNavCommit(ctx, root, "HEAD")
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("resolve HEAD: %w", err)
+	}
+	baseTipSHA, err := resolveNavCommit(ctx, root, baseRef)
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("resolve base ref %q: %w", baseRef, err)
+	}
+	mergeBaseSHA, err := resolveNavMergeBase(ctx, root, headSHA, baseTipSHA)
+	if err != nil {
+		return NavGitIdentity{}, err
+	}
+	return NavGitIdentity{
+		Root:         root,
+		CommonDir:    commonDir,
+		Branch:       branch,
+		HeadSHA:      headSHA,
+		BaseTipSHA:   baseTipSHA,
+		MergeBaseSHA: mergeBaseSHA,
+	}, nil
+}
+
 // ReadNavGit reads a read-only snapshot of the worktree and Git object store.
 // It never runs checkout, fetch, reset, add or any other index-mutating
 // command and pins refs to commit SHAs before reading trees.
@@ -48,90 +130,37 @@ func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.Fi
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := ctx.Err(); err != nil {
-		return NavGitSnapshot{}, err
-	}
-	if workspace == "" {
-		return NavGitSnapshot{}, fmt.Errorf("nav git: workspace is required")
-	}
-	if baseRef == "" {
-		baseRef = "master"
-	} else if err := validateNavBaseRef(baseRef); err != nil {
-		return NavGitSnapshot{}, err
-	}
-
-	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("nav git root: %w", err)
-	}
-	root, err := canonicalNavPath(strings.TrimRight(string(rootRaw), "\r\n"))
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("canonical git root: %w", err)
-	}
-
-	commonRaw, err := runNavGit(ctx, root, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("nav git common dir: %w", err)
-	}
-	commonPath := strings.TrimRight(string(commonRaw), "\r\n")
-	if commonPath == "" {
-		return NavGitSnapshot{}, fmt.Errorf("nav git common dir is empty")
-	}
-	if !filepath.IsAbs(commonPath) {
-		commonPath = filepath.Join(root, commonPath)
-	}
-	commonDir, err := canonicalNavPath(commonPath)
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("canonical git common dir: %w", err)
-	}
-
-	if err := checkNoUnmergedIndex(ctx, root); err != nil {
-		return NavGitSnapshot{}, err
-	}
-
-	branch, err := readNavBranch(ctx, root)
-	if err != nil {
-		return NavGitSnapshot{}, err
-	}
-	headSHA, err := resolveNavCommit(ctx, root, "HEAD")
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("resolve HEAD: %w", err)
-	}
-	baseTipSHA, err := resolveNavCommit(ctx, root, baseRef)
-	if err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("resolve base ref %q: %w", baseRef, err)
-	}
-	mergeBaseSHA, err := resolveNavMergeBase(ctx, root, headSHA, baseTipSHA)
+	meta, err := readNavMeta(ctx, workspace, baseRef)
 	if err != nil {
 		return NavGitSnapshot{}, err
 	}
 
-	current, err := readNavWorktreeFiles(ctx, root, naming)
+	current, err := readNavWorktreeFiles(ctx, meta.Root, naming)
 	if err != nil {
 		return NavGitSnapshot{}, err
 	}
 
 	snap := NavGitSnapshot{
-		Root:         root,
-		CommonDir:    commonDir,
-		Branch:       branch,
-		HeadSHA:      headSHA,
-		BaseTipSHA:   baseTipSHA,
-		MergeBaseSHA: mergeBaseSHA,
+		Root:         meta.Root,
+		CommonDir:    meta.CommonDir,
+		Branch:       meta.Branch,
+		HeadSHA:      meta.HeadSHA,
+		BaseTipSHA:   meta.BaseTipSHA,
+		MergeBaseSHA: meta.MergeBaseSHA,
 		Current:      current,
 	}
 
-	batch := &BlobReader{ctx: ctx, dir: root}
+	batch := &BlobReader{ctx: ctx, dir: meta.Root}
 	defer batch.Close()
-	if snap.Base, err = readNavTreeFiles(ctx, root, baseTipSHA, naming, batch); err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("read base tree %s: %w", baseTipSHA, err)
+	if snap.Base, err = readNavTreeFiles(ctx, meta.Root, meta.BaseTipSHA, naming, batch); err != nil {
+		return NavGitSnapshot{}, fmt.Errorf("read base tree %s: %w", meta.BaseTipSHA, err)
 	}
-	if baseTipSHA == mergeBaseSHA {
+	if meta.BaseTipSHA == meta.MergeBaseSHA {
 		snap.MergeBase = snap.Base
 		return snap, nil
 	}
-	if snap.MergeBase, err = readNavTreeFiles(ctx, root, mergeBaseSHA, naming, batch); err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("read merge-base tree %s: %w", mergeBaseSHA, err)
+	if snap.MergeBase, err = readNavTreeFiles(ctx, meta.Root, meta.MergeBaseSHA, naming, batch); err != nil {
+		return NavGitSnapshot{}, fmt.Errorf("read merge-base tree %s: %w", meta.MergeBaseSHA, err)
 	}
 	return snap, nil
 }
@@ -294,7 +323,7 @@ func validateNavGitPath(p string) error {
 	return nil
 }
 
-func readNavWorktreeFiles(ctx context.Context, root string, naming config.FileNamingConfig) ([]NavGitFile, error) {
+func listNavWorktreePaths(ctx context.Context, root string, naming config.FileNamingConfig) ([]string, error) {
 	out, err := runNavGit(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if err != nil {
 		return nil, fmt.Errorf("list worktree files: %w", err)
@@ -318,6 +347,14 @@ func readNavWorktreeFiles(ctx context.Context, root string, naming config.FileNa
 		paths = append(paths, rawPath)
 	}
 	sort.Strings(paths)
+	return paths, nil
+}
+
+func readNavWorktreeFiles(ctx context.Context, root string, naming config.FileNamingConfig) ([]NavGitFile, error) {
+	paths, err := listNavWorktreePaths(ctx, root, naming)
+	if err != nil {
+		return nil, err
+	}
 
 	safeDirs := make(map[string]bool)
 	files := make([]NavGitFile, 0, len(paths))
