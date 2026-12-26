@@ -14,8 +14,9 @@ import (
 )
 
 // CAL081 (call-signature, workspace scope, check-only) validates calls to user
-// procedures: argument count, non-lvalue arguments for VAR parameters,
-// provably incompatible argument types, and void procedures used as values.
+// procedures: argument count, omitted arguments, non-lvalue arguments for VAR
+// parameters, provably incompatible argument types, and void procedures used as
+// values.
 // Callees are procedures of the object itself or public procedures of other
 // objects resolved through the WorkspaceIndex. Calls that the semantic model
 // resolved to a system builtin (for example a 2-argument EVALUATE when a
@@ -87,6 +88,7 @@ func runCallSignatureCheck(model *semantic.Model, obj *objectfile.ObjectFile, ws
 
 // cal081Param is one declared parameter of a callee.
 type cal081Param struct {
+	name  string
 	isVar bool
 	typ   semantic.Type
 }
@@ -117,6 +119,7 @@ func cal081Callee(model *semantic.Model, ref *semantic.Reference) (cal081Sig, bo
 				typeText = p.BaseType
 			}
 			sig.params = append(sig.params, cal081Param{
+				name:  p.Name,
 				isVar: p.IsVar,
 				typ:   semantic.ParseTypeText(typeText, model.Obj, model.WS),
 			})
@@ -130,7 +133,7 @@ func cal081Callee(model *semantic.Model, ref *semantic.Reference) (cal081Sig, bo
 	}
 	sig := cal081Sig{name: ps.Name, retType: ps.ReturnType, retText: strings.TrimSpace(ps.ReturnText)}
 	for _, p := range ps.Params {
-		sig.params = append(sig.params, cal081Param{isVar: p.IsVar, typ: p.Type})
+		sig.params = append(sig.params, cal081Param{name: p.Name, isVar: p.IsVar, typ: p.Type})
 	}
 	return sig, true
 }
@@ -191,8 +194,14 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 	if !hasParens || len(args) != len(sig.params) {
 		return diags
 	}
+	used := make(map[int]bool)
 	for k, span := range args {
 		if span[0] >= span[1] {
+			if c := cal081SkipComma(toks, span[0], used); c >= 0 {
+				used[c] = true
+				diags = append(diags, newDiag(config.RuleCallSignature, SeverityError, obj.LineOfOffset(toks[c].Start), false,
+					i18n.MsgCAL081MissingArg, sig.name, k+1, sig.params[k].name).withSpan(toks[c].Start, toks[c].End))
+			}
 			continue
 		}
 		argToks := toks[span[0]:span[1]]
@@ -218,6 +227,26 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 			withSpan(argStart, argEnd))
 	}
 	return diags
+}
+
+// cal081SkipComma returns the index of the comma to highlight for an omitted
+// argument whose empty position is pos, the index of the ',' or ')' that ends
+// it. The comma before pos is preferred, then the one after it. A comma already
+// highlighted for another omitted argument is used only when no other is left.
+// It returns -1 when neither neighbour is a comma.
+func cal081SkipComma(toks []cal.Token, pos int, used map[int]bool) int {
+	cands := [2]int{pos - 1, pos}
+	for _, c := range cands {
+		if c >= 0 && c < len(toks) && toks[c].Kind == cal.TokComma && !used[c] {
+			return c
+		}
+	}
+	for _, c := range cands {
+		if c >= 0 && c < len(toks) && toks[c].Kind == cal.TokComma {
+			return c
+		}
+	}
+	return -1
 }
 
 // cal081CloseParen returns the index of the ')' matching the '(' at open, or -1.
