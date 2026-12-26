@@ -28,6 +28,10 @@ import (
 //   - occurrences inside comments and string literals (token-based scan);
 //   - diff-scoped units in ModeSkip and lines not in ChangedBodyLines (ModePartial).
 func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runCommitCommentCheckWithCache(obj, cfg, fscope, nil)
+}
+
+func runCommitCommentCheckWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	if !cfg.IsRuleEnabled(config.RuleCommitComment) {
 		return nil
 	}
@@ -37,53 +41,48 @@ func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	var diags []Diagnostic
 
 	// Embedded triggers: body slice start computed identically to runOverlongLineCheck.
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodySliceStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodySliceStart < 0 || bodyEnd <= bodySliceStart {
 			continue
 		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		body := tr.Raw[bodySliceStart:bodyEnd]
 		var changedLines map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		scope := buildLocalScope(nil, nil, td.LocalVars, osym)
-		diags = append(diags, checkCommitCommentsInBody(body, tr.StartOffset+bodySliceStart, obj, scope, changedLines, markerRE)...)
+		scope := cache.scopeForUnit(obj, unitTrigger, ti, nil, nil, td.LocalVars, osym)
+		diags = append(diags, checkCommitCommentsInBodyWithCache(body, tr.StartOffset+bodySliceStart, obj, scope, changedLines, markerRE, cache, unitTrigger, ti)...)
 	}
 
 	// CODE procedures.
 	if cs != nil {
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyLineStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyLineStart < 0 || bodyEnd <= bodyLineStart {
 				continue
 			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			body := obj.Code.Raw[bodyLineStart:bodyEnd]
 			var changedLines map[int]bool
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			scope := buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym)
-			diags = append(diags, checkCommitCommentsInBody(body, obj.Code.StartOffset+bodyLineStart, obj, scope, changedLines, markerRE)...)
+			scope := cache.scopeForUnit(obj, unitProcedure, pi, proc.Params, proc.ReturnVar, proc.LocalVars, osym)
+			diags = append(diags, checkCommitCommentsInBodyWithCache(body, obj.Code.StartOffset+bodyLineStart, obj, scope, changedLines, markerRE, cache, unitProcedure, pi)...)
 		}
 	}
 
@@ -95,10 +94,19 @@ func runCommitCommentCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscop
 // obj.Raw (for exact 1-based output line numbers); changedLines is non-nil only
 // in diff ModePartial (emit only on changed lines).
 func checkCommitCommentsInBody(body string, fileBaseOffset int, obj *objectfile.ObjectFile, scope *localScope, changedLines map[int]bool, markerRE *regexp.Regexp) []Diagnostic {
+	return checkCommitCommentsInBodyWithCache(body, fileBaseOffset, obj, scope, changedLines, markerRE, nil, 0, 0)
+}
+
+func checkCommitCommentsInBodyWithCache(body string, fileBaseOffset int, obj *objectfile.ObjectFile, scope *localScope, changedLines map[int]bool, markerRE *regexp.Regexp, cache *unitBodyCache, kind unitKind, index int) []Diagnostic {
 	if !bodyMayContainCommit(body) {
 		return nil
 	}
-	tokens := cal.Lex(body)
+	var tokens []cal.Token
+	if cache != nil {
+		tokens = cache.tokensForUnit(obj, kind, index, body)
+	} else {
+		tokens = cal.Lex(body)
+	}
 	lines := splitLinesKeepEOL(body)
 	lineComments, blockCover, codeLine := buildCommentMaps(tokens)
 

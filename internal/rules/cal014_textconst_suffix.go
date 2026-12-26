@@ -42,6 +42,10 @@ const cal014MaxNameLen = 30
 // SpanEdits and Fixed diagnostics. ModeAnalyze attaches one atomic Fix covering
 // the declaration and every use, and only when autoFix is enabled.
 func runTextConstSuffixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, lineMap []int, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runTextConstSuffixRuleModeWithCache(obj, cfg, ws, fscope, lineMap, analyze, nil)
+}
+
+func runTextConstSuffixRuleModeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, lineMap []int, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	autoFix := cfg.AutoFixEnabled(config.RuleTextConstSuffix)
 	if obj == nil || obj.Code == nil {
 		return nil, nil
@@ -53,7 +57,7 @@ func runTextConstSuffixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, 
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 	cands, byName := cal014Candidates(obj, cs, osym, fscope, lineMap)
 	if len(cands) == 0 {
 		return nil, nil
@@ -77,9 +81,9 @@ func runTextConstSuffixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, 
 		addTable(item.TableID)
 	}
 
-	rawTokens := cal.Lex(obj.Code.Raw)
+	rawTokens := cache.tokensFor(obj.Code.Raw)
 	accounted := cal014DeclOffsets(obj, cs)
-	units := cal014Units(obj, cs, fscope, osym)
+	units := cal014UnitsWithCache(obj, cs, fscope, osym, cache)
 	for ui := range units {
 		u := &units[ui]
 		tcWalkFrames(u.tokens, tcNoExclusions, func(i int, frames []*tcFrame) {
@@ -221,35 +225,52 @@ type cal014Unit struct {
 // cal014Units covers every trigger and procedure body, including ModeSkip units,
 // because a use in an untouched unit must block the rename.
 func cal014Units(obj *objectfile.ObjectFile, cs *cal.CodeSection, fscope *diffscope.FileScope, osym *objectSymbols) []cal014Unit {
+	return cal014UnitsWithCache(obj, cs, fscope, osym, nil)
+}
+
+func cal014UnitsWithCache(obj *objectfile.ObjectFile, cs *cal.CodeSection, fscope *diffscope.FileScope, osym *objectSymbols, cache *unitBodyCache) []cal014Unit {
 	var units []cal014Unit
-	add := func(base int, body string, us *diffscope.UnitScope, scope *localScope) {
-		tokens := cal.Lex(body)
+	add := func(kind unitKind, index int, base int, body string, us *diffscope.UnitScope, params []*cal.VarDecl, retVar *cal.VarDecl, locals *cal.VarSection) {
+		var tokens []cal.Token
+		var scope *localScope
+		var withCtx []*withRecordContext
+		if cache != nil {
+			tokens = cache.tokensForUnit(obj, kind, index, body)
+			scope = cache.scopeForUnit(obj, kind, index, params, retVar, locals, osym)
+			withCtx, _ = cache.withContextsForUnit(obj, kind, index, tokens, nil, scope, osym)
+		} else {
+			tokens = cal.Lex(body)
+			scope = buildLocalScope(params, retVar, locals, osym)
+			withCtx = lexicalWithContexts(tokens, obj, nil, scope, osym)
+		}
 		u := cal014Unit{
 			base:    base,
 			tokens:  tokens,
 			mode:    us.Mode,
 			scope:   scope,
-			withCtx: lexicalWithContexts(tokens, obj, nil, scope, osym),
+			withCtx: withCtx,
 		}
 		if us.Mode == diffscope.ModePartial {
 			u.changed = us.ChangedBodyLines(body)
 		}
 		units = append(units, u)
 	}
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		add(tr.StartOffset+td.BodyStart, tr.Raw[td.BodyStart:td.BodyEnd],
-			fscope.TriggerScope(tr), buildLocalScope(nil, nil, td.LocalVars, osym))
+		add(unitTrigger, ti, tr.StartOffset+bodyStart, tr.Raw[bodyStart:bodyEnd],
+			fscope.TriggerScope(tr), nil, nil, td.LocalVars)
 	}
-	for _, proc := range cs.Procedures {
-		if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+	for pi, proc := range cs.Procedures {
+		bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		add(obj.Code.StartOffset+proc.BodyStart, obj.Code.Raw[proc.BodyStart:proc.BodyEnd],
-			fscope.ProcScope(proc), buildLocalScope(proc.Params, proc.ReturnVar, proc.LocalVars, osym))
+		add(unitProcedure, pi, obj.Code.StartOffset+bodyStart, obj.Code.Raw[bodyStart:bodyEnd],
+			fscope.ProcScope(proc), proc.Params, proc.ReturnVar, proc.LocalVars)
 	}
 	return units
 }

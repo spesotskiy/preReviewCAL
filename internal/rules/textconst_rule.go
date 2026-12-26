@@ -42,6 +42,10 @@ type tcFrame struct {
 // declarations are reused. The pass runs after CAL004 (no name/@ID collisions) and
 // before the formatting rules (CAL030-CAL034).
 func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runHardcodedTextConstRuleWithCache(obj, cfg, fscope, nil)
+}
+
+func runHardcodedTextConstRuleWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	if obj.Code == nil {
 		return nil, nil
 	}
@@ -50,7 +54,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 		return nil, nil
 	}
 	cs := obj.CodeSection()
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 
 	langs := cfg.TextConst.Languages
 	if len(langs) == 0 {
@@ -179,8 +183,7 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	var declLines []string
 	nReplaced := 0
 
-	liftBody := func(body string, changed map[int]bool) []textEdit {
-		tokens := cal.Lex(body)
+	liftBody := func(tokens []cal.Token, changed map[int]bool) []textEdit {
 		var edits []textEdit
 
 		tcWalkFrames(tokens, excludedFn, func(i int, stack []*tcFrame) {
@@ -267,23 +270,25 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	firstStart, firstEnd := -1, -1
 
 	// Embedded triggers.
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		body := tr.Raw[bodyStart:bodyEnd]
 		var changed map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
-		for _, ed := range liftBody(body, changed) {
-			start := tr.StartOffset + td.BodyStart + ed.start
-			end := tr.StartOffset + td.BodyStart + ed.end
+		tokens := cache.tokensForUnit(obj, unitTrigger, ti, body)
+		for _, ed := range liftBody(tokens, changed) {
+			start := tr.StartOffset + bodyStart + ed.start
+			end := tr.StartOffset + bodyStart + ed.end
 			if firstStart < 0 || start < firstStart {
 				firstStart, firstEnd = start, end
 			}
@@ -296,28 +301,30 @@ func runHardcodedTextConstRule(obj *objectfile.ObjectFile, cfg *config.Config, f
 	}
 
 	// CODE procedures.
-	for _, proc := range cs.Procedures {
+	for pi, proc := range cs.Procedures {
 		us := fscope.ProcScope(proc)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+		bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+		body := obj.Code.Raw[bodyStart:bodyEnd]
 		var changed map[int]bool
 		if us.Mode == diffscope.ModePartial {
 			changed = us.ChangedBodyLines(body)
 		}
-		for _, ed := range liftBody(body, changed) {
-			start := obj.Code.StartOffset + proc.BodyStart + ed.start
-			end := obj.Code.StartOffset + proc.BodyStart + ed.end
+		tokens := cache.tokensForUnit(obj, unitProcedure, pi, body)
+		for _, ed := range liftBody(tokens, changed) {
+			start := obj.Code.StartOffset + bodyStart + ed.start
+			end := obj.Code.StartOffset + bodyStart + ed.end
 			if firstStart < 0 || start < firstStart {
 				firstStart, firstEnd = start, end
 			}
 			codeEdits = append(codeEdits, textEdit{
-				start:   proc.BodyStart + ed.start,
-				end:     proc.BodyStart + ed.end,
+				start:   bodyStart + ed.start,
+				end:     bodyStart + ed.end,
 				newText: ed.newText,
 			})
 		}

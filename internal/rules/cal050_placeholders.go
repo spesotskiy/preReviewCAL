@@ -75,6 +75,10 @@ type cal050LangText struct {
 // runOverlongLineCheck): it walks all embedded triggers and CODE procedures of
 // the final object and reports placeholder/argument-count mismatches.
 func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runStringPlaceholderCheckWithCache(obj, cfg, fscope, nil)
+}
+
+func runStringPlaceholderCheckWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	if !cfg.IsRuleEnabled(config.RuleStringPlaceholders) {
 		return nil
 	}
@@ -82,20 +86,21 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 	if obj.Code != nil {
 		cs = obj.CodeSection()
 	}
-	osym := buildObjectSymbols(obj, cs)
+	osym := cache.symbolsFor(obj, cs)
 	var diags []Diagnostic
 
 	// Embedded triggers (OnRun / OnValidate / ...).
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodyStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodyStart < 0 || bodyEnd <= bodyStart {
 			continue
 		}
-		body := tr.Raw[td.BodyStart:td.BodyEnd]
+		body := tr.Raw[bodyStart:bodyEnd]
 		if !cal050BodyMayMatch(body) {
 			continue
 		}
@@ -103,20 +108,21 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		diags = append(diags, cal050CheckBody(body, td.LocalVars, nil, nil, osym, changedLines, tr.StartOffset+td.BodyStart, obj)...)
+		diags = append(diags, cal050CheckBodyWithCache(body, td.LocalVars, nil, nil, osym, changedLines, tr.StartOffset+bodyStart, obj, cache, unitTrigger, ti)...)
 	}
 
 	// CODE procedures.
 	if cs != nil {
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyStart < 0 || bodyEnd <= bodyStart {
 				continue
 			}
-			body := obj.Code.Raw[proc.BodyStart:proc.BodyEnd]
+			body := obj.Code.Raw[bodyStart:bodyEnd]
 			if !cal050BodyMayMatch(body) {
 				continue
 			}
@@ -124,7 +130,7 @@ func runStringPlaceholderCheck(obj *objectfile.ObjectFile, cfg *config.Config, f
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			diags = append(diags, cal050CheckBody(body, proc.LocalVars, proc.Params, proc.ReturnVar, osym, changedLines, obj.Code.StartOffset+proc.BodyStart, obj)...)
+			diags = append(diags, cal050CheckBodyWithCache(body, proc.LocalVars, proc.Params, proc.ReturnVar, osym, changedLines, obj.Code.StartOffset+bodyStart, obj, cache, unitProcedure, pi)...)
 		}
 	}
 
@@ -138,8 +144,22 @@ func cal050CheckBody(body string, localVars *cal.VarSection, params []*cal.VarDe
 	if !cal050BodyMayMatch(body) {
 		return nil
 	}
-	scope := buildLocalScope(params, retVar, localVars, osym)
-	tokens := cal.Lex(body)
+	return cal050CheckBodyWithCache(body, localVars, params, retVar, osym, changedLines, baseOffset, obj, nil, 0, 0)
+}
+
+func cal050CheckBodyWithCache(body string, localVars *cal.VarSection, params []*cal.VarDecl, retVar *cal.VarDecl, osym *objectSymbols, changedLines map[int]bool, baseOffset int, obj *objectfile.ObjectFile, cache *unitBodyCache, kind unitKind, index int) []Diagnostic {
+	if !cal050BodyMayMatch(body) {
+		return nil
+	}
+	var scope *localScope
+	var tokens []cal.Token
+	if cache != nil {
+		scope = cache.scopeForUnit(obj, kind, index, params, retVar, localVars, osym)
+		tokens = cache.tokensForUnit(obj, kind, index, body)
+	} else {
+		scope = buildLocalScope(params, retVar, localVars, osym)
+		tokens = cal.Lex(body)
+	}
 	var diags []Diagnostic
 
 	for i, tok := range tokens {

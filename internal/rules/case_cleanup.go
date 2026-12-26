@@ -369,6 +369,12 @@ func containsCaseFold(s string) bool {
 // applyCaseCleanup removes empty CASE parts per task 6.1. Returns the rewritten
 // body and diagnostics (lines are relative to fileBaseOffset in obj).
 func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) (string, []Diagnostic) {
+	return applyCaseCleanupWithCache(body, changedLines, obj, fileBaseOffset, nil)
+}
+
+// applyCaseCleanupWithCache is applyCaseCleanup reading tokens from the shared
+// unitBodyCache when available (nil cache falls back to cal.Lex).
+func applyCaseCleanupWithCache(body string, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, cache *unitBodyCache) (string, []Diagnostic) {
 	if !containsCaseFold(body) {
 		return body, nil
 	}
@@ -376,7 +382,7 @@ func applyCaseCleanup(body string, changedLines map[int]bool, obj *objectfile.Ob
 	var diags []Diagnostic
 
 	for pass := 0; pass < 10; pass++ {
-		tokens := cal.Lex(cur)
+		tokens := cache.tokensFor(cur)
 		type span struct {
 			start, end int
 			newText    string

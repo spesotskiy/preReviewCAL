@@ -362,12 +362,21 @@ func (a *cal058Analyzer) cal058Report(idx int, termWord string) {
 // cal058AnalyzeBody parses the outer BEGIN...END of one body and reports dead
 // code in every reachable statement sequence (all diagnostics have Fixed: false).
 func cal058AnalyzeBody(body string, shadowError bool, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int) []Diagnostic {
+	return cal058AnalyzeBodyWithCache(body, shadowError, changedLines, obj, fileBaseOffset, nil, 0, 0)
+}
+
+func cal058AnalyzeBodyWithCache(body string, shadowError bool, changedLines map[int]bool, obj *objectfile.ObjectFile, fileBaseOffset int, cache *unitBodyCache, kind unitKind, index int) []Diagnostic {
 	// The only terminating statements recognized are EXIT and ERROR(...)
 	// (see cal058Terminator); a body with neither keyword has no dead code.
 	if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
 		return nil
 	}
-	tokens := cal.Lex(body)
+	var tokens []cal.Token
+	if cache != nil {
+		tokens = cache.tokensForUnit(obj, kind, index, body)
+	} else {
+		tokens = cal.Lex(body)
+	}
 	an := &cal058Analyzer{
 		tokens:       tokens,
 		shadowError:  shadowError,
@@ -422,6 +431,10 @@ func cal058ErrorShadowed(cs *cal.CodeSection, localVars *cal.VarSection, params 
 // text, scoping units exactly like runOverlongLineCheck (ModeSkip units are
 // ignored, ModePartial reports only on changed body lines).
 func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope) []Diagnostic {
+	return runUnreachableCodeCheckWithCache(obj, cfg, fscope, nil)
+}
+
+func runUnreachableCodeCheckWithCache(obj *objectfile.ObjectFile, cfg *config.Config, fscope *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
 	if !cfg.IsRuleEnabled(config.RuleUnreachableCode) {
 		return nil
 	}
@@ -431,22 +444,17 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 	}
 	var diags []Diagnostic
 
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fscope.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		if td.BodyStart < 0 || td.BodyEnd <= td.BodyStart {
+		bodySliceStart, bodyEnd := triggerBodySpan(tr, td)
+		if bodySliceStart < 0 || bodyEnd <= bodySliceStart {
 			continue
 		}
-		bodySliceStart := td.BodyStart
-		if td.LocalVars != nil {
-			if ls := lineStartPos(tr.Raw, td.BodyStart); ls >= td.LocalVars.EndOffset {
-				bodySliceStart = ls
-			}
-		}
-		body := tr.Raw[bodySliceStart:td.BodyEnd]
+		body := tr.Raw[bodySliceStart:bodyEnd]
 		if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
 			continue
 		}
@@ -454,21 +462,21 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 		if us.Mode == diffscope.ModePartial {
 			changedLines = us.ChangedBodyLines(body)
 		}
-		diags = append(diags, cal058AnalyzeBody(body, cal058ErrorShadowed(cs, td.LocalVars, nil, nil),
-			changedLines, obj, tr.StartOffset+bodySliceStart)...)
+		diags = append(diags, cal058AnalyzeBodyWithCache(body, cal058ErrorShadowed(cs, td.LocalVars, nil, nil),
+			changedLines, obj, tr.StartOffset+bodySliceStart, cache, unitTrigger, ti)...)
 	}
 
 	if cs != nil {
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fscope.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip {
 				continue
 			}
-			if proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+			bodyLineStart, bodyEnd := procBodySpan(obj.Code.Raw, proc)
+			if bodyLineStart < 0 || bodyEnd <= bodyLineStart {
 				continue
 			}
-			bodyLineStart := lineStartPos(obj.Code.Raw, proc.BodyStart)
-			body := obj.Code.Raw[bodyLineStart:proc.BodyEnd]
+			body := obj.Code.Raw[bodyLineStart:bodyEnd]
 			if !containsFoldASCIIWord(body, "exit") && !containsFoldASCIIWord(body, "error") {
 				continue
 			}
@@ -476,8 +484,8 @@ func runUnreachableCodeCheck(obj *objectfile.ObjectFile, cfg *config.Config, fsc
 			if us.Mode == diffscope.ModePartial {
 				changedLines = us.ChangedBodyLines(body)
 			}
-			diags = append(diags, cal058AnalyzeBody(body, cal058ErrorShadowed(cs, proc.LocalVars, proc.Params, proc.ReturnVar),
-				changedLines, obj, obj.Code.StartOffset+bodyLineStart)...)
+			diags = append(diags, cal058AnalyzeBodyWithCache(body, cal058ErrorShadowed(cs, proc.LocalVars, proc.Params, proc.ReturnVar),
+				changedLines, obj, obj.Code.StartOffset+bodyLineStart, cache, unitProcedure, pi)...)
 		}
 	}
 

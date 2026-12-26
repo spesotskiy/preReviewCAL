@@ -47,6 +47,7 @@ type tempPrefixCtx struct {
 	lang        string
 	localSuffix string
 	paramSuffix string
+	cache       *unitBodyCache
 }
 
 // runTempPrefixRule implements CAL013. It runs after the CAL010/CAL011 suffix
@@ -57,11 +58,19 @@ func runTempPrefixRule(obj *objectfile.ObjectFile, cfg *config.Config, fs *diffs
 
 // runTempPrefixRuleAnalyze is the read-only ModeAnalyze variant of CAL013.
 func runTempPrefixRuleAnalyze(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope) []Diagnostic {
-	_, diags := runTempPrefixRuleMode(obj, cfg, ws, fs, true)
+	return runTempPrefixRuleAnalyzeWithCache(obj, cfg, ws, fs, nil)
+}
+
+func runTempPrefixRuleAnalyzeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, cache *unitBodyCache) []Diagnostic {
+	_, diags := runTempPrefixRuleModeWithCache(obj, cfg, ws, fs, true, cache)
 	return diags
 }
 
 func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, analyze bool) ([]objectfile.SpanEdit, []Diagnostic) {
+	return runTempPrefixRuleModeWithCache(obj, cfg, ws, fs, analyze, nil)
+}
+
+func runTempPrefixRuleModeWithCache(obj *objectfile.ObjectFile, cfg *config.Config, ws *objectfile.WorkspaceIndex, fs *diffscope.FileScope, analyze bool, cache *unitBodyCache) ([]objectfile.SpanEdit, []Diagnostic) {
 	if cfg == nil || !cfg.IsRuleEnabled(config.RuleTempPrefix) {
 		return nil, nil
 	}
@@ -71,7 +80,7 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 	}
 	c := &tempPrefixCtx{
 		obj:         obj,
-		osym:        buildObjectSymbols(obj, cs),
+		osym:        cache.symbolsFor(obj, cs),
 		ws:          ws,
 		procName:    make(map[string]bool),
 		autoFix:     cfg.AutoFixEnabled(config.RuleTempPrefix),
@@ -79,6 +88,7 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 		lang:        cfg.LanguageValue(),
 		localSuffix: cfg.LocalVarSuffix(),
 		paramSuffix: cfg.ParamSuffix(),
+		cache:       cache,
 	}
 	if cs != nil {
 		for _, p := range cs.Procedures {
@@ -89,25 +99,25 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 	var spanEdits []objectfile.SpanEdit
 	var diags []Diagnostic
 
-	for _, tr := range obj.Triggers {
+	for ti, tr := range obj.Triggers {
 		us := fs.TriggerScope(tr)
 		if us.Mode == diffscope.ModeSkip {
 			continue
 		}
 		td := obj.ParseTrigger(tr)
-		edits, d := c.checkUnit(tr.Raw, tr.StartOffset, us, td.BodyStart, td.BodyEnd, nil, nil, td.LocalVars)
+		edits, d := c.checkUnit(tr.Raw, tr.StartOffset, us, td.BodyStart, td.BodyEnd, nil, nil, td.LocalVars, unitTrigger, ti)
 		diags = append(diags, d...)
 		spanEdits = append(spanEdits, textEditsToSpanEdits(tr.Raw, tr.StartOffset, edits)...)
 	}
 
 	if cs != nil {
 		var codeEdits []textEdit
-		for _, proc := range cs.Procedures {
+		for pi, proc := range cs.Procedures {
 			us := fs.ProcScope(proc)
 			if us.Mode == diffscope.ModeSkip || proc.IsEvent || proc.IsEventPublisher() || proc.IsEventSubscriber() {
 				continue
 			}
-			edits, d := c.checkUnit(obj.Code.Raw, obj.Code.StartOffset, us, proc.BodyStart, proc.BodyEnd, proc.Params, proc.ReturnVar, proc.LocalVars)
+			edits, d := c.checkUnit(obj.Code.Raw, obj.Code.StartOffset, us, proc.BodyStart, proc.BodyEnd, proc.Params, proc.ReturnVar, proc.LocalVars, unitProcedure, pi)
 			diags = append(diags, d...)
 			codeEdits = append(codeEdits, edits...)
 		}
@@ -135,7 +145,7 @@ func runTempPrefixRuleMode(obj *objectfile.ObjectFile, cfg *config.Config, ws *o
 // checkUnit inspects one procedure or trigger. raw is the text the offsets
 // refer to (CODE section or trigger block) and base its absolute file offset.
 // It returns text edits relative to raw and the diagnostics for the unit.
-func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope, bodyStart, bodyEnd int, params []*cal.VarDecl, retVar *cal.VarDecl, locals *cal.VarSection) ([]textEdit, []Diagnostic) {
+func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope, bodyStart, bodyEnd int, params []*cal.VarDecl, retVar *cal.VarDecl, locals *cal.VarSection, kind unitKind, index int) ([]textEdit, []Diagnostic) {
 	var edits []textEdit
 	var diags []Diagnostic
 
@@ -184,9 +194,10 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 			occupied = buildOccupiedNames(params, retVar, locals, c.osym)
 			if bodyStart >= 0 && bodyEnd > bodyStart {
 				body = raw[bodyStart:bodyEnd]
-				hasWith = us.Mode == diffscope.ModeFull && bodyHasWith(body)
+				hasWith = us.Mode == diffscope.ModeFull && bodyHasWithCache(body, c.cache)
 				if hasWith {
-					withRefs = c.bindWithRefs(base+bodyStart, buildLocalScope(params, retVar, locals, c.osym))
+					scope := c.cache.scopeForUnit(c.obj, kind, index, params, retVar, locals, c.osym)
+					withRefs = c.bindWithRefs(base+bodyStart, scope)
 				}
 			}
 		}
@@ -241,7 +252,14 @@ func (c *tempPrefixCtx) checkUnit(raw string, base int, us *diffscope.UnitScope,
 		if hasWith {
 			bodyEdits = withRefs.renameEdits(body, base+bodyStart, renames)
 		} else {
-			bodyEdits = identifierRenameEdits(body, renames, buildLocalScope(params, retVar, locals, c.osym))
+			scope := c.cache.scopeForUnit(c.obj, kind, index, params, retVar, locals, c.osym)
+			var tokens []cal.Token
+			if c.cache != nil {
+				tokens = c.cache.tokensFor(body)
+			} else {
+				tokens = cal.Lex(body)
+			}
+			bodyEdits = identifierRenameEditsTokens(tokens, renames, scope)
 		}
 		for _, be := range bodyEdits {
 			edits = append(edits, textEdit{
@@ -316,7 +334,7 @@ func (c *tempPrefixCtx) nonTempPrefixDiag(vd *cal.VarDecl, raw string, base, lin
 	if !c.analyze {
 		return d
 	}
-	pos, ok := temporaryInsertOffset(raw, vd)
+	pos, ok := temporaryInsertOffsetWithCache(raw, vd, c.cache)
 	if !ok {
 		return d
 	}
@@ -328,10 +346,14 @@ func (c *tempPrefixCtx) nonTempPrefixDiag(vd *cal.VarDecl, raw string, base, lin
 // belongs: directly before the Record keyword of the declaration type. ok is
 // false unless the declaration reads "name : Record" after its colon.
 func temporaryInsertOffset(raw string, vd *cal.VarDecl) (int, bool) {
+	return temporaryInsertOffsetWithCache(raw, vd, nil)
+}
+
+func temporaryInsertOffsetWithCache(raw string, vd *cal.VarDecl, cache *unitBodyCache) (int, bool) {
 	if vd.NameEnd < 0 || vd.NameEnd >= vd.EndOffset || vd.EndOffset > len(raw) {
 		return 0, false
 	}
-	tokens := cal.Lex(raw[vd.NameEnd:vd.EndOffset])
+	tokens := cache.tokensFor(raw[vd.NameEnd:vd.EndOffset])
 	colon := -1
 	for i, tok := range tokens {
 		if tok.Kind == cal.TokColon {
@@ -450,7 +472,11 @@ func allUpperOrNonLower(s string) bool {
 
 // bodyHasWith excludes comments, strings and member names.
 func bodyHasWith(body string) bool {
-	tokens := cal.Lex(body)
+	return bodyHasWithCache(body, nil)
+}
+
+func bodyHasWithCache(body string, cache *unitBodyCache) bool {
+	tokens := cache.tokensFor(body)
 	for i, tok := range tokens {
 		if tok.IsWord("WITH") && !isMemberAccess(tokens, i) {
 			return true

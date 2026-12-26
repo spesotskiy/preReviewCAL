@@ -53,7 +53,7 @@ func calcDateBody(b *recordBodyAnalysis, verified []string, analyze bool) ([]obj
 			continue
 		}
 		argStart, argEnd := firstArgBounds(tokens, lpIdx, rpIdx)
-		key, args := calcDateArg0Problem(tokens, argStart, argEnd, scope)
+		key, args := calcDateArg0ProblemWithCache(tokens, argStart, argEnd, scope, b.cache)
 		if key == "" {
 			continue
 		}
@@ -129,6 +129,10 @@ func firstArgBounds(tokens []cal.Token, lpIdx, rpIdx int) (int, int) {
 // STRSUBSTNO(literal, ...) call or a TextConst variable are checked;
 // DateFormula / other variables and expressions are always considered valid.
 func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) (string, []any) {
+	return calcDateArg0ProblemWithCache(tokens, start, end, scope, nil)
+}
+
+func calcDateArg0ProblemWithCache(tokens []cal.Token, start, end int, scope *localScope, cache *unitBodyCache) (string, []any) {
 	first := -1
 	count := 0
 	for i := start; i < end; i++ {
@@ -171,7 +175,7 @@ func calcDateArg0Problem(tokens []cal.Token, start, end int, scope *localScope) 
 
 	case (tok.Kind == cal.TokIdent || tok.Kind == cal.TokQuotedIdent) && count == 1:
 		if vd, ok := scope.lookupVar(strings.ToLower(tok.IdentName())); ok && vd != nil && vd.IsTextConst {
-			for _, value := range textConstLanguageValues(vd.TypeText) {
+			for _, value := range textConstLanguageValuesWithCache(vd.TypeText, cache) {
 				if value != "" && calcDateFormulaViolates(value, true) {
 					return i18n.MsgCAL051FormulaTextConst, []any{vd.Name, value}
 				}
@@ -242,8 +246,12 @@ func calcDateFormulaViolates(s string, ignorePlaceholders bool) bool {
 //
 // The '@@@' (system message) segment is skipped.
 func textConstLanguageValues(typeText string) []string {
+	return textConstLanguageValuesWithCache(typeText, nil)
+}
+
+func textConstLanguageValuesWithCache(typeText string, cache *unitBodyCache) []string {
 	var codes []cal.Token
-	for _, t := range cal.Lex(typeText) {
+	for _, t := range cache.tokensFor(typeText) {
 		if !t.IsTrivia() {
 			codes = append(codes, t)
 		}
