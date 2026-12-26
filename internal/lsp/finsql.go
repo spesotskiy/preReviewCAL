@@ -15,7 +15,9 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/navlock"
+	"prereviewcal/internal/navsync"
 	"prereviewcal/internal/textpos"
 )
 
@@ -258,9 +260,52 @@ func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
 		c.srv.log.Debug("lsp finsql compile on save skipped for auto-export echo", "uri", snap.URI)
 		return
 	}
+	if c.navSyncSaveBlocked(snap, loaded.Config, true) {
+		return
+	}
 	if _, err := c.startCompile(snap, true); err != nil {
 		c.srv.log.Debug("lsp finsql compile on save skipped", "uri", snap.URI, "err", err)
 	}
+}
+
+var errNavSyncCompileBlocked = errors.New("compileOnSave suppressed by NAV Sync deployment state")
+
+// navSyncSaveBlocked checks the last confirmed deployment branch without
+// reading the full Git snapshot. No history preserves the old compileOnSave
+// behavior; a mixed database or another branch suppresses automatic writes.
+func (c *FinsqlController) navSyncSaveBlocked(snap DocumentSnapshot, cfg *config.Config, warn bool) bool {
+	if c.srv == nil || cfg == nil {
+		return false
+	}
+	workspace := c.srv.workspaceFolderForPathOrDefault(snap.Path)
+	if strings.TrimSpace(workspace) == "" && snap.Path != "" {
+		workspace = filepath.Dir(snap.Path)
+	}
+	if strings.TrimSpace(workspace) == "" {
+		return false
+	}
+	branch, dbBranch, err := navsync.DeploymentBranch(workspace, cfg)
+	if err != nil {
+		c.srv.log.Debug("lsp navsync deployment check skipped", "uri", snap.URI, "err", err)
+		return false
+	}
+	if dbBranch == "" || dbBranch == "unknown" {
+		return false
+	}
+	if dbBranch != "mixed" && branch != "" && dbBranch == branch {
+		return false
+	}
+	c.srv.log.Warn("lsp navsync compile on save suppressed", "uri", snap.URI, "branch", branch, "dbBranch", dbBranch)
+	if warn {
+		msg := i18n.NavSyncMessage(cfg.LanguageValue(), i18n.NavSyncCodeConflict)
+		if err := c.srv.Notify("window/showMessage", map[string]any{
+			"type":    DiagnosticSeverityWarning,
+			"message": msg,
+		}); err != nil {
+			c.srv.log.Error("lsp navsync warning failed", "uri", snap.URI, "err", err)
+		}
+	}
+	return true
 }
 
 // CompileURI starts an asynchronous compilation of the open NAV object at uri.
@@ -363,9 +408,13 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 
 	progress := c.srv.BeginProgress(c.nextProgressToken(), finsqlCompileTitle, fmt.Sprintf("%s %d", objType, objID))
 	progress.Report("running finsql", nil)
-	res, env, release, err := c.compileDocument(ctx, snap, objType, objID)
+	res, env, release, err := c.compileDocument(ctx, snap, objType, objID, fromSave)
 	if release != nil {
 		defer release()
+	}
+	if errors.Is(err, errNavSyncCompileBlocked) {
+		progress.End("cancelled")
+		return
 	}
 	if ctx.Err() != nil {
 		progress.End("cancelled")
@@ -405,7 +454,7 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 // compileDocument runs one compilation and returns the NAV lock release
 // function for the caller, which keeps the lock through the compileOnSave
 // auto-export as part of the same operation.
-func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, func(), error) {
+func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int, fromSave bool) (finsql.Result, finsqlCompileEnv, func(), error) {
 	loaded, err := c.srv.ResolveConfig(snap.Path)
 	if err != nil {
 		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("load configuration: %w", err)
@@ -430,6 +479,10 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	release, err := navlock.Acquire(ctx, cfg.Finsql, navLockWorktree(baseDir, snap.Path))
 	if err != nil {
 		return finsql.Result{}, finsqlCompileEnv{}, nil, err
+	}
+	if fromSave && c.navSyncSaveBlocked(snap, cfg, true) {
+		release()
+		return finsql.Result{}, finsqlCompileEnv{}, nil, errNavSyncCompileBlocked
 	}
 
 	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
