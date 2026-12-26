@@ -33,7 +33,7 @@ func runTypeMismatchCheck(model *semantic.Model, obj *objectfile.ObjectFile, ws 
 		if us != nil && us.Mode == diffscope.ModeSkip {
 			continue
 		}
-		for _, d := range cal082CheckUnit(model, obj, u) {
+		for _, d := range cal082CheckUnit(obj, u) {
 			if us != nil && us.Mode == diffscope.ModePartial && !fscope.LineChanged(d.Line) {
 				continue
 			}
@@ -58,7 +58,7 @@ func cal082UnitScope(fscope *diffscope.FileScope, u *semantic.Unit) *diffscope.U
 	return nil
 }
 
-func cal082CheckUnit(model *semantic.Model, obj *objectfile.ObjectFile, u *semantic.Unit) []Diagnostic {
+func cal082CheckUnit(obj *objectfile.ObjectFile, u *semantic.Unit) []Diagnostic {
 	toks := u.Significant
 	if len(toks) == 0 {
 		return nil
@@ -71,7 +71,7 @@ func cal082CheckUnit(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 			if tok.Kind == cal.TokAssign && cal082IsForHeaderAssign(toks, i) {
 				continue
 			}
-			if d, ok := cal082CheckAssign(model, obj, toks, i); ok {
+			if d, ok := cal082CheckAssign(obj, u, toks, i); ok {
 				diags = append(diags, d)
 			}
 		case cal.TokIdent:
@@ -80,15 +80,15 @@ func cal082CheckUnit(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 			}
 			switch strings.ToUpper(tok.Text) {
 			case "IF", "WHILE", "UNTIL":
-				if d, ok := cal082CheckCondition(model, obj, toks, i, strings.ToUpper(tok.Text)); ok {
+				if d, ok := cal082CheckCondition(obj, u, toks, i, strings.ToUpper(tok.Text)); ok {
 					diags = append(diags, d)
 				}
 			case "EXIT":
 				if u.Kind == semantic.UnitProcedure && u.Proc != nil {
-					diags = append(diags, cal082CheckExit(model, obj, u, toks, i)...)
+					diags = append(diags, cal082CheckExit(obj, u, toks, i)...)
 				}
 			case "FOR":
-				diags = append(diags, cal082CheckFor(model, obj, toks, i)...)
+				diags = append(diags, cal082CheckFor(obj, u, toks, i)...)
 			}
 		}
 	}
@@ -251,14 +251,14 @@ func cal082RHSEnd(toks []cal.Token, opIdx int) int {
 	return len(toks)
 }
 
-func cal082CheckAssign(model *semantic.Model, obj *objectfile.ObjectFile, toks []cal.Token, opIdx int) (Diagnostic, bool) {
+func cal082CheckAssign(obj *objectfile.ObjectFile, u *semantic.Unit, toks []cal.Token, opIdx int) (Diagnostic, bool) {
 	lhsStart := cal082LHSStart(toks, opIdx)
 	rhsEnd := cal082RHSEnd(toks, opIdx)
 	if lhsStart >= opIdx || rhsEnd <= opIdx+1 {
 		return Diagnostic{}, false
 	}
-	lhsType := cal082TypeOfRange(model, toks[lhsStart:opIdx])
-	rhsType := cal082TypeOfRange(model, toks[opIdx+1:rhsEnd])
+	lhsType := cal082TypeOfRange(u, toks[lhsStart:opIdx])
+	rhsType := cal082TypeOfRange(u, toks[opIdx+1:rhsEnd])
 	if !lhsType.Known() || !rhsType.Known() || cal082IsWildcard(lhsType) || cal082IsWildcard(rhsType) {
 		return Diagnostic{}, false
 	}
@@ -335,7 +335,7 @@ func cal082ArithAssignCompatible(op cal.TokenKind, lhs, rhs semantic.Type) bool 
 	return true
 }
 
-func cal082CheckCondition(model *semantic.Model, obj *objectfile.ObjectFile, toks []cal.Token, kwIdx int, word string) (Diagnostic, bool) {
+func cal082CheckCondition(obj *objectfile.ObjectFile, u *semantic.Unit, toks []cal.Token, kwIdx int, word string) (Diagnostic, bool) {
 	condStart := kwIdx + 1
 	if condStart >= len(toks) {
 		return Diagnostic{}, false
@@ -405,7 +405,7 @@ scan:
 		return Diagnostic{}, false
 	}
 	condToks := toks[condStart:condEnd]
-	condType := cal082TypeOfRange(model, condToks)
+	condType := cal082TypeOfRange(u, condToks)
 	if !condType.Known() || cal082IsWildcard(condType) || cal082Base(condType) == "boolean" {
 		return Diagnostic{}, false
 	}
@@ -418,7 +418,7 @@ scan:
 	return d, true
 }
 
-func cal082CheckExit(model *semantic.Model, obj *objectfile.ObjectFile, u *semantic.Unit, toks []cal.Token, exitIdx int) []Diagnostic {
+func cal082CheckExit(obj *objectfile.ObjectFile, u *semantic.Unit, toks []cal.Token, exitIdx int) []Diagnostic {
 	if exitIdx+1 >= len(toks) || toks[exitIdx+1].Kind != cal.TokLParen {
 		return nil
 	}
@@ -432,7 +432,7 @@ func cal082CheckExit(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 		return nil
 	}
 	var sig *semantic.ProcSignature
-	if model != nil && model.Symbols != nil {
+	if model := u.Model; model != nil && model.Symbols != nil {
 		sig = model.Symbols.ProcSignatures[strings.ToLower(proc.Name)]
 	}
 	returnType := u.ReturnType
@@ -452,7 +452,7 @@ func cal082CheckExit(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 	if !returnType.Known() {
 		return nil
 	}
-	exprType := cal082TypeOfRange(model, toks[lp+1:rp])
+	exprType := cal082TypeOfRange(u, toks[lp+1:rp])
 	if !exprType.Known() || cal082IsWildcard(exprType) || cal082IsWildcard(returnType) {
 		return nil
 	}
@@ -464,7 +464,7 @@ func cal082CheckExit(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 		withSpan(start, end)}
 }
 
-func cal082CheckFor(model *semantic.Model, obj *objectfile.ObjectFile, toks []cal.Token, forIdx int) []Diagnostic {
+func cal082CheckFor(obj *objectfile.ObjectFile, u *semantic.Unit, toks []cal.Token, forIdx int) []Diagnostic {
 	assignIdx := -1
 	parenDepth, bracketDepth := 0, 0
 	for j := forIdx + 1; j < len(toks); j++ {
@@ -599,7 +599,7 @@ func cal082CheckFor(model *semantic.Model, obj *objectfile.ObjectFile, toks []ca
 	}
 	toToks := toks[dirIdx+1 : doIdx]
 
-	varType := cal082TypeOfRange(model, varToks)
+	varType := cal082TypeOfRange(u, varToks)
 	if varType.Known() && !cal082IsWildcard(varType) && !cal082IsForAllowedType(varType) {
 		line := obj.LineOfOffset(varToks[0].Start)
 		return []Diagnostic{newDiag(config.RuleTypeMismatch, SeverityError, line, false,
@@ -614,7 +614,7 @@ func cal082CheckFor(model *semantic.Model, obj *objectfile.ObjectFile, toks []ca
 		if len(bound) == 0 {
 			continue
 		}
-		boundType := cal082TypeOfRange(model, bound)
+		boundType := cal082TypeOfRange(u, bound)
 		if !boundType.Known() || cal082IsWildcard(boundType) {
 			continue
 		}
@@ -760,8 +760,8 @@ func cal082TypeName(t semantic.Type) string {
 	return base
 }
 
-func cal082TypeOfRange(model *semantic.Model, toks []cal.Token) semantic.Type {
-	if model == nil || len(toks) == 0 {
+func cal082TypeOfRange(unit *semantic.Unit, toks []cal.Token) semantic.Type {
+	if unit == nil || len(toks) == 0 {
 		return semantic.Type{}
 	}
 	for len(toks) >= 2 && toks[0].Kind == cal.TokLParen && cal082MatchingParen(toks, 0) == len(toks)-1 {
@@ -778,11 +778,11 @@ func cal082TypeOfRange(model *semantic.Model, toks []cal.Token) semantic.Type {
 		case "=", "<>", "<", ">", "<=", ">=", "AND", "OR", "XOR", "IN":
 			return semantic.Type{BaseType: "Boolean"}
 		}
-		left := cal082TypeOfRange(model, toks[:op.idx])
-		right := cal082TypeOfRange(model, toks[op.idx+1:])
+		left := cal082TypeOfRange(unit, toks[:op.idx])
+		right := cal082TypeOfRange(unit, toks[op.idx+1:])
 		return cal082CombineArith(op.name, left, right)
 	}
-	return model.TypeOfExpression(nil, toks[0].Start, toks[len(toks)-1].End)
+	return unit.TypeOfTokens(toks)
 }
 
 type cal082BinaryOp struct {
