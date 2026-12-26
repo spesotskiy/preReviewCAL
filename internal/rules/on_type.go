@@ -21,13 +21,14 @@ func FormatOnType(obj *objectfile.ObjectFile, offset int, ch string, cfg *config
 	if cfg == nil {
 		cfg = config.Default()
 	}
+	cache := newFormatTokenCache()
 	switch ch {
 	case " ", "(", ")", ".", ",", ":":
-		return formatOnTypeToken(obj, offset, ch, cfg, ws)
+		return formatOnTypeToken(obj, offset, ch, cfg, ws, cache)
 	case ";":
-		return formatOnTypeSemicolon(obj, offset, cfg, ws)
+		return formatOnTypeSemicolon(obj, offset, cfg, ws, cache)
 	case "\n":
-		return formatOnTypeNewline(obj, offset, cfg, ws)
+		return formatOnTypeNewline(obj, offset, cfg, ws, cache)
 	default:
 		return nil
 	}
@@ -605,41 +606,41 @@ func procAtRel(cs *cal.CodeSection, rel int) *cal.ProcDecl {
 
 // --- Mode A: token triggers ---
 
-func formatOnTypeToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatOnTypeToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	triggerStart := offset - len(ch)
 	if triggerStart < 0 || obj.Raw[triggerStart:offset] != ch {
 		return nil
 	}
-	if ch == " " && onTypeSpaceAfterHeaderKeywordInVarBlock(obj, offset) {
+	if ch == " " && onTypeSpaceAfterHeaderKeywordInVarBlock(obj, offset, cache) {
 		return nil
 	}
 	area := locateAreaAt(obj, offset)
 	if area == nil {
-		return formatOnTypeIncompleteHeaderToken(obj, offset, ch, cfg)
+		return formatOnTypeIncompleteHeaderToken(obj, offset, ch, cfg, cache)
 	}
 	switch area.kind {
 	case areaBody:
 		if triggerStart < area.rawStart || offset > area.rawEnd {
 			return nil
 		}
-		return formatOnTypeTokenInBody(obj, area, triggerStart, ch, cfg, ws)
+		return formatOnTypeTokenInBody(obj, area, triggerStart, ch, cfg, ws, cache)
 	case areaVars:
 		if triggerStart < area.rawStart || offset > area.rawEnd {
 			return nil
 		}
-		return formatOnTypeTokenInVars(obj, area, triggerStart, cfg)
+		return formatOnTypeTokenInVars(obj, area, triggerStart, cfg, cache)
 	case areaHeader:
 		if triggerStart < area.rawStart || offset > area.rawEnd {
 			return nil
 		}
-		return formatOnTypeTokenInHeader(obj, area, triggerStart, cfg)
+		return formatOnTypeTokenInHeader(obj, area, triggerStart, cfg, cache)
 	}
 	return nil
 }
 
-func formatOnTypeTokenInBody(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, ch string, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatOnTypeTokenInBody(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, ch string, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	body := obj.Raw[area.rawStart:area.rawEnd]
-	tokens := cal.Lex(body)
+	tokens := cache.lex(body)
 	relTrigger := triggerStart - area.rawStart
 
 	if i := tokenAtOffset(tokens, relTrigger); i >= 0 {
@@ -691,12 +692,8 @@ func firstTokenLineIndent(body string, tokens []cal.Token, tok cal.Token, area *
 	if tok.Line == 1 && area.firstLineNoIndent {
 		return ""
 	}
-	var toks []cal.Token
-	if strings.IndexByte(body, '{') != -1 {
-		toks = tokens
-	}
 	markerRE, _ := cfg.Comments.Patterns()
-	res, _ := indentCodeBodyWithTokens(body, toks, area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, map[int]bool{tok.Line: true}, markerRE)
+	res, _ := indentCodeBodyWithTokens(body, tokens, area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, map[int]bool{tok.Line: true}, markerRE)
 	resLines := splitLinesKeepEOL(res)
 	if tok.Line < 1 || tok.Line > len(resLines) {
 		return ""
@@ -706,94 +703,23 @@ func firstTokenLineIndent(body string, tokens []cal.Token, tok cal.Token, area *
 }
 
 func keywordCasingEditForToken(tokens []cal.Token, i int, ch string, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) *textEdit {
+	newText, ok := keywordCasingReplacementForToken(tokens, i, scope, osym, obj, ws, keywordCaseOptions{
+		colonTrigger:     ch == ":",
+		dotTrigger:       ch == ":" || ch == ".",
+		zeroArgDotMethod: true,
+	})
+	if !ok {
+		return nil
+	}
 	tok := tokens[i]
-	if tok.Kind != cal.TokIdent {
-		return nil
-	}
-	prev := cal.PrevCode(tokens, i-1)
-	next := cal.NextCode(tokens, i+1)
-
-	if prev != -1 && tokens[prev].Kind == cal.TokScope {
-		return nil
-	}
-	if prev != -1 && tokens[prev].Kind == cal.TokDot {
-		recvIdx := cal.PrevCode(tokens, prev-1)
-		if isInteropVarDecl(chainRootVar(tokens, recvIdx, scope)) {
-			return nil
-		}
-		if next != -1 && tokens[next].Kind == cal.TokLParen {
-			if baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym); ok {
-				customProc := false
-				if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil && schema.HasProc(tok.Text) {
-					customProc = true
-				}
-				if !customProc && cal.IsBuiltinMethodForType(baseType, tok.Text) {
-					upper := strings.ToUpper(tok.Text)
-					if tok.Text != upper {
-						return &textEdit{start: tok.Start, end: tok.End, newText: upper}
-					}
-				}
-			}
-			return nil
-		}
-		if ch == ":" || ch == "." {
-			return nil
-		}
-		if next != -1 {
-			switch tokens[next].Kind {
-			case cal.TokDot, cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign, cal.TokColon:
-				return nil
-			}
-		}
-		if baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym); ok {
-			if cal.IsZeroArgMethodForType(baseType, tok.Text) {
-				if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil &&
-					(schema.HasProc(tok.Text) || schema.HasField(tok.Text)) {
-					return nil
-				}
-				upper := strings.ToUpper(tok.Text)
-				if tok.Text != upper {
-					return &textEdit{start: tok.Start, end: tok.End, newText: upper}
-				}
-			}
-		}
-		return nil
-	}
-
-	upper := strings.ToUpper(tok.Text)
-	if cal.IsStatementKeyword(tok.Text) {
-		if tok.Text != upper {
-			return &textEdit{start: tok.Start, end: tok.End, newText: upper}
-		}
-		return nil
-	}
-	if next != -1 {
-		switch tokens[next].Kind {
-		case cal.TokAssign, cal.TokPlusAssign, cal.TokMinusAssign, cal.TokMulAssign, cal.TokDivAssign:
-			return nil
-		}
-	}
-	if ch == ":" {
-		return nil
-	}
-	if scope.knownNameAt(tokens, i) {
-		return nil
-	}
-	if !pascalCaseBuiltinObjects[upper] && cal.IsGlobalBuiltin(tok.Text) {
-		if (next != -1 && tokens[next].Kind == cal.TokLParen) || cal.IsZeroArgGlobalBuiltin(tok.Text) {
-			if tok.Text != upper {
-				return &textEdit{start: tok.Start, end: tok.End, newText: upper}
-			}
-		}
-	}
-	return nil
+	return &textEdit{start: tok.Start, end: tok.End, newText: newText}
 }
 
 // applyZeroArgDotMethodsOnLines uppercases uncalled zero-argument built-in
 // dot methods (e.g. "cust.findfirst;" or "IF cust.isempty THEN") on the given
 // lines, using the same receiver/type/schema guards as keywordCasingEditForToken.
-func applyZeroArgDotMethodsOnLines(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex) (string, bool) {
-	tokens := cal.Lex(body)
+func applyZeroArgDotMethodsOnLines(body string, changedLines map[int]bool, scope *localScope, osym *objectSymbols, obj *objectfile.ObjectFile, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) (string, bool) {
+	tokens := cache.lex(body)
 	var edits []textEdit
 	for i, tok := range tokens {
 		if tok.Kind != cal.TokIdent {
@@ -806,10 +732,6 @@ func applyZeroArgDotMethodsOnLines(body string, changedLines map[int]bool, scope
 		if prev == -1 || tokens[prev].Kind != cal.TokDot {
 			continue
 		}
-		recvIdx := cal.PrevCode(tokens, prev-1)
-		if isInteropVarDecl(chainRootVar(tokens, recvIdx, scope)) {
-			continue
-		}
 		next := cal.NextCode(tokens, i+1)
 		if next != -1 {
 			switch tokens[next].Kind {
@@ -817,18 +739,11 @@ func applyZeroArgDotMethodsOnLines(body string, changedLines map[int]bool, scope
 				continue
 			}
 		}
-		baseType, subtypeID, ok := directReceiverInfo(tokens, recvIdx, scope, osym)
-		if !ok || !cal.IsZeroArgMethodForType(baseType, tok.Text) {
+		newText, ok := keywordCasingReplacementForToken(tokens, i, scope, osym, obj, ws, keywordCaseOptions{zeroArgDotMethod: true})
+		if !ok {
 			continue
 		}
-		if schema := lookupObjectSchema(obj, ws, baseType, subtypeID); schema != nil &&
-			(schema.HasProc(tok.Text) || schema.HasField(tok.Text)) {
-			continue
-		}
-		upper := strings.ToUpper(tok.Text)
-		if tok.Text != upper {
-			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
-		}
+		edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: newText})
 	}
 	if len(edits) == 0 {
 		return body, false
@@ -860,12 +775,12 @@ func identifierCasingEditForToken(tokens []cal.Token, i int, scope *localScope) 
 	return nil
 }
 
-func formatOnTypeTokenInHeader(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, cfg *config.Config) []TextEdit {
+func formatOnTypeTokenInHeader(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	if !cfg.IsRuleEnabled(config.RuleKeywordCasing) {
 		return nil
 	}
 	header := obj.Raw[area.rawStart:area.rawEnd]
-	tokens := cal.Lex(header)
+	tokens := cache.lex(header)
 	relTrigger := triggerStart - area.rawStart
 
 	if i := tokenAtOffset(tokens, relTrigger); i >= 0 {
@@ -888,28 +803,16 @@ func formatOnTypeTokenInHeader(obj *objectfile.ObjectFile, area *onTypeArea, tri
 			return nil
 		}
 	}
-	next := cal.NextCode(tokens, tokIdx+1)
-	if next != -1 {
-		if tokens[next].Kind == cal.TokColon || tokens[next].Kind == cal.TokAt {
-			return nil
-		}
-	}
-	if isMemberAccess(tokens, tokIdx) {
+	newText, ok := declKeywordReplacement(tokens, tokIdx, true)
+	if !ok {
 		return nil
 	}
-	if !cal.IsDeclKeyword(tok.Text) {
-		return nil
-	}
-	upper := strings.ToUpper(tok.Text)
-	if tok.Text == upper {
-		return nil
-	}
-	return []TextEdit{{Start: absStart, End: absEnd, NewText: upper}}
+	return []TextEdit{{Start: absStart, End: absEnd, NewText: newText}}
 }
 
-func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, cfg *config.Config) []TextEdit {
+func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, triggerStart int, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	s := obj.Raw[area.rawStart:area.rawEnd]
-	tokens := cal.Lex(s)
+	tokens := cache.lex(s)
 	pos := triggerStart - area.rawStart
 	if i := tokenAtOffset(tokens, pos); i >= 0 {
 		switch tokens[i].Kind {
@@ -937,7 +840,7 @@ func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, trigg
 	}
 	line := lines[lineNo-1]
 	lineText, _ := splitLineEOL(line)
-	lineTokens := cal.Lex(lineText)
+	lineTokens := cache.lex(lineText)
 	linePos := pos - lineStart
 	lineTokIdx := tokenEndingAt(lineTokens, linePos)
 	if lineTokIdx < 0 {
@@ -990,26 +893,16 @@ func formatOnTypeTokenInVars(obj *objectfile.ObjectFile, area *onTypeArea, trigg
 	if !hasColonBefore {
 		return nil
 	}
-	if isMemberAccess(lineTokens, lineTokIdx) {
+	newText, ok := declKeywordReplacement(lineTokens, lineTokIdx, false)
+	if !ok {
 		return nil
 	}
-	next := cal.NextCode(lineTokens, lineTokIdx+1)
-	if next != -1 && lineTokens[next].Kind == cal.TokAt {
-		return nil
-	}
-	if !cal.IsDeclKeyword(ltok.Text) {
-		return nil
-	}
-	upper := strings.ToUpper(ltok.Text)
-	if ltok.Text == upper {
-		return nil
-	}
-	return []TextEdit{{Start: area.rawStart + lineStart + ltok.Start, End: area.rawStart + lineStart + ltok.End, NewText: upper}}
+	return []TextEdit{{Start: area.rawStart + lineStart + ltok.Start, End: area.rawStart + lineStart + ltok.End, NewText: newText}}
 }
 
 // --- Mode B: semicolon trigger ---
 
-func formatOnTypeSemicolon(obj *objectfile.ObjectFile, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatOnTypeSemicolon(obj *objectfile.ObjectFile, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	if offset <= 0 || offset > len(obj.Raw) || obj.Raw[offset-1] != ';' {
 		return nil
 	}
@@ -1023,20 +916,20 @@ func formatOnTypeSemicolon(obj *objectfile.ObjectFile, offset int, cfg *config.C
 		if semiPos < area.rawStart || offset > area.rawEnd {
 			return nil
 		}
-		return formatSemicolonInBody(obj, area, semiPos, offset, cfg, ws)
+		return formatSemicolonInBody(obj, area, semiPos, offset, cfg, ws, cache)
 	case areaVars:
 		if semiPos < area.rawStart || offset > area.rawEnd {
 			return nil
 		}
-		return formatSemicolonInVars(obj, area, semiPos, offset, cfg)
+		return formatSemicolonInVars(obj, area, semiPos, offset, cfg, cache)
 	default:
 		return nil
 	}
 }
 
-func formatSemicolonInBody(obj *objectfile.ObjectFile, area *onTypeArea, semiPos, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatSemicolonInBody(obj *objectfile.ObjectFile, area *onTypeArea, semiPos, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	body := obj.Raw[area.rawStart:area.rawEnd]
-	tokens := cal.Lex(body)
+	tokens := cache.lex(body)
 	relSemi := semiPos - area.rawStart
 	idx := -1
 	for i := range tokens {
@@ -1057,39 +950,31 @@ func formatSemicolonInBody(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 	changedLines := map[int]bool{targetLine: true}
 
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		if next, changed := applyKeywordCasingForObjectWithTokens(cur, nil, changedLines, area.scope, area.osym, obj, ws); changed {
+		if next, changed := applyKeywordCasingForObjectWithTokens(cur, cache.lex(cur), changedLines, area.scope, area.osym, obj, ws); changed {
 			cur = next
 		}
-		if next, changed := applyZeroArgDotMethodsOnLines(cur, changedLines, area.scope, area.osym, obj, ws); changed {
+		if next, changed := applyZeroArgDotMethodsOnLines(cur, changedLines, area.scope, area.osym, obj, ws, cache); changed {
 			cur = next
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
-		if edits, _ := fixIdentifierCasingEdits(cur, area.scope, changedLines, obj, area.rawStart, false); len(edits) > 0 {
+		if edits, _ := fixIdentifierCasingEditsWithTokens(cache.lex(cur), area.scope, changedLines, obj, area.rawStart, false); len(edits) > 0 {
 			cur = applyTextEdits(cur, edits)
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
-		if next, changed := collapseDuplicateSemicolonsOnLine(cur, targetLine); changed {
+		if next, changed := collapseDuplicateSemicolonsOnLine(cur, targetLine, cache); changed {
 			cur = next
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleSpacing) {
-		var toks []cal.Token
-		if strings.IndexByte(cur, '{') != -1 {
-			toks = cal.Lex(cur)
-		}
-		if next, changed := applySpacingWithTokens(cur, toks, changedLines); changed {
+		if next, changed := applySpacingWithTokens(cur, cache.lex(cur), changedLines); changed {
 			cur = next
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) {
-		var toks []cal.Token
-		if strings.IndexByte(cur, '{') != -1 {
-			toks = cal.Lex(cur)
-		}
 		markerRE, _ := cfg.Comments.Patterns()
-		if next, changed := indentCodeBodyWithTokens(cur, toks, area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, changedLines, markerRE); changed {
+		if next, changed := indentCodeBodyWithTokens(cur, cache.lex(cur), area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, changedLines, markerRE); changed {
 			cur = next
 		}
 	}
@@ -1099,28 +984,8 @@ func formatSemicolonInBody(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 	return lineTextEdits(area.rawStart, body, cur, targetLine)
 }
 
-func collapseDuplicateSemicolonsOnLine(body string, targetLine int) (string, bool) {
-	tokens := cal.Lex(body)
-	var edits []textEdit
-	for i := 0; i < len(tokens); i++ {
-		if tokens[i].Kind != cal.TokSemi || tokens[i].Line != targetLine {
-			continue
-		}
-		next := cal.NextCode(tokens, i+1)
-		if next == -1 || tokens[next].Kind != cal.TokSemi || tokens[next].Line != targetLine {
-			continue
-		}
-		hasComment := false
-		for k := i + 1; k < next; k++ {
-			if tokens[k].IsComment() {
-				hasComment = true
-				break
-			}
-		}
-		if !hasComment {
-			edits = append(edits, textEdit{start: tokens[i].End, end: tokens[next].End, newText: ""})
-		}
-	}
+func collapseDuplicateSemicolonsOnLine(body string, targetLine int, cache *formatTokenCache) (string, bool) {
+	edits := duplicateSemicolonEdits(cache.lex(body), nil, targetLine)
 	if len(edits) == 0 {
 		return body, false
 	}
@@ -1128,9 +993,9 @@ func collapseDuplicateSemicolonsOnLine(body string, targetLine int) (string, boo
 	return res, res != body
 }
 
-func formatSemicolonInVars(obj *objectfile.ObjectFile, area *onTypeArea, semiPos, offset int, cfg *config.Config) []TextEdit {
+func formatSemicolonInVars(obj *objectfile.ObjectFile, area *onTypeArea, semiPos, offset int, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	s := obj.Raw[area.rawStart:area.rawEnd]
-	tokens := cal.Lex(s)
+	tokens := cache.lex(s)
 	relSemi := semiPos - area.rawStart
 	idx := -1
 	for i := range tokens {
@@ -1158,7 +1023,7 @@ func formatSemicolonInVars(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 	if trimmed == "" || strings.HasPrefix(trimmed, "'") {
 		return nil
 	}
-	lineTokens := cal.Lex(text)
+	lineTokens := cache.lex(text)
 	hasColon := false
 	for _, t := range lineTokens {
 		if t.Kind == cal.TokColon {
@@ -1169,7 +1034,7 @@ func formatSemicolonInVars(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 	if !hasColon {
 		return nil
 	}
-	newText := formatVarDeclLine(text, cfg, area, lineIdx)
+	newText := formatVarDeclLine(text, cfg, area, lineIdx, cache)
 	if newText == text {
 		return nil
 	}
@@ -1179,10 +1044,10 @@ func formatSemicolonInVars(obj *objectfile.ObjectFile, area *onTypeArea, semiPos
 	return nil
 }
 
-func formatVarDeclLine(text string, cfg *config.Config, area *onTypeArea, lineIdx int) string {
+func formatVarDeclLine(text string, cfg *config.Config, area *onTypeArea, lineIdx int, cache *formatTokenCache) string {
 	cur := text
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		cur = uppercaseDeclKeywordsAfterColon(cur)
+		cur = uppercaseDeclKeywordsAfterColon(cur, cache)
 	}
 	if cfg.IsRuleEnabled(config.RuleSpacing) {
 		cur = strings.TrimRight(cur, " \t")
@@ -1198,8 +1063,8 @@ func formatVarDeclLine(text string, cfg *config.Config, area *onTypeArea, lineId
 	return cur
 }
 
-func uppercaseDeclKeywordsAfterColon(text string) string {
-	tokens := cal.Lex(text)
+func uppercaseDeclKeywordsAfterColon(text string, cache *formatTokenCache) string {
+	tokens := cache.lex(text)
 	colonIdx := -1
 	for i, tok := range tokens {
 		if tok.Kind == cal.TokColon {
@@ -1212,24 +1077,11 @@ func uppercaseDeclKeywordsAfterColon(text string) string {
 	}
 	var edits []textEdit
 	for i := colonIdx + 1; i < len(tokens); i++ {
-		tok := tokens[i]
-		if tok.Kind != cal.TokIdent {
+		newText, ok := declKeywordReplacement(tokens, i, false)
+		if !ok {
 			continue
 		}
-		if isMemberAccess(tokens, i) {
-			continue
-		}
-		next := cal.NextCode(tokens, i+1)
-		if next != -1 && tokens[next].Kind == cal.TokAt {
-			continue
-		}
-		if !cal.IsDeclKeyword(tok.Text) {
-			continue
-		}
-		upper := strings.ToUpper(tok.Text)
-		if tok.Text != upper {
-			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
-		}
+		edits = append(edits, textEdit{start: tokens[i].Start, end: tokens[i].End, newText: newText})
 	}
 	if len(edits) == 0 {
 		return text
@@ -1239,14 +1091,14 @@ func uppercaseDeclKeywordsAfterColon(text string) string {
 
 // --- Mode C: newline trigger ---
 
-func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	if offset <= 0 || offset > len(obj.Raw) {
 		return nil
 	}
-	if edits, handled := formatNewlineAfterProcedureHeader(obj, offset, cfg); handled {
+	if edits, handled := formatNewlineAfterProcedureHeader(obj, offset, cfg, cache); handled {
 		return edits
 	}
-	if edits := formatNewlineInsertProcVar(obj, offset, cfg); edits != nil {
+	if edits := formatNewlineInsertProcVar(obj, offset, cfg, cache); edits != nil {
 		return edits
 	}
 	area := locateAreaAt(obj, offset)
@@ -1255,9 +1107,9 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 	}
 	switch area.kind {
 	case areaBody:
-		return formatNewlineInBody(obj, area, offset, cfg, ws)
+		return formatNewlineInBody(obj, area, offset, cfg, ws, cache)
 	case areaVars:
-		return formatNewlineInVars(obj, area, offset, cfg)
+		return formatNewlineInVars(obj, area, offset, cfg, cache)
 	default:
 		return nil
 	}
@@ -1268,7 +1120,7 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 // local VAR section or body yet. When the procedure already has a body, it
 // returns handled=false so formatNewlineInsertProcVar can offer an empty VAR
 // section instead.
-func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, cfg *config.Config) ([]TextEdit, bool) {
+func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, cfg *config.Config, cache *formatTokenCache) ([]TextEdit, bool) {
 	if obj == nil || obj.Code == nil {
 		return nil, false
 	}
@@ -1320,7 +1172,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	if onTypeCodeRelProtected(cs, raw, rel) || onTypeCodeRelProtected(cs, raw, prevLineTextEndRel) {
 		return nil, false
 	}
-	if onTypeLineInVarBlock(cs, raw, prevLineStartRel) || onTypeInsideUnclosedHeader(cs, raw, prevLineTextEndRel) {
+	if onTypeLineInVarBlock(cs, raw, prevLineStartRel, cache) || onTypeInsideUnclosedHeader(cs, raw, prevLineTextEndRel, cache) {
 		return nil, false
 	}
 
@@ -1339,7 +1191,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	}
 
 	headerStartRel := proc.HeaderStart
-	headerTokens := cal.Lex(raw[headerStartRel:prevLineTextEndRel])
+	headerTokens := cache.lex(raw[headerStartRel:prevLineTextEndRel])
 	hasSemi, lastCodeEndInSlice, ok := validateOnTypeProcedureHeader(headerTokens)
 	if !ok {
 		return nil, false
@@ -1352,7 +1204,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 		return nil, false
 	}
 
-	insertBody, nextDecl := onTypeProcedureBodyInsertion(raw, rel)
+	insertBody, nextDecl := onTypeProcedureBodyInsertion(raw, rel, cache)
 	if !insertBody {
 		return nil, false
 	}
@@ -1360,7 +1212,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	prevText := raw[prevLineStartRel:prevLineTextEndRel]
 	newPrev := prevText
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		newPrev = uppercaseProcedureHeaderKeywords(newPrev, prevLineStartRel, proc)
+		newPrev = uppercaseProcedureHeaderKeywords(newPrev, prevLineStartRel, proc, cache)
 	}
 	if !hasSemi {
 		pos := lastCodeEndRel - prevLineStartRel
@@ -1468,7 +1320,7 @@ func onTypeCodeRelProtected(cs *cal.CodeSection, raw string, rel int) bool {
 // follows a LOCAL/PROCEDURE word on a line inside a VAR block. The parser can
 // treat such a word as the start of a spurious procedure header, so this guard
 // keeps header keyword formatting out of VAR declarations.
-func onTypeSpaceAfterHeaderKeywordInVarBlock(obj *objectfile.ObjectFile, offset int) bool {
+func onTypeSpaceAfterHeaderKeywordInVarBlock(obj *objectfile.ObjectFile, offset int, cache *formatTokenCache) bool {
 	if obj == nil || obj.Code == nil {
 		return false
 	}
@@ -1483,7 +1335,7 @@ func onTypeSpaceAfterHeaderKeywordInVarBlock(obj *objectfile.ObjectFile, offset 
 	}
 	lineStartRel := lineStartPos(raw, rel)
 	linePrefix := raw[lineStartRel:rel]
-	tokens := cal.Lex(linePrefix)
+	tokens := cache.lex(linePrefix)
 	tokIdx := tokenEndingAt(tokens, len(linePrefix)-1)
 	if tokIdx < 0 {
 		return false
@@ -1499,12 +1351,12 @@ func onTypeSpaceAfterHeaderKeywordInVarBlock(obj *objectfile.ObjectFile, offset 
 	if cs == nil {
 		return false
 	}
-	return onTypeLineInVarBlock(cs, raw, lineStartRel)
+	return onTypeLineInVarBlock(cs, raw, lineStartRel, cache)
 }
 
 // onTypeLineInVarBlock reports whether the line starting at lineStartRel is
 // indented inside a global or local VAR block.
-func onTypeLineInVarBlock(cs *cal.CodeSection, raw string, lineStartRel int) bool {
+func onTypeLineInVarBlock(cs *cal.CodeSection, raw string, lineStartRel int, cache *formatTokenCache) bool {
 	if cs == nil || lineStartRel <= 0 || lineStartRel > len(raw) {
 		return false
 	}
@@ -1536,7 +1388,7 @@ func onTypeLineInVarBlock(cs *cal.CodeSection, raw string, lineStartRel int) boo
 		next := lineEndPos(raw, pos)
 		text, _ := splitLineEOL(raw[pos:next])
 		if strings.TrimSpace(text) != "" && countLeadingSpaces(text) <= varIndent {
-			toks := cal.Lex(text)
+			toks := cache.lex(text)
 			if idx := cal.NextCode(toks, 0); idx != -1 {
 				t := toks[idx]
 				if t.Kind == cal.TokLBracket || (t.Kind == cal.TokIdent &&
@@ -1555,7 +1407,7 @@ func onTypeLineInVarBlock(cs *cal.CodeSection, raw string, lineStartRel int) boo
 
 // onTypeInsideUnclosedHeader reports whether posRel lies inside the unclosed
 // parameter list of an earlier procedure header.
-func onTypeInsideUnclosedHeader(cs *cal.CodeSection, raw string, posRel int) bool {
+func onTypeInsideUnclosedHeader(cs *cal.CodeSection, raw string, posRel int, cache *formatTokenCache) bool {
 	if cs == nil || posRel <= 0 || posRel > len(raw) {
 		return false
 	}
@@ -1564,7 +1416,7 @@ func onTypeInsideUnclosedHeader(cs *cal.CodeSection, raw string, posRel int) boo
 			continue
 		}
 		depth := 0
-		for _, t := range cal.Lex(raw[p.HeaderStart:posRel]) {
+		for _, t := range cache.lex(raw[p.HeaderStart:posRel]) {
 			if t.IsTrivia() || t.Kind == cal.TokEOF {
 				continue
 			}
@@ -1714,11 +1566,11 @@ func validateOnTypeProcedureHeader(tokens []cal.Token) (hasSemi bool, lastCodeEn
 // onTypeProcedureBodyInsertion reports whether a body is missing and the
 // offset of the next declaration, if any. A header missing its semicolon
 // can absorb the next declaration in the parser, so use the tokens here.
-func onTypeProcedureBodyInsertion(raw string, rel int) (insert bool, nextDecl int) {
+func onTypeProcedureBodyInsertion(raw string, rel int, cache *formatTokenCache) (insert bool, nextDecl int) {
 	if rel < 0 || rel > len(raw) {
 		return false, -1
 	}
-	tokens := cal.Lex(raw[rel:])
+	tokens := cache.lex(raw[rel:])
 	first := cal.NextCode(tokens, 0)
 	if first == -1 {
 		return true, -1
@@ -1778,7 +1630,7 @@ func onTypeNewlineEOL(raw, prevLineEOL string, cfg *config.Config) string {
 	return "\r\n"
 }
 
-func uppercaseProcedureHeaderKeywords(prevText string, prevLineStartRel int, proc *cal.ProcDecl) string {
+func uppercaseProcedureHeaderKeywords(prevText string, prevLineStartRel int, proc *cal.ProcDecl, cache *formatTokenCache) string {
 	var names [][2]int
 	if proc.NameStart >= 0 && proc.NameEnd > proc.NameStart {
 		names = append(names, [2]int{proc.NameStart, proc.NameEnd})
@@ -1791,7 +1643,7 @@ func uppercaseProcedureHeaderKeywords(prevText string, prevLineStartRel int, pro
 			names = append(names, [2]int{p.NameStart, p.NameEnd})
 		}
 	}
-	tokens := cal.Lex(prevText)
+	tokens := cache.lex(prevText)
 	var edits []textEdit
 	for i, tok := range tokens {
 		if tok.Kind != cal.TokIdent {
@@ -1837,7 +1689,7 @@ func isOnTypeHeaderKeyword(s string) bool {
 // formatOnTypeIncompleteHeaderToken handles space after a leading LOCAL or
 // PROCEDURE keyword on a top-level CODE line before the header semicolon has
 // been typed (so the parser has no completed header area yet).
-func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *config.Config) []TextEdit {
+func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	if ch != " " || obj == nil || obj.Code == nil {
 		return nil
 	}
@@ -1852,7 +1704,7 @@ func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, c
 	}
 	lineStartRel := lineStartPos(raw, rel)
 	linePrefix := raw[lineStartRel:rel]
-	tokens := cal.Lex(linePrefix)
+	tokens := cache.lex(linePrefix)
 	tokIdx := tokenEndingAt(tokens, len(linePrefix)-1)
 	if tokIdx < 0 {
 		return nil
@@ -1873,7 +1725,7 @@ func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, c
 		return nil
 	}
 	tokenStartRel := lineStartRel + tok.Start
-	if onTypeLineInVarBlock(cs, raw, lineStartRel) || onTypeInsideUnclosedHeader(cs, raw, tokenStartRel) {
+	if onTypeLineInVarBlock(cs, raw, lineStartRel, cache) || onTypeInsideUnclosedHeader(cs, raw, tokenStartRel, cache) {
 		return nil
 	}
 	idx := sort.Search(len(cs.Procedures), func(i int) bool {
@@ -1894,7 +1746,7 @@ func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, c
 		// Leading keyword at the start of the header.
 	} else if word == "PROCEDURE" && proc.IsLocal {
 		between := raw[proc.HeaderStart:tokenStartRel]
-		btoks := cal.Lex(between)
+		btoks := cache.lex(between)
 		codeCount := 0
 		for _, t := range btoks {
 			if t.IsTrivia() || t.Kind == cal.TokEOF {
@@ -1953,7 +1805,7 @@ func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, c
 // the header line and BEGIN, with the cursor either on the blank line below the
 // header or on the BEGIN line before the keyword. The blank line is replaced
 // with "VAR" and a blank declaration line, so the cursor ends on that line.
-func formatNewlineInsertProcVar(obj *objectfile.ObjectFile, offset int, cfg *config.Config) []TextEdit {
+func formatNewlineInsertProcVar(obj *objectfile.ObjectFile, offset int, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	cb := obj.Code
 	if cb == nil || offset < cb.StartOffset || offset > cb.EndOffset {
 		return nil
@@ -1977,7 +1829,7 @@ func formatNewlineInsertProcVar(obj *objectfile.ObjectFile, offset int, cfg *con
 	// A body ending with END. is the Documentation trigger swallowed by the
 	// parser for a headerless-body procedure, not a real procedure body.
 	if proc.BodyEnd <= len(raw) {
-		afterBody := cal.Lex(raw[proc.BodyEnd:])
+		afterBody := cache.lex(raw[proc.BodyEnd:])
 		if first := cal.NextCode(afterBody, 0); first != -1 && afterBody[first].Kind == cal.TokDot {
 			return nil
 		}
@@ -2038,20 +1890,7 @@ func procVarIndentWidth(raw string, proc *cal.ProcDecl) int {
 	return 4
 }
 
-// lineTextEnd returns the end of the line starting at start, excluding its
-// line break.
-func lineTextEnd(s string, start int) int {
-	end := len(s)
-	if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
-		end = start + i
-	}
-	if end > start && s[end-1] == '\r' {
-		end--
-	}
-	return end
-}
-
-func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
+func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex, cache *formatTokenCache) []TextEdit {
 	body := obj.Raw[area.rawStart:area.rawEnd]
 	rel := offset - area.rawStart
 	if rel < 0 || rel > len(body) {
@@ -2073,7 +1912,7 @@ func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 		return nil
 	}
 
-	tokens := cal.Lex(body)
+	tokens := cache.lex(body)
 	if newlineContextProtected(tokens, prevLine, curLine) {
 		return nil
 	}
@@ -2083,34 +1922,26 @@ func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 	prevChanged := map[int]bool{prevLine: true}
 
 	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-		if next, changed := applyKeywordCasingForObjectWithTokens(cur, nil, prevChanged, area.scope, area.osym, obj, ws); changed {
+		if next, changed := applyKeywordCasingForObjectWithTokens(cur, cache.lex(cur), prevChanged, area.scope, area.osym, obj, ws); changed {
 			cur = next
 		}
-		if next, changed := applyZeroArgDotMethodsOnLines(cur, prevChanged, area.scope, area.osym, obj, ws); changed {
+		if next, changed := applyZeroArgDotMethodsOnLines(cur, prevChanged, area.scope, area.osym, obj, ws, cache); changed {
 			cur = next
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
-		if edits, _ := fixIdentifierCasingEdits(cur, area.scope, prevChanged, obj, area.rawStart, false); len(edits) > 0 {
+		if edits, _ := fixIdentifierCasingEditsWithTokens(cache.lex(cur), area.scope, prevChanged, obj, area.rawStart, false); len(edits) > 0 {
 			cur = applyTextEdits(cur, edits)
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleSpacing) {
-		var toks []cal.Token
-		if strings.IndexByte(cur, '{') != -1 {
-			toks = cal.Lex(cur)
-		}
-		if next, changed := applySpacingWithTokens(cur, toks, prevChanged); changed {
+		if next, changed := applySpacingWithTokens(cur, cache.lex(cur), prevChanged); changed {
 			cur = next
 		}
 	}
 	if cfg.IsRuleEnabled(config.RuleIndentation) {
-		var toks []cal.Token
-		if strings.IndexByte(cur, '{') != -1 {
-			toks = cal.Lex(cur)
-		}
 		markerRE, _ := cfg.Comments.Patterns()
-		if next, changed := indentCodeBodyWithTokens(cur, toks, area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, prevChanged, markerRE); changed {
+		if next, changed := indentCodeBodyWithTokens(cur, cache.lex(cur), area.baseIndent, cfg.IndentSize(), area.firstLineNoIndent, prevChanged, markerRE); changed {
 			cur = next
 		}
 	}
@@ -2124,11 +1955,7 @@ func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 			if strings.TrimSpace(curText) == "" {
 				probe := "// __cal_indent_probe__"
 				probedBody := replaceLineTextKeepEOL(cur, curLine, probe)
-				var toks []cal.Token
-				if strings.IndexByte(probedBody, '{') != -1 {
-					toks = cal.Lex(probedBody)
-				}
-				res, _ := indentCodeBodyWithTokens(probedBody, toks, area.baseIndent, indentSize, area.firstLineNoIndent, map[int]bool{curLine: true}, markerRE)
+				res, _ := indentCodeBodyWithTokens(probedBody, cache.lex(probedBody), area.baseIndent, indentSize, area.firstLineNoIndent, map[int]bool{curLine: true}, markerRE)
 				resLines := splitLinesKeepEOL(res)
 				expected := 0
 				if curLine <= len(resLines) {
@@ -2141,11 +1968,7 @@ func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 				}
 				_ = curEOL
 			} else {
-				var toks []cal.Token
-				if strings.IndexByte(cur, '{') != -1 {
-					toks = cal.Lex(cur)
-				}
-				if next, changed := indentCodeBodyWithTokens(cur, toks, area.baseIndent, indentSize, area.firstLineNoIndent, map[int]bool{curLine: true}, markerRE); changed {
+				if next, changed := indentCodeBodyWithTokens(cur, cache.lex(cur), area.baseIndent, indentSize, area.firstLineNoIndent, map[int]bool{curLine: true}, markerRE); changed {
 					cur = next
 				}
 			}
@@ -2207,7 +2030,7 @@ func newlineContextProtected(tokens []cal.Token, prevLine, curLine int) bool {
 	return false
 }
 
-func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset int, cfg *config.Config) []TextEdit {
+func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset int, cfg *config.Config, cache *formatTokenCache) []TextEdit {
 	s := obj.Raw[area.rawStart:area.rawEnd]
 	rel := offset - area.rawStart
 	if rel < 0 || rel > len(s) {
@@ -2228,7 +2051,7 @@ func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 	if lineStart <= 0 || s[lineStart-1] != '\n' {
 		return nil
 	}
-	tokens := cal.Lex(s)
+	tokens := cache.lex(s)
 	if newlineContextProtected(tokens, prevLine, curLine) {
 		return nil
 	}
@@ -2244,7 +2067,7 @@ func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 
 	newPrevText := prevText
 	prevKind := 0 // 0 none, 1 VAR, 2 declaration
-	prevLineTokens := cal.Lex(prevText)
+	prevLineTokens := cache.lex(prevText)
 	isVarHeader := false
 	if trimmed != "" {
 		codeToks := 0
@@ -2266,7 +2089,7 @@ func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 		prevKind = 1
 		t := prevText
 		if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
-			t = uppercaseDeclKeywords(t)
+			t = uppercaseDeclKeywordsWithCache(t, cache)
 		}
 		if cfg.IsRuleEnabled(config.RuleSpacing) {
 			t = strings.TrimRight(t, " \t")
@@ -2290,7 +2113,7 @@ func formatNewlineInVars(obj *objectfile.ObjectFile, area *onTypeArea, offset in
 		}
 		if hasColon {
 			prevKind = 2
-			newPrevText = formatVarDeclLine(prevText, cfg, area, prevIdx)
+			newPrevText = formatVarDeclLine(prevText, cfg, area, prevIdx, cache)
 		}
 	}
 	if prevKind == 0 {
