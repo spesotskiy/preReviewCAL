@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 )
 
 // runFinsqlCommand implements `prereviewcal finsql import|compile|export`.
@@ -112,12 +114,28 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	ctx := context.Background()
+	// Acquire the NAV locks once for the whole command so a multi-file batch
+	// and all finsql invocations inside it are protected as one operation.
+	worktree := baseDir
+	if sub == "export" {
+		worktree = *outDir
+		if strings.TrimSpace(worktree) == "" {
+			worktree = "."
+		}
+	}
+	release, err := navlock.Acquire(ctx, finCfg, worktree)
+	if err != nil {
+		fmt.Fprintf(stderr, "error acquiring finsql lock: %v\n", err)
+		return 2
+	}
+	defer release()
+
 	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
 	runner := finsql.NewRunner(finCfg,
 		finsql.WithLanguage(lang),
 		finsql.WithResultDir(resultDir),
 	)
-	ctx := context.Background()
 
 	switch sub {
 	case "import", "compile":

@@ -13,6 +13,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 )
 
 const (
@@ -797,6 +798,18 @@ func (c *NavStatusController) ExportObjectForURI(ctx context.Context, uri string
 		return NavExportObjectResult{}, err
 	}
 	defer release()
+
+	// Lock the database for the whole export and the worktree when the
+	// operation replaces the document on disk.
+	worktree := ""
+	if writeToDisk {
+		worktree = navLockWorktree(target.baseDir, snap.Path)
+	}
+	releaseLock, err := navlock.Acquire(ctx, target.cfg, worktree)
+	if err != nil {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
+	}
+	defer releaseLock()
 
 	c.mu.Lock()
 	exportFn := c.exportFn

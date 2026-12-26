@@ -15,6 +15,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 	"prereviewcal/internal/textpos"
 )
 
@@ -362,7 +363,10 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 
 	progress := c.srv.BeginProgress(c.nextProgressToken(), finsqlCompileTitle, fmt.Sprintf("%s %d", objType, objID))
 	progress.Report("running finsql", nil)
-	res, env, err := c.compileDocument(ctx, snap, objType, objID)
+	res, env, release, err := c.compileDocument(ctx, snap, objType, objID)
+	if release != nil {
+		defer release()
+	}
 	if ctx.Err() != nil {
 		progress.End("cancelled")
 		return
@@ -398,10 +402,13 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 	}
 }
 
-func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, error) {
+// compileDocument runs one compilation and returns the NAV lock release
+// function for the caller, which keeps the lock through the compileOnSave
+// auto-export as part of the same operation.
+func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, func(), error) {
 	loaded, err := c.srv.ResolveConfig(snap.Path)
 	if err != nil {
-		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("load configuration: %w", err)
+		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("load configuration: %w", err)
 	}
 	cfg := loaded.Config
 	if cfg == nil {
@@ -409,16 +416,21 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	}
 	baseDir := finsqlBaseDir(loaded.ConfigDir, c.srv.workspaceFolderForPathOrDefault(snap.Path), snap.Path)
 	if baseDir == "" {
-		return finsql.Result{}, finsqlCompileEnv{}, errors.New("cannot determine the directory for finsql results")
+		return finsql.Result{}, finsqlCompileEnv{}, nil, errors.New("cannot determine the directory for finsql results")
 	}
 	if snap.Path != "" && !cfg.FileNaming.IsObjectFile(snap.Path) {
-		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
+		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
 	}
 	source, cleanup, err := finsqlSourceFile(snap, objType, objID, cfg.FileNaming.Extension())
 	if err != nil {
-		return finsql.Result{}, finsqlCompileEnv{}, err
+		return finsql.Result{}, finsqlCompileEnv{}, nil, err
 	}
 	defer cleanup()
+
+	release, err := navlock.Acquire(ctx, cfg.Finsql, navLockWorktree(baseDir, snap.Path))
+	if err != nil {
+		return finsql.Result{}, finsqlCompileEnv{}, nil, err
+	}
 
 	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
 	runner := finsql.NewRunner(cfg.Finsql,
@@ -431,7 +443,19 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 		c.recordResultFile(finsql.ResultPath(resultDir, objType, objID))
 	}
 	env := finsqlCompileEnv{cfg: cfg.Finsql, lang: cfg.LanguageValue(), baseDir: baseDir}
-	return res, env, err
+	return res, env, release, err
+}
+
+// navLockWorktree returns the path passed to navlock for an operation on the
+// workspace baseDir and, when the workspace is unknown, the document folder.
+func navLockWorktree(baseDir, docPath string) string {
+	if strings.TrimSpace(baseDir) != "" {
+		return baseDir
+	}
+	if strings.TrimSpace(docPath) != "" {
+		return filepath.Dir(docPath)
+	}
+	return ""
 }
 
 func finsqlBaseDir(configDir, workspaceRoot, docPath string) string {
