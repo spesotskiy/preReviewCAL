@@ -34,7 +34,6 @@ func TestLexReusableBodyTokensOffsetsAndPrefix(t *testing.T) {
 	if toks, ok := balancedBodyTokens(inline, 0, inlineStart, inlineEnd, false); !ok || toks != nil {
 		t.Fatalf("non-whitespace prefix must fall back, got ok=%v tokens=%d", ok, len(toks))
 	}
-
 }
 
 // TestBalanceAndFormatConsumeProvidedTokens proves token reuse without timing:
