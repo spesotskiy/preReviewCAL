@@ -53,7 +53,7 @@ type nodeMark struct {
 // never panics; every input byte is present in Tree.Root.Tokens.
 func Parse(input []byte) *Tree {
 	raw := string(input)
-	p := &parser{raw: raw, mode: modeMeta, toks: make([]Token, 0, len(raw)/3+16)}
+	p := &parser{raw: raw, mode: modeMeta, toks: make([]Token, 0, initialTokenCapacity(raw))}
 	t := &Tree{Raw: raw, HadBOM: strings.HasPrefix(raw, "\xef\xbb\xbf")}
 	if t.HadBOM && len(raw) >= 3 {
 		p.toks = append(p.toks, Token{Kind: TokBOM, Start: 0, End: 3, Text: raw[:3]})
@@ -97,6 +97,36 @@ func Parse(input []byte) *Tree {
 	t.Diagnostics = p.diags
 	t.lineIndex = p.lineIndex
 	return t
+}
+
+// Each report layout occupies a single raw token regardless of its size.
+// Only adjust the allocation hint. Parse still sees the entire file, including
+// missing sentinels and any sections following the first layout.
+func initialTokenCapacity(raw string) int {
+	reserve := len(raw)/3 + 16
+	const space = " \t\r\n"
+	header := strings.TrimLeft(strings.TrimPrefix(raw, "\xef\xbb\xbf"), space)
+	if !hasFoldPrefix(header, "OBJECT") || !hasFoldPrefix(strings.TrimLeft(header[len("OBJECT"):], space), "Report") {
+		return reserve
+	}
+	for rest := raw; len(rest) > 0; {
+		_, rest, _ = strings.Cut(rest, "\n")
+		line := strings.TrimLeft(rest, " \t")
+		for _, name := range [...]string{"RDLDATA", "WORDLAYOUT"} {
+			if !hasFoldPrefix(line, name) {
+				continue
+			}
+			body := strings.TrimLeft(line[len(name):], space)
+			for strings.HasPrefix(body, "//") {
+				_, body, _ = strings.Cut(body, "\n")
+				body = strings.TrimLeft(body, space)
+			}
+			if strings.HasPrefix(body, "{") {
+				return min(reserve, (len(raw)-len(body))/3+32)
+			}
+		}
+	}
+	return reserve
 }
 
 func attachNode(root, child *Node) {
