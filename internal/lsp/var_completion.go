@@ -232,14 +232,14 @@ func varSectionCompletions(doc *docSemantic, offset, regionStart, regionEnd int,
 	scope := varCollectScopeInfo(doc, regionStart, regionEnd, isTrigger, pos)
 
 	if colonIdx >= 0 {
-		return varCompleteAfterColon(doc, offset, after, sigLine[colonIdx], sigLine[colonIdx+1:])
+		return varCompleteAfterColon(doc, offset, after, sigLine[:colonIdx], sigLine[colonIdx], sigLine[colonIdx+1:], scope)
 	}
 	return varCompleteBeforeColon(doc, offset, after, sigLine, scope)
 }
 
-func varCompleteAfterColon(doc *docSemantic, offset int, after string, colonTok cal.Token, afterColon []cal.Token) CompletionList {
+func varCompleteAfterColon(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo) CompletionList {
 	// 1. Typing T / TEMPORARY between ':' and 'Record' (e.g. "SalesLine@1001 : t| Record 37;").
-	if item, ok := varTemporaryBeforeRecordItem(doc, offset, after, colonTok, afterColon); ok {
+	if item, ok := varTemporaryBeforeRecordItem(doc, offset, after, beforeColon, colonTok, afterColon, scope); ok {
 		return CompletionList{Items: []CompletionItem{item}}
 	}
 
@@ -341,7 +341,7 @@ func varCompleteBeforeColon(doc *docSemantic, offset int, after string, lineSig 
 	return varTypeCompletions(doc, offset, after, replaceStart, prefix, true, isTemp, false, scope)
 }
 
-func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, colonTok cal.Token, afterColon []cal.Token) (CompletionItem, bool) {
+func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo) (CompletionItem, bool) {
 	// Only when there is at most one incomplete identifier token between ':' and cursor.
 	prefix := ""
 	prefixStart := offset
@@ -374,7 +374,7 @@ func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, co
 		newText += " "
 	}
 
-	return CompletionItem{
+	item := CompletionItem{
 		Label:      "TEMPORARY",
 		Kind:       CompletionItemKindKeyword,
 		Detail:     "Temporary record modifier",
@@ -384,7 +384,81 @@ func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, co
 			Range:   doc.RangeForSpan(prefixStart, offset),
 			NewText: newText,
 		},
-	}, true
+	}
+
+	if addEdit, newName, ok := varTempPrefixEdit(doc, beforeColon, scope.occupied); ok {
+		item.AdditionalTextEdits = []TextEdit{addEdit}
+		item.Detail = fmt.Sprintf("TEMPORARY (%s)", newName)
+	}
+
+	return item, true
+}
+
+func varTempPrefixEdit(doc *docSemantic, beforeColon []cal.Token, occupied map[string]bool) (TextEdit, string, bool) {
+	if doc == nil || len(beforeColon) == 0 {
+		return TextEdit{}, "", false
+	}
+	nameTok := beforeColon[0]
+	if nameTok.Kind != cal.TokIdent && nameTok.Kind != cal.TokQuotedIdent {
+		return TextEdit{}, "", false
+	}
+	rawName := strings.TrimSpace(nameTok.IdentName())
+	if rawName == "" || varHasTempPrefix(rawName) {
+		return TextEdit{}, "", false
+	}
+
+	prefixed := varAddTempPrefix(rawName)
+	var newName, replacement string
+	if nameTok.Kind == cal.TokQuotedIdent {
+		newName = varEnsureUniqueQuotedName(prefixed, occupied)
+		replacement = cal.FormatIdent(newName, true)
+	} else {
+		newName = varEnsureUniqueName(prefixed, occupied)
+		replacement = newName
+	}
+	return TextEdit{
+		Range:   doc.RangeForSpan(nameTok.Start, nameTok.End),
+		NewText: replacement,
+	}, newName, true
+}
+
+func varHasTempPrefix(name string) bool {
+	for _, marker := range []string{"Temp", "Tmp"} {
+		if len(name) < len(marker) || !strings.EqualFold(name[:len(marker)], marker) {
+			continue
+		}
+		rest := []rune(name[len(marker):])
+		if len(rest) == 0 || !unicode.IsLower(rest[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func varAddTempPrefix(name string) string {
+	runes := []rune(name)
+	if len(runes) > 0 && unicode.IsLower(runes[0]) {
+		runes[0] = unicode.ToUpper(runes[0])
+	}
+	return "Temp" + string(runes)
+}
+
+func varEnsureUniqueQuotedName(base string, occupied map[string]bool) string {
+	base = varTruncateRunes(base, varMaxIdentRunes)
+	if base == "" {
+		base = "TempVar"
+	}
+	if occupied == nil || !occupied[strings.ToLower(base)] {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := strconv.Itoa(n)
+		trimmed := varTruncateRunes(base, varMaxIdentRunes-len(suffix))
+		candidate := trimmed + suffix
+		if !occupied[strings.ToLower(candidate)] {
+			return candidate
+		}
+	}
 }
 
 func varLooksLikeRecordKeyword(word string) bool {
@@ -703,8 +777,8 @@ func varAutoName(objectName, objectType string, objectID int, isTemp bool, occup
 	if base == "" {
 		base = varFallbackObjectPrefix(objectType) + strconv.Itoa(objectID)
 	}
-	if isTemp && !strings.HasPrefix(strings.ToLower(base), "temp") {
-		base = "Temp" + base
+	if isTemp && !varHasTempPrefix(base) {
+		base = varAddTempPrefix(base)
 	}
 	base = varTruncateRunes(base, varMaxIdentRunes)
 	return varEnsureUniqueName(base, occupied)

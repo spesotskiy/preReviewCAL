@@ -3,6 +3,7 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -138,6 +139,45 @@ func varTestWorkspaceStore(t *testing.T) *workspace.Store {
 		t.Fatal(err)
 	}
 	return st
+}
+
+func varApplyCompletionItem(t *testing.T, marked string, item CompletionItem) string {
+	t.Helper()
+	if item.TextEdit == nil {
+		t.Fatal("expected non-nil TextEdit")
+	}
+	text, _ := compSplitMarker(t, marked, PositionEncodingUTF16)
+	conv := NewConverter(text, PositionEncodingUTF16)
+
+	type rawEdit struct {
+		start, end int
+		newText    string
+	}
+	edits := make([]rawEdit, 0, 1+len(item.AdditionalTextEdits))
+	all := append([]TextEdit{*item.TextEdit}, item.AdditionalTextEdits...)
+	for _, ed := range all {
+		s := conv.PositionToOffset(ed.Range.Start)
+		e := conv.PositionToOffset(ed.Range.End)
+		if s < 0 || e < s || e > len(text) {
+			t.Fatalf("invalid TextEdit range [%d,%d] for len %d", s, e, len(text))
+		}
+		edits = append(edits, rawEdit{start: s, end: e, newText: ed.NewText})
+	}
+	sort.Slice(edits, func(i, j int) bool {
+		if edits[i].start != edits[j].start {
+			return edits[i].start < edits[j].start
+		}
+		return edits[i].end < edits[j].end
+	})
+	for i := 1; i < len(edits); i++ {
+		if edits[i].start < edits[i-1].end {
+			t.Fatalf("overlapping edits: [%d,%d] and [%d,%d]", edits[i-1].start, edits[i-1].end, edits[i].start, edits[i].end)
+		}
+	}
+	for i := len(edits) - 1; i >= 0; i-- {
+		text = text[:edits[i].start] + edits[i].newText + text[edits[i].end:]
+	}
+	return text
 }
 
 func varApplyTextEdit(t *testing.T, marked string, edit *TextEdit) string {
@@ -310,29 +350,72 @@ func TestVarCompletionRecordListAndFilterByIDAndName(t *testing.T) {
 func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
 	st := varTestWorkspaceStore(t)
 	cases := []struct {
-		name     string
-		line     string
-		wantLine string
+		name           string
+		extraDecl      string
+		line           string
+		wantLine       string
+		wantAddEdits   int
 	}{
 		{
-			name:     "lowercase t with trailing space before Record",
-			line:     "      SalesLine@1001 : t| Record 37;",
-			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+			name:         "lowercase t with trailing space before Record adds Temp prefix",
+			line:         "      SalesLine@1001 : t| Record 37;",
+			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
 		},
 		{
-			name:     "uppercase T immediately before Record without space",
-			line:     "      SalesLine@1001 : T|Record 37;",
-			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+			name:         "uppercase T immediately before Record without space adds Temp prefix",
+			line:         "      SalesLine@1001 : T|Record 37;",
+			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
 		},
 		{
-			name:     "t right after colon without spaces",
-			line:     "      SalesLine@1001 :t|Record 37;",
-			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+			name:         "t right after colon without spaces adds Temp prefix",
+			line:         "      SalesLine@1001 :t|Record 37;",
+			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
 		},
 		{
-			name:     "empty prefix directly before Record",
-			line:     "      SalesLine@1001 : |Record 37;",
-			wantLine: "      SalesLine@1001 : TEMPORARY Record 37;",
+			name:         "empty prefix directly before Record adds Temp prefix",
+			line:         "      SalesLine@1001 : |Record 37;",
+			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
+		},
+		{
+			name:         "already Temp-prefixed name is not double prefixed",
+			line:         "      TempSalesLine@1001 : t| Record 37;",
+			wantLine:     "      TempSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 0,
+		},
+		{
+			name:         "already Tmp-prefixed name is not double prefixed",
+			line:         "      TmpSalesLine@1001 : t| Record 37;",
+			wantLine:     "      TmpSalesLine@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 0,
+		},
+		{
+			name:         "Template word gets Temp prefix",
+			line:         "      Template@1001 : t| Record 37;",
+			wantLine:     "      TempTemplate@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
+		},
+		{
+			name:         "collision with existing TempSalesLine appends suffix 2",
+			extraDecl:    "      TempSalesLine@1000 : TEMPORARY Record 37;\n",
+			line:         "      SalesLine@1001 : t| Record 37;",
+			wantLine:     "      TempSalesLine2@1001 : TEMPORARY Record 37;",
+			wantAddEdits: 1,
+		},
+		{
+			name:         "quoted identifier preserves quotes and gets Temp prefix",
+			line:         `      "Sales Line"@1001 : t| Record 37;`,
+			wantLine:     `      "TempSales Line"@1001 : TEMPORARY Record 37;`,
+			wantAddEdits: 1,
+		},
+		{
+			name:         "30-char name stays within 30 chars after Temp prefix",
+			line:         "      VeryLongSalesDocumentLineArchi@1001 : t| Record 50000;",
+			wantLine:     "      TempVeryLongSalesDocumentLineA@1001 : TEMPORARY Record 50000;",
+			wantAddEdits: 1,
 		},
 	}
 
@@ -349,7 +432,7 @@ func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
   {
     LOCAL PROCEDURE DoWork@1();
     VAR
-` + tc.line + `
+` + tc.extraDecl + tc.line + `
     BEGIN
     END;
 
@@ -363,7 +446,10 @@ func TestVarCompletionTemporaryBetweenColonAndRecord(t *testing.T) {
 			if len(list.Items) != 1 || list.Items[0].Label != "TEMPORARY" {
 				t.Fatalf("expected single TEMPORARY item, got %v", compLabels(list.Items))
 			}
-			after := varApplyTextEdit(t, marked, list.Items[0].TextEdit)
+			if len(list.Items[0].AdditionalTextEdits) != tc.wantAddEdits {
+				t.Fatalf("AdditionalTextEdits len = %d, want %d", len(list.Items[0].AdditionalTextEdits), tc.wantAddEdits)
+			}
+			after := varApplyCompletionItem(t, marked, list.Items[0])
 			if !strings.Contains(after, tc.wantLine+"\n") {
 				t.Fatalf("got:\n%s\nwant line: %q", after, tc.wantLine)
 			}

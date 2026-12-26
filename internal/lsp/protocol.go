@@ -562,16 +562,17 @@ const (
 
 // CompletionItem is one suggestion returned by textDocument/completion.
 type CompletionItem struct {
-	Label            string         `json:"label"`
-	Kind             int            `json:"kind,omitempty"`
-	Detail           string         `json:"detail,omitempty"`
-	Documentation    *MarkupContent `json:"documentation,omitempty"`
-	SortText         string         `json:"sortText,omitempty"`
-	FilterText       string         `json:"filterText,omitempty"`
-	InsertText       string         `json:"insertText,omitempty"`
-	InsertTextFormat int            `json:"insertTextFormat,omitempty"`
-	TextEdit         *TextEdit      `json:"textEdit,omitempty"`
-	Command          *LSPCommand    `json:"command,omitempty"`
+	Label               string         `json:"label"`
+	Kind                int            `json:"kind,omitempty"`
+	Detail              string         `json:"detail,omitempty"`
+	Documentation       *MarkupContent `json:"documentation,omitempty"`
+	SortText            string         `json:"sortText,omitempty"`
+	FilterText          string         `json:"filterText,omitempty"`
+	InsertText          string         `json:"insertText,omitempty"`
+	InsertTextFormat    int            `json:"insertTextFormat,omitempty"`
+	TextEdit            *TextEdit      `json:"textEdit,omitempty"`
+	AdditionalTextEdits []TextEdit     `json:"additionalTextEdits,omitempty"`
+	Command             *LSPCommand    `json:"command,omitempty"`
 }
 
 // CompletionList is the list response of textDocument/completion.
