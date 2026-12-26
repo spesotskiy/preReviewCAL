@@ -479,7 +479,7 @@ var pipelinePasses = []passSpec{
 		},
 		RunFix: func(c *passContext) error {
 			return c.fixSpanPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				edits, diags := runFormatRules(obj, c.cfg, c.ws, c.fscope)
+				edits, diags := runFormatRulesWithCache(obj, c.cfg, c.ws, c.fscope, c.cacheForPass())
 				if c.opts.SeparateProcedures && c.cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
 					edits = appendProcedureSeparators(edits, obj, c.fscope)
 				}
@@ -500,7 +500,7 @@ var pipelinePasses = []passSpec{
 				if c.cfg.IsRuleEnabled(config.RuleCommentedCode) {
 					fmtCfg = configWithoutRule(c.cfg, config.RuleCommentedCode)
 				}
-				_, d := runFormatRules(c.obj, fmtCfg, c.ws, c.fscope)
+				_, d := runFormatRulesWithCache(c.obj, fmtCfg, c.ws, c.fscope, c.cacheForPass())
 				c.appendAnalyzeDiags(d)
 			}
 			return nil
