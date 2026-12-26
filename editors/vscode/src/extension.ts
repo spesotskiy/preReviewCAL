@@ -24,6 +24,10 @@ import {
   type NavStatusController,
 } from "./navStatusBar";
 import { buildInitializationOptions, inspectExplicitSetting } from "./initOptions";
+import {
+  createOnTypeCursorMiddleware,
+  type OnTypeCursorMiddleware,
+} from "./onTypeCursor";
 import { createStartupSaveHandler } from "./startupSave";
 import { configName, loadNaming } from "./projectNaming";
 import { prepareServerOptions } from "./serverOptions";
@@ -40,6 +44,7 @@ let sourceWatchers: vscode.FileSystemWatcher[] = [];
 let watchedExtensions: string[] = [];
 let navStatus: NavStatusController | undefined;
 let navDbProvider: NavDbContentProvider<vscode.Uri> | undefined;
+let onTypeCursor: OnTypeCursorMiddleware | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -244,6 +249,8 @@ export async function deactivate(): Promise<void> {
   deactivating = true;
   navStatus?.reset();
   navDbProvider?.clear();
+  onTypeCursor?.dispose();
+  onTypeCursor = undefined;
   await clientQueue;
   const current = client;
   client = undefined;
@@ -266,6 +273,8 @@ async function startClient(): Promise<void> {
   client = undefined;
   navStatus?.reset();
   navDbProvider?.clear();
+  onTypeCursor?.dispose();
+  onTypeCursor = undefined;
   if (previous) {
     try {
       await previous.stop();
@@ -321,6 +330,9 @@ async function createClient(): Promise<LanguageClient> {
     return vscode.workspace.createFileSystemWatcher("**/*" + suffix);
   });
 
+  onTypeCursor?.dispose();
+  onTypeCursor = createOnTypeCursorMiddleware(vscode);
+
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
       { scheme: "file", language: "cal" },
@@ -330,6 +342,7 @@ async function createClient(): Promise<LanguageClient> {
     synchronize: {
       fileEvents: [...fileWatchers, ...sourceWatchers],
     },
+    middleware: onTypeCursor.middleware,
   };
 
   return new LanguageClient("prereviewcal", "PreReviewCAL", prepared.serverOptions, clientOptions);

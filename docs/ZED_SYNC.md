@@ -29,6 +29,7 @@
 - [ ] (`docs/precompiler-positioning`) Отразить в `editors/zed/extension.toml` и `editors/zed/README.md` обновлённое позиционирование проекта («C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017») и блок про быстрый пред-компилятор (`CAL072`, `CAL080`–`CAL084`) по аналогии с `editors/vscode/package.json` и `editors/vscode/README.md`.
 - [ ] (`t3/nav-db-diff-export`) В VS Code добавлены действия «Diff with NAV DB» (`prereviewcal.diffWithNav`, запрос `prereviewcal/navExportObject` + виртуальный провайдер схемы `prereviewcal-navdb`) и «Export from NAV to repo» (`prereviewcal.exportFromNav`, LSP-команда `prereviewcal.nav.exportToFile`); при синхронизации Zed проверить/поддержать вызов этих же LSP-методов.
 - [ ] (`t3/group-formatting-diagnostics-per-file`) В VS Code добавлена настройка `prereviewcal.formatGroupThreshold` (по умолчанию `5`, `0` отключает группировку), которая передаётся в `initializationOptions` только при явном задании в VS Code, иначе сервер использует `lsp.formatGroupThreshold` из `.prereviewcal.json`; отразить настройку и обновлённую таблицу настроек в `editors/zed/README.md` при синхронизации.
+- [ ] (`t3/on-type-var-cursor`) В VS Code добавлен middleware `provideOnTypeFormattingEdits` (`editors/vscode/src/onTypeCursor.ts`), который после авто-вставки `VAR` по `Enter` на строке `BEGIN` переносит курсор из строки `BEGIN` в пустую строку объявлений под `VAR` (чистый LSP `onTypeFormatting` не умеет сдвигать курсор выше изменённой строки); при проверке в Zed учесть это поведение редактора.
 
 ---
 
