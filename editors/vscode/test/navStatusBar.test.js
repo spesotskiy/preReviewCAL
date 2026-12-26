@@ -348,7 +348,6 @@ test("quick pick menu runs selected compile/refresh command and ignores cancella
     compileCase.calls.quickPickItems[0].map((entry) => entry.label),
     [
       "$(play) Compile in NAV",
-      "$(diff) Diff with NAV DB",
       "$(cloud-download) Export from NAV to repo",
       "$(refresh) Refresh NAV DB Status",
     ],
@@ -424,6 +423,107 @@ test("quick pick prioritizes diff when syncState is diff and dispatches diff/exp
   assert.deepEqual(exportCase.calls.diff, []);
   assert.deepEqual(exportCase.calls.compile, []);
   assert.deepEqual(exportCase.calls.refresh, []);
+});
+
+test("quick pick menu hides Diff with NAV DB on match/not_in_db and keeps it otherwise", async () => {
+  const uri = "file:///C:/work/c12.txt";
+  const editor = makeEditor(uri);
+
+  async function openMenuWith(statusFields, pickAction) {
+    const ctx = setup({
+      activeEditor: editor,
+      quickPickResult: pickAction
+        ? (items) => items.find((entry) => entry.action === pickAction)
+        : undefined,
+    });
+    ctx.controller.handleStatus({ uri, configured: true, ...statusFields });
+    await ctx.controller.openMenu();
+    return ctx;
+  }
+
+  const labelsOf = (ctx) => ctx.calls.quickPickItems[0].map((entry) => entry.label);
+  const actionsOf = (ctx) => ctx.calls.quickPickItems[0].map((entry) => entry.action);
+
+  const noDiffLabels = [
+    "$(play) Compile in NAV",
+    "$(cloud-download) Export from NAV to repo",
+    "$(refresh) Refresh NAV DB Status",
+  ];
+  const defaultLabels = [
+    "$(play) Compile in NAV",
+    "$(diff) Diff with NAV DB",
+    "$(cloud-download) Export from NAV to repo",
+    "$(refresh) Refresh NAV DB Status",
+  ];
+  const diffFirstLabels = [
+    "$(diff) Diff with NAV DB",
+    "$(play) Compile in NAV",
+    "$(cloud-download) Export from NAV to repo",
+    "$(refresh) Refresh NAV DB Status",
+  ];
+
+  // 1. ok + match: no Diff item.
+  {
+    const ctx = await openMenuWith({ state: "ok", syncState: "match" });
+    assert.deepEqual(labelsOf(ctx), noDiffLabels);
+    assert.ok(!actionsOf(ctx).includes("diff"));
+  }
+
+  // 2. uncompiled + match: no Diff item.
+  {
+    const ctx = await openMenuWith({ state: "uncompiled", syncState: "match" });
+    assert.deepEqual(labelsOf(ctx), noDiffLabels);
+    assert.ok(!actionsOf(ctx).includes("diff"));
+  }
+
+  // 3. not_in_db: no Diff item.
+  {
+    const ctx = await openMenuWith({ state: "not_in_db" });
+    assert.deepEqual(labelsOf(ctx), noDiffLabels);
+    assert.ok(!actionsOf(ctx).includes("diff"));
+  }
+
+  // 4-5. diff syncState: Diff item present and first (ok and uncompiled).
+  for (const state of ["ok", "uncompiled"]) {
+    const ctx = await openMenuWith({ state, syncState: "diff" });
+    assert.deepEqual(labelsOf(ctx), diffFirstLabels);
+    assert.equal(actionsOf(ctx)[0], "diff");
+  }
+
+  // 6. unknown/checking (and unchecked/loading fallback): Diff stays available.
+  for (const statusFields of [
+    { state: "ok", syncState: "unknown" },
+    { state: "ok", syncState: "checking" },
+    { state: "ok" },
+    { state: "loading" },
+  ]) {
+    const ctx = await openMenuWith(statusFields);
+    assert.deepEqual(labelsOf(ctx), defaultLabels);
+    assert.ok(actionsOf(ctx).includes("diff"));
+  }
+
+  // 7. offline: Diff item present, order unchanged.
+  {
+    const ctx = await openMenuWith({ state: "offline", error: "down" });
+    assert.deepEqual(labelsOf(ctx), [
+      "$(refresh) Refresh NAV DB Status (Retry)",
+      "$(play) Compile in NAV",
+      "$(diff) Diff with NAV DB",
+      "$(cloud-download) Export from NAV to repo",
+    ]);
+  }
+
+  // 8. With Diff hidden (match), remaining items still dispatch their callbacks.
+  for (const [action, callKey] of [
+    ["compile", "compile"],
+    ["export", "export"],
+    ["refresh", "refresh"],
+  ]) {
+    const ctx = await openMenuWith({ state: "ok", syncState: "match" }, action);
+    assert.deepEqual(labelsOf(ctx), noDiffLabels);
+    assert.deepEqual(ctx.calls[callKey], [uri]);
+    assert.deepEqual(ctx.calls.diff, []);
+  }
 });
 
 test("navDbContentProvider builds virtual URIs, emits onDidChange, returns content and clears", () => {
