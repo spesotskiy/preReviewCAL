@@ -370,6 +370,9 @@ func formatQuickFixActions(ctx context.Context, snap DocumentSnapshot, p CodeAct
 		}
 		target := selected[code]
 		ruleCfg := singleFormatRuleConfig(cfg, matchPath, code)
+		if !ruleCfg.IsRuleEnabled(code) {
+			continue
+		}
 		hasDiff := false
 		if snap.hasComparableChanges() {
 			if ctx.Err() != nil {
