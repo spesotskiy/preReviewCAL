@@ -19,7 +19,6 @@ func BenchmarkNavReload(b *testing.B) {
 	s := NewServer(io.Discard, nil)
 	configureFinsqlTestServer(s, root, configuredTestFinsql())
 	defer s.navStatus.Stop()
-	s.codeLensRefresh = true
 	var queries atomic.Int64
 	s.navStatus.SetQueryFunc(func(context.Context, config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
 		queries.Add(1)

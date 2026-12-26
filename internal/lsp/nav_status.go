@@ -140,7 +140,7 @@ type navDiskCache struct {
 
 // NavStatusController manages read-only NAV SQL object status queries,
 // per-database TTL/backoff caching, rowversion-keyed normalized export hash
-// caching, lazy background object export, notifications, and CodeLens data.
+// caching, lazy background object export, and status notifications.
 type NavStatusController struct {
 	srv *Server
 
@@ -450,7 +450,6 @@ func (c *NavStatusController) OnDidChange(snap DocumentSnapshot) {
 	if !validHeader || state.objKey != objKey {
 		delete(c.docStates, key)
 		c.mu.Unlock()
-		c.srv.RefreshCodeLenses()
 		return
 	}
 	if !state.hasDBResult || state.offline || state.status == nil {
@@ -506,7 +505,6 @@ func (c *NavStatusController) OnDidChange(snap DocumentSnapshot) {
 		return
 	}
 	c.notifyStatus(prev)
-	c.srv.RefreshCodeLenses()
 }
 
 // OnDidClose clears the active document state and cancels its pending export.
@@ -584,20 +582,10 @@ func (c *NavStatusController) OnFinsqlCompleted(uri string) {
 	})
 }
 
-// TriggerRefreshAsync schedules a non-blocking TTL-aware refresh for uri.
-func (c *NavStatusController) TriggerRefreshAsync(uri string) {
-	if c.isStopped() || strings.TrimSpace(uri) == "" {
-		return
-	}
-	c.spawn(func() {
-		c.refreshDocument(c.ctx, uri, false, false)
-	})
-}
-
 // ResetAndRefresh clears cached DB statuses and re-evaluates open documents
 // after .prereviewcal.json configuration reloads. Documents are grouped by
 // database so each navDBKey is queried once; each open document then gets one
-// status notification, and CodeLens is refreshed once after the pass.
+// status notification.
 func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 	c.mu.Lock()
 	c.dbCaches = make(map[string]*navDBCache)
@@ -638,7 +626,6 @@ func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 	}
 
 	if len(groups) == 0 {
-		c.srv.RefreshCodeLenses()
 		return
 	}
 	c.spawn(func() {
@@ -662,9 +649,6 @@ func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 					c.evaluateAndPublish(target, snap, dbRes, false)
 				}
 			}
-		}
-		if !c.isStopped() {
-			c.srv.RefreshCodeLenses()
 		}
 	})
 }
@@ -826,7 +810,6 @@ func (c *NavStatusController) publishMatchSync(target navDocTarget, uri string, 
 	c.mu.Unlock()
 
 	c.notifyStatus(notif)
-	c.srv.RefreshCodeLenses()
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -904,14 +887,10 @@ func (c *NavStatusController) refreshDocument(ctx context.Context, uri string, f
 	}
 
 	if force {
-		if c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes) {
-			c.srv.RefreshCodeLenses()
-		}
+		c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes)
 		return nil
 	}
-	if c.evaluateAndPublish(target, snap, dbRes, allowExportForTarget) {
-		c.srv.RefreshCodeLenses()
-	}
+	c.evaluateAndPublish(target, snap, dbRes, allowExportForTarget)
 	return nil
 }
 
@@ -1100,8 +1079,7 @@ func (c *NavStatusController) navDocOpenLocked(uri string) bool {
 }
 
 // evaluateAndPublish publishes the status of one document and reports whether a
-// notification was sent. CodeLens refresh is left to the caller so bulk passes
-// can coalesce it.
+// notification was sent.
 func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap DocumentSnapshot, dbRes navDBResult, allowExportForTarget bool) bool {
 	if c.isStopped() {
 		return false
@@ -1311,7 +1289,6 @@ func (c *NavStatusController) runLazyExport(expCtx context.Context, cancel conte
 			c.mu.Unlock()
 			if resetNotif != nil {
 				c.notifyStatus(*resetNotif)
-				c.srv.RefreshCodeLenses()
 			}
 		}()
 
@@ -1369,7 +1346,6 @@ func (c *NavStatusController) handleExportFailure(target navDocTarget, hashKey n
 	c.mu.Unlock()
 
 	c.notifyStatus(notif)
-	c.srv.RefreshCodeLenses()
 }
 
 func (c *NavStatusController) publishUpdatedSync(target navDocTarget, hashKey navHashKey, dbHash string) {
@@ -1406,7 +1382,6 @@ func (c *NavStatusController) publishUpdatedSync(target navDocTarget, hashKey na
 	c.mu.Unlock()
 
 	c.notifyStatus(notif)
-	c.srv.RefreshCodeLenses()
 }
 
 func (c *NavStatusController) notifyStatus(notif NavObjectStatusNotification) {
@@ -1590,103 +1565,4 @@ func (s *Server) handleNavExportObject(ctx context.Context, params json.RawMessa
 		return nil, &ResponseError{Code: CodeInternalError, Message: "NAV status controller is unavailable"}
 	}
 	return s.navStatus.ExportObjectForURI(ctx, p.URI, false)
-}
-
-func (s *Server) handleCodeLens(_ context.Context, params json.RawMessage) (any, error) {
-	var p CodeLensParams
-	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, &ResponseError{Code: CodeInvalidParams, Message: "invalid codeLens params: " + err.Error()}
-	}
-	empty := []CodeLens{}
-	if p.TextDocument.URI == "" {
-		return empty, nil
-	}
-	snap, ok := s.Documents().Get(p.TextDocument.URI)
-	if !ok {
-		return empty, nil
-	}
-	objType, objID, ok := parseFinsqlHeader(snap.Text)
-	if !ok {
-		return empty, nil
-	}
-	objKey, ok := canonicalNavObjectKey(objType, objID)
-	if !ok {
-		return empty, nil
-	}
-	loaded := s.resolveLoadedConfig(snap)
-	if loaded.Config == nil || !navDBConfigured(loaded.Config.Finsql) {
-		return empty, nil
-	}
-	if s.navStatus == nil {
-		return empty, nil
-	}
-	status, hasCache := s.navStatus.CachedStatus(snap.URI)
-	if !hasCache || !status.Configured || status.ObjectType != objKey.Type || status.ObjectID != objKey.ID {
-		s.navStatus.TriggerRefreshAsync(snap.URI)
-		return empty, nil
-	}
-	title, ok := formatNavCodeLensTitle(status)
-	if !ok {
-		return empty, nil
-	}
-
-	idx := snap.LineIndex()
-	conv := snap.Converter(s.PositionEncoding())
-	headerRange := Range{
-		Start: conv.OffsetToPosition(idx.LineStart(0)),
-		End:   conv.OffsetToPosition(idx.LineEnd(0)),
-	}
-	return []CodeLens{
-		{
-			Range: headerRange,
-			Command: &LSPCommand{
-				Title:     title,
-				Command:   CommandNavRefreshStatus,
-				Arguments: []any{snap.URI},
-			},
-		},
-		{
-			Range: headerRange,
-			Command: &LSPCommand{
-				Title:     finsqlCompileTitle,
-				Command:   CommandFinsqlCompile,
-				Arguments: []any{snap.URI},
-			},
-		},
-	}, nil
-}
-
-func formatNavCodeLensTitle(status NavObjectStatusNotification) (string, bool) {
-	lockSuffix := ""
-	if status.Locked != nil && *status.Locked {
-		if status.LockedBy != "" {
-			lockSuffix = " · Locked by " + status.LockedBy
-		} else {
-			lockSuffix = " · Locked"
-		}
-	}
-
-	switch status.State {
-	case "uncompiled":
-		title := "⚠ NAV: Uncompiled"
-		if status.SyncState == "diff" {
-			title += " · Differs from DB"
-		}
-		return title + lockSuffix, true
-	case "ok":
-		switch status.SyncState {
-		case "diff":
-			return "NAV: Compiled · Differs from DB" + lockSuffix, true
-		case "checking":
-			return "✓ NAV: Compiled · Checking diff..." + lockSuffix, true
-		default:
-			return "✓ NAV: Compiled" + lockSuffix, true
-		}
-	case "not_in_db":
-		return "NAV: Not in DB", true
-	case "offline":
-		return "NAV: DB offline (retry)", true
-	default:
-		return "", false
-	}
 }

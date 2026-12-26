@@ -321,6 +321,12 @@ export function createNavStatusController(
           { label: "$(cloud-download) Export from NAV to repo", action: "export" },
           { label: "$(refresh) Refresh NAV DB Status", action: "refresh" },
         ];
+      } else if (status?.syncState === "match" || status?.state === "not_in_db") {
+        items = [
+          { label: "$(play) Compile in NAV", action: "compile" },
+          { label: "$(cloud-download) Export from NAV to repo", action: "export" },
+          { label: "$(refresh) Refresh NAV DB Status", action: "refresh" },
+        ];
       } else {
         items = [
           { label: "$(play) Compile in NAV", action: "compile" },
