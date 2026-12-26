@@ -286,8 +286,8 @@ func (c *FinsqlController) navSyncSaveBlocked(snap DocumentSnapshot, cfg *config
 	}
 	branch, dbBranch, err := navsync.DeploymentBranch(workspace, cfg)
 	if err != nil {
-		c.srv.log.Debug("lsp navsync deployment check skipped", "uri", snap.URI, "err", err)
-		return false
+		c.srv.log.Warn("lsp navsync deployment check failed", "uri", snap.URI, "err", err)
+		dbBranch = "mixed"
 	}
 	if dbBranch == "" || dbBranch == "unknown" {
 		return false
@@ -297,7 +297,7 @@ func (c *FinsqlController) navSyncSaveBlocked(snap DocumentSnapshot, cfg *config
 	}
 	c.srv.log.Warn("lsp navsync compile on save suppressed", "uri", snap.URI, "branch", branch, "dbBranch", dbBranch)
 	if warn {
-		msg := i18n.NavSyncMessage(cfg.LanguageValue(), i18n.NavSyncCodeConflict)
+		msg := i18n.Format(cfg.LanguageValue(), i18n.MsgNavSyncSaveBlocked)
 		if err := c.srv.Notify("window/showMessage", map[string]any{
 			"type":    DiagnosticSeverityWarning,
 			"message": msg,
@@ -476,7 +476,7 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	}
 	defer cleanup()
 
-	release, err := navlock.Acquire(ctx, cfg.Finsql, navLockWorktree(baseDir, snap.Path))
+	release, err := navlock.Acquire(ctx, navlock.Profile(cfg.Finsql, cfg.NavSync), navLockWorktree(baseDir, snap.Path))
 	if err != nil {
 		return finsql.Result{}, finsqlCompileEnv{}, nil, err
 	}
@@ -492,6 +492,9 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 		finsql.WithWorkingDir(baseDir),
 	)
 	res, err := runner.CompileFile(ctx, source)
+	if e := navsync.Invalidate(cfg, finsql.ObjectKey{Type: objType, ID: objID}); e != nil {
+		c.srv.log.Warn("lsp navsync invalidation failed", "err", e)
+	}
 	if err == nil {
 		c.recordResultFile(finsql.ResultPath(resultDir, objType, objID))
 	}

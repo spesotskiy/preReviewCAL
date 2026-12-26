@@ -204,7 +204,7 @@ func (c *NavSyncController) prepare(params json.RawMessage) (navSyncContext, err
 	}
 	allowed := false
 	for _, root := range c.srv.navSyncAllowedRoots() {
-		if pathWithinDir(root, target) {
+		if navSyncPathKey(root) == navSyncPathKey(target) {
 			allowed = true
 			break
 		}
@@ -224,6 +224,9 @@ func (c *NavSyncController) prepare(params json.RawMessage) (navSyncContext, err
 		root = resolved
 	}
 	root = filepath.Clean(root)
+	if navSyncPathKey(root) != navSyncPathKey(target) {
+		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeAccessDenied)
+	}
 	loaded, err := c.srv.ResolveConfig(target)
 	if err != nil {
 		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidConfig)
@@ -482,10 +485,11 @@ func (c *NavSyncController) handleHistory(ctx context.Context, params json.RawMe
 }
 
 func navSyncStepMatches(root string, step navsync.Step, snap DocumentSnapshot) bool {
+	if !pathWithinDir(root, snap.Path) {
+		return false
+	}
 	if step.Path != "" && snap.Path != "" {
-		if navSyncPathKey(filepath.Join(root, filepath.FromSlash(step.Path))) == navSyncPathKey(snap.Path) {
-			return true
-		}
+		return navSyncPathKey(filepath.Join(root, filepath.FromSlash(step.Path))) == navSyncPathKey(snap.Path)
 	}
 	if navSyncValidKey(step.Key) && snap.Text != "" {
 		if objType, objID, ok := parseFinsqlHeader(snap.Text); ok {

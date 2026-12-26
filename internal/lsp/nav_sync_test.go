@@ -469,6 +469,23 @@ func TestNavSyncErrorsOtherRootUnknownPlanAndInvalid(t *testing.T) {
 	shutdownNavTestClient(t, c)
 }
 
+func TestNavSyncDiagnosticsRespectWorktree(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	step := navsync.Step{Key: finsql.ObjectKey{Type: "Codeunit", ID: 50100}, Path: "obj.txt"}
+	doc := DocumentSnapshot{Text: finsqlTestObject, Path: filepath.Join(other, step.Path)}
+	if navSyncStepMatches(root, step, doc) {
+		t.Fatal("diagnostics crossed workspace boundary")
+	}
+	doc.Path = filepath.Join(root, "other.txt")
+	if navSyncStepMatches(root, step, doc) {
+		t.Fatal("ignored explicit path")
+	}
+	doc.Path = filepath.Join(root, step.Path)
+	if !navSyncStepMatches(root, step, doc) {
+		t.Fatal("expected target document")
+	}
+}
+
 func TestNavSyncGuardDirtyAndOpenDocuments(t *testing.T) {
 	root := navSyncRepo(t, "enu")
 	ws := PathToFileURI(root)
@@ -904,7 +921,7 @@ func TestNavSyncCompileOnSaveSuppressedOnMixedOrOtherBranch(t *testing.T) {
 			if kind != DiagnosticSeverityWarning {
 				t.Fatalf("warning type = %d, want %d", kind, DiagnosticSeverityWarning)
 			}
-			if want := i18n.NavSyncMessage(config.DefaultLanguage, i18n.NavSyncCodeConflict); msg != want {
+			if want := i18n.Format(config.DefaultLanguage, i18n.MsgNavSyncSaveBlocked); msg != want {
 				t.Fatalf("warning message = %q, want %q", msg, want)
 			}
 			if data, err := os.ReadFile(eventLog); err == nil && strings.Contains(string(data), "start importobjects") {

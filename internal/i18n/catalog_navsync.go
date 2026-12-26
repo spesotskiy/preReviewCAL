@@ -4,6 +4,7 @@ package i18n
 // section 5.3). Callers switch on these codes; NavSyncMessage only provides
 // the localized human-readable text for each code.
 const (
+	MsgNavSyncSaveBlocked       = "msg.navsync.save_blocked"
 	NavSyncCodePlanStale        = "PLAN_STALE"
 	NavSyncCodeDBBusy           = "DB_BUSY"
 	NavSyncCodeObjectLocked     = "OBJECT_LOCKED"
@@ -140,6 +141,10 @@ var navSyncCodeToKey = map[string]string{
 
 func init() {
 	registerCatalog(map[string]Entry{
+		MsgNavSyncSaveBlocked: {
+			ENU: "NAV Sync paused automatic compilation. Check the database branch and deployment status before importing.",
+			RUS: "NAV Sync приостановил автоматическую компиляцию. Перед импортом проверьте ветку и состояние БД.",
+		},
 		MsgNavSyncPlanStale: {
 			ENU: "The plan is stale: the workspace, database, or configuration changed since it was built. Build a new plan.",
 			RUS: "План устарел: рабочая папка, база данных или конфигурация изменились с момента его построения. Постройте новый план.",
