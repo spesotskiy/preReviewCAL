@@ -143,7 +143,7 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 		if a.Action == "export" {
 			text = p.git.Current[a.Key].Text
 		}
-		if text != "" && a.Action != "compile" {
+		if text != "" && (a.Action == "export" || a.Modified != nil) {
 			if privateWrite(s.store.snapshot(p.PlanID, a.Key), []byte(text)) != nil {
 				return Result{}, s.fail("STORAGE_ERROR")
 			}
@@ -182,6 +182,8 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 			break
 		}
 		switch a.Action {
+		case "track", "trackBase":
+			step.Verify = "ok"
 		case "export":
 			step.Export = "failed"
 			if err := s.writeExport(p, a); err != nil {
@@ -240,7 +242,7 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 	db, dbErr := s.db.Statuses(ctx)
 	for i, a := range actions {
 		step := &result.Steps[i]
-		if step.Code == "" && step.Export != "ok" && step.Compile != "ok" {
+		if step.Code == "" && step.Verify != "ok" && step.Export != "ok" && step.Compile != "ok" {
 			s.reject(step, s.fail("CANCELLED"))
 		}
 		if step.Code == "" {
@@ -248,7 +250,7 @@ func (s *Service) execute(ctx context.Context, p *prepared) (Result, error) {
 			hash := a.DBHash
 			if dbErr != nil || meta.RowVersion == "" || meta.Locked {
 				s.reject(step, s.fail("VERIFY_FAILED"))
-			} else if a.Action == "export" {
+			} else if a.Action == "export" || a.Action == "track" || a.Action == "trackBase" {
 				if meta.RowVersion != a.RowVersion {
 					s.reject(step, s.fail("VERIFY_FAILED"))
 				}
@@ -358,7 +360,8 @@ func (s *Service) record(p *prepared, a Action, meta finsql.ObjectStatus, hash s
 	if a.Action == "compile" {
 		entry = p.state.Objects[objectID(k)]
 		entry.Key = k
-	} else if a.Action == "restore" {
+	} else if a.Action == "restore" || a.Action == "trackBase" {
+		entry.Source = "restore"
 		entry.Branch = p.BaseRef
 		entry.Commit = p.BaseTipSHA
 	} else if p.Request.Mode != Backup {

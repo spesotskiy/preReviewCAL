@@ -229,3 +229,30 @@ func TestUnknownHistoryRequiresPerKeyDecision(t *testing.T) {
 		t.Fatal(res, err)
 	}
 }
+
+func TestSwitchAdoptsMatchingObjectWithoutImport(t *testing.T) {
+	s, d, k, path := setupSync(t)
+	ctx := context.Background()
+	local := navsyncObject(k.Type, k.ID, "Demo", "branch")
+	_, _ = d.ImportSnapshot(ctx, k, local, true)
+	_, _ = d.CompileExisting(ctx, k)
+	d.writes = nil
+	p, err := s.Plan(ctx, Request{Mode: Switch, AllEligible: true})
+	if err != nil || !p.CanApply || len(p.Actions) != 1 || p.Actions[0].Action != "track" || p.Actions[0].Compile {
+		t.Fatal(p, err)
+	}
+	result, err := s.Apply(ctx, p.PlanID)
+	if err != nil || result.Status != "succeeded" || len(d.writes) != 0 || result.Steps[0].BackedUp {
+		t.Fatal(result, d.writes, err)
+	}
+	branch, db, err := DeploymentBranch(s.opts.Workspace, s.opts.Config)
+	if branch != "feature" || db != "feature" || err != nil {
+		t.Fatal(branch, db, err)
+	}
+	navsyncWriteFile(t, s.opts.Workspace, path, navsyncObject(k.Type, k.ID, "Demo", "local"))
+	_, _ = d.ImportSnapshot(ctx, k, navsyncObject(k.Type, k.ID, "Demo", "remote"), true)
+	p, err = s.Plan(ctx, Request{Mode: Import, AllEligible: true})
+	if err != nil || p.CanApply || p.Actions[0].Code != "CONFLICT" {
+		t.Fatal(p, err)
+	}
+}

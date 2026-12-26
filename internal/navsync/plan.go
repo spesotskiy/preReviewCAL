@@ -374,9 +374,25 @@ func (s *Service) inspect(ctx context.Context, p *prepared, a *Action, exists bo
 		case normalized(src) == a.DBHash:
 			a.Code = "MATCH"
 			if a.DBModified == modified && a.Compiled {
+				// Bind an already matching deployment on explicit branch switch.
+				// No import, compilation or backup is necessary for this key.
+				if r.Mode == Switch {
+					if a.Action == "restore" {
+						a.Action = "trackBase"
+					} else {
+						a.Action = "track"
+					}
+					a.Selected = true
+					a.Compile = false
+					a.SchemaSync = ""
+					a.Modified = nil
+				}
 				return nil
 			}
 			a.Selected = true
+		case a.Code == "NEEDS_REVIEW" && a.Action == "import" && a.DBModified == modified && a.Compiled:
+			// A prior successful round-trip normalized the text in NAV.
+			// Preserve the pair unless the user specifically requests a retry.
 		case !exists && !known && prev.DB == "":
 			a.Code = "NEW_OBJECT"
 			a.Selected = true
