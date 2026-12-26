@@ -87,10 +87,6 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	if r.Mode != Compare && permission(r.Mode) >= WriteAccess && s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges() != "yes" && !list {
 		return p, s.fail("INVALID_CONFIG")
 	}
-	g, err := s.snapshot(ctx, r.BaseRef)
-	if err != nil {
-		return p, err
-	}
 	st, err := s.store.load()
 	if err != nil {
 		return p, s.fail("STORAGE_ERROR")
@@ -99,23 +95,8 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	if err != nil {
 		return p, s.fail("DB_UNAVAILABLE")
 	}
-	p = prepared{Plan: Plan{Status: s.status(g, st, r.BaseRef), Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
 	candidates := map[key]string{}
 	switch r.Mode {
-	case Import, Compare, Restore, Switch:
-		if r.Mode == Switch {
-			for _, rec := range st.Objects {
-				if rec.Source != "restore" && rec.Repository == g.CommonDir {
-					candidates[rec.Key] = "restore"
-				}
-			}
-		}
-		for _, k := range g.Changed {
-			candidates[k] = "import"
-			if r.Mode == Restore {
-				candidates[k] = "restore"
-			}
-		}
 	case Export, Changed, Compile, ClearModified:
 		for k, meta := range db {
 			switch r.Mode {
@@ -157,8 +138,40 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 				}
 			}
 		}
-	default:
-		return p, s.fail("INVALID_REQUEST")
+	}
+	extra := slices.Clone(r.Keys)
+	if len(extra) == 0 {
+		for k := range candidates {
+			extra = append(extra, k)
+		}
+		if r.Mode == Switch {
+			for _, rec := range st.Objects {
+				if rec.Source != "restore" {
+					extra = append(extra, rec.Key)
+				}
+			}
+		}
+	}
+	g, err := s.snapshot(ctx, r.BaseRef, extra)
+	if err != nil {
+		return p, err
+	}
+	p = prepared{Plan: Plan{Status: s.status(g, st, r.BaseRef), Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
+	switch r.Mode {
+	case Import, Compare, Restore, Switch:
+		if r.Mode == Switch {
+			for _, rec := range st.Objects {
+				if rec.Source != "restore" && rec.Repository == g.CommonDir {
+					candidates[rec.Key] = "restore"
+				}
+			}
+		}
+		for _, k := range g.Changed {
+			candidates[k] = "import"
+			if r.Mode == Restore {
+				candidates[k] = "restore"
+			}
+		}
 	}
 	keys := slices.Clone(r.Keys)
 	if len(keys) == 0 {

@@ -105,7 +105,7 @@ func validKey(key finsql.ObjectKey) bool {
 	return ok && name == key.Type && key.ID > 0
 }
 
-func (s *Service) snapshot(ctx context.Context, ref string) (GitSnapshot, error) {
+func (s *Service) snapshot(ctx context.Context, ref string, extra []key) (GitSnapshot, error) {
 	settings := s.opts.Config.NavSync
 	if ref != "" {
 		settings.BaseRef = ref
@@ -113,7 +113,7 @@ func (s *Service) snapshot(ctx context.Context, ref string) (GitSnapshot, error)
 	if settings.Validate() != nil {
 		return GitSnapshot{}, s.fail("INVALID_REQUEST")
 	}
-	g, err := ReadGit(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming)
+	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
 	if err != nil {
 		return GitSnapshot{}, s.fail("INVALID_GIT")
 	}
@@ -161,9 +161,9 @@ func branchLabel(common string, st state, ref string) string {
 }
 
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	g, err := s.snapshot(ctx, "")
+	g, err := ReadIdentity(ctx, s.opts.Workspace, s.opts.Config.NavSync.EffectiveBaseRef())
 	if err != nil {
-		return Status{}, err
+		return Status{}, s.fail("INVALID_GIT")
 	}
 	st, err := s.store.load()
 	if err != nil {
@@ -214,7 +214,7 @@ func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string
 		return Diff{}, err
 	}
 	defer unlock()
-	g, err := s.snapshot(ctx, ref)
+	g, err := s.snapshot(ctx, ref, []key{k})
 	if err != nil {
 		return Diff{}, err
 	}
