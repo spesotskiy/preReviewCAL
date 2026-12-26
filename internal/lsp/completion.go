@@ -93,7 +93,11 @@ func (s *Server) handleCompletion(ctx context.Context, params json.RawMessage) (
 		cfg = loaded.Config
 	}
 	offset := doc.OffsetAt(p.Position)
-	return compCompleteWithConfig(doc, offset, cfg), nil
+	triggerChar := ""
+	if p.Context != nil {
+		triggerChar = p.Context.TriggerCharacter
+	}
+	return compCompleteWithContext(doc, offset, cfg, triggerChar), nil
 }
 
 func compEmptyList() CompletionList {
@@ -133,6 +137,38 @@ func compComplete(doc *docSemantic, offset int) CompletionList {
 }
 
 func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) CompletionList {
+	return compCompleteWithContext(doc, offset, cfg, "")
+}
+
+func compEffectiveConfig(cfg *config.Config, doc *docSemantic) *config.Config {
+	base := cfg
+	if base == nil {
+		base = config.Default()
+	}
+	if doc != nil && doc.Path != "" {
+		return base.ForFile(doc.Path)
+	}
+	return base
+}
+
+func compInProcedureParamList(doc *docSemantic, offset int) bool {
+	if doc == nil || doc.Obj == nil || doc.Obj.Code == nil {
+		return false
+	}
+	for _, tr := range doc.Obj.Triggers {
+		if tr.StartOffset <= offset && offset < tr.EndOffset {
+			return false
+		}
+	}
+	sec, ok := compSectionAt(doc.Obj, offset)
+	if !ok || sec.Name != "CODE" {
+		return false
+	}
+	pos := paramDetectHeader(doc, offset, doc.Obj.Code.StartOffset, false)
+	return pos.inHeader && pos.inParams
+}
+
+func compCompleteWithContext(doc *docSemantic, offset int, cfg *config.Config, triggerChar string) CompletionList {
 	if doc == nil {
 		return compEmptyList()
 	}
@@ -141,6 +177,11 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 	}
 	if offset > len(doc.Raw) {
 		offset = len(doc.Raw)
+	}
+	// A semicolon trigger is only meaningful as a parameter separator inside a
+	// procedure header; anywhere else it must never open completion.
+	if triggerChar == ";" && !compInProcedureParamList(doc, offset) {
+		return compEmptyList()
 	}
 	formatOnType := cfg == nil || cfg.LSP.EffectiveFormatOnType()
 	if doc.Obj == nil {
@@ -155,7 +196,7 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 	// property area: inside a trigger we complete C/AL code, not properties.
 	for _, tr := range doc.Obj.Triggers {
 		if tr.StartOffset <= offset && offset < tr.EndOffset {
-			return compCompleteCode(doc, offset, tr.StartOffset, tr.EndOffset, true, formatOnType)
+			return compCompleteCode(doc, offset, tr.StartOffset, tr.EndOffset, true, formatOnType, cfg, triggerChar)
 		}
 	}
 
@@ -169,10 +210,10 @@ func compCompleteWithConfig(doc *docSemantic, offset int, cfg *config.Config) Co
 		if doc.Obj.Code != nil {
 			start = doc.Obj.Code.StartOffset
 		}
-		return compCompleteCode(doc, offset, start, sec.BodyEnd, false, formatOnType)
+		return compCompleteCode(doc, offset, start, sec.BodyEnd, false, formatOnType, cfg, triggerChar)
 	case "FIELDS", "CONTROLS":
 		if trigStart, inTrigger := compOpenTriggerStart(doc.Raw, sec, offset); inTrigger {
-			return compCompleteCode(doc, offset, trigStart, sec.BodyEnd, true, formatOnType)
+			return compCompleteCode(doc, offset, trigStart, sec.BodyEnd, true, formatOnType, cfg, triggerChar)
 		}
 		if compPropertyArea(doc, sec, offset) {
 			items := compCompleteProperties(doc.Raw, offset, sec.Name)
@@ -304,15 +345,37 @@ func compBlockedAtCursor(tokens []cal.Token, offset int) bool {
 	return false
 }
 
-func compCompleteCode(doc *docSemantic, offset, regionStart, regionEnd int, isTrigger, formatOnType bool) CompletionList {
+func compCompleteCode(doc *docSemantic, offset, regionStart, regionEnd int, isTrigger, formatOnType bool, cfg *config.Config, triggerChar string) CompletionList {
 	tokens := compTokens(doc.Raw, regionStart, offset)
 	if compBlockedAtCursor(tokens, offset) {
 		return compEmptyList()
 	}
 
+	effCfg := compEffectiveConfig(cfg, doc)
+	headerPos := paramDetectHeader(doc, offset, regionStart, isTrigger)
+	if headerPos.inHeader {
+		if triggerChar == ";" && !headerPos.inParams {
+			return compEmptyList()
+		}
+		if headerPos.inParams {
+			return paramListCompletions(doc, offset, regionEnd, effCfg, headerPos)
+		}
+		if headerPos.returnArea {
+			return paramReturnCompletions(doc, offset, headerPos)
+		}
+		return compEmptyList()
+	}
+	if triggerChar == ";" {
+		return compEmptyList()
+	}
+
 	allSig := compSignificant(tokens)
 	if varPos := varDetectSection(allSig, offset, isTrigger); varPos.inVar {
-		return varSectionCompletions(doc, offset, regionStart, regionEnd, isTrigger, varPos)
+		opts := varNameOpts{}
+		if !varPos.isGlobal && effCfg.IsRuleEnabled(config.RuleLocalVarSuffix) {
+			opts.suffix = effCfg.LocalVarSuffix()
+		}
+		return varSectionCompletions(doc, offset, regionStart, regionEnd, isTrigger, varPos, opts)
 	}
 
 	var prefixTok *cal.Token

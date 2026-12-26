@@ -95,6 +95,11 @@ type varScopeInfo struct {
 	nextID   int
 }
 
+type varNameOpts struct {
+	suffix string
+	noSemi bool
+}
+
 type varObjectEntry struct {
 	id   int
 	name string
@@ -197,7 +202,7 @@ func varDetectSection(allSig []cal.Token, offset int, isTrigger bool) varSection
 
 // varSectionCompletions computes completions when the cursor is inside a VAR
 // declaration block before BEGIN.
-func varSectionCompletions(doc *docSemantic, offset, regionStart, regionEnd int, isTrigger bool, pos varSectionPos) CompletionList {
+func varSectionCompletions(doc *docSemantic, offset, regionStart, regionEnd int, isTrigger bool, pos varSectionPos, opts varNameOpts) CompletionList {
 	if doc == nil || !pos.inVar {
 		return compEmptyList()
 	}
@@ -232,14 +237,14 @@ func varSectionCompletions(doc *docSemantic, offset, regionStart, regionEnd int,
 	scope := varCollectScopeInfo(doc, regionStart, regionEnd, isTrigger, pos)
 
 	if colonIdx >= 0 {
-		return varCompleteAfterColon(doc, offset, after, sigLine[:colonIdx], sigLine[colonIdx], sigLine[colonIdx+1:], scope)
+		return varCompleteAfterColon(doc, offset, after, sigLine[:colonIdx], sigLine[colonIdx], sigLine[colonIdx+1:], scope, opts)
 	}
-	return varCompleteBeforeColon(doc, offset, after, sigLine, scope)
+	return varCompleteBeforeColon(doc, offset, after, sigLine, scope, opts)
 }
 
-func varCompleteAfterColon(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo) CompletionList {
+func varCompleteAfterColon(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo, opts varNameOpts) CompletionList {
 	// 1. Typing T / TEMPORARY between ':' and 'Record' (e.g. "SalesLine@1001 : t| Record 37;").
-	if item, ok := varTemporaryBeforeRecordItem(doc, offset, after, beforeColon, colonTok, afterColon, scope); ok {
+	if item, ok := varTemporaryBeforeRecordItem(doc, offset, after, beforeColon, colonTok, afterColon, scope, opts); ok {
 		return CompletionList{Items: []CompletionItem{item}}
 	}
 
@@ -264,7 +269,7 @@ func varCompleteAfterColon(doc *docSemantic, offset int, after string, beforeCol
 		if objType, canonType, ok := varObjectTypeKeyword(rest[0].Text); ok {
 			subtypeStart := varSkipHorizSpace(doc.Raw, rest[0].End, offset)
 			query := strings.TrimSpace(doc.Raw[subtypeStart:offset])
-			return varObjectSubtypeCompletions(doc, offset, after, subtypeStart, subtypeStart, objType, canonType, isTemp, query, false, varScopeInfo{})
+			return varObjectSubtypeCompletions(doc, offset, after, subtypeStart, subtypeStart, objType, canonType, isTemp, query, false, varScopeInfo{}, opts)
 		}
 		// Already past a non-object type token (e.g. "Integer |").
 		return compEmptyList()
@@ -284,10 +289,10 @@ func varCompleteAfterColon(doc *docSemantic, offset int, after string, beforeCol
 	}
 
 	needLeadingSpace := prefixStart == colonTok.End
-	return varTypeCompletions(doc, offset, after, prefixStart, prefix, false, isTemp, needLeadingSpace, varScopeInfo{})
+	return varTypeCompletions(doc, offset, after, prefixStart, prefix, false, isTemp, needLeadingSpace, varScopeInfo{}, opts)
 }
 
-func varCompleteBeforeColon(doc *docSemantic, offset int, after string, lineSig []cal.Token, scope varScopeInfo) CompletionList {
+func varCompleteBeforeColon(doc *docSemantic, offset int, after string, lineSig []cal.Token, scope varScopeInfo, opts varNameOpts) CompletionList {
 	// Do not offer type-first declarations when editing the prefix of an
 	// already existing declaration on the same line (e.g. "|Cust@1000 : Record 18;").
 	trimmedAfter := strings.TrimSpace(after)
@@ -320,7 +325,7 @@ func varCompleteBeforeColon(doc *docSemantic, offset int, after string, lineSig 
 		if objType, canonType, ok := varObjectTypeKeyword(rest[0].Text); ok {
 			subtypeStart := varSkipHorizSpace(doc.Raw, rest[0].End, offset)
 			query := strings.TrimSpace(doc.Raw[subtypeStart:offset])
-			return varObjectSubtypeCompletions(doc, offset, after, exprStart, subtypeStart, objType, canonType, isTemp, query, true, scope)
+			return varObjectSubtypeCompletions(doc, offset, after, exprStart, subtypeStart, objType, canonType, isTemp, query, true, scope, opts)
 		}
 		return compEmptyList()
 	}
@@ -338,10 +343,10 @@ func varCompleteBeforeColon(doc *docSemantic, offset int, after string, lineSig 
 		return compEmptyList()
 	}
 
-	return varTypeCompletions(doc, offset, after, replaceStart, prefix, true, isTemp, false, scope)
+	return varTypeCompletions(doc, offset, after, replaceStart, prefix, true, isTemp, false, scope, opts)
 }
 
-func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo) (CompletionItem, bool) {
+func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, beforeColon []cal.Token, colonTok cal.Token, afterColon []cal.Token, scope varScopeInfo, opts varNameOpts) (CompletionItem, bool) {
 	// Only when there is at most one incomplete identifier token between ':' and cursor.
 	prefix := ""
 	prefixStart := offset
@@ -386,7 +391,7 @@ func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, be
 		},
 	}
 
-	if addEdit, newName, ok := varTempPrefixEdit(doc, beforeColon, scope.occupied); ok {
+	if addEdit, newName, ok := varTempPrefixEdit(doc, beforeColon, scope.occupied, opts.suffix); ok {
 		item.AdditionalTextEdits = []TextEdit{addEdit}
 		item.Detail = fmt.Sprintf("TEMPORARY (%s)", newName)
 	}
@@ -394,11 +399,18 @@ func varTemporaryBeforeRecordItem(doc *docSemantic, offset int, after string, be
 	return item, true
 }
 
-func varTempPrefixEdit(doc *docSemantic, beforeColon []cal.Token, occupied map[string]bool) (TextEdit, string, bool) {
+func varTempPrefixEdit(doc *docSemantic, beforeColon []cal.Token, occupied map[string]bool, suffix string) (TextEdit, string, bool) {
 	if doc == nil || len(beforeColon) == 0 {
 		return TextEdit{}, "", false
 	}
-	nameTok := beforeColon[0]
+	nameIdx := 0
+	if beforeColon[0].IsWord("VAR") {
+		nameIdx = 1
+	}
+	if nameIdx >= len(beforeColon) {
+		return TextEdit{}, "", false
+	}
+	nameTok := beforeColon[nameIdx]
 	if nameTok.Kind != cal.TokIdent && nameTok.Kind != cal.TokQuotedIdent {
 		return TextEdit{}, "", false
 	}
@@ -407,13 +419,13 @@ func varTempPrefixEdit(doc *docSemantic, beforeColon []cal.Token, occupied map[s
 		return TextEdit{}, "", false
 	}
 
-	prefixed := varAddTempPrefix(rawName)
+	prefixed := varAddTempPrefix(varStripNameSuffix(rawName, suffix))
 	var newName, replacement string
 	if nameTok.Kind == cal.TokQuotedIdent {
-		newName = varEnsureUniqueQuotedName(prefixed, occupied)
+		newName = varEnsureUniqueQuotedNameSuffixed(prefixed, suffix, occupied)
 		replacement = cal.FormatIdent(newName, true)
 	} else {
-		newName = varEnsureUniqueName(prefixed, occupied)
+		newName = varEnsureUniqueNameSuffixed(prefixed, suffix, occupied)
 		replacement = newName
 	}
 	return TextEdit{
@@ -443,18 +455,42 @@ func varAddTempPrefix(name string) string {
 	return "Temp" + string(runes)
 }
 
-func varEnsureUniqueQuotedName(base string, occupied map[string]bool) string {
-	base = varTruncateRunes(base, varMaxIdentRunes)
-	if base == "" {
-		base = "TempVar"
+func varHasNameSuffix(name, suffix string) bool {
+	if suffix == "" || len(name) <= len(suffix) || !strings.HasSuffix(name, suffix) {
+		return false
 	}
-	if occupied == nil || !occupied[strings.ToLower(base)] {
-		return base
+	base := name[:len(name)-len(suffix)]
+	prev, _ := utf8.DecodeLastRuneInString(base)
+	return unicode.IsLower(prev) || unicode.IsDigit(prev)
+}
+
+func varStripNameSuffix(name, suffix string) string {
+	if varHasNameSuffix(name, suffix) {
+		return name[:len(name)-len(suffix)]
+	}
+	return name
+}
+
+func varSuffixedCandidate(base, suffix, counter, fallback string) string {
+	core := varStripNameSuffix(base, suffix)
+	if core == "" {
+		core = fallback
+	}
+	maxCore := varMaxIdentRunes - utf8.RuneCountInString(suffix) - utf8.RuneCountInString(counter)
+	if maxCore < 1 {
+		maxCore = 1
+	}
+	core = varTruncateRunes(core, maxCore)
+	return core + counter + suffix
+}
+
+func varEnsureUniqueQuotedNameSuffixed(base, suffix string, occupied map[string]bool) string {
+	candidate := varSuffixedCandidate(base, suffix, "", "TempVar")
+	if occupied == nil || !occupied[strings.ToLower(candidate)] {
+		return candidate
 	}
 	for n := 2; ; n++ {
-		suffix := strconv.Itoa(n)
-		trimmed := varTruncateRunes(base, varMaxIdentRunes-len(suffix))
-		candidate := trimmed + suffix
+		candidate = varSuffixedCandidate(base, suffix, strconv.Itoa(n), "TempVar")
 		if !occupied[strings.ToLower(candidate)] {
 			return candidate
 		}
@@ -478,6 +514,7 @@ func varTypeCompletions(
 	isTemp bool,
 	needLeadingSpace bool,
 	scope varScopeInfo,
+	opts varNameOpts,
 ) CompletionList {
 	hasSemi := strings.HasPrefix(strings.TrimSpace(after), ";")
 	lowerPrefix := strings.ToLower(prefix)
@@ -524,12 +561,12 @@ func varTypeCompletions(
 		}
 
 		semi := ";"
-		if hasSemi || spec.noSemi {
+		if hasSemi || spec.noSemi || opts.noSemi {
 			semi = ""
 		}
 
 		if withName {
-			varName := varEnsureUniqueName(spec.defaultVarName, scope.occupied)
+			varName := varEnsureUniqueNameSuffixed(spec.defaultVarName, opts.suffix, scope.occupied)
 			typeExpr := spec.afterColonText
 			item.InsertTextFormat = InsertTextFormatSnippet
 			item.Detail = fmt.Sprintf("%s@%d : %s", varName, scope.nextID, spec.detail)
@@ -586,6 +623,7 @@ func varObjectSubtypeCompletions(
 	query string,
 	withName bool,
 	scope varScopeInfo,
+	opts varNameOpts,
 ) CompletionList {
 	objs := varCollectWorkspaceObjects(doc, objectType)
 	if len(objs) == 0 {
@@ -594,7 +632,7 @@ func varObjectSubtypeCompletions(
 
 	hasSemi := strings.HasPrefix(strings.TrimSpace(after), ";")
 	semi := ";"
-	if hasSemi {
+	if hasSemi || opts.noSemi {
 		semi = ""
 	}
 	tempPrefix := ""
@@ -620,7 +658,7 @@ func varObjectSubtypeCompletions(
 		}
 
 		if withName {
-			autoName := varAutoName(obj.name, objectType, obj.id, isTemp, scope.occupied)
+			autoName := varAutoName(obj.name, objectType, obj.id, isTemp, scope.occupied, opts.suffix)
 			detail := fmt.Sprintf("%s@%d : %s%s %d", autoName, scope.nextID, tempPrefix, canonType, obj.id)
 			items = append(items, CompletionItem{
 				Label:            label,
@@ -762,7 +800,7 @@ func varHasWordPrefix(text, prefix string) bool {
 // varAutoName derives a NAV C/SIDE-style variable name from an object name
 // (e.g. "Sales Line" -> "SalesLine", "Sales-Post" -> "SalesPost"), honoring
 // the 30-character C/AL identifier limit and avoiding collisions.
-func varAutoName(objectName, objectType string, objectID int, isTemp bool, occupied map[string]bool) string {
+func varAutoName(objectName, objectType string, objectID int, isTemp bool, occupied map[string]bool, suffix string) string {
 	var b strings.Builder
 	started := false
 	for _, r := range objectName {
@@ -780,8 +818,7 @@ func varAutoName(objectName, objectType string, objectID int, isTemp bool, occup
 	if isTemp && !varHasTempPrefix(base) {
 		base = varAddTempPrefix(base)
 	}
-	base = varTruncateRunes(base, varMaxIdentRunes)
-	return varEnsureUniqueName(base, occupied)
+	return varEnsureUniqueNameSuffixed(base, suffix, occupied)
 }
 
 func varFallbackObjectPrefix(objectType string) string {
@@ -803,18 +840,16 @@ func varFallbackObjectPrefix(objectType string) string {
 	}
 }
 
-func varEnsureUniqueName(base string, occupied map[string]bool) string {
+func varEnsureUniqueNameSuffixed(base, suffix string, occupied map[string]bool) string {
 	if base == "" {
 		base = "Var"
 	}
-	base = varTruncateRunes(base, varMaxIdentRunes)
-	if !varNameBlocked(base, occupied) {
-		return base
+	candidate := varSuffixedCandidate(base, suffix, "", "Var")
+	if !varNameBlocked(candidate, occupied) {
+		return candidate
 	}
 	for n := 2; ; n++ {
-		suffix := strconv.Itoa(n)
-		trimmed := varTruncateRunes(base, varMaxIdentRunes-len(suffix))
-		candidate := trimmed + suffix
+		candidate = varSuffixedCandidate(base, suffix, strconv.Itoa(n), "Var")
 		if !varNameBlocked(candidate, occupied) {
 			return candidate
 		}
