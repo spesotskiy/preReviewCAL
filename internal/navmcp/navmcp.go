@@ -196,9 +196,11 @@ func resolve(l launch) (trust, error) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadConfig)
 	}
 	lang = i18n.Normalize(cfg.Language)
-	if !filepath.IsAbs(cfg.Finsql.Path) || !isRegularFile(cfg.Finsql.Path) {
+	exe, err := realPath(cfg.Finsql.Path)
+	if !filepath.IsAbs(cfg.Finsql.Path) || err != nil || insideDir(ws, exe) || !isRegularFile(exe) {
 		return trust{}, fail(lang, ExitUsage, i18n.MsgNavMCPBadFinsqlPath)
 	}
+	cfg.Finsql.Path = exe
 	dataDir, err := navlock.DataDir()
 	if err != nil {
 		return trust{}, fail(lang, ExitFailed, i18n.MsgNavMCPInternal)

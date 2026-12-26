@@ -82,6 +82,7 @@ func TestRunRefusesUntrustedLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	relFinsql := trustedConfig(t, t.TempDir(), "finsql.exe")
+	untrustedExe := trustedConfig(t, t.TempDir(), inRepo)
 	outside := t.TempDir()
 
 	cases := []struct {
@@ -94,6 +95,7 @@ func TestRunRefusesUntrustedLaunch(t *testing.T) {
 		{name: "not a repository", args: []string{"--workspace", outside, "--config", cfg}},
 		{name: "configuration inside the workspace", args: []string{"--workspace", repo, "--config", inRepo}},
 		{name: "relative finsql path", args: []string{"--workspace", repo, "--config", relFinsql}},
+		{name: "executable inside workspace", args: []string{"--workspace", repo, "--config", untrustedExe}},
 		{name: "missing configuration", args: []string{"--workspace", repo, "--config", filepath.Join(outside, "none.json")}},
 		{name: "unknown access level", args: []string{"--workspace", repo, "--config", cfg, "--access", "sql"}},
 		{name: "unknown flag", args: []string{"--workspace", repo, "--config", cfg, "--finsql", fin}},

@@ -39,7 +39,7 @@ type tool struct {
 
 var planModes = []string{
 	navsync.Import, navsync.Restore, navsync.Export, navsync.Compare, navsync.Switch,
-	navsync.Changed, navsync.ExportByID, navsync.Compile, navsync.Backup,
+	navsync.Changed, navsync.ExportByID, navsync.Compile, navsync.Backup, navsync.ClearModified,
 }
 
 // registry lists every tool in a fixed order so tools/list is deterministic.
@@ -415,7 +415,11 @@ func (h *host) viewPlan(p navsync.Plan, page pageArgs) (any, error) {
 			a.Code = codeOverwriteDenied
 			a.Message = i18n.Format(h.t.lang, i18n.MsgNavMCPOverwriteDenied)
 		}
-		v.Counts[a.Code]++
+		code := a.Code
+		if code == "" {
+			code = "READY"
+		}
+		v.Counts[code]++
 		if i >= start && i < end {
 			v.Actions = append(v.Actions, a)
 		}
