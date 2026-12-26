@@ -302,10 +302,17 @@ func sigHelpFromLocalProc(doc *docSemantic, proc *cal.ProcDecl, active int) *Sig
 	}
 
 	header := cal.FormatIdent(proc.Name, false) + "(" + strings.Join(labels, ", ") + ")"
-	if proc.ReturnVar != nil {
-		if ret := hoverDeclTypeString(doc, proc.ReturnVar); ret != "" {
-			header += ": " + ret
+	ret := ""
+	if doc != nil && doc.Model != nil && doc.Model.Symbols != nil {
+		if ps := doc.Model.Symbols.ProcSignatures[strings.ToLower(proc.Name)]; ps != nil && ps.ReturnText != "" {
+			ret = hoverEnhanceTypeText(doc, ps.ReturnText)
 		}
+	}
+	if ret == "" && proc.ReturnVar != nil {
+		ret = hoverDeclTypeString(doc, proc.ReturnVar)
+	}
+	if ret != "" {
+		header += ": " + ret
 	}
 
 	kind := "procedure"

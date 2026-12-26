@@ -90,6 +90,10 @@ const sigCallerSrc = `OBJECT Codeunit 50200 Sig Caller
     BEGIN
     END;
 
+    PROCEDURE UnnamedRet@9(Qty@1000 : Integer) : Decimal;
+    BEGIN
+    END;
+
     PROCEDURE Probe@7();
     BEGIN
       <<BODY>>
@@ -257,6 +261,7 @@ func TestSignatureHelpOwnProcedures(t *testing.T) {
 		{"unclosed call", sigCaller("CalcTotal(1, |\n    END;"), calcTotal, proc, calcTotalParams, 1},
 		{"unclosed first argument", sigCaller("CalcTotal(|"), calcTotal, proc, calcTotalParams, 0},
 		{"no parameters", sigCaller("NoArgs(|);"), "NoArgs()", proc, nil, 0},
+		{"unnamed return type", sigCaller("UnnamedRet(|1);"), "UnnamedRet(Qty: Integer): Decimal", proc, []string{"Qty: Integer"}, 0},
 		{"local procedure", sigCaller("Scale(|1, 2);"), "Scale(Value: Decimal, Factor: Decimal): Decimal", local, []string{"Value: Decimal", "Factor: Decimal"}, 0},
 		{"quoted name", sigCaller(`"My Proc"(|1);`), `"My Proc"(Qty: Integer)`, proc, []string{"Qty: Integer"}, 0},
 		{"cyrillic name after utf16 text", sigCaller("Txt := 'тест 😀'; ВычислитьСумму(|1);"), "ВычислитьСумму(Кол: Integer): Decimal", proc, []string{"Кол: Integer"}, 0},
