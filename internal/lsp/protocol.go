@@ -394,14 +394,22 @@ const (
 	DiagnosticTagDeprecated  = 2
 )
 
+// DiagnosticRelatedInformation represents a related message and source code
+// location for a diagnostic (LSP 3.17).
+type DiagnosticRelatedInformation struct {
+	Location Location `json:"location"`
+	Message  string   `json:"message"`
+}
+
 // LSPDiagnostic is one entry of textDocument/publishDiagnostics.
 type LSPDiagnostic struct {
-	Range    Range  `json:"range"`
-	Severity int    `json:"severity"`
-	Code     string `json:"code,omitempty"`
-	Source   string `json:"source,omitempty"`
-	Message  string `json:"message"`
-	Tags     []int  `json:"tags,omitempty"`
+	Range              Range                          `json:"range"`
+	Severity           int                            `json:"severity"`
+	Code               string                         `json:"code,omitempty"`
+	Source             string                         `json:"source,omitempty"`
+	Message            string                         `json:"message"`
+	Tags               []int                          `json:"tags,omitempty"`
+	RelatedInformation []DiagnosticRelatedInformation `json:"relatedInformation,omitempty"`
 }
 
 // PublishDiagnosticsParams is the params of

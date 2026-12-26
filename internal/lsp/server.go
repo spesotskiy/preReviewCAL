@@ -102,6 +102,10 @@ type Server struct {
 	workspaceStore   *workspace.Store
 	workspaceConfig  *workspaceSettings
 	explicitStore    bool
+
+	// initFormatGroupThreshold is the initializationOptions override of
+	// formatGroupThreshold; nil when the client did not send one.
+	initFormatGroupThreshold *int
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
@@ -371,6 +375,7 @@ func (s *Server) initialize(msg incomingMessage) {
 	folders := resolveWorkspaceFolders(params)
 	showFormat := parseInitShowFormat(params.InitializationOptions)
 	fixScope := parseInitFixScope(params.InitializationOptions)
+	formatGroupThreshold := parseInitFormatGroupThreshold(params.InitializationOptions)
 	workDoneProgress := params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
 	codeLensRefresh := params.Capabilities.Workspace != nil &&
 		params.Capabilities.Workspace.CodeLens != nil &&
@@ -394,6 +399,9 @@ func (s *Server) initialize(msg incomingMessage) {
 	}
 	if fixScope != nil {
 		s.initFixScope = fixScope
+	}
+	if formatGroupThreshold != nil {
+		s.initFormatGroupThreshold = formatGroupThreshold
 	}
 	s.workDoneProgress = workDoneProgress
 	s.codeLensRefresh = codeLensRefresh
@@ -578,6 +586,35 @@ func parseInitFixScope(raw json.RawMessage) *string {
 	default:
 		return nil
 	}
+}
+
+// parseInitFormatGroupThreshold reads formatGroupThreshold from
+// initializationOptions (top level or under "lsp"). Missing, null, invalid or
+// negative values yield nil so that .prereviewcal.json stays in effect; 0 is a
+// valid override that disables grouping.
+func parseInitFormatGroupThreshold(raw json.RawMessage) *int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var opts struct {
+		FormatGroupThreshold *int `json:"formatGroupThreshold"`
+		LSP                  *struct {
+			FormatGroupThreshold *int `json:"formatGroupThreshold"`
+		} `json:"lsp"`
+	}
+	if err := json.Unmarshal(trimmed, &opts); err != nil {
+		return nil
+	}
+	v := opts.FormatGroupThreshold
+	if v == nil && opts.LSP != nil {
+		v = opts.LSP.FormatGroupThreshold
+	}
+	if v == nil || *v < 0 {
+		return nil
+	}
+	n := *v
+	return &n
 }
 
 // negotiatePositionEncoding picks UTF-8 when the client offers it and

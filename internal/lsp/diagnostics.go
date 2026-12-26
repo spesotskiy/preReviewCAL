@@ -152,6 +152,7 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	root := s.workspaceRoot
 	override := s.initShowFormat
 	fixScope := s.initFixScope
+	formatGroupThreshold := s.initFormatGroupThreshold
 	s.mu.Unlock()
 	if loader == nil {
 		loader = LoadConfigFile
@@ -171,6 +172,10 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	}
 	if fixScope != nil {
 		loaded.LSP.FixScope = *fixScope
+	}
+	if formatGroupThreshold != nil {
+		v := *formatGroupThreshold
+		loaded.LSP.FormatGroupThreshold = &v
 	}
 	return loaded, nil
 }

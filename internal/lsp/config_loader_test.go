@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -257,5 +258,129 @@ func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
 	}
 	if loadedParent.ConfigDir != parent || loadedParent.Config.LanguageValue() != config.LanguageRUS {
 		t.Fatalf("parent doc config = dir %q lang %q, want root config", loadedParent.ConfigDir, loadedParent.Config.LanguageValue())
+	}
+}
+
+func resolvedFormatGroupThreshold(t *testing.T, configJSON string, initOptions any) int {
+	t.Helper()
+	root := t.TempDir()
+	if configJSON != "" {
+		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), configJSON)
+	}
+	docPath := filepath.Join(root, "obj.txt")
+	writeTestFile(t, docPath, "x")
+
+	var srv *Server
+	c := startServer(t, func(s *Server) { srv = s })
+	initializeServer(t, c, []string{"utf-16"}, root, initOptions)
+	loaded, err := srv.ResolveConfig(docPath)
+	if err != nil {
+		t.Fatalf("ResolveConfig: %v", err)
+	}
+	c.shutdown(2)
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	return loaded.LSP.EffectiveFormatGroupThreshold()
+}
+
+func TestFormatGroupThresholdInitializationOptionsPriority(t *testing.T) {
+	cases := []struct {
+		name        string
+		configJSON  string
+		initOptions any
+		want        int
+	}{
+		{"no config and no init uses default", "", nil, 5},
+		{"config file value without init", `{"lsp":{"formatGroupThreshold":4}}`, nil, 4},
+		{"config file zero disables", `{"lsp":{"formatGroupThreshold":0}}`, nil, 0},
+		{"init zero overrides config", `{"lsp":{"formatGroupThreshold":4}}`, map[string]any{"formatGroupThreshold": 0}, 0},
+		{"init top level overrides config", `{"lsp":{"formatGroupThreshold":4}}`, map[string]any{"formatGroupThreshold": 3}, 3},
+		{"init nested lsp overrides config", `{"lsp":{"formatGroupThreshold":4}}`, map[string]any{"lsp": map[string]any{"formatGroupThreshold": 7}}, 7},
+		{"init without field keeps config", `{"lsp":{"formatGroupThreshold":4}}`, map[string]any{"fixScope": "file"}, 4},
+		{"init without field uses default", "", map[string]any{"fixScope": "file"}, 5},
+		{"negative init ignored", `{"lsp":{"formatGroupThreshold":2}}`, map[string]any{"formatGroupThreshold": -5}, 2},
+		{"negative nested init ignored", `{"lsp":{"formatGroupThreshold":2}}`, map[string]any{"lsp": map[string]any{"formatGroupThreshold": -1}}, 2},
+		{"invalid type init ignored", `{"lsp":{"formatGroupThreshold":2}}`, map[string]any{"formatGroupThreshold": "five"}, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolvedFormatGroupThreshold(t, tc.configJSON, tc.initOptions); got != tc.want {
+				t.Fatalf("resolved threshold = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseInitFormatGroupThreshold(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{"empty", "", -1},
+		{"null", "null", -1},
+		{"no field", `{}`, -1},
+		{"explicit zero", `{"formatGroupThreshold":0}`, 0},
+		{"top level", `{"formatGroupThreshold":3}`, 3},
+		{"nested lsp", `{"lsp":{"formatGroupThreshold":7}}`, 7},
+		{"nested null", `{"lsp":{"formatGroupThreshold":null}}`, -1},
+		{"negative ignored", `{"formatGroupThreshold":-5}`, -1},
+		{"string ignored", `{"formatGroupThreshold":"five"}`, -1},
+		{"invalid json ignored", `{`, -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseInitFormatGroupThreshold(json.RawMessage(tc.raw))
+			if tc.want < 0 {
+				if got != nil {
+					t.Fatalf("parseInitFormatGroupThreshold(%q) = %d, want nil", tc.raw, *got)
+				}
+				return
+			}
+			if got == nil || *got != tc.want {
+				t.Fatalf("parseInitFormatGroupThreshold(%q) = %v, want %d", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLSPDiagnosticRelatedInformationJSON(t *testing.T) {
+	plain, err := json.Marshal(LSPDiagnostic{Message: "plain"})
+	if err != nil {
+		t.Fatalf("marshal plain diagnostic: %v", err)
+	}
+	if strings.Contains(string(plain), "relatedInformation") {
+		t.Fatalf("empty RelatedInformation must be omitted: %s", plain)
+	}
+
+	data, err := json.Marshal(LSPDiagnostic{
+		Message: "group",
+		RelatedInformation: []DiagnosticRelatedInformation{{
+			Location: Location{URI: "file:///doc.txt"},
+			Message:  "first",
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal grouped diagnostic: %v", err)
+	}
+	var got struct {
+		RelatedInformation []struct {
+			Location struct {
+				URI string `json:"uri"`
+			} `json:"location"`
+			Message string `json:"message"`
+		} `json:"relatedInformation"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal grouped diagnostic: %v", err)
+	}
+	if len(got.RelatedInformation) != 1 {
+		t.Fatalf("relatedInformation = %s, want 1 entry", data)
+	}
+	entry := got.RelatedInformation[0]
+	if entry.Location.URI != "file:///doc.txt" || entry.Message != "first" {
+		t.Fatalf("relatedInformation[0] = %+v, want uri file:///doc.txt and message first", entry)
 	}
 }
