@@ -706,6 +706,10 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 	if cfg.IsRuleEnabled(config.RuleUnusedLocalProc) {
 		cal057 = computeUnusedLocalProcAnalyze(np.obj, np.cs, newUnits, np.bomLen)
 	}
+	cal074 := []Diagnostic(nil)
+	if cfg.IsRuleEnabled(config.RuleEmptyAction) {
+		cal074 = computeEmptyActionAnalyze(np.obj, np.bomLen)
+	}
 
 	const groupCount = 51
 	oldTriggerCount := countTriggerUnits(oldUnits)
@@ -726,7 +730,7 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 	}
 	for _, od := range c.diags {
 		rank := diagGroupRank(od)
-		if od.Rule == config.RuleUnusedGlobalVar || od.Rule == config.RuleUnusedLocalProc {
+		if od.Rule == config.RuleUnusedGlobalVar || od.Rule == config.RuleUnusedLocalProc || od.Rule == config.RuleEmptyAction {
 			continue
 		}
 		unitIdx := unitIndexForDiagnostic(oldUnits, od, c.bomLen)
@@ -756,22 +760,27 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 	const (
 		rankUnusedGlobal    = 7
 		rankUnusedLocalProc = 31
+		rankEmptyAction     = 43
 	)
 	// Replace object rule groups.
 	oldByRank[rankUnusedGlobal] = nil
 	oldByRank[rankUnusedLocalProc] = nil
+	oldByRank[rankEmptyAction] = nil
 	for _, d := range cal002 {
 		oldByRank[rankUnusedGlobal] = append(oldByRank[rankUnusedGlobal], placedDiag{d: d, key: -1})
 	}
 	for _, d := range cal057 {
 		oldByRank[rankUnusedLocalProc] = append(oldByRank[rankUnusedLocalProc], placedDiag{d: d, key: -1})
 	}
+	for _, d := range cal074 {
+		oldByRank[rankEmptyAction] = append(oldByRank[rankEmptyAction], placedDiag{d: d, key: -1})
+	}
 
-	final := make([]Diagnostic, 0, len(c.diags)+len(synDiags)+len(cal002)+len(cal057))
+	final := make([]Diagnostic, 0, len(c.diags)+len(synDiags)+len(cal002)+len(cal057)+len(cal074))
 	for rank := 0; rank < groupCount; rank++ {
 		oldBlock := oldByRank[rank]
 		newBlock := newByRank[rank]
-		if rank == rankUnusedGlobal || rank == rankUnusedLocalProc {
+		if rank == rankUnusedGlobal || rank == rankUnusedLocalProc || rank == rankEmptyAction {
 			for _, pd := range oldBlock {
 				final = append(final, pd.d)
 			}
@@ -1363,6 +1372,14 @@ func computeUnusedGlobalAnalyze(obj *objectfile.ObjectFile, cs *cal.CodeSection,
 	}
 	attachVarRemovalFixes(diags, edits, obj.Code.StartOffset, "Remove unused global variable")
 	return normalizeAnalyzeDiagnostics(diags, bomLen)
+}
+
+// computeEmptyActionAnalyze recomputes CAL074 for the whole document. Its
+// diagnostics span the entire ACTIONS entry, which is wider than the OnAction
+// trigger that decides the finding, so they cannot be attributed to a cached
+// unit. Non-Page objects return immediately.
+func computeEmptyActionAnalyze(obj *objectfile.ObjectFile, bomLen int) []Diagnostic {
+	return normalizeAnalyzeDiagnostics(runEmptyActionCheck(obj, diffscope.FullFileScope()), bomLen)
 }
 
 func computeUnusedLocalProcAnalyze(obj *objectfile.ObjectFile, cs *cal.CodeSection, units []cachedUnit, bomLen int) []Diagnostic {

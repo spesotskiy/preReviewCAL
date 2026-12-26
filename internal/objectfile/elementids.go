@@ -14,14 +14,15 @@ var idPropertySections = map[string]bool{
 
 // AllElementIDs returns all numeric element IDs in the object, lazily
 // collecting parameter and variable @anchors from CODE and triggers on first call.
+// Safe for concurrent use: the anchors are appended exactly once, and every
+// caller observes ElementIDs only after that initialization completes.
 func (o *ObjectFile) AllElementIDs() []ElementID {
 	if o == nil {
 		return nil
 	}
-	if !o.anchorsCollected {
-		o.anchorsCollected = true
+	o.anchorsOnce.Do(func() {
 		collectTextConstAnchors(o)
-	}
+	})
 	return o.ElementIDs
 }
 
