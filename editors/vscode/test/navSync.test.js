@@ -1043,3 +1043,37 @@ test("diff opens virtual DB/base documents without writing", async () => {
   assert.match(call.args[2], /Codeunit 1 \(Base\) ↔ File/);
   assert.equal(ctx.ui.contentProvider.contents.get(call.args[0].toString()), "BASE");
 });
+
+test("confirmation separates tracking, skipped objects and Clear Modified", () => {
+  const confirm = buildPlanConfirmation(plan({actions: [
+    action("Table", 1, {action: "trackBase", compile: false}),
+    action("Table", 2, {selected: false, code: "UNSAVED_DOCUMENT"}),
+    action("Page", 42, {indexDiff: true}),
+  ]}), {mode: NavSyncModes.Switch, modified: true, restoreModified: false});
+  assert.equal(confirm.replaces, 1);
+  assert.match(confirm.detail, /history only: 1/);
+  assert.match(confirm.detail, /Table 2: UNSAVED_DOCUMENT/);
+  assert.match(confirm.detail, /unstaged changes/);
+  const clear = buildPlanConfirmation(plan(), {mode: NavSyncModes.ClearModified});
+  assert.match(clear.detail, /Modified: No/);
+  assert.ok(!clear.buttons.includes("Change Modified"));
+  assert.match(formatActionDescription(action("Page", 4, {outsideBranch: true})), /Outside branch/);
+});
+
+test("Exclude Unsaved replans only the remaining keys without saving or writing", async () => {
+  const actions = [action("Table", 1), action("Page", 2)];
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.list]: plan({actions}),
+      [navSyncMethods.plan]: plan({actions: [actions[0], {...actions[1], selected: false, code: "UNSAVED_DOCUMENT"}]}),
+    },
+    quickPick: [items => items],
+    warning: ["Exclude Unsaved", "Cancel"],
+  });
+  await ctx.controller.runCommand(NavSyncModes.Import);
+  assert.ok(ctx.calls.warning[0].buttons.includes("Exclude Unsaved"));
+  const requests = ctx.calls.requests;
+  assert.deepEqual(requests.map(r => r.method), [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.plan]);
+  assert.deepEqual(requests[2].params.request.keys, [key("Table", 1)]);
+  assert.equal(requests[2].params.request.allEligible, undefined);
+});

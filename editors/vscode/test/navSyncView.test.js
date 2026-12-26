@@ -251,3 +251,22 @@ test("multiple selection, workspace changes, refresh and dispose clear cached st
   sub.dispose();
   assert.deepEqual(provider.getSelectionKeys(), []);
 });
+
+test("a late list cannot populate another worktree", async () => {
+  let complete;
+  const slow = new Promise(resolve => { complete = resolve; });
+  const { provider } = harness({
+    responses: {
+      [navSyncMethods.list]: params => params.workspaceUri.endsWith("/orders")
+        ? slow : plan({actions: [action("Table", 2)]}),
+    },
+  });
+  const [group] = await provider.getChildren();
+  const first = provider.getChildren(group);
+  provider.setWorkspaceUri("file:///C:/work/next");
+  const next = await provider.getChildren(group);
+  complete(plan({ actions: [action("Table", 1)] }));
+  await first;
+  assert.equal(next[0].action.key.id, 2);
+  assert.deepEqual(await provider.getChildren(group), next);
+});

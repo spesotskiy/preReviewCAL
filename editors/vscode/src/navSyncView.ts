@@ -104,6 +104,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
   const listeners = new Set<(node: NavSyncTreeNode | undefined) => unknown>();
   const cache = new Map<NavSyncGroupId, LoadResult>();
   const inflight = new Map<NavSyncGroupId, Promise<LoadResult>>();
+  let generation = 0;
   let workspaceUri: string | undefined;
   let status: NavSyncStatus | undefined;
   let lastPlan: NavSyncPlan | undefined;
@@ -168,6 +169,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     if (!mode) {
       return { actions: [] };
     }
+    const epoch = generation;
     const promise = (async (): Promise<LoadResult> => {
       try {
         const plan = await deps.sendRequest<NavSyncPlan>(navSyncMethods.list, {
@@ -176,14 +178,16 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
           dirtyUris: deps.getDirtyUris(),
         });
         const result: LoadResult = { actions: plan.actions };
+        if (epoch !== generation) { return {}; }
         cache.set(id, result);
         return result;
       } catch (error) {
         const result: LoadResult = { error: formatError(error) };
+        if (epoch !== generation) { return {}; }
         cache.set(id, result);
         return result;
       } finally {
-        inflight.delete(id);
+        if (epoch === generation) { inflight.delete(id); }
       }
     })();
     inflight.set(id, promise);
@@ -287,6 +291,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     },
 
     refresh() {
+      generation++;
       cache.clear();
       inflight.clear();
       fire(undefined);
@@ -324,6 +329,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       status = undefined;
       lastPlan = undefined;
       selectionKeys = [];
+      generation++;
       cache.clear();
       inflight.clear();
       deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
@@ -366,6 +372,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
 
     dispose() {
       listeners.clear();
+      generation++;
       cache.clear();
       inflight.clear();
       selectionKeys = [];

@@ -162,6 +162,10 @@
         "title": "PreReviewCAL: NAV: Export Modified Objects…"
       },
       {
+        "command": "prereviewcal.navSync.clearModified",
+        "title": "PreReviewCAL: NAV: Clear Modified for Matching Objects…"
+      },
+      {
         "command": "prereviewcal.navSync.compareBranch",
         "title": "PreReviewCAL: NAV: Compare Branch with DB"
       },

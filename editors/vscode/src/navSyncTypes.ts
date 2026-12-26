@@ -46,6 +46,8 @@ export interface NavSyncAction {
   schemaSync?: string;
   rowVersion?: string;
   fileHash?: string;
+  indexDiff?: boolean;
+  outsideBranch?: boolean;
   dbHash?: string;
   sourceHash?: string;
 }
@@ -118,6 +120,7 @@ export const NavSyncModes = {
   Import: "importBranch",
   Restore: "restoreBase",
   Export: "exportModified",
+  ClearModified: "clearModified",
   Compare: "compareBranch",
   Switch: "switchBranch",
   Changed: "exportChanged",
@@ -141,6 +144,7 @@ export const navSyncCommands = {
   importBranch: "prereviewcal.navSync.importBranch",
   restoreBase: "prereviewcal.navSync.restoreBase",
   exportModified: "prereviewcal.navSync.exportModified",
+  clearModified: "prereviewcal.navSync.clearModified",
   compareBranch: "prereviewcal.navSync.compareBranch",
   switchBranch: "prereviewcal.navSync.switchBranch",
   exportChanged: "prereviewcal.navSync.exportChanged",

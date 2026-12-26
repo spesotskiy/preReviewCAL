@@ -257,13 +257,34 @@ export function activate(context: vscode.ExtensionContext): void {
         isDirty: document.isDirty,
       }));
     },
-    showQuickPick: ((items: unknown, options?: unknown) =>
-      Promise.resolve(
-        vscode.window.showQuickPick(
-          items as unknown as vscode.QuickPickItem[],
-          options as vscode.QuickPickOptions,
-        ),
-      )) as NavSyncUi["showQuickPick"],
+    showQuickPick: <T extends NavSyncQuickPickItem>(items: readonly T[], options?: vscode.QuickPickOptions) =>
+      new Promise<T | T[] | undefined>((resolve) => {
+        // Item buttons require createQuickPick and an explicit event handler.
+        const picker = vscode.window.createQuickPick<T & vscode.QuickPickItem>();
+        picker.canSelectMany = Boolean(options?.canPickMany);
+        picker.placeholder = options?.placeHolder;
+        picker.matchOnDescription = Boolean(options?.matchOnDescription);
+        picker.matchOnDetail = Boolean(options?.matchOnDetail);
+        picker.items = items as readonly (T & vscode.QuickPickItem)[];
+        if (picker.canSelectMany) {
+          picker.selectedItems = picker.items.filter(item => item.picked);
+        }
+        picker.onDidTriggerItemButton(({ button }) => {
+          const command = (button as vscode.QuickInputButton & { command?: vscode.Command }).command;
+          if (command) {
+            void vscode.commands.executeCommand(command.command, ...(command.arguments ?? []));
+          }
+        });
+        picker.onDidAccept(() => {
+          resolve(picker.canSelectMany ? [...picker.selectedItems] : picker.selectedItems[0]);
+          picker.hide();
+        });
+        picker.onDidHide(() => {
+          resolve(undefined);
+          picker.dispose();
+        });
+        picker.show();
+      }),
     showInputBox: (options) => Promise.resolve(vscode.window.showInputBox(options)),
     showWarningMessage: (message, options, ...items) =>
       Promise.resolve(
@@ -446,6 +467,8 @@ export function activate(context: vscode.ExtensionContext): void {
       runNavSyncMode(NavSyncModes.Restore, arg)),
     vscode.commands.registerCommand(navSyncCommands.exportModified, (arg?: unknown) =>
       runNavSyncMode(NavSyncModes.Export, arg)),
+    vscode.commands.registerCommand(navSyncCommands.clearModified, (arg?: unknown) =>
+      runNavSyncMode(NavSyncModes.ClearModified, arg)),
     vscode.commands.registerCommand(navSyncCommands.compareBranch, (arg?: unknown) =>
       runNavSyncMode(NavSyncModes.Compare, arg)),
     vscode.commands.registerCommand(navSyncCommands.switchBranch, (arg?: unknown) =>
@@ -498,6 +521,10 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.window.onDidChangeWindowState((state) => {
       statusController.handleWindowStateChange(state);
+      if (state.focused && (treeView.visible || navSyncViewProvider.getStatus())) {
+        navSyncViewProvider.refresh();
+        void syncController.refreshStatus(undefined, true);
+      }
     }),
     vscode.workspace.onDidOpenTextDocument(onOpen),
     vscode.workspace.onWillSaveTextDocument(

@@ -35,6 +35,7 @@ const modeLabels: Record<string, string> = {
   [NavSyncModes.Import]: "Import Branch Changes",
   [NavSyncModes.Restore]: "Restore from Master",
   [NavSyncModes.Export]: "Export Modified Objects",
+  [NavSyncModes.ClearModified]: "Clear Modified for Matching Objects",
   [NavSyncModes.Compare]: "Compare Branch with DB",
   [NavSyncModes.Switch]: "Switch DB to Current Branch",
   [NavSyncModes.Changed]: "Export Changed Since Last Sync",
@@ -388,6 +389,12 @@ export function formatActionLabel(action: NavSyncAction): string {
 
 export function formatActionDescription(action: NavSyncAction): string {
   const parts: string[] = [];
+  if (action.indexDiff) {
+    parts.push("Using saved file (differs from Git index)");
+  }
+  if (action.outsideBranch) {
+    parts.push("Outside branch changes");
+  }
   if (action.action) {
     parts.push(action.action);
   }
@@ -446,8 +453,13 @@ function directionForMode(mode: string, plan: NavSyncPlan): string {
       return `${workspace}${branch} ↔ ${database}`;
     case NavSyncModes.Compile:
       return `${database}`;
+    case NavSyncModes.ClearModified:
+      return `Reimport matching objects in ${database}`;
+    case NavSyncModes.Restore:
+      return `${plan.baseRef} @ ${plan.baseTipSHA} → ${database}`;
     case NavSyncModes.Backup:
-      return `backup → ${database}`;
+      return plan.actions.some(a => a.action === "export")
+        ? `backup → ${workspace}` : `backup → ${database}`;
     default:
       return `${workspace}${branch} → ${database}`;
   }
@@ -455,6 +467,8 @@ function directionForMode(mode: string, plan: NavSyncPlan): string {
 
 function modifiedLine(mode: string, modified: boolean, restoreModified: boolean): string {
   switch (mode) {
+    case NavSyncModes.ClearModified:
+      return "Modified: No (Date and Time will be updated)";
     case NavSyncModes.Import:
       return `Modified: ${modified ? "Yes" : "No"}`;
     case NavSyncModes.Restore:
@@ -486,9 +500,10 @@ export function buildPlanConfirmation(
 ): PlanConfirmation {
   const selected = plan.actions.filter((action) => action.selected);
   const creates = selected.filter((action) => action.code === "NEW_OBJECT").length;
-  const compiles = selected.filter((action) => action.action === "compile").length;
+  const tracks = selected.filter(a => a.action === "track" || a.action === "trackBase");
+  const compiles = selected.filter((action) => action.compile || action.action === "compile").length;
   const replaces = selected.filter(
-    (action) => action.action !== "compile" && action.code !== "NEW_OBJECT",
+    (action) => !tracks.includes(action) && action.action !== "compile" && action.code !== "NEW_OBJECT",
   ).length;
   const unresolved = plan.actions.filter(isUnresolvedConflict);
   const buttons: string[] = [];
@@ -501,11 +516,15 @@ export function buildPlanConfirmation(
   if (!plan.canApply) {
     buttons.push("Replan");
   }
+  const unsaved = plan.actions.filter(a => a.code === "UNSAVED_DOCUMENT");
+  if (unsaved.length && unsaved.length < plan.actions.length && state.mode !== NavSyncModes.Switch) {
+    buttons.push("Exclude Unsaved");
+  }
   if (state.mode === NavSyncModes.Import || state.mode === NavSyncModes.Restore || state.mode === NavSyncModes.Switch || state.mode === NavSyncModes.Backup) {
     buttons.push("Change Modified");
   }
   buttons.push("Cancel");
-  const compileRequired = requiresCompile(state.mode);
+  const compileRequired = requiresCompile(state.mode) && compiles > 0;
   const lines = [
     `Workspace: ${plan.workspace || "unknown"}`,
     `Branch: ${plan.branch || "unknown"} (HEAD ${plan.headSHA || "unknown"})`,
@@ -518,9 +537,31 @@ export function buildPlanConfirmation(
     `Compile: ${compileRequired ? "required" : "not required"}`,
     `Schema sync: ${compileRequired ? "required" : "not required"}`,
   ];
+  if (tracks.length) {
+    lines.push(`Already matching, update history only: ${tracks.length}`);
+  }
+  if (unsaved.length) {
+    lines.push("Save affected documents manually and replan. Check compileOnSave before saving.");
+  }
+  for (const a of selected.slice(0, 10)) {
+    lines.push(`  ${a.action} ${formatActionLabel(a)} ${a.path ?? ""}`);
+  }
+  if (selected.length > 10) {
+    lines.push(`  … and ${selected.length - 10} more selected objects`);
+  }
+  const skipped = plan.actions.filter(a => !a.selected && !a.resolvable);
+  if (skipped.length) {
+    lines.push(`Skipped: ${skipped.length}`);
+    for (const a of skipped.slice(0, 10)) {
+      lines.push(`  ${formatObjectKey(a.key)}: ${a.code} ${a.message}`);
+    }
+  }
+  if (selected.some(a => a.indexDiff)) {
+    lines.push("Using saved files, including unstaged changes.");
+  }
   if (unresolved.length > 0) {
     lines.push(`Conflicts: ${unresolved.length}`);
-    for (const action of unresolved) {
+    for (const action of unresolved.slice(0, 10)) {
       lines.push(`  ${formatObjectKey(action.key)}: ${action.code}${action.message ? ` — ${action.message}` : ""}`);
     }
   }
@@ -651,7 +692,8 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return undefined;
     }
     try {
-      const next = await ui.withProgress("NAV Sync: Reading status...", (progress, token) => {
+      const next = silent ? await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target))
+        : await ui.withProgress("NAV Sync: Reading status...", (progress, token) => {
         progress.report("Reading status...");
         return deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target), token);
       });
@@ -1179,7 +1221,15 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         await applyPlan(state, plan, retry);
         return;
       }
-      if (choice === "Replan") {
+      if (choice === "Exclude Unsaved") {
+        const keys = plan.actions.filter(a => a.code !== "UNSAVED_DOCUMENT").map(a => a.key);
+        if (!keys.length || state.mode === NavSyncModes.Switch) {
+          return;
+        }
+        state.selection = { keys };
+        state.resolve = state.resolve.filter(k => keys.some(v => v.type === k.type && v.id === k.id));
+      }
+      if (choice === "Replan" || choice === "Exclude Unsaved") {
         plan = await callPlan();
         if (!plan) {
           return;
@@ -1363,6 +1413,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       { label: "$(cloud-download) Import Branch Changes…", command: navSyncCommands.importBranch },
       { label: "$(history) Restore from Master…", command: navSyncCommands.restoreBase },
       { label: "$(cloud-upload) Export Modified Objects…", command: navSyncCommands.exportModified },
+      { label: "$(check) Clear Modified for Matching Objects…", command: navSyncCommands.clearModified },
       { label: "$(diff) Compare Branch with DB", command: navSyncCommands.compareBranch },
       { label: "$(git-branch) Switch DB to Current Branch…", command: navSyncCommands.switchBranch },
       { label: "$(list-ordered) Export Changed Since Last Sync…", command: navSyncCommands.exportChanged },
