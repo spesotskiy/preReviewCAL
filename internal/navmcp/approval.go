@@ -18,8 +18,6 @@ import (
 	"prereviewcal/internal/navsync"
 )
 
-const maxPrintedActions = 200
-
 // approvalRecord binds a human decision to one exact plan. Digest covers the
 // full serialized plan, so any change to its actions, flags or request voids it.
 type approvalRecord struct {
@@ -136,12 +134,13 @@ func approve(c core, store approvalStore, planID string, in io.Reader, stderr io
 func printPlan(w io.Writer, lang string, p navsync.Plan) {
 	expires := p.Expires.UTC().Format(time.RFC3339)
 	fmt.Fprintln(w, i18n.Format(lang, i18n.MsgNavMCPApproveHeader, p.PlanID, p.Request.Mode, p.Database, p.Branch, p.Workspace, expires, strconv.FormatBool(p.CanApply)))
-	for i, a := range p.Actions {
-		if i == maxPrintedActions {
-			fmt.Fprintln(w, i18n.Format(lang, i18n.MsgNavMCPApproveMore, len(p.Actions)-i))
-			break
+	fmt.Fprintf(w, "  server=%q HEAD=%s base=%q@%s\n", p.Server, p.HeadSHA, p.BaseRef, p.BaseTipSHA)
+	for _, a := range p.Actions {
+		modified := "-"
+		if a.Modified != nil {
+			modified = strconv.FormatBool(*a.Modified)
 		}
-		fmt.Fprintf(w, "  %s %d  %s  %s  selected=%t  %s\n", a.Key.Type, a.Key.ID, a.Action, a.Code, a.Selected, a.Path)
+		fmt.Fprintf(w, "  %s %d  %s  %s  selected=%t  %q  Modified=%s compile=%t schema=%s\n", a.Key.Type, a.Key.ID, a.Action, a.Code, a.Selected, a.Path, modified, a.Compile, a.SchemaSync)
 	}
 }
 

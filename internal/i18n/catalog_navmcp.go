@@ -20,7 +20,6 @@ const (
 	MsgNavMCPApprovalHint      = "msg.navmcp.approval_hint"
 	MsgNavMCPInstructions      = "msg.navmcp.instructions"
 	MsgNavMCPApproveHeader     = "msg.navmcp.approve_header"
-	MsgNavMCPApproveMore       = "msg.navmcp.approve_more"
 	MsgNavMCPApprovePrompt     = "msg.navmcp.approve_prompt"
 	MsgNavMCPApproveNotApply   = "msg.navmcp.approve_not_applicable"
 	MsgNavMCPApproveExpired    = "msg.navmcp.approve_expired"
@@ -98,10 +97,6 @@ func init() {
 		MsgNavMCPApproveHeader: {
 			ENU: "NAV plan %s: mode %s, database %s, branch %s, workspace %s, expires %s, canApply=%s.",
 			RUS: "План NAV %s: режим %s, БД %s, ветка %s, рабочая папка %s, срок до %s, canApply=%s.",
-		},
-		MsgNavMCPApproveMore: {
-			ENU: "... %d more actions are not shown.",
-			RUS: "... ещё действий не показано: %d.",
 		},
 		MsgNavMCPApprovePrompt: {
 			ENU: "To approve this exact plan, type: APPROVE %s",
