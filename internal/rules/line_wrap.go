@@ -12,14 +12,20 @@ import (
 )
 
 // formatInLists implements task 4.4:
-// - If an "IN [...]" expression is already single-line and its line fits within
-//   maxLen runes, leave it single-line.
-// - If it is already multiline OR its line exceeds maxLen runes, normalize it to
-//   one element per line with '[' shifted +indentSize from the owning line,
-//   subsequent elements aligned under the first element (+indentSize+1), trailing
-//   commas (no leading commas), ']' on the last element, and THEN/DO on its own
-//   line directly under IF/WHILE.
+//   - If an "IN [...]" expression is already single-line and its line fits within
+//     maxLen runes, leave it single-line.
+//   - If it is already multiline OR its line exceeds maxLen runes, normalize it to
+//     one element per line with '[' shifted +indentSize from the owning line,
+//     subsequent elements aligned under the first element (+indentSize+1), trailing
+//     commas (no leading commas), ']' on the last element, and THEN/DO on its own
+//     line directly under IF/WHILE.
 func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool, deferSingleLineAssignment bool) (string, bool) {
+	return formatInListsWithTokens(body, nil, eol, maxLen, baseIndent, indentSize, changedLines, deferSingleLineAssignment)
+}
+
+// formatInListsWithTokens is formatInLists reusing a caller-provided token
+// stream lexed from body when non-nil (nil falls back to cal.Lex).
+func formatInListsWithTokens(body string, tokens []cal.Token, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool, deferSingleLineAssignment bool) (string, bool) {
 	if strings.IndexByte(body, '[') == -1 {
 		return body, false
 	}
@@ -27,7 +33,9 @@ func formatInLists(body string, eol string, maxLen int, baseIndent int, indentSi
 		indentSize = 2
 	}
 	codeOrigin := codeOriginOffset(baseIndent, indentSize)
-	tokens := cal.Lex(body)
+	if tokens == nil {
+		tokens = cal.Lex(body)
+	}
 	var edits []textEdit
 
 	for i := 0; i < len(tokens); i++ {
@@ -253,93 +261,18 @@ func collapseElementWhitespace(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-func lineTextAt(s string, offset int) string {
-	ls := lineStartPos(s, offset)
-	le := lineEndPos(s, offset)
-	text, _ := splitLineEOL(s[ls:le])
-	return text
-}
-
-// codeOriginOffset returns the column of the primary "BEGIN + 2" origin for a
-// code block: baseIndent (the column of the block's first BEGIN) plus indentSize
-// (the indentation of the first statement level).
-func codeOriginOffset(baseIndent, indentSize int) int {
-	if indentSize <= 0 {
-		indentSize = 2
-	}
-	return baseIndent + indentSize
-}
-
-// lineEffectiveMaxLen returns the full .txt-line length limit accounting for the
-// codeOrigin shift. For line 0 under firstLineNoIndent (the line starts directly
-// with "BEGIN") the shift is its own leading-space count.
-func lineEffectiveMaxLen(line string, maxLen, codeOrigin int) int {
-	if maxLen <= 0 {
-		return 0
-	}
-	shift := codeOrigin
-	if lead := countLeadingSpaces(line); lead < shift {
-		shift = lead
-	}
-	return maxLen + shift
-}
-
-// codeBlockRuneLen returns the line length measured from the primary BEGIN + 2.
-func codeBlockRuneLen(line string, codeOrigin int) int {
-	n := utf8.RuneCountInString(line)
-	shift := codeOrigin
-	if lead := countLeadingSpaces(line); lead < shift {
-		shift = lead
-	}
-	if n <= shift {
-		return 0
-	}
-	return n - shift
-}
-
-// bodyHasLineLongerThan is a zero-allocation conservative pre-check for
-// wrapLongLines/checkOverlongLines. It reports false only when no line in body
-// can possibly exceed maxLen runes measured by codeBlockRuneLen: rune count is
-// always <= byte length, and codeBlockRuneLen subtracts the line's leading-space
-// shift clamped by codeOrigin. If false, the full slow path with splitLinesKeepEOL
-// and blockCommentLineSet is unnecessary.
-func bodyHasLineLongerThan(body string, maxLen int, codeOrigin int) bool {
-	s := body
-	for len(s) > 0 {
-		line := s
-		hasNL := false
-		if i := strings.IndexByte(s, '\n'); i >= 0 {
-			line = s[:i]
-			s = s[i+1:]
-			hasNL = true
-		} else {
-			s = ""
-		}
-		if hasNL && len(line) > 0 && line[len(line)-1] == '\r' {
-			line = line[:len(line)-1]
-		}
-		lead := 0
-		for lead < len(line) && line[lead] == ' ' {
-			lead++
-		}
-		shift := codeOrigin
-		if lead < shift {
-			shift = lead
-		}
-		upper := len(line) - shift
-		if upper > maxLen {
-			return true
-		}
-	}
-	return false
-}
-
 // wrapLongLines implements tasks 4.1-4.3 (and bugs-3 task 2): wraps code lines whose
 // length, measured from the primary BEGIN + 2 (baseIndent + indentSize), exceeds maxLen
 // runes (function calls ending with '(' and arguments at +indentSize, assignments ':='
 // with RHS at +indentSize, long IF/WHILE conditions, and continuation lines).
 // Lines inside {...} block comments and untouched lines in partial mode are never touched.
 func wrapLongLines(body string, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool) (string, bool) {
+	return wrapLongLinesWithTokens(body, nil, eol, maxLen, baseIndent, indentSize, changedLines)
+}
+
+// wrapLongLinesWithTokens is wrapLongLines reusing a caller-provided token
+// stream lexed from body for block-comment protection when non-nil.
+func wrapLongLinesWithTokens(body string, tokens []cal.Token, eol string, maxLen int, baseIndent int, indentSize int, changedLines map[int]bool) (string, bool) {
 	if maxLen <= 0 {
 		return body, false
 	}
@@ -352,7 +285,14 @@ func wrapLongLines(body string, eol string, maxLen int, baseIndent int, indentSi
 	}
 
 	lines := splitLinesKeepEOL(body)
-	protected := blockCommentLineSet(body)
+	var protected map[int]bool
+	if strings.IndexByte(body, '{') != -1 {
+		if tokens != nil {
+			protected = blockCommentLineSetFromTokens(tokens)
+		} else {
+			protected = blockCommentLineSet(body)
+		}
+	}
 	var out []string
 	changed := false
 
