@@ -266,45 +266,51 @@ func TestReadOnlyRulesAreNotFixable(t *testing.T) {
 }
 
 func TestPhaseOrderMatchesEngine(t *testing.T) {
-	engineOrder := []string{
-		config.RuleNumericIDUniqueness, config.RuleDuplicateName, config.RuleNoWith,
-		config.RuleUnusedLocalVar, config.RuleLocalTextConst, config.RuleHardcodedTextConst, config.RuleTextConstSuffix,
-		config.RuleUnusedGlobalVar, config.RuleUnusedParam,
-		config.RuleLocalVarSuffix, config.RuleParamSuffix, config.RuleTempPrefix, config.RuleLocalVarOrder, config.RuleIdentifierCasing,
-		config.RuleCallParens, config.RuleRedundantParens, config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID,
-		config.RuleCommentedCode, config.RuleKeywordCasing, config.RuleBlankLinesAndSemicols,
-		config.RuleSpacing, config.RuleBeginPlacement, config.RuleIndentation,
-		config.RuleEventSignature,
-		config.RuleStringPlaceholders, config.RuleCalcDateFormula, config.RuleRecordAccess,
-		config.RuleSetRangeFilter, config.RuleOptionCaptionCount,
-		config.RuleCommitComment, config.RuleUnusedLocalProc, config.RuleUnreachableCode,
-		config.RuleStringTruncation, config.RuleCalcFieldsTarget, config.RuleTransferFields,
-		config.RuleFlowFilterAssign, config.RuleRecordGetArgs,
-		config.RuleFilterMask, config.RuleRelationLength, config.RuleFlowFieldAssign, config.RuleTempTrigger, config.RuleIsHandledReset, config.RuleEmptyAction,
+	firstPass := make(map[string]int)
+	for i := range pipelinePasses {
+		for _, id := range pipelinePasses[i].RuleIDs {
+			if _, ok := firstPass[id]; !ok {
+				firstPass[id] = i
+			}
+		}
 	}
 	prev := -1
-	for _, id := range engineOrder {
-		m := metaByID(t, id)
-		if m.Phase < prev {
-			t.Errorf("%s: Phase %d runs before an earlier engine pass (previous %d)", id, m.Phase, prev)
+	for i := range pipelinePasses {
+		pass := &pipelinePasses[i]
+		for _, id := range pass.RuleIDs {
+			if firstPass[id] != i {
+				continue
+			}
+			m := metaByID(t, id)
+			if m.Phase != i {
+				t.Errorf("%s: Phase %d, want %d (first pipeline pass %q)", id, m.Phase, i, pass.Name)
+			}
+			if m.Phase < prev {
+				t.Errorf("%s: Phase %d runs before an earlier pipeline pass (previous %d)", id, m.Phase, prev)
+			}
+			prev = m.Phase
 		}
-		prev = m.Phase
+	}
+	for _, m := range AllRuleMeta() {
+		if _, ok := firstPass[m.ID]; !ok {
+			t.Errorf("%s has no first pipeline pass in pipelinePasses", m.ID)
+		}
 	}
 	if metaByID(t, config.RuleLocalVarSuffix).Phase != metaByID(t, config.RuleParamSuffix).Phase {
-		t.Errorf("CAL010 and CAL011 share engine Pass 5 and must have the same Phase")
+		t.Errorf("CAL010 and CAL011 share one pipeline pass and must have the same Phase")
 	}
 	for _, id := range append(append([]string{}, formatRuleIDs...), config.RuleCommentedCode) {
 		if metaByID(t, id).Phase != metaByID(t, config.RuleIndentation).Phase {
 			t.Errorf("%s must share the format pass Phase", id)
 		}
 	}
-	for _, id := range readOnlyRuleIDs {
-		if metaByID(t, id).Phase != metaByID(t, config.RuleUnreachableCode).Phase {
-			t.Errorf("%s must share the read-only checks Phase", id)
-		}
+	if m := metaByID(t, config.RuleEventSignature); !m.Fixable || m.Phase >= metaByID(t, config.RuleStringPlaceholders).Phase {
+		t.Errorf("CAL055 must be Fixable and run before read-only check passes, got fixable=%v phase=%d", m.Fixable, m.Phase)
 	}
-	if m := metaByID(t, config.RuleEventSignature); !m.Fixable || m.Phase >= metaByID(t, config.RuleUnreachableCode).Phase {
-		t.Errorf("CAL055 must be Fixable and run before read-only Pass 10 checks, got fixable=%v phase=%d", m.Fixable, m.Phase)
+	for _, id := range readOnlyRuleIDs {
+		if metaByID(t, id).Phase < metaByID(t, config.RuleEventSignature).Phase {
+			t.Errorf("%s must run after CAL055, got phase=%d", id, metaByID(t, id).Phase)
+		}
 	}
 }
 
