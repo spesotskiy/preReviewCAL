@@ -14,7 +14,7 @@ import (
 	"prereviewcal/internal/finsql"
 )
 
-const navReloadCodeLensRefresh = "workspace/codeLens/refresh"
+const codeLensRefreshMethod = "workspace/codeLens/refresh"
 
 // navReloadFixture is a fake NAV backend. Each document is bound to a database
 // through its file base name, so one test can mix databases, a disabled
@@ -230,7 +230,7 @@ func navReloadStatuses(t *testing.T, msgs []clientMessage) map[string][]NavObjec
 func navReloadRefreshCount(msgs []clientMessage) int {
 	n := 0
 	for _, m := range msgs {
-		if m.Method == navReloadCodeLensRefresh {
+		if m.Method == codeLensRefreshMethod {
 			n++
 		}
 	}
@@ -275,8 +275,8 @@ func TestNavReloadQueriesEachDatabaseOnceAndNotifiesEachDocumentOnce(t *testing.
 	if got := fx.queryCount(finB); got != 1 {
 		t.Fatalf("queries for DB B = %d, want 1", got)
 	}
-	if got := navReloadRefreshCount(msgs); got != 1 {
-		t.Fatalf("codeLens refreshes = %d, want 1", got)
+	if got := navReloadRefreshCount(msgs); got != 0 {
+		t.Fatalf("codeLens refreshes = %d, want 0", got)
 	}
 	if got := fx.exportedIDs(); len(got) != 0 {
 		t.Fatalf("exports = %v, want none since no document is active", got)
@@ -321,8 +321,8 @@ func TestNavReloadOfflineDatabaseNotifiesEachDocumentOnce(t *testing.T) {
 	if got := fx.queryCount(finB); got != 1 {
 		t.Fatalf("queries for offline DB B = %d, want 1", got)
 	}
-	if got := navReloadRefreshCount(msgs); got != 1 {
-		t.Fatalf("codeLens refreshes = %d, want 1", got)
+	if got := navReloadRefreshCount(msgs); got != 0 {
+		t.Fatalf("codeLens refreshes = %d, want 0", got)
 	}
 	byURI := navReloadStatuses(t, msgs)
 	wantNavReloadStatus(t, byURI, cuA, "ok")
@@ -334,7 +334,7 @@ func TestNavReloadOfflineDatabaseNotifiesEachDocumentOnce(t *testing.T) {
 	}
 }
 
-func TestNavReloadEmptyDocumentSetOnlyRefreshesCodeLens(t *testing.T) {
+func TestNavReloadEmptyDocumentSet(t *testing.T) {
 	root := t.TempDir()
 	fx := newNavReloadFixture()
 	c, srv := startNavReloadFixture(t, root, fx)
@@ -347,8 +347,8 @@ func TestNavReloadEmptyDocumentSetOnlyRefreshesCodeLens(t *testing.T) {
 	if got := len(navReloadStatuses(t, msgs)); got != 0 {
 		t.Fatalf("notified documents = %d, want 0", got)
 	}
-	if got := navReloadRefreshCount(msgs); got != 1 {
-		t.Fatalf("codeLens refreshes = %d, want 1", got)
+	if got := navReloadRefreshCount(msgs); got != 0 {
+		t.Fatalf("codeLens refreshes = %d, want 0", got)
 	}
 }
 
@@ -375,8 +375,8 @@ func TestNavReloadSkipsDocumentClosedDuringQuery(t *testing.T) {
 	if got := fx.queryCount(finA); got != 1 {
 		t.Fatalf("queries for DB A = %d, want 1", got)
 	}
-	if got := navReloadRefreshCount(msgs); got != 1 {
-		t.Fatalf("codeLens refreshes = %d, want 1", got)
+	if got := navReloadRefreshCount(msgs); got != 0 {
+		t.Fatalf("codeLens refreshes = %d, want 0", got)
 	}
 	byURI := navReloadStatuses(t, msgs)
 	wantNavReloadStatus(t, byURI, cuA1, "ok")
@@ -414,8 +414,8 @@ func TestNavReloadSkipsDocumentMovedToOtherDatabaseDuringQuery(t *testing.T) {
 	if got := fx.queryCount(finC); got != 0 {
 		t.Fatalf("queries for DB C = %d, want 0 (no reset group)", got)
 	}
-	if got := navReloadRefreshCount(msgs); got != 1 {
-		t.Fatalf("codeLens refreshes = %d, want 1", got)
+	if got := navReloadRefreshCount(msgs); got != 0 {
+		t.Fatalf("codeLens refreshes = %d, want 0", got)
 	}
 	byURI := navReloadStatuses(t, msgs)
 	wantNavReloadStatus(t, byURI, cuA2, "ok")

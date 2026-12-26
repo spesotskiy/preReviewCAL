@@ -12,7 +12,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -65,7 +64,7 @@ type Server struct {
 	tier2Scheduler *diagnosticScheduler
 	// finsql manages NAV finsql.exe compilation and result watching (E12.2).
 	finsql *FinsqlController
-	// navStatus tracks read-only NAV DB object status, diff cache and CodeLens.
+	// navStatus tracks read-only NAV DB object status and diff cache.
 	navStatus *NavStatusController
 
 	// analysisMu guards the per-document analysis cache. Lock ordering:
@@ -93,10 +92,8 @@ type Server struct {
 	overlayStores    map[string]*workspace.Store
 	initShowFormat   *bool
 	initFixScope     *string
-	workDoneProgress   bool
-	codeLensRefresh    bool
-	codeLensRefreshSeq uint64
-	stopped            bool
+	workDoneProgress bool
+	stopped          bool
 	analyzeHook        func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
 	workspaceStore   *workspace.Store
@@ -148,7 +145,6 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.registerInlayHints()
 	s.registerSemanticTokens()
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
-	s.HandleRequest("textDocument/codeLens", s.handleCodeLens)
 	s.HandleNotification(NotificationNavFocus, s.handleNavFocus)
 	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
@@ -377,9 +373,6 @@ func (s *Server) initialize(msg incomingMessage) {
 	fixScope := parseInitFixScope(params.InitializationOptions)
 	formatGroupThreshold := parseInitFormatGroupThreshold(params.InitializationOptions)
 	workDoneProgress := params.Capabilities.Window != nil && params.Capabilities.Window.WorkDoneProgress
-	codeLensRefresh := params.Capabilities.Workspace != nil &&
-		params.Capabilities.Workspace.CodeLens != nil &&
-		params.Capabilities.Workspace.CodeLens.RefreshSupport
 
 	s.mu.Lock()
 	s.encoding = encoding
@@ -404,7 +397,6 @@ func (s *Server) initialize(msg incomingMessage) {
 		s.initFormatGroupThreshold = formatGroupThreshold
 	}
 	s.workDoneProgress = workDoneProgress
-	s.codeLensRefresh = codeLensRefresh
 	explicit := s.explicitStore
 	s.mu.Unlock()
 	if !explicit && len(folders) > 0 {
@@ -455,7 +447,6 @@ func (s *Server) initialize(msg incomingMessage) {
 				Full:   true,
 				Range:  true,
 			},
-			CodeLensProvider: &CodeLensOptions{},
 			ExecuteCommandProvider: &ExecuteCommandOptions{
 				Commands: []string{CommandFinsqlCompile, CommandNavRefreshStatus, CommandNavExportToFile},
 			},
@@ -731,24 +722,6 @@ func (s *Server) writeResult(id json.RawMessage, result any) {
 
 func (s *Server) writeError(id json.RawMessage, code int, message string, data any) {
 	s.send(errorResponse{JSONRPC: jsonrpcVersion, ID: id, Error: &ResponseError{Code: code, Message: message, Data: data}})
-}
-
-// RefreshCodeLenses asks the client to re-query textDocument/codeLens when
-// workspace.codeLens.refreshSupport was negotiated during initialize.
-func (s *Server) RefreshCodeLenses() {
-	s.mu.Lock()
-	if !s.codeLensRefresh || s.stopped {
-		s.mu.Unlock()
-		return
-	}
-	s.codeLensRefreshSeq++
-	seq := s.codeLensRefreshSeq
-	s.mu.Unlock()
-	s.send(serverRequest{
-		JSONRPC: jsonrpcVersion,
-		ID:      fmt.Sprintf("codelens-refresh-%d", seq),
-		Method:  "workspace/codeLens/refresh",
-	})
 }
 
 func (s *Server) handleExecuteCommand(ctx context.Context, params json.RawMessage) (any, error) {

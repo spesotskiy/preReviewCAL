@@ -166,29 +166,6 @@ func shutdownNavTestClient(t *testing.T, c *testClient) {
 	}
 }
 
-func requestCodeLenses(t *testing.T, c *testClient, id int, uri string) ([]CodeLens, []clientMessage) {
-	t.Helper()
-	c.request(id, "textDocument/codeLens", CodeLensParams{
-		TextDocument: TextDocumentIdentifier{URI: uri},
-	})
-	wantID := string(mustJSON(t, id))
-	var side []clientMessage
-	for {
-		m := c.recv()
-		if string(m.ID) == wantID {
-			if m.Error != nil {
-				t.Fatalf("codeLens error: %+v", m.Error)
-			}
-			var lenses []CodeLens
-			if err := json.Unmarshal(m.Result, &lenses); err != nil {
-				t.Fatalf("unmarshal codeLens: %v", err)
-			}
-			return lenses, side
-		}
-		side = append(side, m)
-	}
-}
-
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -255,14 +232,26 @@ func sendExecuteCommand(t *testing.T, c *testClient, id int, command string, arg
 	}
 }
 
-func lensTitles(lenses []CodeLens) []string {
-	out := make([]string, 0, len(lenses))
-	for _, l := range lenses {
-		if l.Command != nil {
-			out = append(out, l.Command.Title)
+func waitForResponse(t *testing.T, c *testClient, id int) (clientMessage, []clientMessage) {
+	t.Helper()
+	wantID := string(mustJSON(t, id))
+	var side []clientMessage
+	for {
+		m := c.recv()
+		if string(m.ID) == wantID {
+			return m, side
+		}
+		side = append(side, m)
+	}
+}
+
+func assertNoCodeLensRefresh(t *testing.T, msgs []clientMessage) {
+	t.Helper()
+	for _, m := range msgs {
+		if m.Method == codeLensRefreshMethod {
+			t.Fatalf("unexpected %s: %+v", codeLensRefreshMethod, m)
 		}
 	}
-	return out
 }
 
 func TestNavStatusCompiledUncompiledLockedNotInDB(t *testing.T) {
@@ -319,16 +308,6 @@ func TestNavStatusCompiledUncompiledLockedNotInDB(t *testing.T) {
 	if n12.Modified == nil || !*n12.Modified || n12.Locked == nil || !*n12.Locked || n12.LockedBy != `DOMAIN\dev` {
 		t.Fatalf("CU12 metadata mismatch: %+v", n12)
 	}
-	lenses12, _ := requestCodeLenses(t, c, 2, cu12URI)
-	if len(lenses12) != 2 {
-		t.Fatalf("CU12 lenses = %+v, want 2", lenses12)
-	}
-	if got := lenses12[0].Command.Title; !strings.Contains(got, "⚠ NAV: Uncompiled") || !strings.Contains(got, `Locked by DOMAIN\dev`) {
-		t.Fatalf("CU12 status lens = %q", got)
-	}
-	if got := lenses12[1].Command.Title; got != "Compile in NAV" {
-		t.Fatalf("CU12 compile lens = %q, want Compile in NAV", got)
-	}
 
 	// Codeunit 13: compiled + match.
 	sendDidOpen(t, c, cu13URI, navTestCU13)
@@ -339,10 +318,6 @@ func TestNavStatusCompiledUncompiledLockedNotInDB(t *testing.T) {
 	if n13.State != "ok" || n13.Compiled == nil || !*n13.Compiled {
 		t.Fatalf("CU13 notification = %+v, want ok/true", n13)
 	}
-	lenses13, _ := requestCodeLenses(t, c, 3, cu13URI)
-	if len(lenses13) != 2 || lenses13[0].Command.Title != "✓ NAV: Compiled" {
-		t.Fatalf("CU13 lenses = %+v", lensTitles(lenses13))
-	}
 
 	// Codeunit 99: absent in DB map.
 	sendDidOpen(t, c, cu99URI, navTestCU99)
@@ -351,10 +326,6 @@ func TestNavStatusCompiledUncompiledLockedNotInDB(t *testing.T) {
 	})
 	if n99.State != "not_in_db" {
 		t.Fatalf("CU99 notification = %+v, want not_in_db", n99)
-	}
-	lenses99, _ := requestCodeLenses(t, c, 4, cu99URI)
-	if len(lenses99) != 2 || lenses99[0].Command.Title != "NAV: Not in DB" {
-		t.Fatalf("CU99 lenses = %+v", lensTitles(lenses99))
 	}
 
 	srv.navStatus.WaitIdle()
@@ -425,10 +396,6 @@ func TestNavStatusRowVersionCacheLazyExportAndPersistence(t *testing.T) {
 	}
 	if got := exportCnt.Load(); got != 1 {
 		t.Fatalf("export count after didChange = %d, want 1", got)
-	}
-	lensesDiff, _ := requestCodeLenses(t, c, 2, cu13URI)
-	if len(lensesDiff) != 2 || !strings.Contains(lensesDiff[0].Command.Title, "Differs from DB") {
-		t.Fatalf("diff lenses = %+v", lensTitles(lensesDiff))
 	}
 
 	// Revert buffer: must flip immediately back to match without calling exportFn.
@@ -598,76 +565,94 @@ func TestNavStatusTTLOfflineBackoffAndForcedRefresh(t *testing.T) {
 	shutdownNavTestClient(t, c)
 }
 
-func TestNavStatusCodeLensRefreshCapability(t *testing.T) {
-	t.Run("refreshSupport_true", func(t *testing.T) {
-		root := t.TempDir()
-		cu13URI := PathToFileURI(filepath.Join(root, "Codeunit13.txt"))
-		c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
-			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
-				return map[finsql.ObjectKey]finsql.ObjectStatus{
-					{Type: "Codeunit", ID: 13}: {Type: "Codeunit", ID: 13, Compiled: true, RowVersion: "0001"},
-				}, nil
-			})
-			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
-				return navTestCU13, nil
-			})
+func TestNavStatusCodeLensRemoved(t *testing.T) {
+	root := t.TempDir()
+	cu13URI := PathToFileURI(filepath.Join(root, "Codeunit13.txt"))
+	c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
+		s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+			return map[finsql.ObjectKey]finsql.ObjectStatus{
+				{Type: "Codeunit", ID: 13}: {Type: "Codeunit", ID: 13, Compiled: true, RowVersion: "0001"},
+			}, nil
 		})
-		initRes := initNavTestClient(t, c, root, true)
-		if initRes.Capabilities.CodeLensProvider == nil {
-			t.Fatal("expected CodeLensProvider capability")
-		}
-		sendDidOpen(t, c, cu13URI, navTestCU13)
-		var sawRefresh bool
-		for !sawRefresh {
-			m := c.recv()
-			if m.Method == "workspace/codeLens/refresh" && len(m.ID) > 0 {
-				sawRefresh = true
-			}
-		}
-		srv.navStatus.WaitIdle()
-		shutdownNavTestClient(t, c)
+		s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
+			return navTestCU13, nil
+		})
 	})
 
-	t.Run("refreshSupport_false", func(t *testing.T) {
-		root := t.TempDir()
-		cu13URI := PathToFileURI(filepath.Join(root, "Codeunit13.txt"))
-		c, srv := startNavTestServer(t, root, configuredTestFinsql(), func(s *Server) {
-			s.navStatus.SetQueryFunc(func(ctx context.Context, cfg config.FinsqlConfig) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
-				return map[finsql.ObjectKey]finsql.ObjectStatus{
-					{Type: "Codeunit", ID: 13}: {Type: "Codeunit", ID: 13, Compiled: true, RowVersion: "0001"},
-				}, nil
-			})
-			s.navStatus.SetExportFunc(func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error) {
-				return navTestCU13, nil
-			})
-		})
-		initNavTestClient(t, c, root, false)
-		sendDidOpen(t, c, cu13URI, navTestCU13)
-		_, side := waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
-			return n.State == "ok"
-		})
-		srv.navStatus.WaitIdle()
-		for _, m := range side {
-			if m.Method == "workspace/codeLens/refresh" {
-				t.Fatalf("unexpected workspace/codeLens/refresh without capability: %+v", m)
-			}
-		}
-		// Confirm no trailing refresh arrives before shutdown response.
-		c.request(9999, "shutdown", nil)
-		for {
-			m := c.recv()
-			if m.Method == "workspace/codeLens/refresh" {
-				t.Fatalf("unexpected workspace/codeLens/refresh without capability: %+v", m)
-			}
-			if string(m.ID) == "9999" {
-				break
-			}
-		}
-		c.notify("exit", nil)
-		if code := c.waitExit(); code != 0 {
-			t.Fatalf("exit code = %d, want 0", code)
-		}
+	// The client declares workspace.codeLens.refreshSupport so the test proves
+	// the server ignores it and never advertises or refreshes CodeLens.
+	c.request(1, "initialize", map[string]any{
+		"rootUri": PathToFileURI(root),
+		"capabilities": map[string]any{
+			"workspace": map[string]any{
+				"codeLens": map[string]any{"refreshSupport": true},
+			},
+		},
 	})
+	initResp := c.recv()
+	if initResp.Error != nil {
+		t.Fatalf("initialize error: %+v", initResp.Error)
+	}
+	if strings.Contains(string(initResp.Result), "codeLensProvider") {
+		t.Fatalf("initialize result advertises codeLensProvider: %s", initResp.Result)
+	}
+	var initRaw struct {
+		Capabilities struct {
+			CodeLensProvider json.RawMessage `json:"codeLensProvider"`
+		} `json:"capabilities"`
+	}
+	if err := json.Unmarshal(initResp.Result, &initRaw); err != nil {
+		t.Fatalf("unmarshal initialize result: %v", err)
+	}
+	if len(initRaw.Capabilities.CodeLensProvider) != 0 {
+		t.Fatalf("capabilities.codeLensProvider = %s, want nil", initRaw.Capabilities.CodeLensProvider)
+	}
+	c.notify("initialized", map[string]any{})
+
+	var all []clientMessage
+	sendDidOpen(t, c, cu13URI, navTestCU13)
+	c.notify(NotificationNavFocus, NavFocusParams{URI: cu13URI})
+	_, seen := waitForNavStatus(t, c, func(n NavObjectStatusNotification) bool {
+		return CanonicalURI(n.URI) == CanonicalURI(cu13URI) && n.State == "ok" && n.SyncState == "match"
+	})
+	all = append(all, seen...)
+	srv.navStatus.WaitIdle()
+
+	// textDocument/codeLens is no longer registered.
+	c.request(2, "textDocument/codeLens", map[string]any{
+		"textDocument": map[string]any{"uri": cu13URI},
+	})
+	codeLensResp, codeLensSide := waitForResponse(t, c, 2)
+	all = append(all, codeLensSide...)
+	if codeLensResp.Error == nil || codeLensResp.Error.Code != CodeMethodNotFound {
+		t.Fatalf("textDocument/codeLens error = %+v, want MethodNotFound (%d)", codeLensResp.Error, CodeMethodNotFound)
+	}
+
+	// Status updates, forced refresh and config reload must stay silent about CodeLens.
+	side, errResp := sendExecuteCommand(t, c, 3, CommandNavRefreshStatus, cu13URI)
+	all = append(all, side...)
+	if errResp != nil {
+		t.Fatalf("refreshStatus error: %+v", errResp)
+	}
+	srv.navStatus.WaitIdle()
+
+	srv.navStatus.ResetAndRefresh(srv.Documents().snapshots())
+	srv.navStatus.WaitIdle()
+
+	sendDidChangeFull(t, c, cu13URI, 2, navTestCU13Modified)
+	c.request(9999, "shutdown", nil)
+	for {
+		m := c.recv()
+		if string(m.ID) == "9999" {
+			break
+		}
+		all = append(all, m)
+	}
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	assertNoCodeLensRefresh(t, all)
 }
 
 func TestNavStatusNegativeCases(t *testing.T) {
@@ -688,10 +673,9 @@ func TestNavStatusNegativeCases(t *testing.T) {
 		initNavTestClient(t, c, root, true)
 		sendDidOpen(t, c, cu13URI, navTestCU13)
 		c.notify(NotificationNavFocus, NavFocusParams{URI: cu13URI})
-		lenses, _ := requestCodeLenses(t, c, 2, cu13URI)
 		srv.navStatus.WaitIdle()
-		if len(lenses) != 0 {
-			t.Fatalf("expected empty code lenses, got %+v", lenses)
+		if _, ok := srv.navStatus.CachedStatus(cu13URI); ok {
+			t.Fatal("unexpected cached status for unconfigured finsql")
 		}
 		if queryCnt.Load() != 0 || exportCnt.Load() != 0 {
 			t.Fatalf("counts = (query=%d, export=%d), want (0, 0)", queryCnt.Load(), exportCnt.Load())
@@ -716,10 +700,9 @@ func TestNavStatusNegativeCases(t *testing.T) {
 		initNavTestClient(t, c, root, true)
 		sendDidOpen(t, c, txtURI, "just some plain text\nwithout OBJECT header\n")
 		c.notify(NotificationNavFocus, NavFocusParams{URI: txtURI})
-		lenses, _ := requestCodeLenses(t, c, 2, txtURI)
 		srv.navStatus.WaitIdle()
-		if len(lenses) != 0 {
-			t.Fatalf("expected empty code lenses, got %+v", lenses)
+		if _, ok := srv.navStatus.CachedStatus(txtURI); ok {
+			t.Fatal("unexpected cached status for non-NAV text file")
 		}
 		if queryCnt.Load() != 0 || exportCnt.Load() != 0 {
 			t.Fatalf("counts = (query=%d, export=%d), want (0, 0)", queryCnt.Load(), exportCnt.Load())
@@ -856,9 +839,6 @@ func TestNavStatusEndToEndJSONRPC(t *testing.T) {
 	})
 
 	initRes := initNavTestClient(t, c, root, true)
-	if initRes.Capabilities.CodeLensProvider == nil {
-		t.Fatal("expected CodeLensProvider in initialize result")
-	}
 	var hasRefresh, hasCompile bool
 	if initRes.Capabilities.ExecuteCommandProvider != nil {
 		for _, cmd := range initRes.Capabilities.ExecuteCommandProvider.Commands {
@@ -883,10 +863,8 @@ func TestNavStatusEndToEndJSONRPC(t *testing.T) {
 		t.Fatalf("unexpected notification object: %+v", n1)
 	}
 	srv.navStatus.WaitIdle()
-
-	lenses, _ := requestCodeLenses(t, c, 2, cu13URI)
-	if len(lenses) != 2 || !strings.Contains(lenses[0].Command.Title, "⚠ NAV: Uncompiled") {
-		t.Fatalf("initial lenses = %+v", lensTitles(lenses))
+	if status, ok := srv.navStatus.CachedStatus(cu13URI); !ok || status.State != "uncompiled" {
+		t.Fatalf("cached status before refresh = (%+v, %v), want uncompiled", status, ok)
 	}
 
 	// Simulate object compiled in DB and trigger explicit refreshStatus command.
@@ -900,19 +878,9 @@ func TestNavStatusEndToEndJSONRPC(t *testing.T) {
 	}
 	srv.navStatus.WaitIdle()
 
-	var sawRefreshReq bool
-	for _, m := range side {
-		if m.Method == "workspace/codeLens/refresh" {
-			sawRefreshReq = true
-		}
-	}
-	if !sawRefreshReq {
-		t.Fatal("expected workspace/codeLens/refresh during refreshStatus")
-	}
-
-	lenses2, _ := requestCodeLenses(t, c, 4, cu13URI)
-	if len(lenses2) != 2 || lenses2[0].Command.Title != "✓ NAV: Compiled" {
-		t.Fatalf("lenses after refresh = %+v", lensTitles(lenses2))
+	assertNoCodeLensRefresh(t, side)
+	if status, ok := srv.navStatus.CachedStatus(cu13URI); !ok || status.State != "ok" || status.SyncState != "match" {
+		t.Fatalf("cached status after refresh = (%+v, %v), want ok/match", status, ok)
 	}
 	if queryCnt.Load() < 2 || expCnt.Load() != 2 {
 		t.Fatalf("counts = (query=%d, export=%d), want query>=2 export=2", queryCnt.Load(), expCnt.Load())
@@ -1158,7 +1126,7 @@ func TestNavExportToFileCommand(t *testing.T) {
 				t.Fatalf("disk content mismatch after exportToFile")
 			}
 
-			var sawMatch, sawRefresh bool
+			var sawMatch bool
 			for _, m := range side {
 				if m.Method == NotificationNavObjectStatus {
 					var n NavObjectStatusNotification
@@ -1166,16 +1134,11 @@ func TestNavExportToFileCommand(t *testing.T) {
 						sawMatch = true
 					}
 				}
-				if m.Method == "workspace/codeLens/refresh" {
-					sawRefresh = true
-				}
 			}
 			if !sawMatch {
 				t.Fatal("expected navObjectStatus notification with syncState=match after exportToFile")
 			}
-			if !sawRefresh {
-				t.Fatal("expected workspace/codeLens/refresh after exportToFile")
-			}
+			assertNoCodeLensRefresh(t, side)
 
 			cacheFile := filepath.Join(root, ".prereviewcal", navStatusCacheFileName)
 			if _, err := os.Stat(cacheFile); err != nil {

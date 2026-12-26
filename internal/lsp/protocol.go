@@ -125,19 +125,8 @@ type InitializeParams struct {
 
 // ClientCapabilities lists the client capabilities the server reads.
 type ClientCapabilities struct {
-	General   *GeneralClientCapabilities   `json:"general,omitempty"`
-	Window    *WindowClientCapabilities    `json:"window,omitempty"`
-	Workspace *WorkspaceClientCapabilities `json:"workspace,omitempty"`
-}
-
-// WorkspaceClientCapabilities holds workspace client capabilities.
-type WorkspaceClientCapabilities struct {
-	CodeLens *CodeLensWorkspaceClientCapabilities `json:"codeLens,omitempty"`
-}
-
-// CodeLensWorkspaceClientCapabilities holds workspace.codeLens client capabilities.
-type CodeLensWorkspaceClientCapabilities struct {
-	RefreshSupport bool `json:"refreshSupport,omitempty"`
+	General *GeneralClientCapabilities `json:"general,omitempty"`
+	Window  *WindowClientCapabilities  `json:"window,omitempty"`
 }
 
 // GeneralClientCapabilities holds the general client capabilities.
@@ -200,7 +189,6 @@ type ServerCapabilities struct {
 	CompletionProvider               *CompletionOptions               `json:"completionProvider,omitempty"`
 	InlayHintProvider                bool                             `json:"inlayHintProvider,omitempty"`
 	SemanticTokensProvider           *SemanticTokensOptions           `json:"semanticTokensProvider,omitempty"`
-	CodeLensProvider                 *CodeLensOptions                 `json:"codeLensProvider,omitempty"`
 	ExecuteCommandProvider           *ExecuteCommandOptions           `json:"executeCommandProvider,omitempty"`
 	Workspace                        *WorkspaceServerCapabilities     `json:"workspace,omitempty"`
 }
@@ -223,29 +211,6 @@ type DocumentOnTypeFormattingParams struct {
 // ExecuteCommandOptions is the server capability for workspace/executeCommand.
 type ExecuteCommandOptions struct {
 	Commands []string `json:"commands"`
-}
-
-// CodeLensOptions is the server capability for codeLensProvider.
-type CodeLensOptions struct {
-	ResolveProvider bool `json:"resolveProvider,omitempty"`
-}
-
-// CodeLensParams is the params of textDocument/codeLens.
-type CodeLensParams struct {
-	TextDocument TextDocumentIdentifier `json:"textDocument"`
-}
-
-// CodeLens represents a command that should be shown along with source text.
-type CodeLens struct {
-	Range   Range       `json:"range"`
-	Command *LSPCommand `json:"command,omitempty"`
-}
-
-type serverRequest struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      string `json:"id"`
-	Method  string `json:"method"`
-	Params  any    `json:"params,omitempty"`
 }
 
 // Code action kinds used by the server.
