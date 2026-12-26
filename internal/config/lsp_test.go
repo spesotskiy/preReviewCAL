@@ -296,3 +296,130 @@ func TestLSPFormatOnTypeInvalidAndPointerIsolation(t *testing.T) {
 		t.Fatalf("mutating *merged.FormatOnType changed base to %v, want false", *base.FormatOnType)
 	}
 }
+
+func intPtr(v int) *int { return &v }
+
+func TestLSPEffectiveFormatGroupThreshold(t *testing.T) {
+	if got := DefaultLSP().EffectiveFormatGroupThreshold(); got != 5 {
+		t.Fatalf("default EffectiveFormatGroupThreshold = %d, want 5", got)
+	}
+	cases := []struct {
+		name      string
+		threshold *int
+		want      int
+	}{
+		{"nil uses default", nil, 5},
+		{"zero disables", intPtr(0), 0},
+		{"negative disables", intPtr(-2), 0},
+		{"positive", intPtr(10), 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (LSPConfig{FormatGroupThreshold: tc.threshold}).EffectiveFormatGroupThreshold()
+			if got != tc.want {
+				t.Fatalf("EffectiveFormatGroupThreshold() = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLSPFormatGroupThresholdMergeAndParse(t *testing.T) {
+	base := LSPConfig{FormatGroupThreshold: intPtr(3)}
+	tests := []struct {
+		name string
+		base LSPConfig
+		data string
+		want int
+	}{
+		{"parse omitted uses default", DefaultLSP(), `{}`, 5},
+		{"parse explicit zero", DefaultLSP(), `{"formatGroupThreshold":0}`, 0},
+		{"parse positive", DefaultLSP(), `{"formatGroupThreshold":10}`, 10},
+		{"explicit zero overrides base", base, `{"formatGroupThreshold":0}`, 0},
+		{"positive overrides base", base, `{"formatGroupThreshold":7}`, 7},
+		{"omitted keeps base", base, `{}`, 3},
+		{"null keeps base", base, `{"formatGroupThreshold":null}`, 3},
+		{"empty payload keeps base", base, ``, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := MergeLSP(tt.base, []byte(tt.data))
+			if err != nil {
+				t.Fatalf("MergeLSP(%q) error: %v", tt.data, err)
+			}
+			if eff := got.EffectiveFormatGroupThreshold(); eff != tt.want {
+				t.Fatalf("MergeLSP(%q) threshold = %d, want %d", tt.data, eff, tt.want)
+			}
+		})
+	}
+	explicitZero, err := MergeLSP(base, []byte(`{"formatGroupThreshold":0}`))
+	if err != nil {
+		t.Fatalf("MergeLSP explicit zero: %v", err)
+	}
+	if explicitZero.FormatGroupThreshold == nil || *explicitZero.FormatGroupThreshold != 0 {
+		t.Fatalf("explicit zero = %v, want non-nil 0", explicitZero.FormatGroupThreshold)
+	}
+	if *base.FormatGroupThreshold != 3 {
+		t.Fatalf("MergeLSP mutated base threshold to %d, want 3", *base.FormatGroupThreshold)
+	}
+	parsed, err := ParseLSP([]byte(`{"formatGroupThreshold":10}`))
+	if err != nil {
+		t.Fatalf("ParseLSP: %v", err)
+	}
+	if parsed.FormatGroupThreshold == nil || *parsed.FormatGroupThreshold != 10 {
+		t.Fatalf("ParseLSP threshold = %v, want 10", parsed.FormatGroupThreshold)
+	}
+	full, err := Parse([]byte(`{"lsp":{"formatGroupThreshold":0}}`))
+	if err != nil {
+		t.Fatalf("Parse lsp.formatGroupThreshold 0: %v", err)
+	}
+	if got := full.LSP.EffectiveFormatGroupThreshold(); got != 0 {
+		t.Fatalf("Parse lsp.formatGroupThreshold 0 effective = %d, want 0", got)
+	}
+}
+
+func TestLSPFormatGroupThresholdPointerIsolation(t *testing.T) {
+	base := LSPConfig{FormatGroupThreshold: intPtr(3)}
+
+	kept, err := MergeLSP(base, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("MergeLSP preserved: %v", err)
+	}
+	if kept.FormatGroupThreshold == base.FormatGroupThreshold {
+		t.Fatal("MergeLSP preserved must not share FormatGroupThreshold pointer with base")
+	}
+	*kept.FormatGroupThreshold = 9
+	if *base.FormatGroupThreshold != 3 {
+		t.Fatalf("mutating merged threshold changed base to %d, want 3", *base.FormatGroupThreshold)
+	}
+
+	explicit, err := MergeLSP(base, []byte(`{"formatGroupThreshold":10}`))
+	if err != nil {
+		t.Fatalf("MergeLSP explicit: %v", err)
+	}
+	if explicit.FormatGroupThreshold == base.FormatGroupThreshold {
+		t.Fatal("MergeLSP explicit must not share FormatGroupThreshold pointer with base")
+	}
+	*explicit.FormatGroupThreshold = 11
+	if *base.FormatGroupThreshold != 3 {
+		t.Fatalf("mutating explicit threshold changed base to %d, want 3", *base.FormatGroupThreshold)
+	}
+}
+
+func TestLSPFormatGroupThresholdInvalid(t *testing.T) {
+	for _, data := range []string{`{"formatGroupThreshold":"five"}`, `{"formatGroupThreshold":1.5}`, `{"formatGroupThreshold":-1}`} {
+		if _, err := ParseLSP([]byte(data)); err == nil {
+			t.Fatalf("ParseLSP(%q) must fail", data)
+		}
+		if _, err := MergeLSP(LSPConfig{FormatGroupThreshold: intPtr(3)}, []byte(data)); err == nil {
+			t.Fatalf("MergeLSP(%q) must fail", data)
+		}
+	}
+	_, err := ParseLSP([]byte(`{"formatGroupThreshold":-1}`))
+	const want = "lsp.formatGroupThreshold must be >= 0, got -1"
+	if err == nil || err.Error() != want {
+		t.Fatalf("ParseLSP negative error = %v, want %q", err, want)
+	}
+	if _, err := Parse([]byte(`{"lsp":{"formatGroupThreshold":-1}}`)); err == nil {
+		t.Fatal("Parse must reject negative lsp.formatGroupThreshold")
+	}
+}

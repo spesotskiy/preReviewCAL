@@ -118,6 +118,12 @@
           "type": "boolean",
           "default": false,
           "description": "Show formatting diagnostics (CAL030-CAL034) from the language server."
+        },
+        "prereviewcal.formatGroupThreshold": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 0,
+          "description": "Minimum number of auto-fixable findings of one formatting rule (CAL030-CAL034) per file to group them into a single Problems entry with related locations and Quick Fixes. Set to 0 to disable grouping."
         }
       }
     },

@@ -390,3 +390,22 @@ func (s *Server) cachedAnalysisFor(snap DocumentSnapshot) (raw []rules.Diagnosti
 	raw = append(raw, st.tier2Raw...)
 	return raw, st.cfg, st.showFormat, true
 }
+
+// cachedCodeActionAnalysisFor returns the cached combined raw diagnostics,
+// effective config, showFormat flag and published Tier-1 LSP diagnostics for
+// snap when the cache matches the exact snapshot version.
+func (s *Server) cachedCodeActionAnalysisFor(snap DocumentSnapshot) (raw []rules.Diagnostic, cfg *config.Config, showFormat bool, tier1LSP []LSPDiagnostic, ok bool) {
+	key := CanonicalURI(snap.URI)
+	s.analysisMu.Lock()
+	defer s.analysisMu.Unlock()
+	st := s.analysis[key]
+	if st == nil || st.version != snap.Version || !st.tier1Done {
+		return nil, nil, false, nil, false
+	}
+	raw = make([]rules.Diagnostic, 0, len(st.tier1Raw)+len(st.tier2Raw))
+	raw = append(raw, st.tier1Raw...)
+	raw = append(raw, st.tier2Raw...)
+	tier1LSP = make([]LSPDiagnostic, len(st.tier1LSP))
+	copy(tier1LSP, st.tier1LSP)
+	return raw, st.cfg, st.showFormat, tier1LSP, true
+}

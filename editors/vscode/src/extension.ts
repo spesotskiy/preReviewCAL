@@ -23,6 +23,7 @@ import {
   type NavObjectStatusNotification,
   type NavStatusController,
 } from "./navStatusBar";
+import { buildInitializationOptions, inspectExplicitSetting } from "./initOptions";
 import { createStartupSaveHandler } from "./startupSave";
 import { configName, loadNaming } from "./projectNaming";
 import { prepareServerOptions } from "./serverOptions";
@@ -298,10 +299,9 @@ async function createClient(): Promise<LanguageClient> {
   const serverCommand = process.platform === "win32" ? await resolveWindowsServerCommand(command) : command;
   const logPath = config.get<string>("logPath") ?? "";
   // The extension's default must not mask changes to .prereviewcal.json.
-  // An explicit false is still an override.
-  const format = config.inspect<boolean>("showFormatDiagnostics");
-  const showFormatDiagnostics =
-    format?.workspaceFolderValue ?? format?.workspaceValue ?? format?.globalValue;
+  // An explicit false (or 0) is still an override.
+  const showFormatDiagnostics = inspectExplicitSetting(config.inspect<boolean>("showFormatDiagnostics"));
+  const formatGroupThreshold = inspectExplicitSetting(config.inspect<number>("formatGroupThreshold"));
 
   const prepared = prepareServerOptions({
     serverCommand,
@@ -326,7 +326,7 @@ async function createClient(): Promise<LanguageClient> {
       { scheme: "file", language: "cal" },
       { scheme: "untitled", language: "cal" },
     ],
-    initializationOptions: showFormatDiagnostics === undefined ? {} : { showFormatDiagnostics },
+    initializationOptions: buildInitializationOptions({ showFormatDiagnostics, formatGroupThreshold }),
     synchronize: {
       fileEvents: [...fileWatchers, ...sourceWatchers],
     },

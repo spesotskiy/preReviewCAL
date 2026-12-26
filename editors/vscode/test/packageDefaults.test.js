@@ -19,6 +19,16 @@ describe('package.json configurationDefaults', () => {
     assert.equal(defaults['[cal]'] && defaults['[cal]']['editor.formatOnType'], true);
   });
 
+  it('declares prereviewcal.formatGroupThreshold as an integer grouped at 5', () => {
+    const pkg = loadPackageJson();
+    const properties = pkg.contributes.configuration.properties;
+    const setting = properties['prereviewcal.formatGroupThreshold'];
+    assert.ok(setting, 'missing prereviewcal.formatGroupThreshold');
+    assert.equal(setting.type, 'integer');
+    assert.equal(setting.default, 5);
+    assert.equal(setting.minimum, 0);
+  });
+
   it('keeps existing token color customizations in place', () => {
     const pkg = loadPackageJson();
     const defaults = pkg.contributes.configurationDefaults;
