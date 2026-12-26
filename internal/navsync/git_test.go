@@ -53,6 +53,9 @@ func navsyncInitRepo(t *testing.T) string {
 	navsyncGit(t, dir, "config", "user.name", "NAV Sync Test")
 	navsyncGit(t, dir, "config", "user.email", "navsync@example.com")
 	navsyncGit(t, dir, "config", "core.autocrlf", "false")
+	// Git for Windows expands short TEMP aliases before creating loose
+	// objects. Nested subtest names can then push paths past MAX_PATH.
+	navsyncGit(t, dir, "config", "core.longpaths", "true")
 	navsyncGit(t, dir, "config", "commit.gpgsign", "false")
 	return dir
 }

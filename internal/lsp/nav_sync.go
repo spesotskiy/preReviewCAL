@@ -247,6 +247,12 @@ func navSyncPathKey(p string) string {
 	}
 	if resolved, err := filepath.EvalSymlinks(p); err == nil {
 		p = resolved
+	} else if os.IsNotExist(err) {
+		// New export targets may not exist yet. Resolve aliases in the
+		// existing parent so dirty buffers still match the destination.
+		if parent := filepath.Dir(p); parent != p {
+			p = filepath.Join(navSyncPathKey(parent), filepath.Base(p))
+		}
 	}
 	return normalizedPathKey(filepath.Clean(p))
 }
@@ -485,11 +491,14 @@ func (c *NavSyncController) handleHistory(ctx context.Context, params json.RawMe
 }
 
 func navSyncStepMatches(root string, step navsync.Step, snap DocumentSnapshot) bool {
-	if !pathWithinDir(root, snap.Path) {
+	// Git can report the long workspace path while the editor uses an 8.3
+	// alias. Check containment and equality in the same canonical form.
+	docPath := navSyncPathKey(snap.Path)
+	if !pathWithinDir(navSyncPathKey(root), docPath) {
 		return false
 	}
-	if step.Path != "" && snap.Path != "" {
-		return navSyncPathKey(filepath.Join(root, filepath.FromSlash(step.Path))) == navSyncPathKey(snap.Path)
+	if step.Path != "" {
+		return navSyncPathKey(filepath.Join(root, filepath.FromSlash(step.Path))) == docPath
 	}
 	if navSyncValidKey(step.Key) && snap.Text != "" {
 		if objType, objID, ok := parseFinsqlHeader(snap.Text); ok {
