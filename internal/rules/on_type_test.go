@@ -795,6 +795,243 @@ func TestFormatOnTypeNewlineVar(t *testing.T) {
 	}
 }
 
+// runOnTypeProcNewline types Enter at the | marker of a CODE section. The text
+// already holds the line break, so the cursor sits right after it. It returns
+// the raw text and the edits, and requires the exact resulting object.
+func runOnTypeProcNewline(t *testing.T, cfg *config.Config, ws *objectfile.WorkspaceIndex, eol, bodyWithMarker, wantBody string) (string, []TextEdit) {
+	t.Helper()
+	fullWithMarker := onTypeFullObject(bodyWithMarker, eol)
+	markerIdx := strings.Index(fullWithMarker, "|")
+	if markerIdx < 0 {
+		t.Fatal("marker missing")
+	}
+	raw := fullWithMarker[:markerIdx] + fullWithMarker[markerIdx+1:]
+	obj, err := objectfile.Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse raw: %v", err)
+	}
+	edits := FormatOnType(obj, markerIdx, "\n", cfg, ws)
+	validateOnTypeEdits(t, raw, edits)
+	out := string(ApplyTextEditsBytes([]byte(raw), edits))
+	if want := onTypeFullObject(wantBody, eol); out != want {
+		t.Fatalf("FormatOnType output mismatch:\n--- GOT ---\n%s\n--- WANT ---\n%s", out, want)
+	}
+	return raw, edits
+}
+
+func TestFormatOnTypeNewlineInsertsProcVar(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	const varBody = "    PROCEDURE X@1();\n    VAR\n      \n    BEGIN\n    END;\n"
+	cases := []struct {
+		name     string
+		body     string
+		wantBody string
+		wantOld  string
+		wantNew  string
+	}{
+		{
+			name:     "header enter with auto indent",
+			body:     "    PROCEDURE X@1();\n    |\n    BEGIN\n    END;\n",
+			wantBody: varBody,
+			wantOld:  "    ",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "header enter without auto indent",
+			body:     "    PROCEDURE X@1();\n|\n    BEGIN\n    END;\n",
+			wantBody: varBody,
+			wantOld:  "",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "begin line enter before keyword",
+			body:     "    PROCEDURE X@1();\n    \n    |BEGIN\n    END;\n",
+			wantBody: varBody,
+			wantOld:  "    ",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "begin line at column zero",
+			body:     "    PROCEDURE X@1();\n    \n|BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    VAR\n      \nBEGIN\n    END;\n",
+			wantOld:  "    ",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "local procedure with attribute parameters return value and header comment",
+			body:     "    [TryFunction]\n    LOCAL PROCEDURE X@1(Amount@1000 : Decimal;\n      Name@1001 : Text[50]) Result : Boolean; // header comment\n    |\n    BEGIN\n    END;\n",
+			wantBody: "    [TryFunction]\n    LOCAL PROCEDURE X@1(Amount@1000 : Decimal;\n      Name@1001 : Text[50]) Result : Boolean; // header comment\n    VAR\n      \n    BEGIN\n    END;\n",
+			wantOld:  "    ",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "event subscriber attribute",
+			body:     "    [EventSubscriber(Codeunit,80,OnAfterPostSalesDoc)]\n    LOCAL PROCEDURE OnPost@1(Post@1000 : Boolean);\n|\n    BEGIN\n    END;\n",
+			wantBody: "    [EventSubscriber(Codeunit,80,OnAfterPostSalesDoc)]\n    LOCAL PROCEDURE OnPost@1(Post@1000 : Boolean);\n    VAR\n      \n    BEGIN\n    END;\n",
+			wantOld:  "",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "integration attribute with var parameter",
+			body:     "    [Integration]\n    PROCEDURE OnBefore@1(VAR Item@1000 : Record 27);\n    |\n    BEGIN\n    END;\n",
+			wantBody: "    [Integration]\n    PROCEDURE OnBefore@1(VAR Item@1000 : Record 27);\n    VAR\n      \n    BEGIN\n    END;\n",
+			wantOld:  "    ",
+			wantNew:  "    VAR\n      ",
+		},
+		{
+			name:     "event keyword",
+			body:     "    EVENT Publisher@3::OnSomething@4(VAR Item@1005 : Record 27);\n|\n    BEGIN\n    END;\n",
+			wantBody: "    EVENT Publisher@3::OnSomething@4(VAR Item@1005 : Record 27);\n    VAR\n      \n    BEGIN\n    END;\n",
+			wantOld:  "",
+			wantNew:  "    VAR\n      ",
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				raw, edits := runOnTypeProcNewline(t, cfg, ws, eol, tc.body, tc.wantBody)
+				if len(edits) != 1 {
+					t.Fatalf("got %d edits, want 1: %+v", len(edits), edits)
+				}
+				if got := raw[edits[0].Start:edits[0].End]; got != normalizeOnTypeEOL(tc.wantOld, eol) {
+					t.Fatalf("replaced text = %q, want %q", got, normalizeOnTypeEOL(tc.wantOld, eol))
+				}
+				if want := normalizeOnTypeEOL(tc.wantNew, eol); edits[0].NewText != want {
+					t.Fatalf("NewText = %q, want %q", edits[0].NewText, want)
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeProcVarIndentConfig(t *testing.T) {
+	ws := onTypeWorkspace(t, onTypeConfig())
+	body := "    PROCEDURE X@1();\n    |\n    BEGIN\n    END;\n"
+	t.Run("indent size 4", func(t *testing.T) {
+		cfg := onTypeConfig()
+		rc := cfg.Rules[config.RuleIndentation]
+		rc.IndentSize = 4
+		cfg.Rules[config.RuleIndentation] = rc
+		want := "    PROCEDURE X@1();\n    VAR\n        \n    BEGIN\n    END;\n"
+		_, edits := runOnTypeProcNewline(t, cfg, ws, "\n", body, want)
+		if len(edits) != 1 || edits[0].NewText != "    VAR\n        " {
+			t.Fatalf("edits = %+v, want one NewText %q", edits, "    VAR\n        ")
+		}
+	})
+	t.Run("indentation rule disabled", func(t *testing.T) {
+		cfg := onTypeConfig()
+		cfg.SetRuleEnabled(config.RuleIndentation, false)
+		want := "    PROCEDURE X@1();\n    VAR\n      \n    BEGIN\n    END;\n"
+		_, edits := runOnTypeProcNewline(t, cfg, ws, "\n", body, want)
+		if len(edits) != 1 || edits[0].NewText != "    VAR\n      " {
+			t.Fatalf("edits = %+v, want one NewText %q", edits, "    VAR\n      ")
+		}
+	})
+}
+
+func TestFormatOnTypeProcVarIdempotentEnter(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	body := "    PROCEDURE X@1();\n    VAR\n      \n|\n    BEGIN\n    END;\n"
+	want := "    PROCEDURE X@1();\n    VAR\n      \n\n    BEGIN\n    END;\n"
+	for _, eol := range []string{"\n", "\r\n"} {
+		_, edits := runOnTypeProcNewline(t, cfg, ws, eol, body, want)
+		if len(edits) != 0 {
+			t.Fatalf("second Enter after VAR returned %+v, want no edits", edits)
+		}
+	}
+}
+
+func TestFormatOnTypeProcVarNegative(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name     string
+		body     string
+		wantBody string
+	}{
+		{
+			name:     "procedure already has variables",
+			body:     "    PROCEDURE X@1();\n    VAR\n      A@1000 : Integer;\n|\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    VAR\n      A@1000 : Integer;\n      \n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "enter above existing variables",
+			body:     "    PROCEDURE X@1();\n|\n    VAR\n      A@1000 : Integer;\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n\n    VAR\n      A@1000 : Integer;\n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "procedure already has empty VAR",
+			body:     "    PROCEDURE X@1();\n    VAR\n|\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    VAR\n      \n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "enter inside multi-line parameter list",
+			body:     "    PROCEDURE X@1(\n      a@1000 : Integer;\n|\n    );\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1(\n      a@1000 : Integer;\n\n    );\n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "enter right after BEGIN inside body",
+			body:     "    PROCEDURE X@1();\n    BEGIN\n|\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    BEGIN\n      \n    END;\n",
+		},
+		{
+			name:     "enter between END and next procedure",
+			body:     "    PROCEDURE X@1();\n    BEGIN\n    END;\n|\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    BEGIN\n    END;\n\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "procedure without BEGIN",
+			body:     "    PROCEDURE X@1();\n|\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+		},
+		{
+			name:     "comment line between header and BEGIN",
+			body:     "    PROCEDURE X@1();\n    // note\n|\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    // note\n\n    BEGIN\n    END;\n",
+		},
+	}
+	for _, eol := range []string{"\n", "\r\n"} {
+		for _, tc := range cases {
+			t.Run("eol="+map[string]string{"\n": "LF", "\r\n": "CRLF"}[eol]+"/"+tc.name, func(t *testing.T) {
+				_, edits := runOnTypeProcNewline(t, cfg, ws, eol, tc.body, tc.wantBody)
+				for _, ed := range edits {
+					if strings.Contains(ed.NewText, "VAR") {
+						t.Fatalf("unexpected VAR insertion: %+v", ed)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFormatOnTypeProcVarOtherCharacters(t *testing.T) {
+	cfg := onTypeConfig()
+	ws := onTypeWorkspace(t, cfg)
+	cases := []struct {
+		name, ch, body string
+	}{
+		{name: "semicolon", ch: ";", body: "    PROCEDURE X@1();\n    ;|\n    BEGIN\n    END;\n"},
+		{name: "space", ch: " ", body: "    PROCEDURE X@1();\n     |\n    BEGIN\n    END;\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fullWithMarker := onTypeFullObject(tc.body, "\n")
+			markerIdx := strings.Index(fullWithMarker, "|")
+			raw := fullWithMarker[:markerIdx] + fullWithMarker[markerIdx+1:]
+			obj, err := objectfile.Parse([]byte(raw))
+			if err != nil {
+				t.Fatalf("Parse raw: %v", err)
+			}
+			edits := FormatOnType(obj, markerIdx, tc.ch, cfg, ws)
+			if len(edits) != 0 {
+				t.Fatalf("ch %q returned %+v, want no edits", tc.ch, edits)
+			}
+		})
+	}
+}
+
 func TestFormatOnTypeTriggerContexts(t *testing.T) {
 	cfg := onTypeConfig()
 	ws := onTypeWorkspace(t, cfg)

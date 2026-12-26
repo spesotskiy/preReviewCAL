@@ -337,6 +337,111 @@ func TestOnTypeFormattingSemicolonAndNewline(t *testing.T) {
 	}
 }
 
+// onTypeNoVarUnit is a codeunit whose TestProc has no local VAR section. The
+// lines between its header and BEGIN are supplied by the caller.
+const onTypeNoVarUnit = `OBJECT Codeunit 50602 OnType NoVar
+{
+  OBJECT-PROPERTIES
+  {
+    Date=21.11.26;
+    Time=12:00:00;
+    Modified=Yes;
+    Version List=TEST;
+  }
+  PROPERTIES
+  {
+  }
+  CODE
+  {
+    PROCEDURE TestProc@1000();
+%s    BEGIN
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+
+// onTypeNoVarHeaderLine is the 0-based line of "PROCEDURE TestProc@1000();".
+const onTypeNoVarHeaderLine = 14
+
+func onTypeNoVarDoc(between, eol string) string {
+	return strings.ReplaceAll(fmt.Sprintf(onTypeNoVarUnit, between), "\n", eol)
+}
+
+func TestOnTypeFormattingInsertsProcVar(t *testing.T) {
+	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50602 - OnType.txt"))
+	const blankLine = onTypeNoVarHeaderLine + 1
+	const wantBetween = "    VAR\n      \n"
+	cases := []struct {
+		name, between, needle string
+		want                  FormattingTextEdit
+	}{
+		{
+			name:    "header enter with auto indent",
+			between: "    \n",
+			needle:  "TestProc@1000();\n    ",
+			want:    onTypeEdit(blankLine, 0, 4, "    VAR\n      "),
+		},
+		{
+			name:    "header enter without auto indent",
+			between: "\n",
+			needle:  "TestProc@1000();\n",
+			want:    onTypeEdit(blankLine, 0, 0, "    VAR\n      "),
+		},
+		{
+			name:    "begin line enter before keyword",
+			between: "    \n",
+			needle:  "TestProc@1000();\n    \n    ",
+			want:    onTypeEdit(blankLine, 0, 4, "    VAR\n      "),
+		},
+		{
+			name:    "begin line enter at column zero",
+			between: "    \n",
+			needle:  "TestProc@1000();\n    \n",
+			want:    onTypeEdit(blankLine, 0, 4, "    VAR\n      "),
+		},
+	}
+	for _, eol := range onTypeEOLs {
+		for _, enc := range formattingEncodings {
+			for _, tc := range cases {
+				t.Run(tc.name+"/"+eol.name+"/"+string(enc), func(t *testing.T) {
+					text := onTypeNoVarDoc(tc.between, eol.eol)
+					lf := onTypeNoVarDoc(tc.between, "\n")
+					s := newOnTypeServer(uri, text, enc, config.Default())
+					pos := onTypeCursor(t, lf, tc.needle, enc)
+					want := tc.want
+					want.NewText = strings.ReplaceAll(want.NewText, "\n", eol.eol)
+					onTypeCheck(t, s, uri, text, enc, pos, "\n", []FormattingTextEdit{want}, onTypeNoVarDoc(wantBetween, eol.eol))
+				})
+			}
+		}
+	}
+}
+
+func TestOnTypeFormattingProcVarDisabledAndExistingVar(t *testing.T) {
+	uri := PathToFileURI(filepath.Join(t.TempDir(), "c50602 - OnType.txt"))
+	t.Run("formatOnType false", func(t *testing.T) {
+		text := onTypeNoVarDoc("    \n", "\n")
+		cfg := config.Default()
+		cfg.LSP.FormatOnType = boolPtr(false)
+		for _, enc := range formattingEncodings {
+			s := newOnTypeServer(uri, text, enc, cfg)
+			pos := onTypeCursor(t, text, "TestProc@1000();\n    ", enc)
+			onTypeCheck(t, s, uri, text, enc, pos, "\n", []FormattingTextEdit{}, text)
+		}
+	})
+	t.Run("existing VAR", func(t *testing.T) {
+		text := onTypeNoVarDoc("\n    VAR\n      A@1000 : Integer;\n", "\n")
+		for _, enc := range formattingEncodings {
+			s := newOnTypeServer(uri, text, enc, config.Default())
+			pos := onTypeCursor(t, text, "TestProc@1000();\n", enc)
+			onTypeCheck(t, s, uri, text, enc, pos, "\n", []FormattingTextEdit{}, text)
+		}
+	})
+}
+
 func TestOnTypeFormattingUnicodeColumns(t *testing.T) {
 	cases := []struct {
 		name, line, ch string

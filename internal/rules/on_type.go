@@ -490,17 +490,7 @@ func locateCodeAreaAt(obj *objectfile.ObjectFile, offset int) *onTypeArea {
 		return nil
 	}
 
-	var proc *cal.ProcDecl
-	idx := sort.Search(len(cs.Procedures), func(i int) bool {
-		return cs.Procedures[i].EndOffset >= rel
-	})
-	if idx < len(cs.Procedures) {
-		p := cs.Procedures[idx]
-		if rel >= p.StartOffset && rel <= p.EndOffset {
-			proc = p
-		}
-	}
-
+	proc := procAtRel(cs, rel)
 	if proc != nil {
 		bodyStartAbs, bodyEndAbs := -1, -1
 		if proc.BodyStart >= 0 && proc.BodyEnd > proc.BodyStart {
@@ -593,6 +583,21 @@ func locateCodeAreaAt(obj *objectfile.ObjectFile, offset int) *onTypeArea {
 				baseIndent:        4,
 				firstLineNoIndent: false,
 			}
+		}
+	}
+	return nil
+}
+
+// procAtRel returns the procedure whose span contains rel (an offset relative
+// to the CODE section body), or nil.
+func procAtRel(cs *cal.CodeSection, rel int) *cal.ProcDecl {
+	idx := sort.Search(len(cs.Procedures), func(i int) bool {
+		return cs.Procedures[i].EndOffset >= rel
+	})
+	if idx < len(cs.Procedures) {
+		p := cs.Procedures[idx]
+		if rel >= p.StartOffset && rel <= p.EndOffset {
+			return p
 		}
 	}
 	return nil
@@ -1235,6 +1240,9 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 	if offset <= 0 || offset > len(obj.Raw) {
 		return nil
 	}
+	if edits := formatNewlineInsertProcVar(obj, offset, cfg); edits != nil {
+		return edits
+	}
 	area := locateAreaAt(obj, offset)
 	if area == nil {
 		return nil
@@ -1247,6 +1255,101 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 	default:
 		return nil
 	}
+}
+
+// formatNewlineInsertProcVar adds an empty VAR section to a procedure that has
+// a BEGIN but no local VAR section yet. It applies when Enter is typed between
+// the header line and BEGIN, with the cursor either on the blank line below the
+// header or on the BEGIN line before the keyword. The blank line is replaced
+// with "VAR" and a blank declaration line, so the cursor ends on that line.
+func formatNewlineInsertProcVar(obj *objectfile.ObjectFile, offset int, cfg *config.Config) []TextEdit {
+	cb := obj.Code
+	if cb == nil || offset < cb.StartOffset || offset > cb.EndOffset {
+		return nil
+	}
+	cs := obj.CodeSection()
+	if cs == nil {
+		return nil
+	}
+	rel := offset - cb.StartOffset
+	if cs.DocStart >= 0 && rel >= cs.DocStart && rel <= cs.DocEnd {
+		return nil
+	}
+	proc := procAtRel(cs, rel)
+	if proc == nil || proc.LocalVars != nil ||
+		proc.HeaderStart < 0 || proc.HeaderEnd <= proc.HeaderStart ||
+		proc.BodyStart < 0 || proc.BodyEnd <= proc.BodyStart {
+		return nil
+	}
+
+	raw := cb.Raw
+	nl := strings.IndexByte(raw[proc.HeaderEnd:], '\n')
+	if nl < 0 {
+		return nil
+	}
+	headerLineEnd := proc.HeaderEnd + nl + 1
+	bodyLineStart := lineStartPos(raw, proc.BodyStart)
+	if bodyLineStart < headerLineEnd || strings.TrimSpace(raw[headerLineEnd:bodyLineStart]) != "" ||
+		strings.TrimSpace(raw[bodyLineStart:proc.BodyStart]) != "" {
+		return nil
+	}
+
+	var lineStart int
+	if rel < bodyLineStart {
+		lineStart = lineStartPos(raw, rel)
+		if lineStart < headerLineEnd {
+			return nil
+		}
+	} else {
+		if rel > proc.BodyStart || bodyLineStart == headerLineEnd {
+			return nil
+		}
+		lineStart = lineStartPos(raw, bodyLineStart-1)
+	}
+	lineEnd := lineTextEnd(raw, lineStart)
+	if strings.TrimSpace(raw[lineStart:lineEnd]) != "" {
+		return nil
+	}
+
+	eol := obj.LineEnding
+	if eol == "" {
+		eol = "\n"
+		if strings.Contains(obj.Raw, "\r\n") {
+			eol = "\r\n"
+		}
+	}
+	indent := strings.Repeat(" ", procVarIndentWidth(raw, proc))
+	newText := indent + "VAR" + eol + indent + strings.Repeat(" ", cfg.IndentSize())
+	return []TextEdit{{Start: cb.StartOffset + lineStart, End: cb.StartOffset + lineEnd, NewText: newText}}
+}
+
+// procVarIndentWidth returns the indentation of the procedure header line, or
+// of the BEGIN line when the header is not indented, falling back to 4.
+func procVarIndentWidth(raw string, proc *cal.ProcDecl) int {
+	for _, pos := range []int{proc.HeaderStart, proc.BodyStart} {
+		start := lineStartPos(raw, pos)
+		w := 0
+		for start+w < len(raw) && raw[start+w] == ' ' {
+			w++
+		}
+		if w > 0 {
+			return w
+		}
+	}
+	return 4
+}
+
+// lineTextEnd returns the end of the line starting at start, excluding its
+// line break.
+func lineTextEnd(s string, start int) int {
+	end := len(s)
+	if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
+		end = start + i
+	}
+	if end > start && s[end-1] == '\r' {
+		end--
+	}
+	return end
 }
 
 func formatNewlineInBody(obj *objectfile.ObjectFile, area *onTypeArea, offset int, cfg *config.Config, ws *objectfile.WorkspaceIndex) []TextEdit {
