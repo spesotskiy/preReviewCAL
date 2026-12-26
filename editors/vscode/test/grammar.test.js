@@ -363,6 +363,40 @@ describe('C/AL TextMate grammar', () => {
       expectToken(doc, line, 'false', 'constant.language.boolean.cal');
     });
 
+    it('highlights NAV 2017 handler, test and service procedure attributes', async () => {
+      const src = [
+        'OBJECT Codeunit 50101 Attr Highlight',
+        '{',
+        '  CODE',
+        '  {',
+        '    [Test]',
+        "    [HandlerFunctions('HandleMsg')]",
+        '    [TransactionModel(AutoRollback)]',
+        '    [TestPermissions(Disabled)]',
+        '    PROCEDURE TestOne@1();',
+        '    BEGIN',
+        '    END;',
+        '',
+        '    [MessageHandler]',
+        '    LOCAL PROCEDURE HandleMsg@2(Message@1000 : Text[1024]);',
+        '    BEGIN',
+        '    END;',
+        '',
+        '    [ServiceEnabled]',
+        '    PROCEDURE ApiCall@3();',
+        '    BEGIN',
+        '    END;',
+        '  }',
+        '}',
+      ].join('\n');
+      const doc = await tokenize(src);
+      for (const name of ['Test', 'HandlerFunctions', 'TransactionModel', 'TestPermissions', 'MessageHandler', 'ServiceEnabled']) {
+        const line = lineNumber(doc, `[${name}`);
+        expectToken(doc, line, name, 'entity.other.attribute.cal');
+      }
+      expectToken(doc, lineNumber(doc, 'HandlerFunctions'), "'HandleMsg'", 'string.quoted.single.cal');
+    });
+
     it('highlights the LOCAL PROCEDURE OnBeforeCompanyOpen declaration', async () => {
       const doc = await tokenize(CODEUNIT_EXPORT);
       const line = lineNumber(doc, 'LOCAL PROCEDURE OnBeforeCompanyOpen');

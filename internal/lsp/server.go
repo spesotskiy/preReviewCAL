@@ -435,7 +435,7 @@ func (s *Server) initialize(msg incomingMessage) {
 			HoverProvider:           true,
 			RenameProvider:          &RenameOptions{PrepareProvider: true},
 			CompletionProvider: &CompletionOptions{
-				TriggerCharacters: []string{".", ":", ";"},
+				TriggerCharacters: []string{".", ":", ";", "["},
 			},
 			SignatureHelpProvider: &SignatureHelpOptions{
 				TriggerCharacters:   []string{"(", ","},

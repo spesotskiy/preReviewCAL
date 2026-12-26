@@ -610,9 +610,12 @@ func formatOnTypeToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *c
 	if triggerStart < 0 || obj.Raw[triggerStart:offset] != ch {
 		return nil
 	}
+	if ch == " " && onTypeSpaceAfterHeaderKeywordInVarBlock(obj, offset) {
+		return nil
+	}
 	area := locateAreaAt(obj, offset)
 	if area == nil {
-		return nil
+		return formatOnTypeIncompleteHeaderToken(obj, offset, ch, cfg)
 	}
 	switch area.kind {
 	case areaBody:
@@ -1240,6 +1243,9 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 	if offset <= 0 || offset > len(obj.Raw) {
 		return nil
 	}
+	if edits, handled := formatNewlineAfterProcedureHeader(obj, offset, cfg); handled {
+		return edits
+	}
 	if edits := formatNewlineInsertProcVar(obj, offset, cfg); edits != nil {
 		return edits
 	}
@@ -1255,6 +1261,689 @@ func formatOnTypeNewline(obj *objectfile.ObjectFile, offset int, cfg *config.Con
 	default:
 		return nil
 	}
+}
+
+// formatNewlineAfterProcedureHeader inserts BEGIN ... END; when Enter is
+// pressed at the end of a completed procedure/event header in CODE that has no
+// local VAR section or body yet. When the procedure already has a body, it
+// returns handled=false so formatNewlineInsertProcVar can offer an empty VAR
+// section instead.
+func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, cfg *config.Config) ([]TextEdit, bool) {
+	if obj == nil || obj.Code == nil {
+		return nil, false
+	}
+	cb := obj.Code
+	if offset < cb.StartOffset || offset > cb.EndOffset {
+		return nil, false
+	}
+	raw := cb.Raw
+	rel := offset - cb.StartOffset
+	if rel <= 0 || rel > len(raw) {
+		return nil, false
+	}
+
+	curLineStartRel := lineStartPos(raw, rel)
+	if curLineStartRel <= 0 || raw[curLineStartRel-1] != '\n' {
+		return nil, false
+	}
+	curLineTextEndRel := len(raw)
+	curLineEndRel := len(raw)
+	if nl := strings.IndexByte(raw[curLineStartRel:], '\n'); nl >= 0 {
+		nlIdx := curLineStartRel + nl
+		curLineTextEndRel = nlIdx
+		if curLineTextEndRel > curLineStartRel && raw[curLineTextEndRel-1] == '\r' {
+			curLineTextEndRel--
+		}
+		curLineEndRel = nlIdx + 1
+	}
+	if rel > curLineTextEndRel {
+		return nil, false
+	}
+	if strings.TrimSpace(raw[curLineStartRel:curLineTextEndRel]) != "" {
+		return nil, false
+	}
+
+	prevLineEndWithEOL := curLineStartRel - 1
+	prevLineStartRel := lineStartPos(raw, prevLineEndWithEOL)
+	prevLineTextEndRel := prevLineEndWithEOL
+	if prevLineTextEndRel > prevLineStartRel && raw[prevLineTextEndRel-1] == '\r' {
+		prevLineTextEndRel--
+	}
+	if prevLineTextEndRel <= prevLineStartRel {
+		return nil, false
+	}
+
+	cs := obj.CodeSection()
+	if cs == nil {
+		return nil, false
+	}
+	if onTypeCodeRelProtected(cs, raw, rel) || onTypeCodeRelProtected(cs, raw, prevLineTextEndRel) {
+		return nil, false
+	}
+	if onTypeLineInVarBlock(cs, raw, prevLineStartRel) || onTypeInsideUnclosedHeader(cs, raw, prevLineTextEndRel) {
+		return nil, false
+	}
+
+	idx := sort.Search(len(cs.Procedures), func(i int) bool {
+		return cs.Procedures[i].StartOffset > prevLineTextEndRel
+	}) - 1
+	if idx < 0 {
+		return nil, false
+	}
+	proc := cs.Procedures[idx]
+	if proc == nil || proc.HeaderStart < 0 || proc.HeaderStart > prevLineTextEndRel {
+		return nil, false
+	}
+	if proc.HeaderEnd > 0 && proc.HeaderEnd <= prevLineStartRel {
+		return nil, false
+	}
+
+	headerStartRel := proc.HeaderStart
+	headerTokens := cal.Lex(raw[headerStartRel:prevLineTextEndRel])
+	hasSemi, lastCodeEndInSlice, ok := validateOnTypeProcedureHeader(headerTokens)
+	if !ok {
+		return nil, false
+	}
+	lastCodeEndRel := headerStartRel + lastCodeEndInSlice
+	if lastCodeEndRel <= prevLineStartRel || lastCodeEndRel > prevLineTextEndRel {
+		return nil, false
+	}
+	if hasSemi && proc.HeaderEnd > 0 && lastCodeEndRel != proc.HeaderEnd {
+		return nil, false
+	}
+
+	if onTypeProcedureHasExistingBodyOrVars(raw, rel) {
+		return nil, false
+	}
+
+	prevText := raw[prevLineStartRel:prevLineTextEndRel]
+	newPrev := prevText
+	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
+		newPrev = uppercaseProcedureHeaderKeywords(newPrev, prevLineStartRel, proc)
+	}
+	if !hasSemi {
+		pos := lastCodeEndRel - prevLineStartRel
+		if pos >= 0 && pos <= len(newPrev) {
+			newPrev = newPrev[:pos] + ";" + newPrev[pos:]
+		}
+	}
+	if cfg.IsRuleEnabled(config.RuleIndentation) && proc.HeaderStart >= prevLineStartRel && proc.HeaderStart < prevLineTextEndRel {
+		newPrev = strings.Repeat(" ", 4) + strings.TrimLeft(newPrev, " \t")
+	}
+
+	prevLineEOL := raw[prevLineTextEndRel:curLineStartRel]
+	eol := onTypeNewlineEOL(obj.Raw, prevLineEOL, cfg)
+	baseIndent := strings.Repeat(" ", 4)
+	bodyIndent := strings.Repeat(" ", 4+cfg.IndentSize())
+
+	var edits []TextEdit
+	if newPrev != prevText {
+		if ed, ok := diffLineEdit(cb.StartOffset+prevLineStartRel, prevText, newPrev); ok {
+			edits = append(edits, ed)
+		}
+	}
+	curLineStartAbs := cb.StartOffset + curLineStartRel
+	curLineTextEndAbs := cb.StartOffset + curLineTextEndRel
+	curLineEndAbs := cb.StartOffset + curLineEndRel
+	if curLineEndRel > curLineTextEndRel {
+		edits = append(edits,
+			TextEdit{Start: curLineStartAbs, End: curLineTextEndAbs, NewText: baseIndent + "BEGIN" + eol + bodyIndent},
+			TextEdit{Start: curLineEndAbs, End: curLineEndAbs, NewText: baseIndent + "END;" + eol},
+		)
+	} else {
+		edits = append(edits, TextEdit{
+			Start:   curLineStartAbs,
+			End:     curLineTextEndAbs,
+			NewText: baseIndent + "BEGIN" + eol + bodyIndent + eol + baseIndent + "END;",
+		})
+	}
+	return edits, true
+}
+
+// onTypeCodeRelProtected reports whether rel lies inside a procedure body,
+// local/global VAR block, or the trailing Documentation trigger.
+func onTypeCodeRelProtected(cs *cal.CodeSection, raw string, rel int) bool {
+	if cs == nil || rel < 0 || rel > len(raw) {
+		return true
+	}
+	if cs.DocStart >= 0 {
+		docEnd := cs.DocEnd
+		if docEnd < cs.DocStart {
+			docEnd = len(raw)
+		}
+		if rel >= cs.DocStart && rel <= docEnd {
+			return true
+		}
+	}
+	if cs.GlobalVars != nil {
+		regionEnd := len(raw)
+		if len(cs.Procedures) > 0 && cs.Procedures[0].StartOffset < regionEnd {
+			regionEnd = cs.Procedures[0].StartOffset
+		}
+		if cs.DocStart >= 0 {
+			if dl := lineStartPos(raw, cs.DocStart); dl < regionEnd {
+				regionEnd = dl
+			}
+		}
+		if regionEnd < cs.GlobalVars.EndOffset {
+			regionEnd = cs.GlobalVars.EndOffset
+		}
+		if rel >= cs.GlobalVars.StartOffset && rel <= regionEnd {
+			return true
+		}
+	}
+	for _, p := range cs.Procedures {
+		if p == nil {
+			continue
+		}
+		if p.BodyStart >= 0 && p.BodyEnd > p.BodyStart {
+			bs := lineStartPos(raw, p.BodyStart)
+			if rel >= bs && rel <= p.BodyEnd {
+				return true
+			}
+		}
+		if p.LocalVars != nil {
+			if rel >= p.LocalVars.StartOffset && rel <= p.LocalVars.EndOffset {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// onTypeSpaceAfterHeaderKeywordInVarBlock reports whether the space at offset
+// follows a LOCAL/PROCEDURE word on a line inside a VAR block. The parser can
+// treat such a word as the start of a spurious procedure header, so this guard
+// keeps header keyword formatting out of VAR declarations.
+func onTypeSpaceAfterHeaderKeywordInVarBlock(obj *objectfile.ObjectFile, offset int) bool {
+	if obj == nil || obj.Code == nil {
+		return false
+	}
+	cb := obj.Code
+	if offset < cb.StartOffset || offset > cb.EndOffset {
+		return false
+	}
+	raw := cb.Raw
+	rel := offset - cb.StartOffset
+	if rel <= 0 || rel > len(raw) || raw[rel-1] != ' ' {
+		return false
+	}
+	lineStartRel := lineStartPos(raw, rel)
+	linePrefix := raw[lineStartRel:rel]
+	tokens := cal.Lex(linePrefix)
+	tokIdx := tokenEndingAt(tokens, len(linePrefix)-1)
+	if tokIdx < 0 {
+		return false
+	}
+	tok := tokens[tokIdx]
+	if tok.Kind != cal.TokIdent {
+		return false
+	}
+	if !strings.EqualFold(tok.Text, "LOCAL") && !strings.EqualFold(tok.Text, "PROCEDURE") {
+		return false
+	}
+	cs := obj.CodeSection()
+	if cs == nil {
+		return false
+	}
+	return onTypeLineInVarBlock(cs, raw, lineStartRel)
+}
+
+// onTypeLineInVarBlock reports whether the line starting at lineStartRel is
+// indented inside a global or local VAR block.
+func onTypeLineInVarBlock(cs *cal.CodeSection, raw string, lineStartRel int) bool {
+	if cs == nil || lineStartRel <= 0 || lineStartRel > len(raw) {
+		return false
+	}
+	latest := -1
+	consider := func(start int) {
+		if start >= 0 && start < lineStartRel && start > latest {
+			latest = start
+		}
+	}
+	if cs.GlobalVars != nil {
+		consider(cs.GlobalVars.StartOffset)
+	}
+	for _, p := range cs.Procedures {
+		if p != nil && p.LocalVars != nil {
+			consider(p.LocalVars.StartOffset)
+		}
+	}
+	if latest < 0 {
+		return false
+	}
+	varLineStart := lineStartPos(raw, latest)
+	varIndent := countLeadingSpaces(raw[varLineStart:])
+	tokenIndent := countLeadingSpaces(raw[lineStartRel:])
+	if tokenIndent <= varIndent {
+		return false
+	}
+	pos := lineEndPos(raw, latest)
+	for pos < lineStartRel {
+		next := lineEndPos(raw, pos)
+		text, _ := splitLineEOL(raw[pos:next])
+		if strings.TrimSpace(text) != "" && countLeadingSpaces(text) <= varIndent {
+			toks := cal.Lex(text)
+			if idx := cal.NextCode(toks, 0); idx != -1 {
+				t := toks[idx]
+				if t.Kind == cal.TokLBracket || (t.Kind == cal.TokIdent &&
+					(t.IsWord("BEGIN") || t.IsWord("PROCEDURE") || t.IsWord("LOCAL") || t.IsWord("EVENT"))) {
+					return false
+				}
+			}
+		}
+		if next <= pos {
+			break
+		}
+		pos = next
+	}
+	return true
+}
+
+// onTypeInsideUnclosedHeader reports whether posRel lies inside the unclosed
+// parameter list of an earlier procedure header.
+func onTypeInsideUnclosedHeader(cs *cal.CodeSection, raw string, posRel int) bool {
+	if cs == nil || posRel <= 0 || posRel > len(raw) {
+		return false
+	}
+	for _, p := range cs.Procedures {
+		if p == nil || p.HeaderStart < 0 || p.HeaderStart >= posRel || p.HeaderEnd != 0 {
+			continue
+		}
+		depth := 0
+		for _, t := range cal.Lex(raw[p.HeaderStart:posRel]) {
+			if t.IsTrivia() || t.Kind == cal.TokEOF {
+				continue
+			}
+			switch t.Kind {
+			case cal.TokLParen:
+				depth++
+			case cal.TokRParen:
+				if depth > 0 {
+					depth--
+				}
+			}
+		}
+		if depth > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// validateOnTypeProcedureHeader checks that tokens form a complete procedure
+// or event header (balanced parameter list, optional complete return type) and
+// returns whether it ends with ';' and the end offset of its last code token.
+func validateOnTypeProcedureHeader(tokens []cal.Token) (hasSemi bool, lastCodeEnd int, ok bool) {
+	code := make([]cal.Token, 0, len(tokens))
+	for _, t := range tokens {
+		if t.IsTrivia() || t.Kind == cal.TokEOF {
+			continue
+		}
+		code = append(code, t)
+	}
+	if len(code) == 0 {
+		return false, 0, false
+	}
+	i := 0
+	first := code[0]
+	if first.Kind != cal.TokIdent {
+		return false, 0, false
+	}
+	isEvent := false
+	switch strings.ToUpper(first.Text) {
+	case "LOCAL":
+		i++
+		if i >= len(code) || code[i].Kind != cal.TokIdent || !strings.EqualFold(code[i].Text, "PROCEDURE") {
+			return false, 0, false
+		}
+		i++
+	case "PROCEDURE":
+		i++
+	case "EVENT":
+		isEvent = true
+		i++
+	default:
+		return false, 0, false
+	}
+	if isEvent {
+		nameStart := i
+		for i < len(code) && code[i].Kind != cal.TokLParen && code[i].Kind != cal.TokSemi {
+			switch code[i].Kind {
+			case cal.TokIdent, cal.TokQuotedIdent, cal.TokNumber, cal.TokAt, cal.TokScope, cal.TokDot:
+			default:
+				return false, 0, false
+			}
+			i++
+		}
+		if i == nameStart || i >= len(code) || code[i].Kind != cal.TokLParen {
+			return false, 0, false
+		}
+	} else {
+		if i >= len(code) || (code[i].Kind != cal.TokIdent && code[i].Kind != cal.TokQuotedIdent) {
+			return false, 0, false
+		}
+		i++
+		if i < len(code) && code[i].Kind == cal.TokAt {
+			i++
+			if i >= len(code) || code[i].Kind != cal.TokNumber {
+				return false, 0, false
+			}
+			i++
+		}
+		if i >= len(code) || code[i].Kind != cal.TokLParen {
+			return false, 0, false
+		}
+	}
+
+	depth := 0
+	rparen := -1
+	for j := i; j < len(code); j++ {
+		switch code[j].Kind {
+		case cal.TokLParen:
+			depth++
+		case cal.TokRParen:
+			depth--
+			if depth == 0 {
+				rparen = j
+			}
+		}
+		if rparen >= 0 {
+			break
+		}
+	}
+	if rparen < 0 {
+		return false, 0, false
+	}
+	i = rparen + 1
+	lastIdx := rparen
+	if i >= len(code) {
+		return false, code[lastIdx].End, true
+	}
+	if code[i].Kind == cal.TokSemi {
+		if i != len(code)-1 {
+			return false, 0, false
+		}
+		return true, code[i].End, true
+	}
+	if code[i].Kind == cal.TokIdent || code[i].Kind == cal.TokQuotedIdent {
+		i++
+		if i < len(code) && code[i].Kind == cal.TokAt {
+			i++
+			if i >= len(code) || code[i].Kind != cal.TokNumber {
+				return false, 0, false
+			}
+			i++
+		}
+	}
+	if i >= len(code) || code[i].Kind != cal.TokColon {
+		return false, 0, false
+	}
+	i++
+	if i >= len(code) || code[i].Kind == cal.TokSemi {
+		return false, 0, false
+	}
+	for i < len(code) {
+		if code[i].Kind == cal.TokSemi {
+			if i != len(code)-1 {
+				return false, 0, false
+			}
+			hasSemi = true
+			lastIdx = i
+			break
+		}
+		lastIdx = i
+		i++
+	}
+	return hasSemi, code[lastIdx].End, true
+}
+
+// onTypeProcedureHasExistingBodyOrVars reports whether the code following rel
+// already starts a local VAR section or a procedure body. A BEGIN ... END.
+// block is the Documentation trigger, not a procedure body.
+func onTypeProcedureHasExistingBodyOrVars(raw string, rel int) bool {
+	if rel < 0 || rel > len(raw) {
+		return true
+	}
+	tokens := cal.Lex(raw[rel:])
+	first := cal.NextCode(tokens, 0)
+	if first == -1 {
+		return false
+	}
+	tok := tokens[first]
+	if tok.Kind == cal.TokIdent {
+		switch strings.ToUpper(tok.Text) {
+		case "VAR":
+			return true
+		case "BEGIN":
+			endIdx := findOnTypeMatchingEnd(tokens, first)
+			if endIdx < 0 {
+				return true
+			}
+			after := cal.NextCode(tokens, endIdx+1)
+			if after != -1 && tokens[after].Kind == cal.TokDot {
+				return false
+			}
+			return true
+		case "PROCEDURE", "LOCAL", "EVENT":
+			return false
+		}
+	}
+	if tok.Kind == cal.TokLBracket {
+		return false
+	}
+	return true
+}
+
+func findOnTypeMatchingEnd(tokens []cal.Token, beginIdx int) int {
+	depth := 0
+	for i := beginIdx; i < len(tokens); i++ {
+		t := tokens[i]
+		if t.IsTrivia() || t.Kind == cal.TokEOF || t.Kind != cal.TokIdent {
+			continue
+		}
+		switch strings.ToUpper(t.Text) {
+		case "BEGIN", "CASE":
+			depth++
+		case "END":
+			depth--
+			if depth == 0 {
+				return i
+			}
+			if depth < 0 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+func onTypeNewlineEOL(raw, prevLineEOL string, cfg *config.Config) string {
+	if prevLineEOL == "\r\n" || strings.Contains(raw, "\r\n") {
+		return "\r\n"
+	}
+	if cfg != nil {
+		switch strings.ToLower(cfg.LineEnding) {
+		case "lf":
+			return "\n"
+		case "crlf":
+			return "\r\n"
+		}
+	}
+	if strings.Contains(raw, "\n") {
+		return "\n"
+	}
+	return "\r\n"
+}
+
+func uppercaseProcedureHeaderKeywords(prevText string, prevLineStartRel int, proc *cal.ProcDecl) string {
+	var names [][2]int
+	if proc.NameStart >= 0 && proc.NameEnd > proc.NameStart {
+		names = append(names, [2]int{proc.NameStart, proc.NameEnd})
+	}
+	if proc.ReturnVar != nil && proc.ReturnVar.NameStart >= 0 && proc.ReturnVar.NameEnd > proc.ReturnVar.NameStart {
+		names = append(names, [2]int{proc.ReturnVar.NameStart, proc.ReturnVar.NameEnd})
+	}
+	for _, p := range proc.Params {
+		if p != nil && p.NameStart >= 0 && p.NameEnd > p.NameStart {
+			names = append(names, [2]int{p.NameStart, p.NameEnd})
+		}
+	}
+	tokens := cal.Lex(prevText)
+	var edits []textEdit
+	for i, tok := range tokens {
+		if tok.Kind != cal.TokIdent {
+			continue
+		}
+		absStart := prevLineStartRel + tok.Start
+		absEnd := prevLineStartRel + tok.End
+		protected := false
+		for _, r := range names {
+			if absStart < r[1] && absEnd > r[0] {
+				protected = true
+				break
+			}
+		}
+		if protected {
+			continue
+		}
+		if next := cal.NextCode(tokens, i+1); next != -1 && tokens[next].Kind == cal.TokAt {
+			continue
+		}
+		if !isOnTypeHeaderKeyword(tok.Text) {
+			continue
+		}
+		upper := strings.ToUpper(tok.Text)
+		if tok.Text != upper {
+			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
+		}
+	}
+	if len(edits) == 0 {
+		return prevText
+	}
+	return applyTextEdits(prevText, edits)
+}
+
+func isOnTypeHeaderKeyword(s string) bool {
+	switch strings.ToUpper(s) {
+	case "LOCAL", "PROCEDURE", "EVENT", "VAR", "TEMPORARY", "ARRAY", "OF":
+		return true
+	}
+	return false
+}
+
+// formatOnTypeIncompleteHeaderToken handles space after a leading LOCAL or
+// PROCEDURE keyword on a top-level CODE line before the header semicolon has
+// been typed (so the parser has no completed header area yet).
+func formatOnTypeIncompleteHeaderToken(obj *objectfile.ObjectFile, offset int, ch string, cfg *config.Config) []TextEdit {
+	if ch != " " || obj == nil || obj.Code == nil {
+		return nil
+	}
+	cb := obj.Code
+	if offset < cb.StartOffset || offset > cb.EndOffset {
+		return nil
+	}
+	raw := cb.Raw
+	rel := offset - cb.StartOffset
+	if rel <= 0 || rel > len(raw) || raw[rel-1] != ' ' {
+		return nil
+	}
+	lineStartRel := lineStartPos(raw, rel)
+	linePrefix := raw[lineStartRel:rel]
+	tokens := cal.Lex(linePrefix)
+	tokIdx := tokenEndingAt(tokens, len(linePrefix)-1)
+	if tokIdx < 0 {
+		return nil
+	}
+	tok := tokens[tokIdx]
+	if tok.Kind != cal.TokIdent {
+		return nil
+	}
+	word := strings.ToUpper(tok.Text)
+	if word != "LOCAL" && word != "PROCEDURE" {
+		return nil
+	}
+	cs := obj.CodeSection()
+	if cs == nil {
+		return nil
+	}
+	if onTypeCodeRelProtected(cs, raw, rel) {
+		return nil
+	}
+	tokenStartRel := lineStartRel + tok.Start
+	if onTypeLineInVarBlock(cs, raw, lineStartRel) || onTypeInsideUnclosedHeader(cs, raw, tokenStartRel) {
+		return nil
+	}
+	idx := sort.Search(len(cs.Procedures), func(i int) bool {
+		return cs.Procedures[i].StartOffset > tokenStartRel
+	}) - 1
+	if idx < 0 {
+		return nil
+	}
+	proc := cs.Procedures[idx]
+	if proc == nil || proc.HeaderEnd != 0 || proc.HeaderStart < 0 {
+		return nil
+	}
+	if proc.HeaderStart < lineStartRel || proc.HeaderStart >= rel {
+		return nil
+	}
+	leadingLocalIdx := -1
+	if tokenStartRel == proc.HeaderStart {
+		// Leading keyword at the start of the header.
+	} else if word == "PROCEDURE" && proc.IsLocal {
+		between := raw[proc.HeaderStart:tokenStartRel]
+		btoks := cal.Lex(between)
+		codeCount := 0
+		for _, t := range btoks {
+			if t.IsTrivia() || t.Kind == cal.TokEOF {
+				continue
+			}
+			codeCount++
+			if t.Kind != cal.TokIdent || !strings.EqualFold(t.Text, "LOCAL") {
+				return nil
+			}
+		}
+		if codeCount != 1 {
+			return nil
+		}
+		for i, t := range tokens {
+			if t.Kind == cal.TokIdent && strings.EqualFold(t.Text, "LOCAL") {
+				leadingLocalIdx = i
+				break
+			}
+		}
+	} else {
+		return nil
+	}
+
+	cur := linePrefix
+	var edits []textEdit
+	if cfg.IsRuleEnabled(config.RuleKeywordCasing) {
+		if leadingLocalIdx >= 0 {
+			lt := tokens[leadingLocalIdx]
+			upper := strings.ToUpper(lt.Text)
+			if lt.Text != upper {
+				edits = append(edits, textEdit{start: lt.Start, end: lt.End, newText: upper})
+			}
+		}
+		upper := strings.ToUpper(tok.Text)
+		if tok.Text != upper {
+			edits = append(edits, textEdit{start: tok.Start, end: tok.End, newText: upper})
+		}
+	}
+	if len(edits) > 0 {
+		cur = applyTextEdits(cur, edits)
+	}
+	if cfg.IsRuleEnabled(config.RuleIndentation) && lineStartRel == proc.HeaderStart {
+		cur = strings.Repeat(" ", 4) + strings.TrimLeft(cur, " \t")
+	}
+	if cur == linePrefix {
+		return nil
+	}
+	if ed, ok := diffLineEdit(cb.StartOffset+lineStartRel, linePrefix, cur); ok {
+		return []TextEdit{ed}
+	}
+	return nil
 }
 
 // formatNewlineInsertProcVar adds an empty VAR section to a procedure that has
@@ -1283,6 +1972,14 @@ func formatNewlineInsertProcVar(obj *objectfile.ObjectFile, offset int, cfg *con
 	}
 
 	raw := cb.Raw
+	// A body ending with END. is the Documentation trigger swallowed by the
+	// parser for a headerless-body procedure, not a real procedure body.
+	if proc.BodyEnd <= len(raw) {
+		afterBody := cal.Lex(raw[proc.BodyEnd:])
+		if first := cal.NextCode(afterBody, 0); first != -1 && afterBody[first].Kind == cal.TokDot {
+			return nil
+		}
+	}
 	nl := strings.IndexByte(raw[proc.HeaderEnd:], '\n')
 	if nl < 0 {
 		return nil
