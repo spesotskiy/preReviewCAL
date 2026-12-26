@@ -194,14 +194,19 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 	if !hasParens || len(args) != len(sig.params) {
 		return diags
 	}
-	used := make(map[int]bool)
+	lastComma := -1
 	for k, span := range args {
 		if span[0] >= span[1] {
-			if c := cal081SkipComma(toks, span[0], used); c >= 0 {
-				used[c] = true
-				diags = append(diags, newDiag(config.RuleCallSignature, SeverityError, obj.LineOfOffset(toks[c].Start), false,
-					i18n.MsgCAL081MissingArg, sig.name, k+1, sig.params[k].name).withSpan(toks[c].Start, toks[c].End))
+			// In significant tokens an empty slot ends at ',' or ')'. Prefer
+			// the preceding comma, sharing it only if all slots are empty.
+			comma := span[0] - 1
+			if k == 0 || (comma == lastComma && k+1 < len(args)) {
+				comma = span[0]
 			}
+			lastComma = comma
+			tok := toks[comma]
+			diags = append(diags, newDiag(config.RuleCallSignature, SeverityError, obj.LineOfOffset(tok.Start), false,
+				i18n.MsgCAL081MissingArg, sig.name, k+1, sig.params[k].name).withSpan(tok.Start, tok.End))
 			continue
 		}
 		argToks := toks[span[0]:span[1]]
@@ -227,26 +232,6 @@ func cal081CheckCall(model *semantic.Model, obj *objectfile.ObjectFile, u *seman
 			withSpan(argStart, argEnd))
 	}
 	return diags
-}
-
-// cal081SkipComma returns the index of the comma to highlight for an omitted
-// argument whose empty position is pos, the index of the ',' or ')' that ends
-// it. The comma before pos is preferred, then the one after it. A comma already
-// highlighted for another omitted argument is used only when no other is left.
-// It returns -1 when neither neighbour is a comma.
-func cal081SkipComma(toks []cal.Token, pos int, used map[int]bool) int {
-	cands := [2]int{pos - 1, pos}
-	for _, c := range cands {
-		if c >= 0 && c < len(toks) && toks[c].Kind == cal.TokComma && !used[c] {
-			return c
-		}
-	}
-	for _, c := range cands {
-		if c >= 0 && c < len(toks) && toks[c].Kind == cal.TokComma {
-			return c
-		}
-	}
-	return -1
 }
 
 // cal081CloseParen returns the index of the ')' matching the '(' at open, or -1.

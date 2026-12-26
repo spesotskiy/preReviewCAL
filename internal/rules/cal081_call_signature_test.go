@@ -457,10 +457,12 @@ func TestCAL081MissingArgPositions(t *testing.T) {
 }
 
 func TestCAL081MissingArgConsecutiveUseDistinctCommas(t *testing.T) {
-	src := cal081Src(cal081MissingProcs, "      TakeThree(,,5);")
+	src := cal081Src(cal081MissingProcs, "      TakeThree(,,5);\n      TakeThree(5,,);")
 	cal081Check(t, src, cal081Run(t, src, nil, nil),
 		cal081MissingWant("TakeThree(,,5)", ",", "TakeThree", 1, "A"),
 		cal081MissingWant(",5)", ",", "TakeThree", 2, "B"),
+		cal081MissingWant("TakeThree(5,,)", ",", "TakeThree", 2, "B"),
+		cal081MissingWant(",);", ",", "TakeThree", 3, "C"),
 	)
 }
 

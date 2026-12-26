@@ -95,6 +95,60 @@ func checkTempPrefixQuickFix(t *testing.T, src string) {
 	}
 }
 
+func TestCAL081TrailingCommaAfterEdit(t *testing.T) {
+	const uri = "file:///C:/work/c57%20-%20Document%20Totals.txt"
+	const src = `OBJECT Codeunit 57 Document Totals
+{
+  CODE
+  {
+    PROCEDURE PurchaseCheckNumberOfLinesLimit@9(PurchaseHeader@1001 : Record 38;VAR TempSalesLine@1002 : TEMPORARY Record 37) : Boolean;
+    BEGIN
+    END;
+
+    PROCEDURE Check@10(PurchaseHeader@1001 : Record 38);
+    BEGIN
+      {проверка} PurchaseCheckNumberOfLinesLimit(PurchaseHeader);
+    END;
+  }
+}
+`
+	st := inlayStore(t, nil)
+	c := startServer(t, func(s *Server) {
+		s.SetConfigLoader(onlyRulesConfigLoader(config.RuleCallSignature))
+		s.SetWorkspaceStore(st)
+		s.SetDebounce(0)
+		s.SetTier2Debounce(0)
+	})
+	initializeServer(t, c, []string{"utf-16"}, "", nil)
+	openCodeActionDoc(t, c, uri, src)
+	before := waitPublishForURI(t, c, uri)
+	if len(before.Diagnostics) != 1 || before.Diagnostics[0].Code != config.RuleCallSignature ||
+		!strings.Contains(before.Diagnostics[0].Message, "ожидает аргументов: 2, передано: 1") {
+		t.Fatalf("expected argument count error before edit, got %+v", before)
+	}
+
+	// Insert a comma before ')' using the editor's UTF-16 coordinates.
+	pos := Position{Line: 10, Character: 63}
+	c.notify("textDocument/didChange", DidChangeTextDocumentParams{
+		TextDocument:   VersionedTextDocumentIdentifier{URI: uri, Version: 2},
+		ContentChanges: []TextDocumentContentChangeEvent{{Range: &Range{Start: pos, End: pos}, Text: ","}},
+	})
+	after := waitPublishForURI(t, c, uri)
+	if len(after.Diagnostics) == 0 {
+		// Tier 1 can publish before the workspace check finishes.
+		after = waitPublishForURI(t, c, uri)
+	}
+	if after.Version == nil || *after.Version != 2 || len(after.Diagnostics) != 1 {
+		t.Fatalf("expected one diagnostic for version 2, got %+v", after)
+	}
+	d := after.Diagnostics[0]
+	want := Range{Start: pos, End: Position{Line: 10, Character: 64}}
+	if d.Code != config.RuleCallSignature || d.Severity != DiagnosticSeverityError || d.Range != want ||
+		d.Message != "В вызове процедуры 'PurchaseCheckNumberOfLinesLimit' пропущен аргумент №2 'TempSalesLine'" {
+		t.Fatalf("expected missing argument error at %+v, got %+v", want, d)
+	}
+}
+
 func TestTier2UnsavedTableBufferUpdatesDependentCodeunit(t *testing.T) {
 	dir := t.TempDir()
 	table20 := strings.Join([]string{
