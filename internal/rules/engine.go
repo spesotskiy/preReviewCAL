@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"prereviewcal/internal/cal"
@@ -202,6 +203,9 @@ type Result struct {
 	Output      []byte
 	Changed     bool
 	Diagnostics []Diagnostic
+	// Profile holds per-pass pipeline metrics when ProcessOptions.CollectProfile
+	// is true; it is nil otherwise.
+	Profile *PipelineProfile
 }
 
 // HasWarnings reports whether any unfixed warning/error diagnostics exist.
@@ -241,6 +245,9 @@ type ProcessOptions struct {
 	// SchemaVersion identifies the workspace/schema state the analysis depends
 	// on. A change invalidates cached per-unit results.
 	SchemaVersion uint64
+	// CollectProfile populates Result.Profile with per-pass timing and
+	// counters. When false no profile is allocated or measured.
+	CollectProfile bool
 }
 
 // Process runs all enabled rules on a NAV 2017 .txt object file (full-file mode).
@@ -268,6 +275,7 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 		cfg = config.Default()
 	}
 	cfg = cfg.ForFile(opts.FilePath)
+	prof, profStart := startPipelineProfile(opts)
 	fscope := opts.Scope
 	// Only a scope built here is private to this call, so its parsed current
 	// object can be reused without racing a caller-owned scope.
@@ -281,15 +289,23 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 		cur = fscope.CurrentObject()
 	}
 	if opts.RequireBaseline && !fscope.Enabled {
-		return &Result{Output: input}, nil
+		return finishPipelineProfile(&Result{Output: input}, prof, profStart), nil
 	}
+	var res *Result
+	var err error
 	if opts.Mode == ModeAnalyze {
 		if opts.AnalyzeCache != nil {
-			return processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion)
+			res, err = processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion, prof)
+		} else {
+			res, err = processAnalyzeFileWith(input, cfg, ws, fscope, opts.Renumber, cur, prof)
 		}
-		return processAnalyzeFileWith(input, cfg, ws, fscope, opts.Renumber, cur)
+	} else {
+		res, err = processFile(input, cfg, ws, fscope, opts, cur, prof)
 	}
-	return processFile(input, cfg, ws, fscope, opts, cur)
+	if err != nil {
+		return nil, err
+	}
+	return finishPipelineProfile(res, prof, profStart), nil
 }
 
 // ProcessWithScope runs enabled rules on input constrained by fscope (nil = full-file mode).
@@ -310,17 +326,41 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		cfg = config.Default()
 	}
 	cfg = cfg.ForFile(opts.FilePath)
+	prof, profStart := startPipelineProfile(opts)
 	fscope := opts.Scope
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
+	var res *Result
+	var err error
 	if opts.Mode == ModeAnalyze {
 		if opts.AnalyzeCache != nil {
-			return processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion)
+			res, err = processAnalyzeFileCached(input, cfg, ws, fscope, opts.Renumber, opts.AnalyzeCache, opts.SchemaVersion, prof)
+		} else {
+			res, err = processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber, prof)
 		}
-		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
+	} else {
+		res, err = processFile(input, cfg, ws, fscope, opts, nil, prof)
 	}
-	return processFile(input, cfg, ws, fscope, opts, nil)
+	if err != nil {
+		return nil, err
+	}
+	return finishPipelineProfile(res, prof, profStart), nil
+}
+
+func startPipelineProfile(opts ProcessOptions) (*PipelineProfile, time.Time) {
+	if !opts.CollectProfile {
+		return nil, time.Time{}
+	}
+	return newPipelineProfile(opts.Mode), time.Now()
+}
+
+func finishPipelineProfile(res *Result, prof *PipelineProfile, start time.Time) *Result {
+	if prof != nil && res != nil {
+		prof.Total = time.Since(start)
+		res.Profile = prof
+	}
+	return res
 }
 
 // reusableCurrentObject returns cur when it is exactly objectfile.Parse(head),
@@ -562,9 +602,10 @@ func mapRangeThroughLayers(layers []appliedLayer, start, end int) (int, int, boo
 	return s, e, true
 }
 
+// processFile executes the ModeFix pipeline through the declarative pass table.
 // cur, when non-nil, is an existing parse of input's head and is reused in
 // place of a fresh objectfile.Parse when reusableCurrentObject accepts it.
-func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, opts ProcessOptions, cur *objectfile.ObjectFile) (*Result, error) {
+func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, opts ProcessOptions, cur *objectfile.ObjectFile, prof *PipelineProfile) (*Result, error) {
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
@@ -574,504 +615,28 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		bomLen = 3
 	}
 	head, rdlTail := objectfile.SplitRawLayoutTail(input)
-	current := head
-	lineMap := identityLineMap(head)
-	var allDiags []Diagnostic
-	var layers []appliedLayer
-
-	// Helper to run a pass that receives parsed ObjectFile and returns edits + diagnostics.
-	// Reuses the parsed ObjectFile across consecutive no-op passes.
-	cachedObj := reusableCurrentObject(cur, head)
-	getObj := func() (*objectfile.ObjectFile, error) {
-		if cachedObj != nil {
-			return cachedObj, nil
-		}
-		obj, err := objectfile.Parse(current)
-		if err != nil {
-			return nil, err
-		}
-		cachedObj = obj
-		return obj, nil
+	reused := reusableCurrentObject(cur, head)
+	ctx := &passContext{
+		mode:      ModeFix,
+		cfg:       cfg,
+		ws:        ws,
+		fscope:    fscope,
+		opts:      opts,
+		renum:     opts.Renumber,
+		input:     input,
+		bomLen:    bomLen,
+		head:      head,
+		rdlTail:   rdlTail,
+		current:   head,
+		lineMap:   identityLineMap(head),
+		cachedObj: reused,
+		hasParsed: reused != nil,
+		profile:   prof,
 	}
-	mapDiags := func(diags []Diagnostic) []Diagnostic {
-		for i := range diags {
-			if diags[i].OriginalLine == 0 && diags[i].Line > 0 {
-				diags[i].OriginalLine = lookupOrigLine(lineMap, diags[i].Line)
-			}
-			d := &diags[i]
-			if d.Start < 0 || d.End < 0 {
-				if d.Start >= 0 || d.End >= 0 {
-					d.Start, d.End = -1, -1
-				}
-				continue
-			}
-			s, e, ok := mapRangeThroughLayers(layers, d.Start, d.End)
-			if !ok || s < 0 || e < s || e+bomLen > len(input) {
-				d.Start, d.End = -1, -1
-				continue
-			}
-			d.Start, d.End = s+bomLen, e+bomLen
-		}
-		return diags
+	if err := runPipelinePasses(ctx); err != nil {
+		return nil, err
 	}
-	runPass := func(fn func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic)) error {
-		obj, err := getObj()
-		if err != nil {
-			return err
-		}
-		edits, diags := fn(obj)
-		allDiags = append(allDiags, mapDiags(diags)...)
-		if len(edits) > 0 {
-			oldRaw := obj.Raw
-			next := obj.ApplyEdits(edits)
-			if layer, ok := buildAppliedLayer(oldRaw, edits, string(next)); ok {
-				layers = append(layers, layer)
-			}
-			current = next
-			lineMap = remapLines(oldRaw, string(current), edits, lineMap)
-			cachedObj = nil
-		}
-		return nil
-	}
-
-	// Pass 0: CAL040 (numeric-id-uniqueness) - renumber duplicate numeric IDs
-	// introduced by git merges before any other rule touches the file:
-	// object-level renumbering from the cross-file uniqueness plan (renum, may
-	// be nil) plus intra-object element/TextConst duplicate cleanup.
-	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runCAL040Rule(obj, cfg, fscope, opts.Renumber)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 0b: CAL041 (duplicate-name-uniqueness, merge-conflict cleanup) -
-	// detect duplicate variable/parameter/procedure declarations within their
-	// scope. Pure duplicates introduced by a git merge are removed, conflicts
-	// are reported (or renamed with rules.CAL041.renameSuffix). Diff mode only:
-	// untouched baseline declarations are immutable without a base version.
-	if cfg.IsRuleEnabled(config.RuleDuplicateName) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runDuplicateNameRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 1: CAL005 (no-with) - eliminate WITH ... DO before variable usage & naming analysis.
-	if cfg.IsRuleEnabled(config.RuleNoWith) {
-		obj, err := getObj()
-		if err != nil {
-			return nil, err
-		}
-		edits, diags := runNoWithRule(obj, cfg, ws, fscope)
-		allDiags = append(allDiags, mapDiags(diags)...)
-		if len(edits) > 0 {
-			// CAL005 knows exactly which lines it kept, even when every
-			// statement gained a receiver and no text anchors survived.
-			oldRaw := obj.Raw
-			spans := withBodySpanEdits(edits)
-			next, newLineMap := applyWithEdits(obj, edits, lineMap)
-			if layer, ok := buildAppliedLayer(oldRaw, spans, string(next)); ok {
-				layers = append(layers, layer)
-			}
-			current, lineMap = next, newLineMap
-			cachedObj = nil
-		}
-	}
-
-	// Pass 2: CAL001 (unused-local-var) - clean unused locals first so unused local TextConst is dropped, not promoted.
-	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runUnusedLocalVarRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 3: CAL004 (local-textconst) - promote remaining (used) local TextConst declarations to global VAR.
-	if cfg.IsRuleEnabled(config.RuleLocalTextConst) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runLocalTextConstRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 4: CAL006 (hardcoded-textconst, task 6.4) - lift UI strings to global
-	// TextConst after CAL004 promotion (no name/@ID collisions) and before the
-	// formatting/wrapping rules.
-	if cfg.IsRuleEnabled(config.RuleHardcodedTextConst) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runHardcodedTextConstRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// CAL014 needs the complete set of globals after CAL004 and CAL006.
-	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runTextConstSuffixRuleMode(obj, cfg, ws, fscope, lineMap, false)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 4b: CAL002 (unused-global-var) & CAL003 (unused-param).
-	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runUnusedGlobalVarRule(obj, cfg)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if cfg.IsRuleEnabled(config.RuleUnusedParam) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runUnusedParamRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 5: CAL010 (local-var-suffix) & CAL011 (param-suffix).
-	if cfg.IsRuleEnabled(config.RuleLocalVarSuffix) || cfg.IsRuleEnabled(config.RuleParamSuffix) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runSuffixRules(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runTempPrefixRuleMode(obj, cfg, ws, fscope, false)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 5c: CAL015 (local-var-order) — after CAL001/CAL004/CAL010/CAL013.
-	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
-		autoFix := cfg.AutoFixEnabled(config.RuleLocalVarOrder)
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runLocalVarOrderRule(obj, cfg, fscope, autoFix)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 6: CAL012 (identifier-casing).
-	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runIdentifierCasingRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 7: CAL020 (call-parens) & CAL021 (redundant-parens).
-	if cfg.IsRuleEnabled(config.RuleCallParens) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runCallParensRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	if cfg.IsRuleEnabled(config.RuleRedundantParens) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runRedundantParensRule(obj, cfg, fscope)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Reuse tokenized bodies across no-op passes. A successful edit
-	// invalidates cachedObj and the corresponding offsets and bindings.
-	var analyzed *objectfile.ObjectFile
-	var bodies recordBodyCache
-	bodyPass := func(fn func(*recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic)) error {
-		return runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			if analyzed != obj {
-				analyzed, bodies = obj, analyzeRecordBodies(obj, ws, fscope)
-			}
-			return bodies.apply(fn)
-		})
-	}
-	for _, rule := range []struct {
-		code string
-		run  func(*recordBodyAnalysis, bool) ([]objectfile.SpanEdit, []Diagnostic)
-	}{
-		{config.RuleRunTrigger, fixRunTrigger},
-		{config.RuleStrSubstNo, fixStrSubstNo},
-		{config.RuleFieldCaption, fixMessageCaptions},
-		{config.RuleObjectID, fixObjectIDs},
-	} {
-		if !cfg.IsRuleEnabled(rule.code) {
-			continue
-		}
-		fix := cfg.AutoFixEnabled(rule.code)
-		if err := bodyPass(func(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
-			return rule.run(b, fix)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
-		if err := bodyPass(func(b *recordBodyAnalysis) ([]objectfile.SpanEdit, []Diagnostic) {
-			return calcDateBody(b, cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas, false)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 10 still reports comparisons that were not safe to replace.
-	if cfg.AutoFixEnabled(config.RuleRecordAccess) {
-		if err := bodyPass(fixCountComparisons); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 8: CAL035 (commented-code, task 6.3), CAL033 (keyword-casing),
-	//         CAL034 (blank-lines-and-semicolons, incl. empty-CASE cleanup),
-	//         CAL032 (spacing), CAL031 (begin-placement), CAL030 (indentation).
-	if cfg.IsRuleEnabled(config.RuleCommentedCode) ||
-		cfg.IsRuleEnabled(config.RuleKeywordCasing) ||
-		cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) ||
-		cfg.IsRuleEnabled(config.RuleSpacing) ||
-		cfg.IsRuleEnabled(config.RuleBeginPlacement) ||
-		cfg.IsRuleEnabled(config.RuleIndentation) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			edits, diags := runFormatRules(obj, cfg, ws, fscope)
-			if opts.SeparateProcedures && cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
-				edits = appendProcedureSeparators(edits, obj, fscope)
-			}
-			return edits, diags
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 9: task 6.2 + bugs #3 task 7 - remove empty triggers (FIELDS/PROPERTIES/ELEMENTS)
-	// that were empty initially or became empty after CAL001 / CAL035 / CAL034 empty-CASE
-	// cleanup (OnLookup and Codeunit OnRun are kept), warn on comment-only triggers, and
-	// remove unreferenced empty LOCAL procedures (cascading) while warning on kept empty
-	// procedures.
-	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		removedLocalProcs := false
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			edits, diags, removed := runEmptyTriggersAndProcsRule(obj, cfg, fscope)
-			removedLocalProcs = removed
-			return edits, diags
-		}); err != nil {
-			return nil, err
-		}
-		// Strict idempotency: a deleted LOCAL PROCEDURE may orphan a global
-		// variable used only by it - re-run CAL002 so the first Process call
-		// already produces the final text.
-		if removedLocalProcs && cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
-			if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-				return runUnusedGlobalVarRule(obj, cfg)
-			}); err != nil {
-				return nil, err
-			}
-		}
-	}
-
-	// Pass 9b: CAL055 (event-signature) - auto-fix non-LOCAL [EventSubscriber]
-	// procedures (AL AA0207) and report non-VAR handled flags on event
-	// publishers (AL LC0073, warning-only). Runs after line-shifting passes so
-	// diagnostic line numbers match the final output, and before Pass 10 so
-	// final read-only checks (overlong lines, CAL057) see the updated header.
-	if cfg.IsRuleEnabled(config.RuleEventSignature) {
-		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runEventSignatureRule(obj, cfg, fscope, lineMap)
-		}); err != nil {
-			return nil, err
-		}
-	}
-
-	// Pass 10: final read-only checks on the fully transformed file so warnings
-	// report exact 1-based line numbers of the output. A single finalObj parse
-	// is shared by all enabled Pass 10 checks.
-	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
-	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
-	calcDateCheck := cfg.IsRuleEnabled(config.RuleCalcDateFormula)
-	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
-	setRangeCheck := cfg.IsRuleEnabled(config.RuleSetRangeFilter)
-	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
-	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
-	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
-	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
-	stringTruncationCheck := cfg.IsRuleEnabled(config.RuleStringTruncation)
-	calcFieldsCheck := cfg.IsRuleEnabled(config.RuleCalcFieldsTarget)
-	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
-	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
-	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
-	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
-	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
-	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
-	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
-	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
-	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	eventContractCheck := cfg.IsRuleEnabled(config.RuleEventContract)
-	unresolvedIdentCheck := cfg.IsRuleEnabled(config.RuleUnresolvedIdent)
-	callSignatureCheck := cfg.IsRuleEnabled(config.RuleCallSignature)
-	typeMismatchCheck := cfg.IsRuleEnabled(config.RuleTypeMismatch)
-	declIntegrityCheck := cfg.IsRuleEnabled(config.RuleDeclIntegrity)
-	metadataRefsCheck := cfg.IsRuleEnabled(config.RuleMetadataRefs)
-	syntaxErrorsCheck := cfg.IsRuleEnabled(config.RuleSyntaxErrors)
-	semanticChecks := unresolvedIdentCheck || callSignatureCheck || typeMismatchCheck
-	precompileChecks := eventContractCheck || semanticChecks || declIntegrityCheck || metadataRefsCheck || syntaxErrorsCheck
-	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if precompileChecks || emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
-		finalObj, err := getObj()
-		if err != nil {
-			return nil, err
-		}
-		pass10Start := len(allDiags)
-		var recordBodies recordBodyCache
-		if recordChecks {
-			if analyzed == finalObj {
-				recordBodies = bodies
-			} else {
-				recordBodies = analyzeRecordBodies(finalObj, ws, fscope)
-			}
-		}
-		var semModel *semantic.Model
-		ensureSemantic := func() *semantic.Model {
-			if semModel == nil {
-				semModel = semantic.Bind(finalObj, ws)
-			}
-			return semModel
-		}
-		if overlongCheck {
-			allDiags = append(allDiags, runOverlongLineCheck(finalObj, cfg, fscope)...)
-		}
-		if placeholderCheck {
-			allDiags = append(allDiags, runStringPlaceholderCheck(finalObj, cfg, fscope)...)
-		}
-		if calcDateCheck {
-			allDiags = append(allDiags, recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
-				_, ds := calcDateBody(b, nil, false)
-				return ds
-			})...)
-		}
-		if recordAccessCheck {
-			allDiags = append(allDiags, recordBodies.check(checkRecordAccessUnit)...)
-		}
-		if setRangeCheck {
-			allDiags = append(allDiags, runSetRangeFilterCheck(finalObj, cfg, fscope)...)
-		}
-		if optionCaptionCheck {
-			allDiags = append(allDiags, runOptionCaptionCountCheck(finalObj, fscope)...)
-		}
-		if commitCommentCheck {
-			allDiags = append(allDiags, runCommitCommentCheck(finalObj, cfg, fscope)...)
-		}
-		if unusedLocalProcCheck {
-			allDiags = append(allDiags, runUnusedLocalProcRule(finalObj, cfg, fscope)...)
-		}
-		if unreachableCheck {
-			allDiags = append(allDiags, runUnreachableCodeCheck(finalObj, cfg, fscope)...)
-		}
-		if stringTruncationCheck {
-			allDiags = append(allDiags, recordBodies.check(cal059CheckBody)...)
-		}
-		if calcFieldsCheck {
-			allDiags = append(allDiags, recordBodies.check(cal060CheckBody)...)
-		}
-		if transferFieldsCheck {
-			allDiags = append(allDiags, recordBodies.check(checkTransferFieldsInBody)...)
-		}
-		if flowFilterCheck {
-			allDiags = append(allDiags, recordBodies.check(checkFlowFilterAssignBody)...)
-		}
-		if recordGetArgsCheck {
-			allDiags = append(allDiags, recordBodies.check(checkRecordGetArgsInBody)...)
-		}
-		if filterMaskCheck {
-			allDiags = append(allDiags, recordBodies.check(checkFilterMask)...)
-		}
-		if relationCheck {
-			allDiags = append(allDiags, runRelationLengthCheck(finalObj, cfg, ws, fscope)...)
-		}
-		if flowFieldCheck {
-			allDiags = append(allDiags, recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
-				return checkFlowFieldAssignBody(u, cfg)
-			})...)
-		}
-		if tempTriggerCheck {
-			allDiags = append(allDiags, recordBodies.check(checkTempTrigger)...)
-		}
-		if isHandledResetCheck {
-			allDiags = append(allDiags, runIsHandledResetCheck(finalObj, cfg, fscope)...)
-		}
-		if emptyActionCheck {
-			allDiags = append(allDiags, checkPageActions(finalObj, fscope, lineMap)...)
-		}
-		if eventContractCheck {
-			allDiags = append(allDiags, runEventContractCheck(finalObj, ws, fscope)...)
-		}
-		if unresolvedIdentCheck {
-			allDiags = append(allDiags, runUnresolvedIdentCheck(ensureSemantic(), finalObj, ws, fscope)...)
-		}
-		if callSignatureCheck {
-			allDiags = append(allDiags, runCallSignatureCheck(ensureSemantic(), finalObj, ws, fscope)...)
-		}
-		if typeMismatchCheck {
-			allDiags = append(allDiags, runTypeMismatchCheck(ensureSemantic(), finalObj, ws, fscope)...)
-		}
-		if declIntegrityCheck {
-			allDiags = append(allDiags, runDeclIntegrityCheck(finalObj, cfg, fscope)...)
-		}
-		if metadataRefsCheck {
-			allDiags = append(allDiags, runMetadataRefsCheck(finalObj, ws, fscope)...)
-		}
-		if syntaxErrorsCheck {
-			syntaxInput := current
-			if len(rdlTail) > 0 {
-				combined := make([]byte, len(current)+len(rdlTail))
-				copy(combined, current)
-				copy(combined[len(current):], rdlTail)
-				syntaxInput = combined
-			}
-			allDiags = append(allDiags, runSyntaxCheck(nil, syntaxInput, fscope)...)
-		}
-		mapDiags(allDiags[pass10Start:])
-	}
-
-	// Reattach excluded RDLDATA / WORDLAYOUT tail untouched.
-	out := current
-	if len(rdlTail) > 0 {
-		if bytes.Equal(current, head) {
-			out = input
-		} else {
-			combined := make([]byte, len(current)+len(rdlTail))
-			copy(combined, current)
-			copy(combined[len(current):], rdlTail)
-			out = combined
-		}
-	}
-
-	// Ensure UTF-8 without BOM and optional line ending preference.
-	if bytes.HasPrefix(out, []byte{0xEF, 0xBB, 0xBF}) {
-		out = out[3:]
-	}
-	switch strings.ToLower(cfg.LineEnding) {
-	case "crlf":
-		out = []byte(strings.ReplaceAll(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n", "\r\n"))
-	case "lf":
-		out = []byte(strings.ReplaceAll(string(out), "\r\n", "\n"))
-	}
-
-	return &Result{
-		Output:      out,
-		Changed:     !bytes.Equal(input, out),
-		Diagnostics: allDiags,
-	}, nil
+	return ctx.finishFix(), nil
 }
 
 // attachDiagnosticFix marks d as an analysis finding (Fixed=false, because no
@@ -1132,13 +697,13 @@ func configWithoutRule(cfg *config.Config, code string) *config.Config {
 // remapping layers are created. Result.Output is the original input and
 // Result.Changed is false; supported rules attach structured Fixes expressed in
 // original-input byte coordinates (including UTF-8 BOM when present).
-func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
-	return processAnalyzeFileWith(input, cfg, ws, fscope, renum, nil)
+func processAnalyzeFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, prof *PipelineProfile) (*Result, error) {
+	return processAnalyzeFileWith(input, cfg, ws, fscope, renum, nil, prof)
 }
 
 // processAnalyzeFileWith is processAnalyzeFile that reuses cur in place of a
 // fresh parse when reusableCurrentObject accepts it.
-func processAnalyzeFileWith(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cur *objectfile.ObjectFile) (*Result, error) {
+func processAnalyzeFileWith(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cur *objectfile.ObjectFile, prof *PipelineProfile) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Default()
 	}
@@ -1152,345 +717,50 @@ func processAnalyzeFileWith(input []byte, cfg *config.Config, ws *objectfile.Wor
 	head, _ := objectfile.SplitRawLayoutTail(input)
 	obj := reusableCurrentObject(cur, head)
 	if obj == nil {
+		var start time.Time
+		if prof != nil {
+			start = time.Now()
+		}
 		parsed, err := objectfile.Parse(head)
 		if err != nil {
 			return nil, err
 		}
+		if prof != nil {
+			prof.InitialParse = time.Since(start)
+		}
 		obj = parsed
 	}
-	return processAnalyzeParsed(input, obj, bomLen, cfg, ws, fscope, renum)
+	return processAnalyzeParsedWithProfile(input, obj, bomLen, cfg, ws, fscope, renum, prof)
 }
 
 // processAnalyzeParsed runs the ModeAnalyze pipeline on an already parsed
 // ObjectFile. The incremental analyze cache reuses this entry point with a
 // masked ObjectFile so unchanged units are not analyzed.
 func processAnalyzeParsed(input []byte, obj *objectfile.ObjectFile, bomLen int, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action) (*Result, error) {
-	var allDiags []Diagnostic
-	appendDiags := func(ds []Diagnostic) {
-		for i := range ds {
-			d := ds[i]
-			d.Fixed = false
-			if d.OriginalLine == 0 && d.Line > 0 {
-				d.OriginalLine = d.Line
-			}
-			if meta, ok := config.LookupRuleMeta(d.Rule); !ok || !meta.Fixable {
-				d.Fixes = nil
-			}
-			if meta, ok := config.LookupRuleMeta(d.Rule); !ok || meta.Category == config.CategoryFormat {
-				d.Fixes = nil
-			}
-			if d.Start >= 0 && d.End >= d.Start {
-				d.Start += bomLen
-				d.End += bomLen
-			} else {
-				d.Start, d.End = -1, -1
-			}
-			for fi := range d.Fixes {
-				fx := &d.Fixes[fi]
-				for ei := range fx.Edits {
-					ed := &fx.Edits[ei]
-					if ed.Start >= 0 && ed.End >= ed.Start {
-						ed.Start += bomLen
-						ed.End += bomLen
-					}
-				}
-			}
-			allDiags = append(allDiags, d)
-		}
-	}
-	collect := func(ds []Diagnostic) { appendDiags(ds) }
+	return processAnalyzeParsedWithProfile(input, obj, bomLen, cfg, ws, fscope, renum, nil)
+}
 
-	// Pass 0: CAL040 (numeric-id-uniqueness), read-only.
-	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
-		_, d := runCAL040Rule(obj, cfg, fscope, renum)
-		collect(d)
+// processAnalyzeParsedWithProfile runs the ModeAnalyze pipeline on an already
+// parsed ObjectFile through the declarative pass table.
+func processAnalyzeParsedWithProfile(input []byte, obj *objectfile.ObjectFile, bomLen int, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, prof *PipelineProfile) (*Result, error) {
+	ctx := &passContext{
+		mode:    ModeAnalyze,
+		cfg:     cfg,
+		ws:      ws,
+		fscope:  fscope,
+		renum:   renum,
+		input:   input,
+		bomLen:  bomLen,
+		obj:     obj,
+		profile: prof,
 	}
-	// Pass 0b: CAL041 (duplicate-name uniqueness), read-only.
-	if cfg.IsRuleEnabled(config.RuleDuplicateName) {
-		_, d := runDuplicateNameRule(obj, cfg, fscope)
-		collect(d)
+	if err := runPipelinePasses(ctx); err != nil {
+		return nil, err
 	}
-	// Pass 1: CAL005 (no-with). In ModeAnalyze the buffer is not rewritten, so
-	// its diagnostics are reported against the original text and the remaining
-	// rules analyze the same immutable buffer.
-	if cfg.IsRuleEnabled(config.RuleNoWith) {
-		_, d := runNoWithRule(obj, cfg, ws, fscope)
-		collect(d)
-	}
-	uses := semantic.NewVariableUses(obj)
-	// Pass 2: CAL001 (unused local variables).
-	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		collect(runUnusedLocalVarRuleAnalyze(obj, uses, fscope))
-	}
-	// Pass 3: CAL004 (local TextConst promotion).
-	if cfg.IsRuleEnabled(config.RuleLocalTextConst) {
-		_, d := runLocalTextConstRule(obj, cfg, fscope)
-		collect(d)
-	}
-	// Pass 4: CAL006 (hardcoded TextConst).
-	if cfg.IsRuleEnabled(config.RuleHardcodedTextConst) {
-		_, d := runHardcodedTextConstRule(obj, cfg, fscope)
-		collect(d)
-	}
-	if cfg.IsRuleEnabled(config.RuleTextConstSuffix) {
-		_, d := runTextConstSuffixRuleMode(obj, cfg, ws, fscope, nil, true)
-		collect(d)
-	}
-	// Pass 4b: CAL002 (unused global variables) & CAL003 (unused parameters).
-	if cfg.IsRuleEnabled(config.RuleUnusedGlobalVar) {
-		collect(runUnusedGlobalVarRuleAnalyze(obj, uses))
-	}
-	if cfg.IsRuleEnabled(config.RuleUnusedParam) {
-		_, d := runUnusedParamRule(obj, cfg, fscope)
-		collect(d)
-	}
-	// Pass 5: CAL010 / CAL011 suffix rules.
-	if cfg.IsRuleEnabled(config.RuleLocalVarSuffix) || cfg.IsRuleEnabled(config.RuleParamSuffix) {
-		_, d := runSuffixRules(obj, cfg, fscope)
-		collect(d)
-	}
-	// Pass 5b: CAL013 temporary record prefix.
-	if cfg.IsRuleEnabled(config.RuleTempPrefix) {
-		collect(runTempPrefixRuleAnalyze(obj, cfg, ws, fscope))
-	}
-	// Pass 5c: CAL015 local VAR declaration order.
-	if cfg.IsRuleEnabled(config.RuleLocalVarOrder) {
-		collect(runLocalVarOrderRuleAnalyze(obj, cfg, fscope))
-	}
-	// Pass 6: CAL012 identifier casing.
-	if cfg.IsRuleEnabled(config.RuleIdentifierCasing) {
-		collect(runIdentifierCasingRuleAnalyze(obj, cfg, fscope))
-	}
-	// Pass 7: CAL020 call parens & CAL021 redundant parens.
-	if cfg.IsRuleEnabled(config.RuleCallParens) {
-		collect(runCallParensRuleAnalyze(obj, cfg, fscope))
-	}
-	if cfg.IsRuleEnabled(config.RuleRedundantParens) {
-		collect(runRedundantParensRuleAnalyze(obj, cfg, fscope))
-	}
-
-	var bodies recordBodyCache
-	bodiesReady := false
-	ensureBodies := func() recordBodyCache {
-		if !bodiesReady {
-			bodies = analyzeRecordBodies(obj, ws, fscope)
-			bodiesReady = true
-		}
-		return bodies
-	}
-	// Pass 8 / body rules: CAL022, CAL023, CAL024.
-	for _, rule := range []struct {
-		code string
-		run  func(*recordBodyAnalysis, bool) []Diagnostic
-	}{
-		{config.RuleRunTrigger, fixRunTriggerAnalyze},
-		{config.RuleStrSubstNo, fixStrSubstNoAnalyze},
-		{config.RuleFieldCaption, fixMessageCaptionsAnalyze},
-		{config.RuleObjectID, fixObjectIDsAnalyze},
-	} {
-		if !cfg.IsRuleEnabled(rule.code) {
-			continue
-		}
-		fix := cfg.AutoFixEnabled(rule.code)
-		bs := ensureBodies()
-		var ds []Diagnostic
-		for i := range bs {
-			ds = append(ds, rule.run(&bs[i], fix)...)
-		}
-		collect(ds)
-	}
-
-	// CAL052 opt-in autofix: only when AutoFixEnabled(CAL052) is true. The
-	// rewritten COUNT comparisons are reported with a Fix; the read-only
-	// checkRecordAccessUnit pass below reports only the remaining findings.
-	var cal052FixedSpans [][2]int
-	if cfg.IsRuleEnabled(config.RuleRecordAccess) && cfg.AutoFixEnabled(config.RuleRecordAccess) {
-		bs := ensureBodies()
-		var ds []Diagnostic
-		for i := range bs {
-			d, spans := fixCountComparisonsAnalyze(&bs[i])
-			ds = append(ds, d...)
-			cal052FixedSpans = append(cal052FixedSpans, spans...)
-		}
-		collect(ds)
-	}
-
-	// CAL035 (commented-code, CategoryCleanup) read-only analysis on the
-	// original bodies, with structured Fixes.
-	if cfg.IsRuleEnabled(config.RuleCommentedCode) {
-		collect(runCommentedCodeAnalyze(obj, cfg, fscope))
-	}
-
-	// Format rules (CAL030-CAL034, CategoryFormat) run read-only and never
-	// produce Fixes in ModeAnalyze (formatting belongs to the E4.3 LSP path).
-	formatOnly := cfg.IsRuleEnabled(config.RuleKeywordCasing) ||
-		cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) ||
-		cfg.IsRuleEnabled(config.RuleSpacing) ||
-		cfg.IsRuleEnabled(config.RuleBeginPlacement) ||
-		cfg.IsRuleEnabled(config.RuleIndentation)
-	if formatOnly {
-		fmtCfg := cfg
-		if cfg.IsRuleEnabled(config.RuleCommentedCode) {
-			fmtCfg = configWithoutRule(cfg, config.RuleCommentedCode)
-		}
-		_, d := runFormatRules(obj, fmtCfg, ws, fscope)
-		collect(d)
-	}
-
-	// Pass 9: CAL001 empty trigger / proc cleanup diagnostics on the original
-	// buffer (no cascading mutation in ModeAnalyze).
-	if cfg.IsRuleEnabled(config.RuleUnusedLocalVar) {
-		collect(runEmptyTriggersAndProcsRuleAnalyze(obj, cfg, fscope))
-	}
-
-	// Pass 9b: CAL055 event signatures.
-	if cfg.IsRuleEnabled(config.RuleEventSignature) {
-		collect(runEventSignatureRuleAnalyze(obj, cfg, fscope, nil))
-	}
-
-	// Pass 10: final read-only checks on the immutable ObjectFile.
-	overlongCheck := cfg.IsRuleEnabled(config.RuleIndentation) && cfg.MaxLineLengthValue() > 0
-	placeholderCheck := cfg.IsRuleEnabled(config.RuleStringPlaceholders)
-	calcDateCheck := cfg.IsRuleEnabled(config.RuleCalcDateFormula)
-	recordAccessCheck := cfg.IsRuleEnabled(config.RuleRecordAccess)
-	setRangeCheck := cfg.IsRuleEnabled(config.RuleSetRangeFilter)
-	optionCaptionCheck := cfg.IsRuleEnabled(config.RuleOptionCaptionCount)
-	commitCommentCheck := cfg.IsRuleEnabled(config.RuleCommitComment)
-	unusedLocalProcCheck := cfg.IsRuleEnabled(config.RuleUnusedLocalProc)
-	unreachableCheck := cfg.IsRuleEnabled(config.RuleUnreachableCode)
-	stringTruncationCheck := cfg.IsRuleEnabled(config.RuleStringTruncation)
-	calcFieldsCheck := cfg.IsRuleEnabled(config.RuleCalcFieldsTarget)
-	transferFieldsCheck := cfg.IsRuleEnabled(config.RuleTransferFields)
-	flowFilterCheck := cfg.IsRuleEnabled(config.RuleFlowFilterAssign)
-	recordGetArgsCheck := cfg.IsRuleEnabled(config.RuleRecordGetArgs)
-	filterMaskCheck := cfg.IsRuleEnabled(config.RuleFilterMask)
-	relationCheck := cfg.IsRuleEnabled(config.RuleRelationLength)
-	flowFieldCheck := cfg.IsRuleEnabled(config.RuleFlowFieldAssign)
-	tempTriggerCheck := cfg.IsRuleEnabled(config.RuleTempTrigger)
-	emptyActionCheck := cfg.IsRuleEnabled(config.RuleEmptyAction)
-	isHandledResetCheck := cfg.IsRuleEnabled(config.RuleIsHandledReset)
-	eventContractCheck := cfg.IsRuleEnabled(config.RuleEventContract)
-	unresolvedIdentCheck := cfg.IsRuleEnabled(config.RuleUnresolvedIdent)
-	callSignatureCheck := cfg.IsRuleEnabled(config.RuleCallSignature)
-	typeMismatchCheck := cfg.IsRuleEnabled(config.RuleTypeMismatch)
-	declIntegrityCheck := cfg.IsRuleEnabled(config.RuleDeclIntegrity)
-	metadataRefsCheck := cfg.IsRuleEnabled(config.RuleMetadataRefs)
-	syntaxErrorsCheck := cfg.IsRuleEnabled(config.RuleSyntaxErrors)
-	semanticChecks := unresolvedIdentCheck || callSignatureCheck || typeMismatchCheck
-	precompileChecks := eventContractCheck || semanticChecks || declIntegrityCheck || metadataRefsCheck || syntaxErrorsCheck
-	recordChecks := calcDateCheck || filterMaskCheck || flowFieldCheck || tempTriggerCheck || recordAccessCheck || stringTruncationCheck || calcFieldsCheck || transferFieldsCheck || flowFilterCheck || recordGetArgsCheck
-	if precompileChecks || emptyActionCheck || relationCheck || isHandledResetCheck || overlongCheck || placeholderCheck || recordChecks || setRangeCheck || optionCaptionCheck || commitCommentCheck || unusedLocalProcCheck || unreachableCheck {
-		var recordBodies recordBodyCache
-		if recordChecks {
-			recordBodies = ensureBodies()
-		}
-		var semModel *semantic.Model
-		ensureSemantic := func() *semantic.Model {
-			if semModel == nil {
-				semModel = semantic.Bind(obj, ws)
-			}
-			return semModel
-		}
-		if overlongCheck {
-			collect(runOverlongLineCheck(obj, cfg, fscope))
-		}
-		if placeholderCheck {
-			collect(runStringPlaceholderCheck(obj, cfg, fscope))
-		}
-		if calcDateCheck {
-			var verified []string
-			if cfg.AutoFixEnabled(config.RuleCalcDateFormula) {
-				verified = cfg.Rules[config.RuleCalcDateFormula].VerifiedFormulas
-			}
-			collect(recordBodies.check(func(b *recordBodyAnalysis) []Diagnostic {
-				_, ds := calcDateBody(b, verified, true)
-				return ds
-			}))
-		}
-		if recordAccessCheck {
-			ds := recordBodies.check(checkRecordAccessUnit)
-			if cfg.AutoFixEnabled(config.RuleRecordAccess) && len(cal052FixedSpans) > 0 {
-				ds = filterCoveredCAL052CountDiags(ds, cal052FixedSpans)
-			}
-			collect(ds)
-		}
-		if setRangeCheck {
-			collect(runSetRangeFilterCheck(obj, cfg, fscope))
-		}
-		if optionCaptionCheck {
-			collect(runOptionCaptionCountCheck(obj, fscope))
-		}
-		if commitCommentCheck {
-			collect(runCommitCommentCheck(obj, cfg, fscope))
-		}
-		if unusedLocalProcCheck {
-			collect(runUnusedLocalProcRule(obj, cfg, fscope))
-		}
-		if unreachableCheck {
-			collect(runUnreachableCodeCheck(obj, cfg, fscope))
-		}
-		if stringTruncationCheck {
-			collect(recordBodies.check(cal059CheckBody))
-		}
-		if calcFieldsCheck {
-			collect(recordBodies.check(cal060CheckBody))
-		}
-		if transferFieldsCheck {
-			collect(recordBodies.check(checkTransferFieldsInBody))
-		}
-		if flowFilterCheck {
-			collect(recordBodies.check(checkFlowFilterAssignBody))
-		}
-		if recordGetArgsCheck {
-			collect(recordBodies.check(checkRecordGetArgsInBody))
-		}
-		if filterMaskCheck {
-			collect(recordBodies.check(checkFilterMask))
-		}
-		if relationCheck {
-			collect(runRelationLengthCheck(obj, cfg, ws, fscope))
-		}
-		if flowFieldCheck {
-			collect(recordBodies.check(func(u *recordBodyAnalysis) []Diagnostic {
-				return checkFlowFieldAssignBody(u, cfg)
-			}))
-		}
-		if tempTriggerCheck {
-			collect(recordBodies.check(checkTempTrigger))
-		}
-		if isHandledResetCheck {
-			collect(runIsHandledResetCheck(obj, cfg, fscope))
-		}
-		if emptyActionCheck {
-			collect(runEmptyActionCheck(obj, fscope))
-		}
-		if eventContractCheck {
-			collect(runEventContractCheck(obj, ws, fscope))
-		}
-		if unresolvedIdentCheck {
-			collect(runUnresolvedIdentCheck(ensureSemantic(), obj, ws, fscope))
-		}
-		if callSignatureCheck {
-			collect(runCallSignatureCheck(ensureSemantic(), obj, ws, fscope))
-		}
-		if typeMismatchCheck {
-			collect(runTypeMismatchCheck(ensureSemantic(), obj, ws, fscope))
-		}
-		if declIntegrityCheck {
-			collect(runDeclIntegrityCheck(obj, cfg, fscope))
-		}
-		if metadataRefsCheck {
-			collect(runMetadataRefsCheck(obj, ws, fscope))
-		}
-		if syntaxErrorsCheck {
-			collect(runSyntaxCheck(nil, input, fscope))
-		}
-	}
-
 	return &Result{
 		Output:      input,
 		Changed:     false,
-		Diagnostics: allDiags,
+		Diagnostics: ctx.allDiags,
 	}, nil
 }
 

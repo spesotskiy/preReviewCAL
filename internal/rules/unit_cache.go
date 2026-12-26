@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"prereviewcal/internal/cal"
 	"prereviewcal/internal/config"
@@ -428,9 +429,9 @@ func analyzeConfigHash(cfg *config.Config) [32]byte {
 // processAnalyzeFileCached runs ModeAnalyze with the incremental per-unit
 // cache. Cold or incompatible documents run the full analysis and refresh the
 // cache; body-only single/multi-unit edits reuse every unchanged unit.
-func processAnalyzeFileCached(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cache *AnalyzeCache, schemaVersion uint64) (*Result, error) {
+func processAnalyzeFileCached(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cache *AnalyzeCache, schemaVersion uint64, prof *PipelineProfile) (*Result, error) {
 	if cache == nil {
-		return processAnalyzeFile(input, cfg, ws, fscope, renum)
+		return processAnalyzeFile(input, cfg, ws, fscope, renum, prof)
 	}
 	if cfg == nil {
 		cfg = config.Default()
@@ -446,16 +447,23 @@ func processAnalyzeFileCached(input []byte, cfg *config.Config, ws *objectfile.W
 	if fscope.HasDiff() {
 		cache.lastFastPath = FastPathInfo{}
 		cache.stats.FullAnalyses++
-		return processAnalyzeFile(input, cfg, ws, fscope, renum)
+		return processAnalyzeFile(input, cfg, ws, fscope, renum, prof)
 	}
 
 	cfgHash := analyzeConfigHash(cfg)
+	var parseStart time.Time
+	if prof != nil {
+		parseStart = time.Now()
+	}
 	np, err := parseAnalyzeInput(input)
 	if err != nil {
 		// Never poison the cache with an unparseable buffer.
 		cache.invalidateLocked()
 		cache.stats.FullAnalyses++
 		return nil, err
+	}
+	if prof != nil {
+		prof.InitialParse = time.Since(parseStart)
 	}
 	meta := buildUnitMeta(np.obj, np.cs)
 
@@ -467,13 +475,16 @@ func processAnalyzeFileCached(input []byte, cfg *config.Config, ws *objectfile.W
 		cache.skeletonHash == meta.skeletonHash {
 		if res, changedCount, ok := cache.tryFastPathLocked(input, np, &meta, cfg, ws, renum); ok {
 			cache.commitFastPathLocked(input, np, &meta, cfgHash, schemaVersion, ws, res, changedCount)
+			if prof != nil {
+				fillAnalyzeCacheFastPathProfile(prof, cfg, len(cache.units)-changedCount, changedCount, res.Diagnostics)
+			}
 			return res, nil
 		}
 	}
 
 	// Cold / invalidated analysis.
 	cache.stats.FullAnalyses++
-	res, err := processAnalyzeParsed(input, np.obj, np.bomLen, cfg, ws, fscope, renum)
+	res, err := processAnalyzeParsedWithProfile(input, np.obj, np.bomLen, cfg, ws, fscope, renum, prof)
 	cache.lastFastPath = FastPathInfo{}
 	if err != nil {
 		cache.invalidateLocked()
@@ -711,11 +722,11 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 		cal074 = computeEmptyActionAnalyze(np.obj, np.bomLen)
 	}
 
-	const groupCount = 51
+	groupCount := diagGroupCount
 	oldTriggerCount := countTriggerUnits(oldUnits)
 	newTriggerCount := countTriggerUnits(newUnits)
-	var oldByRank [groupCount][]placedDiag
-	var oldCounts [groupCount]int
+	oldByRank := make([][]placedDiag, groupCount)
+	oldCounts := make([]int, groupCount)
 	for _, od := range c.diags {
 		r := diagGroupRank(od)
 		if r < 0 || r >= groupCount {
@@ -744,7 +755,7 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 		key := diagSortKey(rank, unitIdx, oldTriggerCount)
 		oldByRank[rank] = append(oldByRank[rank], placedDiag{d: mapped, key: key})
 	}
-	var newByRank [groupCount][]placedDiag
+	newByRank := make([][]placedDiag, groupCount)
 	for _, sd := range synDiags {
 		rank := diagGroupRank(sd)
 		if rank < 0 || rank >= groupCount {
@@ -757,11 +768,9 @@ func (c *AnalyzeCache) tryFastPathLocked(input []byte, np *parsedAnalyzeInput, n
 		key := diagSortKey(rank, unitIdx, newTriggerCount)
 		newByRank[rank] = append(newByRank[rank], placedDiag{d: sd, key: key})
 	}
-	const (
-		rankUnusedGlobal    = 7
-		rankUnusedLocalProc = 31
-		rankEmptyAction     = 43
-	)
+	rankUnusedGlobal := diagRankUnusedGlobal
+	rankUnusedLocalProc := diagRankUnusedLocalProc
+	rankEmptyAction := diagRankEmptyAction
 	// Replace object rule groups.
 	oldByRank[rankUnusedGlobal] = nil
 	oldByRank[rankUnusedLocalProc] = nil
@@ -856,141 +865,10 @@ func diagSortKey(rank, unitIdx, triggerCount int) int {
 	if unitIdx >= 0 {
 		return 2 * unitIdx
 	}
-	if rank == 21 { // format group emits the global VAR diagnostic after triggers and before procedures
+	if rank == diagRankFormat { // format group emits the global VAR diagnostic after triggers and before procedures
 		return 2*triggerCount - 1
 	}
 	return -1
-}
-
-func diagGroupRank(d Diagnostic) int {
-	switch d.Rule {
-	case config.RuleNumericIDUniqueness:
-		return 0
-	case config.RuleDuplicateName:
-		return 1
-	case config.RuleNoWith:
-		return 2
-	case config.RuleUnusedLocalVar:
-		if d.MessageKey == i18n.MsgCAL001UnusedVarRemoved {
-			return 3
-		}
-		return 22
-	case config.RuleLocalTextConst:
-		return 4
-	case config.RuleHardcodedTextConst:
-		return 5
-	case config.RuleTextConstSuffix:
-		return 6
-	case config.RuleUnusedGlobalVar:
-		return 7
-	case config.RuleUnusedParam:
-		return 8
-	case config.RuleLocalVarSuffix, config.RuleParamSuffix:
-		return 9
-	case config.RuleTempPrefix:
-		return 10
-	case config.RuleLocalVarOrder:
-		return 11
-	case config.RuleIdentifierCasing:
-		return 12
-	case config.RuleCallParens:
-		return 13
-	case config.RuleRedundantParens:
-		return 14
-	case config.RuleRunTrigger:
-		return 15
-	case config.RuleStrSubstNo:
-		return 16
-	case config.RuleFieldCaption:
-		return 17
-	case config.RuleObjectID:
-		return 18
-	case config.RuleRecordAccess:
-		if d.MessageKey == i18n.MsgCAL052CountFixed {
-			return 19
-		}
-		return 27
-	case config.RuleCommentedCode:
-		return 20
-	case config.RuleIndentation, config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing, config.RuleBlankLinesAndSemicols:
-		if d.Rule == config.RuleIndentation && d.MessageKey == i18n.MsgCAL030LineExceedsLimit {
-			return 24
-		}
-		return 21
-	case config.RuleEventSignature:
-		return 23
-	case config.RuleStringPlaceholders:
-		return 25
-	case config.RuleCalcDateFormula:
-		return 26
-	case config.RuleSetRangeFilter:
-		return 28
-	case config.RuleOptionCaptionCount:
-		return 29
-	case config.RuleCommitComment:
-		return 30
-	case config.RuleUnusedLocalProc:
-		return 31
-	case config.RuleUnreachableCode:
-		return 32
-	case config.RuleStringTruncation:
-		return 33
-	case config.RuleCalcFieldsTarget:
-		return 34
-	case config.RuleTransferFields:
-		return 35
-	case config.RuleFlowFilterAssign:
-		return 36
-	case config.RuleRecordGetArgs:
-		return 37
-	case config.RuleFilterMask:
-		return 38
-	case config.RuleRelationLength:
-		return 39
-	case config.RuleFlowFieldAssign:
-		return 40
-	case config.RuleTempTrigger:
-		return 41
-	case config.RuleIsHandledReset:
-		return 42
-	case config.RuleEmptyAction:
-		return 43
-	case config.RuleEventContract:
-		return 44
-	case config.RuleUnresolvedIdent:
-		return 45
-	case config.RuleCallSignature:
-		return 46
-	case config.RuleTypeMismatch:
-		return 47
-	case config.RuleDeclIntegrity:
-		return 48
-	case config.RuleMetadataRefs:
-		return 49
-	case config.RuleSyntaxErrors:
-		return 50
-	default:
-		return -1
-	}
-}
-
-func isPerUnitBodyRule(rule string) bool {
-	switch rule {
-	case config.RuleUnusedLocalVar, config.RuleUnusedParam,
-		config.RuleNoWith, config.RuleIdentifierCasing, config.RuleCallParens, config.RuleRedundantParens,
-		config.RuleRunTrigger, config.RuleStrSubstNo, config.RuleFieldCaption, config.RuleObjectID,
-		config.RuleIndentation, config.RuleBeginPlacement, config.RuleSpacing, config.RuleKeywordCasing,
-		config.RuleBlankLinesAndSemicols, config.RuleCommentedCode, config.RuleStringPlaceholders,
-		config.RuleCalcDateFormula, config.RuleRecordAccess, config.RuleSetRangeFilter,
-		config.RuleCommitComment, config.RuleUnreachableCode, config.RuleStringTruncation,
-		config.RuleCalcFieldsTarget, config.RuleTransferFields, config.RuleFlowFilterAssign,
-		config.RuleRecordGetArgs, config.RuleFilterMask, config.RuleFlowFieldAssign,
-		config.RuleTempTrigger, config.RuleIsHandledReset,
-		config.RuleUnresolvedIdent, config.RuleCallSignature, config.RuleTypeMismatch,
-		config.RuleSyntaxErrors:
-		return true
-	}
-	return false
 }
 
 func unitIndexForDiagnostic(units []cachedUnit, d Diagnostic, bomLen int) int {
@@ -1240,40 +1118,6 @@ func runSyntheticAnalyze(input []byte, np *parsedAnalyzeInput, units []cachedUni
 		return nil, err
 	}
 	return res.Diagnostics, nil
-}
-
-func syntheticAnalyzeConfig(cfg *config.Config) *config.Config {
-	cp := *cfg
-	cp.Rules = make(map[string]config.RuleConfig, len(cfg.Rules))
-	for k, v := range cfg.Rules {
-		cp.Rules[k] = v
-	}
-	off := false
-	for _, code := range []string{
-		config.RuleUnusedGlobalVar,
-		config.RuleLocalTextConst,
-		config.RuleHardcodedTextConst,
-		config.RuleLocalVarSuffix,
-		config.RuleParamSuffix,
-		config.RuleTempPrefix,
-		config.RuleTextConstSuffix,
-		config.RuleLocalVarOrder,
-		config.RuleNumericIDUniqueness,
-		config.RuleDuplicateName,
-		config.RuleEventSignature,
-		config.RuleUnusedLocalProc,
-		config.RuleOptionCaptionCount,
-		config.RuleRelationLength,
-		config.RuleEmptyAction,
-		config.RuleEventContract,
-		config.RuleDeclIntegrity,
-		config.RuleMetadataRefs,
-	} {
-		rc := cp.Rules[code]
-		rc.Enabled = &off
-		cp.Rules[code] = rc
-	}
-	return &cp
 }
 
 func extractChangedUnitDiagnostics(diags []Diagnostic, units []cachedUnit, changed []bool, bomLen int) []Diagnostic {
