@@ -68,17 +68,21 @@ export interface NavSyncViewDeps {
   onStatusChange?(status: NavSyncStatus | undefined, header: string): void;
 }
 
+export type NavSyncTreeDataEvent = (
+  listener: (node: NavSyncTreeNode | undefined) => unknown,
+  thisArgs?: unknown,
+  disposables?: { dispose(): unknown }[],
+) => { dispose(): void };
+
 export interface NavSyncViewProvider {
-  readonly onDidChangeTreeData: (listener: (node: NavSyncTreeNode | undefined) => unknown) => {
-    dispose(): void;
-  };
+  readonly onDidChangeTreeData: NavSyncTreeDataEvent;
   getChildren(element?: NavSyncTreeNode): Promise<NavSyncTreeNode[]>;
   getTreeItem(node: NavSyncTreeNode): NavSyncTreeItem;
   refresh(): void;
   refreshStatus(): Promise<NavSyncStatus | undefined>;
   setStatus(status: NavSyncStatus | undefined): void;
   setWorkspaceUri(uri: string | undefined): void;
-  setLastPlan(plan: NavSyncPlan): void;
+  setLastPlan(plan: NavSyncPlan, workspaceUri?: string): void;
   getStatus(): NavSyncStatus | undefined;
   getHeader(): string;
   handleSelectionChange(nodes: readonly NavSyncTreeNode[]): void;
@@ -105,9 +109,11 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
   const cache = new Map<NavSyncGroupId, LoadResult>();
   const inflight = new Map<NavSyncGroupId, Promise<LoadResult>>();
   let generation = 0;
+  let statusEpoch = 0;
   let workspaceUri: string | undefined;
   let status: NavSyncStatus | undefined;
   let lastPlan: NavSyncPlan | undefined;
+  let lastPlanWorkspaceUri: string | undefined;
   let selectionKeys: NavObjectKey[] = [];
 
   const fire = (node?: NavSyncTreeNode): void => {
@@ -140,7 +146,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       workspaceUri: sourceWorkspace,
       description: formatActionDescription(action),
       tooltip: [formatActionLabel(action), action.path, action.message].filter(Boolean).join("\n"),
-      contextValue: "navSyncAction",
+      contextValue: `navSyncAction.${group}`,
     }));
 
   const placeholder = (group: NavSyncGroupId, label: string): NavSyncTreeNode => ({
@@ -151,7 +157,24 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     contextValue: "navSyncPlaceholder",
   });
 
-  const loadGroup = async (id: NavSyncGroupId): Promise<LoadResult> => {
+  const conflictActions = (plan: NavSyncPlan): NavSyncAction[] => {
+    const compare = plan.request?.mode === NavSyncModes.Compare;
+    return plan.actions.filter((action) => {
+      if (
+        compare &&
+        (action.code === "FILE_CHANGED" || action.code === "DB_CHANGED") &&
+        !action.resolvable
+      ) {
+        return false;
+      }
+      return isConflictAction(action);
+    });
+  };
+
+  const loadGroup = async (
+    id: NavSyncGroupId,
+    node?: NavSyncTreeNode,
+  ): Promise<LoadResult> => {
     const cached = cache.get(id);
     if (cached) {
       return cached;
@@ -171,25 +194,30 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     }
     const epoch = generation;
     const promise = (async (): Promise<LoadResult> => {
+      let result: LoadResult;
       try {
         const plan = await deps.sendRequest<NavSyncPlan>(navSyncMethods.list, {
           workspaceUri: sourceWorkspace,
           request: { mode },
           dirtyUris: deps.getDirtyUris(),
         });
-        const result: LoadResult = { actions: plan.actions };
-        if (epoch !== generation) { return {}; }
-        cache.set(id, result);
-        return result;
+        result = { actions: plan.actions };
       } catch (error) {
-        const result: LoadResult = { error: formatError(error) };
-        if (epoch !== generation) { return {}; }
-        cache.set(id, result);
-        return result;
-      } finally {
-        if (epoch === generation) { inflight.delete(id); }
+        result = { error: formatError(error) };
       }
-    })();
+      if (epoch !== generation) {
+        return {};
+      }
+      cache.set(id, result);
+      if (node) {
+        fire(node);
+      }
+      return result;
+    })().finally(() => {
+      if (epoch === generation) {
+        inflight.delete(id);
+      }
+    });
     inflight.set(id, promise);
     return promise;
   };
@@ -198,21 +226,27 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     if (!lastPlan) {
       return [placeholder("conflicts", "Run Compare Branch with DB or a plan to see conflicts")];
     }
-    const actions = lastPlan.actions.filter(isConflictAction);
+    const actions = conflictActions(lastPlan);
     if (actions.length === 0) {
       return [placeholder("conflicts", "No conflicts in the last comparison/plan")];
     }
-    return actionNodes("conflicts", actions, resolveWorkspace() ?? lastPlan.workspace);
+    return actionNodes("conflicts", actions, resolveWorkspace() ?? lastPlanWorkspaceUri);
   };
 
   return {
-    onDidChangeTreeData(listener) {
-      listeners.add(listener);
-      return {
+    onDidChangeTreeData(listener, thisArgs, disposables) {
+      const wrapped = (node: NavSyncTreeNode | undefined): unknown =>
+        listener.call(thisArgs, node);
+      listeners.add(wrapped);
+      const disposable = {
         dispose: () => {
-          listeners.delete(listener);
+          listeners.delete(wrapped);
         },
       };
+      if (disposables) {
+        disposables.push(disposable);
+      }
+      return disposable;
     },
 
     async getChildren(element) {
@@ -231,7 +265,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       if (element.group === "conflicts") {
         return conflictNodes();
       }
-      const loaded = await loadGroup(element.group);
+      const loaded = await loadGroup(element.group, element);
       if (loaded.error) {
         return [placeholder(element.group, `Error: ${loaded.error}`)];
       }
@@ -247,7 +281,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
         let description: string | undefined;
         if (node.group === "conflicts") {
           if (lastPlan) {
-            description = `${lastPlan.actions.filter(isConflictAction).length}`;
+            description = `${conflictActions(lastPlan).length}`;
           }
         } else {
           const loaded = cache.get(node.group);
@@ -271,12 +305,16 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
           label: node.label,
           description: node.description,
           tooltip: node.tooltip,
-          contextValue: "navSyncAction",
+          contextValue: node.contextValue ?? `navSyncAction.${node.group}`,
           collapsibleState: 0,
           command: {
             command: navSyncCommands.diff,
             title: "Show Diff",
-            arguments: [{ workspaceUri: node.workspaceUri, key: node.action.key }],
+            arguments: [{
+              workspaceUri: node.workspaceUri,
+              key: node.action.key,
+              action: node.action.action,
+            }],
           },
         };
       }
@@ -302,14 +340,21 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       if (!target) {
         return undefined;
       }
+      const epoch = ++statusEpoch;
       try {
         const next = await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, {
           workspaceUri: target,
         });
+        if (epoch !== statusEpoch || target !== resolveWorkspace()) {
+          return undefined;
+        }
         status = next;
         deps.onStatusChange?.(next, formatNavSyncHeader(next));
         return next;
       } catch {
+        if (epoch !== statusEpoch || target !== resolveWorkspace()) {
+          return undefined;
+        }
         status = undefined;
         deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
         return undefined;
@@ -326,8 +371,10 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
         return;
       }
       workspaceUri = uri;
+      statusEpoch++;
       status = undefined;
       lastPlan = undefined;
+      lastPlanWorkspaceUri = undefined;
       selectionKeys = [];
       generation++;
       cache.clear();
@@ -336,8 +383,9 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       fire(undefined);
     },
 
-    setLastPlan(plan) {
+    setLastPlan(plan, sourceWorkspaceUri) {
       lastPlan = plan;
+      lastPlanWorkspaceUri = sourceWorkspaceUri;
       fire(undefined);
     },
 
@@ -373,8 +421,11 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     dispose() {
       listeners.clear();
       generation++;
+      statusEpoch++;
       cache.clear();
       inflight.clear();
+      lastPlan = undefined;
+      lastPlanWorkspaceUri = undefined;
       selectionKeys = [];
     },
   };

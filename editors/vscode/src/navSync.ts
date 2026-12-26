@@ -137,6 +137,28 @@ export interface NavSyncCancellationToken {
   onCancellationRequested?(listener: () => void): { dispose(): void };
 }
 
+export interface NavSyncRequestClient {
+  sendRequest<T>(
+    method: string,
+    params: NavSyncRequestParams,
+    token?: NavSyncCancellationToken,
+  ): Promise<T>;
+}
+
+// vscode-languageclient expects a missing token to be absent from the argument
+// list: forwarding `undefined` as a third argument makes vscode-jsonrpc treat
+// params as a positional parameter array instead of the params object.
+export function sendNavSyncRequest<T>(
+  client: NavSyncRequestClient,
+  method: string,
+  params: NavSyncRequestParams,
+  token?: NavSyncCancellationToken,
+): Promise<T> {
+  return token
+    ? client.sendRequest<T>(method, params, token)
+    : client.sendRequest<T>(method, params);
+}
+
 export interface NavSyncUi {
   readonly workspaceFolders: readonly NavSyncWorkspaceFolder[];
   readonly textDocuments: readonly NavSyncDocument[];
@@ -160,7 +182,7 @@ export interface NavSyncUi {
     title: string,
     task: (progress: NavSyncProgress, token: NavSyncCancellationToken) => Promise<T>,
   ): Promise<T>;
-  makeDiffButton(workspaceUri: string, key: NavObjectKey): unknown;
+  makeDiffButton(workspaceUri: string, key: NavObjectKey, action?: string): unknown;
   executeCommand(command: string, ...args: unknown[]): Promise<unknown>;
   writeClipboard(text: string): Promise<void> | void;
   createFileUri(workspaceUri: string, relativePath: string): unknown;
@@ -177,10 +199,10 @@ export interface NavSyncControllerDeps {
   ): Promise<T>;
   initialWorkspaceUri?: string;
   getSelectionKeys?(): NavObjectKey[];
-  onWorkspaceChange?(workspaceUri: string): void;
-  onPlan?(plan: NavSyncPlan): void;
+  onWorkspaceChange?(workspaceUri: string | undefined): void;
+  onPlan?(plan: NavSyncPlan, workspaceUri?: string): void;
   onStatus?(status: NavSyncStatus | undefined): void;
-  onRefresh?(): void | Promise<void>;
+  onRefresh?(options?: { refreshStatus?: boolean }): void | Promise<void>;
 }
 
 export interface NavSyncPreset {
@@ -198,11 +220,20 @@ export interface RunModeOptions {
   preset?: NavSyncPreset;
 }
 
+export interface NavSyncDiffOptions {
+  action?: string;
+  mode?: string;
+}
+
 export interface NavSyncController {
   runCommand(mode: string, options?: RunModeOptions): Promise<void>;
   history(): Promise<void>;
   copyFilter(keys?: readonly NavObjectKey[], workspaceUri?: string): Promise<void>;
-  showDiff(workspaceUri: string, key: NavObjectKey): Promise<boolean>;
+  showDiff(
+    workspaceUri: string,
+    key: NavObjectKey,
+    options?: NavSyncDiffOptions | string,
+  ): Promise<boolean>;
   refreshStatus(workspaceUri?: string, silent?: boolean): Promise<NavSyncStatus | undefined>;
   refreshAll(): Promise<void>;
   openMenu(): Promise<void>;
@@ -423,13 +454,32 @@ export function formatObjectFilter(keys: readonly NavObjectKey[]): string {
     .join("\n");
 }
 
+function serverErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+  const value = error as { code?: unknown; data?: unknown };
+  if (value.data && typeof value.data === "object") {
+    const dataCode = (value.data as { code?: unknown }).code;
+    if (typeof dataCode === "string" && dataCode.length > 0) {
+      return dataCode;
+    }
+  }
+  return typeof value.code === "string" ? value.code : undefined;
+}
+
 export function formatError(error: unknown): string {
   if (error && typeof error === "object") {
     const value = error as { code?: unknown; message?: unknown };
     const message = typeof value.message === "string" ? value.message : String(error);
-    return typeof value.code === "string" ? `${value.code}: ${message}` : message;
+    const code = serverErrorCode(error);
+    return code ? `${code}: ${message}` : message;
   }
   return String(error);
+}
+
+function isNotFoundError(error: unknown): boolean {
+  return serverErrorCode(error) === "NOT_FOUND";
 }
 
 function isCancellationError(error: unknown): boolean {
@@ -517,7 +567,10 @@ export function buildPlanConfirmation(
     buttons.push("Replan");
   }
   const unsaved = plan.actions.filter(a => a.code === "UNSAVED_DOCUMENT");
-  if (unsaved.length && unsaved.length < plan.actions.length && state.mode !== NavSyncModes.Switch) {
+  const excludable = plan.actions.filter(
+    (a) => a.code !== "UNSAVED_DOCUMENT" && (a.selected || a.resolvable),
+  );
+  if (unsaved.length && excludable.length > 0 && state.mode !== NavSyncModes.Switch) {
     buttons.push("Exclude Unsaved");
   }
   if (state.mode === NavSyncModes.Import || state.mode === NavSyncModes.Restore || state.mode === NavSyncModes.Switch || state.mode === NavSyncModes.Backup) {
@@ -574,7 +627,7 @@ export function buildPlanConfirmation(
 
 export function formatOperationReport(result: NavSyncResult): string {
   const summary = `PreReviewCAL: NAV Sync ${result.status}: ${result.succeeded} succeeded, ${result.failed} failed.`;
-  const errors = result.steps
+  const errors = (result.steps ?? [])
     .filter((step) => step.code)
     .map((step) => `${formatObjectKey(step.key)} ${step.action}: ${step.code}${step.message ? ` — ${step.message}` : ""}`);
   return errors.length > 0 ? `${summary}\n${errors.join("\n")}` : summary;
@@ -591,7 +644,7 @@ export function buildActionQuickPickItems(
     detail: action.path || undefined,
     picked: isInitialPick(action),
     key: action.key,
-    buttons: [ui.makeDiffButton(workspaceUri, action.key)],
+    buttons: [ui.makeDiffButton(workspaceUri, action.key, action.action)],
   }));
 }
 
@@ -675,10 +728,20 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const { ui } = deps;
   let currentWorkspaceUri: string | undefined = deps.initialWorkspaceUri;
   let status: NavSyncStatus | undefined;
+  let statusEpoch = 0;
 
-  const setCurrentWorkspace = (uri: string): void => {
+  const clearStatus = (): void => {
+    statusEpoch++;
+    if (status !== undefined) {
+      status = undefined;
+    }
+    deps.onStatus?.(undefined);
+  };
+
+  const setCurrentWorkspace = (uri: string | undefined): void => {
     if (currentWorkspaceUri !== uri) {
       currentWorkspaceUri = uri;
+      clearStatus();
       deps.onWorkspaceChange?.(uri);
     }
   };
@@ -691,17 +754,24 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     if (!target) {
       return undefined;
     }
+    const epoch = ++statusEpoch;
     try {
       const next = silent ? await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target))
         : await ui.withProgress("NAV Sync: Reading status...", (progress, token) => {
         progress.report("Reading status...");
         return deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target), token);
       });
+      if (epoch !== statusEpoch || target !== currentWorkspaceUri) {
+        return undefined;
+      }
       status = next;
       deps.onStatus?.(next);
       return next;
     } catch (error) {
-      if (!silent) {
+      if (epoch !== statusEpoch || target !== currentWorkspaceUri) {
+        return undefined;
+      }
+      if (!silent && !isCancellationError(error)) {
         await ui.showErrorMessage(`PreReviewCAL: NAV Sync status failed: ${formatError(error)}`);
       }
       return undefined;
@@ -739,7 +809,23 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
   };
 
-  const showDiff = async (workspaceUri: string, key: NavObjectKey): Promise<boolean> => {
+  const normalizeDiffOptions = (
+    input?: NavSyncDiffOptions | string,
+  ): NavSyncDiffOptions => {
+    if (typeof input === "string") {
+      if (input === NavSyncModes.Restore || input === NavSyncModes.Switch) {
+        return { mode: input };
+      }
+      return { action: input };
+    }
+    return input ?? {};
+  };
+
+  const showDiff = async (
+    workspaceUri: string,
+    key: NavObjectKey,
+    options?: NavSyncDiffOptions | string,
+  ): Promise<boolean> => {
     const response = await requestWithProgress<NavSyncDiff>(
       "NAV Sync: Loading diff...",
       navSyncMethods.diff,
@@ -757,6 +843,18 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     try {
       const label = formatObjectKey(key);
       const dbUri = buildNavSyncUri(ui.uriBuilder, "NAV DB", key.type, key.id, workspaceUri);
+      const diffOptions = normalizeDiffOptions(options);
+      const isRestore =
+        diffOptions.action === "restore" ||
+        diffOptions.mode === NavSyncModes.Restore ||
+        diffOptions.mode === NavSyncModes.Switch;
+      if (isRestore && diff.base !== "") {
+        const baseUri = buildNavSyncUri(ui.uriBuilder, "Base", key.type, key.id, workspaceUri);
+        ui.contentProvider.setContent(dbUri, diff.db);
+        ui.contentProvider.setContent(baseUri, diff.base);
+        await ui.executeCommand("vscode.diff", dbUri, baseUri, `${label} (NAV DB) ↔ Base`);
+        return true;
+      }
       if (diff.db === "" && diff.file === "" && diff.base !== "") {
         const baseUri = buildNavSyncUri(ui.uriBuilder, "Base", key.type, key.id, workspaceUri);
         const fileUri = buildNavSyncUri(ui.uriBuilder, "File", key.type, key.id, workspaceUri);
@@ -783,26 +881,29 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   };
 
   const showReportDetails = async (result: NavSyncResult, workspaceUri: string): Promise<void> => {
-    if (result.steps.length === 0) {
+    const steps = result.steps ?? [];
+    if (steps.length === 0) {
       await ui.showInformationMessage("PreReviewCAL: The NAV Sync operation recorded no steps.");
       return;
     }
-    const items = result.steps.map((step) => ({
+    const items = steps.map((step) => ({
       ...formatOperationStep(step),
       key: step.key,
-      buttons: [ui.makeDiffButton(workspaceUri, step.key)],
+      action: step.action,
+      buttons: [ui.makeDiffButton(workspaceUri, step.key, step.action)],
     }));
     const picked = await pickOne(ui, items, {
       placeHolder: `NAV Sync ${result.status} details`,
     });
     if (picked?.key) {
-      await showDiff(workspaceUri, picked.key);
+      await showDiff(workspaceUri, picked.key, { action: picked.action });
     }
   };
 
   const getOperation = async (
     workspaceUri: string,
     planId: string,
+    options?: { ignoreNotFound?: boolean },
   ): Promise<NavSyncResult | undefined> => {
     const response = await requestWithProgress<NavSyncResult>(
       "NAV Sync: Loading operation...",
@@ -811,6 +912,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     );
     if (!response.ok) {
       if (!response.cancelled) {
+        if (options?.ignoreNotFound && isNotFoundError(response.error)) {
+          return undefined;
+        }
         await ui.showErrorMessage(`PreReviewCAL: Failed to load NAV Sync operation: ${formatError(response.error)}`);
       }
       return undefined;
@@ -906,7 +1010,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       detail: action.path || undefined,
       picked: false,
       key: action.key,
-      buttons: [ui.makeDiffButton(workspaceUri, action.key)],
+      buttons: [ui.makeDiffButton(workspaceUri, action.key, action.action)],
     }));
     const picked = await pickMany(ui, items, {
       placeHolder: "Select conflicts to resolve explicitly",
@@ -1008,7 +1112,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     if (!history) {
       return undefined;
     }
-    const candidates = history.filter((result) => result.steps.some((step) => step.backedUp));
+    const candidates = history.filter((result) => (result.steps ?? []).some((step) => step.backedUp));
     if (candidates.length === 0) {
       await ui.showInformationMessage("PreReviewCAL: No backed-up NAV Sync operations found.");
       return undefined;
@@ -1027,7 +1131,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return undefined;
     }
     const result = operation.result;
-    const steps = result.steps.filter((step) => step.backedUp);
+    const steps = (result.steps ?? []).filter((step) => step.backedUp);
     const picked = await pickMany(
       ui,
       steps.map((step) => ({
@@ -1118,6 +1222,14 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       await showOperationReport(result, retry, state.workspaceUri);
     } catch (error) {
       if (cancelled || isCancellationError(error)) {
+        await deps.onRefresh?.();
+        const operation = await getOperation(state.workspaceUri, plan.planId, {
+          ignoreNotFound: true,
+        });
+        if (operation) {
+          await showOperationReport(operation, retry, state.workspaceUri);
+          return;
+        }
         await ui.showInformationMessage("PreReviewCAL: NAV Sync cancelled.");
         return;
       }
@@ -1139,7 +1251,8 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       description: formatActionDescription(action),
       detail: action.path || undefined,
       key: action.key,
-      buttons: [ui.makeDiffButton(workspaceUri, action.key)],
+      action: action.action,
+      buttons: [ui.makeDiffButton(workspaceUri, action.key, action.action)],
     }));
     const picked = await pickOne(ui, items, {
       placeHolder: "Compare Branch with DB — select an object to open Diff",
@@ -1147,7 +1260,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       matchOnDetail: true,
     });
     if (picked?.key) {
-      await showDiff(workspaceUri, picked.key);
+      await showDiff(workspaceUri, picked.key, { action: picked.action });
     }
   };
 
@@ -1195,7 +1308,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         }
         return undefined;
       }
-      deps.onPlan?.(response.value);
+      deps.onPlan?.(response.value, state.workspaceUri);
       return response.value;
     };
 
@@ -1209,9 +1322,10 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
     while (true) {
       const confirmation = buildPlanConfirmation(plan, state);
+      const hasUnsaved = plan.actions.some((a) => a.code === "UNSAVED_DOCUMENT");
       const choice = await ui.showWarningMessage(
         confirmation.message,
-        { modal: true, detail: confirmation.detail },
+        { modal: !hasUnsaved, detail: confirmation.detail },
         ...confirmation.buttons,
       );
       if (!choice || choice === "Cancel") {
@@ -1222,7 +1336,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         return;
       }
       if (choice === "Exclude Unsaved") {
-        const keys = plan.actions.filter(a => a.code !== "UNSAVED_DOCUMENT").map(a => a.key);
+        const keys = plan.actions
+          .filter(a => a.code !== "UNSAVED_DOCUMENT" && (a.selected || a.resolvable))
+          .map(a => a.key);
         if (!keys.length || state.mode === NavSyncModes.Switch) {
           return;
         }
@@ -1435,7 +1551,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   };
 
   const refreshAll = async (): Promise<void> => {
-    await deps.onRefresh?.();
+    await deps.onRefresh?.({ refreshStatus: false });
     await refreshStatus(undefined, false);
   };
 
@@ -1452,7 +1568,10 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     refreshAll,
     openMenu,
     setWorkspaceUri(uri) {
-      currentWorkspaceUri = uri;
+      if (currentWorkspaceUri !== uri) {
+        currentWorkspaceUri = uri;
+        clearStatus();
+      }
     },
     getStatus() {
       return status;

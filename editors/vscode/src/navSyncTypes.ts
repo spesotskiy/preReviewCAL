@@ -69,11 +69,14 @@ export interface NavSyncDiff {
 }
 
 export interface NavSyncDiagnostic {
-  severity?: number;
+  message: string;
+  severity?: string;
   line?: number;
-  column?: number;
-  message?: string;
-  [key: string]: unknown;
+  start?: number;
+  end?: number;
+  procedure?: string;
+  trigger?: string;
+  raw?: string;
 }
 
 export interface NavSyncStep {

@@ -13,6 +13,7 @@ const {
   diffParams,
   formatActionDescription,
   formatActionLabel,
+  formatError,
   formatNavSyncStatusBar,
   formatNavSyncTooltip,
   formatObjectFilter,
@@ -23,6 +24,7 @@ const {
   operationParams,
   planFlags,
   planParams,
+  sendNavSyncRequest,
   statusParams,
 } = require("../out/navSync.js");
 const {
@@ -210,16 +212,21 @@ function harness(options = {}) {
     }
     return queue.length > 1 ? queue.shift() : queue[0];
   };
-  const hooks = { plan: [], refresh: 0, workspace: [] };
+  const hooks = { plan: [], refresh: 0, workspace: [], status: [] };
   const controller = createNavSyncController({
     ui,
     sendRequest,
     initialWorkspaceUri: options.initialWorkspaceUri ?? "file:///C:/work/orders",
     onPlan: (value) => hooks.plan.push(value),
-    onRefresh: () => {
+    onRefresh: (refreshOptions) => {
       hooks.refresh += 1;
+      hooks.lastRefreshOptions = refreshOptions;
+      if (options.onRefresh) {
+        options.onRefresh(refreshOptions);
+      }
     },
     onWorkspaceChange: (uri) => hooks.workspace.push(uri),
+    onStatus: (value) => hooks.status.push(value),
     getSelectionKeys: options.getSelectionKeys,
   });
   return { controller, ui, calls, queues, hooks, documents, folders };
@@ -713,7 +720,7 @@ test("negative scenarios do not call unwanted requests or commands", async () =>
     assert.deepEqual(ctx.calls.requests.map((request) => request.method), []);
     assert.match(ctx.calls.info[0].message, /cancelled/);
   }
-  // Cancellation during apply: apply token is cancelled, no report or operation call.
+  // Cancellation during apply: refresh and query the operation; NOT_FOUND means nothing persisted.
   {
     const ctx = harness({
       cancelAtProgress: 3,
@@ -721,6 +728,12 @@ test("negative scenarios do not call unwanted requests or commands", async () =>
         [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
         [navSyncMethods.plan]: plan(),
         [navSyncMethods.apply]: result(),
+        [navSyncMethods.operation]: () => {
+          throw Object.assign(new Error("Operation not found"), {
+            code: -32602,
+            data: { code: "NOT_FOUND" },
+          });
+        },
       },
       quickPick: [(items) => items],
       warning: ["Apply"],
@@ -728,12 +741,12 @@ test("negative scenarios do not call unwanted requests or commands", async () =>
     await ctx.controller.runCommand(NavSyncModes.Import);
     assert.deepEqual(
       ctx.calls.requests.map((request) => request.method),
-      [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.apply],
+      [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.apply, navSyncMethods.operation],
     );
     assert.equal(ctx.calls.requests[2].token.isCancellationRequested, true);
     assert.match(ctx.calls.info[0].message, /cancelled/);
-    assert.equal(ctx.calls.requests.some((request) => request.method === navSyncMethods.operation), false);
-    assert.equal(ctx.hooks.refresh, 0);
+    assert.equal(ctx.calls.error.length, 0);
+    assert.equal(ctx.hooks.refresh, 1);
   }
   // History empty and backup without backed-up steps.
   {
@@ -1007,14 +1020,39 @@ test("manifest keeps old commands and declares NAV Sync commands, SCM view and m
   }
   assert.equal(pkg.contributes.views.scm[0].id, "prereviewcal.navSync");
   assert.ok(pkg.activationEvents.includes("onView:prereviewcal.navSync"));
+  assert.ok(pkg.activationEvents.includes("workspaceContains:.prereviewcal.json"));
+  const diffCommand = pkg.contributes.commands.find(
+    (entry) => entry.command === navSyncCommands.diff,
+  );
+  assert.equal(diffCommand.icon, "$(diff)");
   assert.ok(
     pkg.contributes.menus["view/title"].some(
       (entry) => entry.command === navSyncCommands.refresh && entry.when.includes("prereviewcal.navSync"),
     ),
   );
+  const itemMenu = pkg.contributes.menus["view/item/context"];
   assert.ok(
-    pkg.contributes.menus["view/item/context"].some(
+    itemMenu.some(
       (entry) => entry.command === navSyncCommands.copyFilter && entry.when.includes("navSyncAction"),
+    ),
+  );
+  assert.ok(
+    itemMenu.some(
+      (entry) =>
+        entry.command === navSyncCommands.clearModified &&
+        entry.when.includes("viewItem == navSyncAction.modified"),
+    ),
+  );
+  for (const entry of itemMenu) {
+    assert.equal(
+      /viewItem == navSyncAction(?!\.)/.test(entry.when),
+      false,
+      `${entry.command} must use group-qualified contextValue`,
+    );
+  }
+  assert.ok(
+    itemMenu.every((entry) =>
+      /navSyncAction\.(branchChanges|modified|conflicts|uncompiled)/.test(entry.when),
     ),
   );
 });
@@ -1076,4 +1114,309 @@ test("Exclude Unsaved replans only the remaining keys without saving or writing"
   assert.deepEqual(requests.map(r => r.method), [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.plan]);
   assert.deepEqual(requests[2].params.request.keys, [key("Table", 1)]);
   assert.equal(requests[2].params.request.allEligible, undefined);
+});
+
+test("sendNavSyncRequest forwards a token only when defined", async () => {
+  const calls = [];
+  const client = {
+    sendRequest: (...args) => {
+      calls.push(args);
+      return Promise.resolve("ok");
+    },
+  };
+  const params = { workspaceUri: "file:///C:/work/orders" };
+  const token = {
+    isCancellationRequested: false,
+    onCancellationRequested: () => ({ dispose() {} }),
+  };
+
+  assert.equal(await sendNavSyncRequest(client, "m", params), "ok");
+  assert.equal(calls[0].length, 2);
+  assert.equal(calls[0][0], "m");
+  assert.equal(calls[0][1], params);
+
+  await sendNavSyncRequest(client, "m2", params, token);
+  assert.equal(calls[1].length, 3);
+  assert.equal(calls[1][2], token);
+
+  await sendNavSyncRequest(client, "m3", params, undefined);
+  assert.equal(calls[2].length, 2);
+  assert.equal(calls[2].includes(undefined), false);
+});
+
+test("formatError prefers server data.code and never prints numeric JSON-RPC codes", () => {
+  const responseError = Object.assign(new Error("Plan expired"), {
+    code: -32602,
+    data: { code: "PLAN_STALE" },
+  });
+  assert.equal(formatError(responseError), "PLAN_STALE: Plan expired");
+
+  const numericOnly = Object.assign(new Error("Bad params"), { code: -32602 });
+  assert.equal(formatError(numericOnly), "Bad params");
+  assert.equal(formatError(numericOnly).includes("-32602"), false);
+
+  const stringCode = Object.assign(new Error("busy"), { code: "DB_BUSY" });
+  assert.equal(formatError(stringCode), "DB_BUSY: busy");
+  assert.equal(formatError(new Error("plain")), "plain");
+  assert.equal(formatError("raw"), "raw");
+});
+
+test("applyPlan cancellation refreshes and shows the persisted partial operation report", async () => {
+  const partial = result({
+    status: "partial",
+    succeeded: 1,
+    failed: 1,
+    steps: [
+      { key: key("Codeunit", 1), action: "import", import: "ok" },
+      { key: key("Page", 2), action: "import", code: "IMPORT_FAILED", message: "bad" },
+    ],
+  });
+  const ctx = harness({
+    cancelAtProgress: 3,
+    responses: {
+      [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+      [navSyncMethods.plan]: plan(),
+      [navSyncMethods.apply]: result(),
+      [navSyncMethods.operation]: partial,
+    },
+    quickPick: [(items) => items],
+    warning: ["Apply"],
+  });
+  await ctx.controller.runCommand(NavSyncModes.Import);
+
+  assert.deepEqual(
+    ctx.calls.requests.map((request) => request.method),
+    [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.apply, navSyncMethods.operation],
+  );
+  assert.deepEqual(ctx.calls.requests[3].params, {
+    workspaceUri: "file:///C:/work/orders",
+    planId: "plan-1",
+  });
+  assert.equal(ctx.hooks.refresh, 1);
+  assert.ok(
+    ctx.calls.warning.some((entry) => /NAV Sync partial: 1 succeeded, 1 failed/.test(entry.message)),
+  );
+  assert.equal(ctx.calls.info.some((entry) => /cancelled/i.test(entry.message)), false);
+  assert.equal(ctx.calls.error.length, 0);
+});
+
+test("applyPlan cancellation with NOT_FOUND still refreshes and reports cancellation without error", async () => {
+  const ctx = harness({
+    cancelAtProgress: 3,
+    responses: {
+      [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+      [navSyncMethods.plan]: plan(),
+      [navSyncMethods.apply]: result(),
+      [navSyncMethods.operation]: () => {
+        throw Object.assign(new Error("Operation not found"), {
+          code: -32602,
+          data: { code: "NOT_FOUND" },
+        });
+      },
+    },
+    quickPick: [(items) => items],
+    warning: ["Apply"],
+  });
+  await ctx.controller.runCommand(NavSyncModes.Import);
+
+  assert.deepEqual(
+    ctx.calls.requests.map((request) => request.method),
+    [navSyncMethods.list, navSyncMethods.plan, navSyncMethods.apply, navSyncMethods.operation],
+  );
+  assert.equal(ctx.hooks.refresh, 1);
+  assert.equal(ctx.calls.error.length, 0);
+  assert.match(ctx.calls.info.at(-1).message, /cancelled/);
+  assert.equal(
+    ctx.calls.warning.some((entry) => /NAV Sync (partial|failed|succeeded)/.test(entry.message)),
+    false,
+  );
+});
+
+test("refreshStatus ignores stale responses and clears status immediately on workspace switch", async () => {
+  let completeA;
+  const slowA = new Promise((resolve) => {
+    completeA = resolve;
+  });
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.status]: (params) =>
+        params.workspaceUri.endsWith("/a")
+          ? slowA
+          : status({ workspace: "C:\\work\\b", database: "B_DB" }),
+    },
+  });
+  ctx.controller.setWorkspaceUri("file:///C:/work/a");
+  const pendingA = ctx.controller.refreshStatus(undefined, true);
+
+  ctx.controller.setWorkspaceUri("file:///C:/work/b");
+  assert.equal(ctx.controller.getStatus(), undefined);
+  assert.equal(ctx.hooks.status.length > 0, true);
+  assert.equal(ctx.hooks.status.at(-1), undefined);
+
+  completeA(status({ workspace: "C:\\work\\a", database: "A_DB" }));
+  assert.equal(await pendingA, undefined);
+  assert.equal(ctx.controller.getStatus(), undefined);
+  assert.equal(ctx.hooks.status.at(-1), undefined);
+
+  const resultB = await ctx.controller.refreshStatus(undefined, true);
+  assert.equal(resultB.database, "B_DB");
+  assert.equal(ctx.controller.getStatus().database, "B_DB");
+  assert.equal(ctx.hooks.status.at(-1).database, "B_DB");
+
+  ctx.controller.setWorkspaceUri(undefined);
+  assert.equal(ctx.controller.getStatus(), undefined);
+  assert.equal(ctx.hooks.status.at(-1), undefined);
+});
+
+test("non-silent refreshStatus cancellation shows no error toast; real errors still do", async () => {
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.status]: () => {
+          throw Object.assign(new Error("cancelled"), {
+            name: "CancellationError",
+            code: -32800,
+          });
+        },
+      },
+    });
+    const value = await ctx.controller.refreshStatus("file:///C:/work/orders", false);
+    assert.equal(value, undefined);
+    assert.equal(ctx.calls.error.length, 0);
+  }
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.status]: () => {
+          throw Object.assign(new Error("busy"), {
+            code: -32602,
+            data: { code: "DB_BUSY" },
+          });
+        },
+      },
+    });
+    const value = await ctx.controller.refreshStatus("file:///C:/work/orders", false);
+    assert.equal(value, undefined);
+    assert.equal(ctx.calls.error.length, 1);
+    assert.match(ctx.calls.error[0].message, /DB_BUSY: busy/);
+  }
+});
+
+test("Exclude Unsaved drops unsaved and locked actions and is omitted when nothing remains", async () => {
+  const eligible = action("Table", 1);
+  const unsaved = action("Page", 2, { selected: false, code: "UNSAVED_DOCUMENT" });
+  const locked = action("Page", 3, { selected: false, code: "OBJECT_LOCKED" });
+
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [eligible] }),
+        [navSyncMethods.plan]: [
+          plan({
+            canApply: false,
+            planId: "",
+            request: { mode: "importBranch", allEligible: true },
+            actions: [eligible, unsaved, locked],
+          }),
+          plan({ canApply: true, planId: "plan-2", actions: [eligible] }),
+        ],
+      },
+      quickPick: [(items) => items],
+      warning: ["Exclude Unsaved", "Cancel"],
+    });
+    await ctx.controller.runCommand(NavSyncModes.Import);
+    assert.equal(ctx.calls.warning[0].options.modal, false);
+    assert.ok(ctx.calls.warning[0].buttons.includes("Exclude Unsaved"));
+    const planRequests = ctx.calls.requests.filter(
+      (request) => request.method === navSyncMethods.plan,
+    );
+    assert.equal(planRequests.length, 2);
+    assert.deepEqual(planRequests[1].params.request.keys, [key("Table", 1)]);
+    assert.equal(planRequests[1].params.request.allEligible, undefined);
+    assert.ok(!planRequests[1].params.request.keys.some((item) => item.id === 2 || item.id === 3));
+  }
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [unsaved] }),
+        [navSyncMethods.plan]: plan({
+          canApply: false,
+          planId: "",
+          actions: [unsaved, locked],
+        }),
+      },
+      quickPick: [(items) => items],
+      warning: ["Cancel"],
+    });
+    await ctx.controller.runCommand(NavSyncModes.Import);
+    assert.equal(ctx.calls.warning[0].options.modal, false);
+    assert.equal(ctx.calls.warning[0].buttons.includes("Exclude Unsaved"), false);
+  }
+});
+
+test("showDiff maps restore actions to NAV DB <-> Base and keeps import/export on File", async () => {
+  const diffValue = {
+    key: key("Codeunit", 1),
+    path: "src/codeunit1.txt",
+    file: "FILE",
+    db: "DB",
+    base: "BASE",
+  };
+  const cases = [
+    [{ action: "restore" }, true],
+    ["restore", true],
+    [{ mode: NavSyncModes.Switch }, true],
+    [{ action: "import" }, false],
+    [{ action: "export" }, false],
+  ];
+  for (const [options, expectBase] of cases) {
+    const ctx = harness({ responses: { [navSyncMethods.diff]: diffValue } });
+    const ok = await ctx.controller.showDiff("file:///C:/work/orders", key("Codeunit", 1), options);
+    assert.equal(ok, true);
+    const call = ctx.calls.commands[0];
+    assert.equal(call.command, "vscode.diff");
+    if (expectBase) {
+      assert.equal(call.args[0].scheme, "prereviewcal-navdb");
+      assert.equal(call.args[1].scheme, "prereviewcal-navdb");
+      assert.match(call.args[1].toString(), /Base/);
+      assert.match(call.args[2], /Codeunit 1 \(NAV DB\) ↔ Base/);
+      assert.equal(ctx.ui.contentProvider.contents.get(call.args[0].toString()), "DB");
+      assert.equal(ctx.ui.contentProvider.contents.get(call.args[1].toString()), "BASE");
+    } else {
+      assert.equal(call.args[0].scheme, "prereviewcal-navdb");
+      assert.equal(call.args[1].scheme, "file");
+      assert.match(call.args[2], /Codeunit 1 \(NAV DB\) ↔ src\/codeunit1\.txt/);
+      assert.equal(ctx.ui.contentProvider.contents.get(call.args[0].toString()), "DB");
+    }
+  }
+});
+
+test("refreshAll does not issue duplicate concurrent status requests", async () => {
+  let statusRequests = 0;
+  let controller;
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.status]: () => {
+        statusRequests += 1;
+        return status();
+      },
+    },
+    onRefresh: (refreshOptions) => {
+      if (refreshOptions?.refreshStatus !== false) {
+        void controller.refreshStatus(undefined, true);
+      }
+    },
+  });
+  controller = ctx.controller;
+  await controller.refreshAll();
+  assert.equal(ctx.hooks.refresh, 1);
+  assert.deepEqual(ctx.hooks.lastRefreshOptions, { refreshStatus: false });
+  assert.equal(statusRequests, 1);
+});
+
+test("formatOperationReport tolerates missing steps", () => {
+  assert.equal(
+    formatOperationReport(result({ steps: null, succeeded: 0, failed: 0, status: "succeeded" })),
+    "PreReviewCAL: NAV Sync succeeded: 0 succeeded, 0 failed.",
+  );
 });
