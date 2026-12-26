@@ -76,6 +76,15 @@ type NavStatusQueryFunc func(ctx context.Context, cfg config.FinsqlConfig) (map[
 // NavObjectExportFunc exports a single NAV object as cleaned UTF-8 C/AL text.
 type NavObjectExportFunc func(ctx context.Context, cfg config.FinsqlConfig, lang, baseDir, objType string, objID int) (string, error)
 
+// navPostCompileExport is the exportobjects result of a compileOnSave. It lets
+// the status controller cache the DB hash without a second export.
+type navPostCompileExport struct {
+	objKey      finsql.ObjectKey
+	dbHash      string
+	wroteToDisk bool
+	compileSnap DocumentSnapshot
+}
+
 type navDBFlight struct {
 	done chan struct{}
 }
@@ -227,6 +236,16 @@ func (c *NavStatusController) SetExportFunc(fn NavObjectExportFunc) {
 		c.exportFn = fn
 	}
 	c.mu.Unlock()
+}
+
+// exportFunc returns the current object export function.
+func (c *NavStatusController) exportFunc() NavObjectExportFunc {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.exportFn == nil {
+		return defaultNavObjectExport
+	}
+	return c.exportFn
 }
 
 // SetClock overrides the clock used for TTL, backoff, and checkedAt (for tests).
@@ -566,6 +585,13 @@ func (c *NavStatusController) OnFocus(uri string) {
 // OnFinsqlCompleted triggers an asynchronous forced SQL refresh after a
 // finsql compile finishes or an external result JSON file is loaded.
 func (c *NavStatusController) OnFinsqlCompleted(uri string) {
+	c.OnFinsqlCompletedWithExport(uri, nil)
+}
+
+// OnFinsqlCompletedWithExport is OnFinsqlCompleted for a compileOnSave that
+// also exported the object. postExport, when non-nil, supplies the DB hash
+// for the refreshed rowversion, so no lazy export is started.
+func (c *NavStatusController) OnFinsqlCompletedWithExport(uri string, postExport *navPostCompileExport) {
 	if c.isStopped() || strings.TrimSpace(uri) == "" {
 		return
 	}
@@ -578,8 +604,50 @@ func (c *NavStatusController) OnFinsqlCompleted(uri string) {
 		return
 	}
 	c.spawn(func() {
-		c.refreshDocument(c.ctx, snap.URI, true, false)
+		c.refreshAfterFinsql(c.ctx, snap.URI, postExport)
 	})
+}
+
+// refreshAfterFinsql force-refreshes the SQL status of uri and publishes it to
+// the open documents of the same database.
+func (c *NavStatusController) refreshAfterFinsql(ctx context.Context, uri string, postExport *navPostCompileExport) {
+	snap, ok := c.srv.Documents().Get(uri)
+	if !ok {
+		return
+	}
+	target := c.resolveDocTarget(snap)
+	if !target.validObject || !target.configured {
+		return
+	}
+	c.clearExportErrorsForObject(target.dbKey, target.objKey)
+	dbRes, err := c.fetchDBStatus(ctx, target.dbKey, target.cfg, true)
+	if err != nil {
+		return
+	}
+	c.cacheCompiledExport(target, postExport, dbRes)
+	c.publishForDB(target.dbKey, target.key, false, dbRes, postExport)
+}
+
+// cacheCompiledExport stores the export hash of a compileOnSave under the
+// rowversion that the compilation left in the database.
+func (c *NavStatusController) cacheCompiledExport(target navDocTarget, postExport *navPostCompileExport, dbRes navDBResult) {
+	if postExport == nil || postExport.dbHash == "" || postExport.objKey != target.objKey || dbRes.offline {
+		return
+	}
+	st, found := dbRes.objects[target.objKey]
+	if !found {
+		return
+	}
+	rv := normalizeRowVersion(st.RowVersion)
+	if rv == "" {
+		return
+	}
+	c.saveHash(target.baseDir, navHashKey{
+		dbKey:      target.dbKey,
+		objType:    target.objKey.Type,
+		objID:      target.objKey.ID,
+		rowVersion: rv,
+	}, postExport.dbHash)
 }
 
 // ResetAndRefresh clears cached DB statuses and re-evaluates open documents
@@ -747,6 +815,7 @@ func (c *NavStatusController) ExportObjectForURI(ctx context.Context, uri string
 		if err := writeFileAtomic(snap.Path, []byte(exported)); err != nil {
 			return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
 		}
+		c.srv.finsql.ClearAutoExportGuard(target.key)
 	}
 
 	var rv string
@@ -887,7 +956,7 @@ func (c *NavStatusController) refreshDocument(ctx context.Context, uri string, f
 	}
 
 	if force {
-		c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes)
+		c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes, nil)
 		return nil
 	}
 	c.evaluateAndPublish(target, snap, dbRes, allowExportForTarget)
@@ -1051,8 +1120,8 @@ func normalizeStatusMap(in map[finsql.ObjectKey]finsql.ObjectStatus) map[finsql.
 // publishForDB evaluates the open documents bound to dbKey against dbRes and
 // reports whether any notification was published. Documents are read after the
 // query returns, so documents closed or moved to another database meanwhile are
-// skipped.
-func (c *NavStatusController) publishForDB(dbKey, targetKey string, allowExportForTarget bool, dbRes navDBResult) bool {
+// skipped. postExport applies only to the document targetKey.
+func (c *NavStatusController) publishForDB(dbKey, targetKey string, allowExportForTarget bool, dbRes navDBResult, postExport *navPostCompileExport) bool {
 	published := false
 	snaps := c.srv.Documents().snapshots()
 	for _, snap := range snaps {
@@ -1064,7 +1133,11 @@ func (c *NavStatusController) publishForDB(dbKey, targetKey string, allowExportF
 			continue
 		}
 		allowExport := allowExportForTarget && target.key == targetKey
-		if c.evaluateAndPublish(target, snap, dbRes, allowExport) {
+		var post *navPostCompileExport
+		if target.key == targetKey {
+			post = postExport
+		}
+		if c.evaluateAndPublishAfterExport(target, snap, dbRes, allowExport, post) {
 			published = true
 		}
 	}
@@ -1081,6 +1154,14 @@ func (c *NavStatusController) navDocOpenLocked(uri string) bool {
 // evaluateAndPublish publishes the status of one document and reports whether a
 // notification was sent.
 func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap DocumentSnapshot, dbRes navDBResult, allowExportForTarget bool) bool {
+	return c.evaluateAndPublishAfterExport(target, snap, dbRes, allowExportForTarget, nil)
+}
+
+// evaluateAndPublishAfterExport is evaluateAndPublish for a document whose
+// compileOnSave export may be pending in postExport. When that export wrote the
+// DB text to disk and the buffer still holds the compiled text, the document is
+// reported as "match" before the editor reloads the file.
+func (c *NavStatusController) evaluateAndPublishAfterExport(target navDocTarget, snap DocumentSnapshot, dbRes navDBResult, allowExportForTarget bool, postExport *navPostCompileExport) bool {
 	if c.isStopped() {
 		return false
 	}
@@ -1194,7 +1275,10 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 
 		syncState := "unknown"
 		if hasHash {
-			if repoHashErr == nil {
+			if postExport != nil && postExport.wroteToDisk && postExport.objKey == target.objKey &&
+				snap.Version == postExport.compileSnap.Version && snap.Text == postExport.compileSnap.Text {
+				syncState = "match"
+			} else if repoHashErr == nil {
 				if repoHash == dbHash {
 					syncState = "match"
 				} else {
