@@ -44,6 +44,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runZedCommand(args[1:], stdout, stderr)
 	case "finsql":
 		return runFinsqlCommand(args[1:], stdout, stderr)
+	case "nav":
+		return runNavCommand(args[1:], stdout, stderr)
 	case "rule-stats":
 		return runRuleStatsCommand(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -66,6 +68,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
 	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
+	fmt.Fprintln(w, "  prereviewcal nav <status|list|diff|plan|apply|operation|history|show-plan> [flags]")
 	fmt.Fprintln(w, "  prereviewcal rule-stats [flags] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
 	fmt.Fprintln(w, "  prereviewcal version (or --version)")
 	fmt.Fprintln(w, "")
@@ -94,6 +97,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "GitLab Review:")
 	fmt.Fprintln(w, "  Run 'prereviewcal gitlab-review --help' for GitLab MR review & sync options.")
+	fmt.Fprintln(w, "")
+	fmt.Fprintln(w, "NAV Sync:")
+	fmt.Fprintln(w, "  Run 'prereviewcal nav --help' for NAV Sync status, plans and saved-plan application.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Rule Stats:")
 	fmt.Fprintln(w, "  Run 'prereviewcal rule-stats --help' for MR rule usefulness statistics from check JSON reports.")
