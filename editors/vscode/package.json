@@ -30,7 +30,8 @@
   "activationEvents": [
     "onLanguage:cal",
     "onLanguage:plaintext",
-    "onView:prereviewcal.navSync"
+    "onView:prereviewcal.navSync",
+    "workspaceContains:.prereviewcal.json"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -204,7 +205,8 @@
       },
       {
         "command": "prereviewcal.navSync.diff",
-        "title": "PreReviewCAL: NAV Sync: Show Diff"
+        "title": "PreReviewCAL: NAV Sync: Show Diff",
+        "icon": "$(diff)"
       },
       {
         "command": "prereviewcal.navSync.menu",
@@ -231,48 +233,53 @@
       "view/item/context": [
         {
           "command": "prereviewcal.navSync.diff",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts || viewItem == navSyncAction.uncompiled)",
           "group": "inline"
         },
         {
           "command": "prereviewcal.navSync.copyFilter",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts || viewItem == navSyncAction.uncompiled)",
           "group": "navSync@1"
         },
         {
           "command": "prereviewcal.navSync.importBranch",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.conflicts)",
           "group": "navSync@2"
         },
         {
           "command": "prereviewcal.navSync.restoreBase",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts)",
           "group": "navSync@3"
         },
         {
           "command": "prereviewcal.navSync.exportModified",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts)",
           "group": "navSync@4"
         },
         {
-          "command": "prereviewcal.navSync.compareBranch",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "command": "prereviewcal.navSync.clearModified",
+          "when": "view == prereviewcal.navSync && viewItem == navSyncAction.modified",
           "group": "navSync@5"
         },
         {
-          "command": "prereviewcal.navSync.switchBranch",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "command": "prereviewcal.navSync.compareBranch",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts)",
           "group": "navSync@6"
         },
         {
-          "command": "prereviewcal.navSync.exportChanged",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "command": "prereviewcal.navSync.switchBranch",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts)",
           "group": "navSync@7"
         },
         {
-          "command": "prereviewcal.navSync.compileExisting",
-          "when": "view == prereviewcal.navSync && viewItem == navSyncAction",
+          "command": "prereviewcal.navSync.exportChanged",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.branchChanges || viewItem == navSyncAction.modified || viewItem == navSyncAction.conflicts)",
           "group": "navSync@8"
+        },
+        {
+          "command": "prereviewcal.navSync.compileExisting",
+          "when": "view == prereviewcal.navSync && (viewItem == navSyncAction.uncompiled || viewItem == navSyncAction.conflicts)",
+          "group": "navSync@9"
         }
       ],
       "commandPalette": [
