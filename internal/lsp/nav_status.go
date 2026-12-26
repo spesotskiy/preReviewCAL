@@ -127,6 +127,12 @@ type navDocState struct {
 	hasNotified  bool
 }
 
+type navResetGroup struct {
+	dbKey   string
+	cfg     config.FinsqlConfig
+	uris    []string
+}
+
 type navDiskCache struct {
 	Version int               `json:"version"`
 	Hashes  map[string]string `json:"hashes"`
@@ -589,7 +595,9 @@ func (c *NavStatusController) TriggerRefreshAsync(uri string) {
 }
 
 // ResetAndRefresh clears cached DB statuses and re-evaluates open documents
-// after .prereviewcal.json configuration reloads.
+// after .prereviewcal.json configuration reloads. Documents are grouped by
+// database so each navDBKey is queried once; each open document then gets one
+// status notification, and CodeLens is refreshed once after the pass.
 func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 	c.mu.Lock()
 	c.dbCaches = make(map[string]*navDBCache)
@@ -607,30 +615,56 @@ func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
 	if c.isStopped() {
 		return
 	}
-	c.srv.RefreshCodeLenses()
 
-	configured := make([]string, 0, len(snaps))
+	var groups []*navResetGroup
+	groupByDB := make(map[string]*navResetGroup)
 	for _, snap := range snaps {
 		target := c.resolveDocTarget(snap)
-		if target.validObject && target.configured {
-			configured = append(configured, snap.URI)
-		} else {
+		if !target.validObject || !target.configured {
 			c.notifyStatus(NavObjectStatusNotification{
 				URI:        snap.URI,
 				Configured: false,
 				State:      "offline",
 			})
+			continue
 		}
+		g := groupByDB[target.dbKey]
+		if g == nil {
+			g = &navResetGroup{dbKey: target.dbKey, cfg: target.cfg}
+			groupByDB[target.dbKey] = g
+			groups = append(groups, g)
+		}
+		g.uris = append(g.uris, snap.URI)
 	}
-	if len(configured) == 0 {
+
+	if len(groups) == 0 {
+		c.srv.RefreshCodeLenses()
 		return
 	}
 	c.spawn(func() {
-		for _, uri := range configured {
-			if c.ctx.Err() != nil {
+		for _, g := range groups {
+			dbRes, err := c.fetchDBStatus(c.ctx, g.dbKey, g.cfg, true)
+			if err != nil {
 				return
 			}
-			c.refreshDocument(c.ctx, uri, true, false)
+			// Recheck only this group's documents after the SQL round trip.
+			// A document may have closed or switched databases in the meantime.
+			for _, uri := range g.uris {
+				if c.ctx.Err() != nil {
+					return
+				}
+				snap, ok := c.srv.Documents().Get(uri)
+				if !ok {
+					continue
+				}
+				target := c.resolveDocTarget(snap)
+				if target.configured && target.dbKey == g.dbKey {
+					c.evaluateAndPublish(target, snap, dbRes, false)
+				}
+			}
+		}
+		if !c.isStopped() {
+			c.srv.RefreshCodeLenses()
 		}
 	})
 }
@@ -870,10 +904,14 @@ func (c *NavStatusController) refreshDocument(ctx context.Context, uri string, f
 	}
 
 	if force {
-		c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes)
+		if c.publishForDB(target.dbKey, target.key, allowExportForTarget, dbRes) {
+			c.srv.RefreshCodeLenses()
+		}
 		return nil
 	}
-	c.evaluateAndPublish(target, snap, dbRes, allowExportForTarget)
+	if c.evaluateAndPublish(target, snap, dbRes, allowExportForTarget) {
+		c.srv.RefreshCodeLenses()
+	}
 	return nil
 }
 
@@ -1031,24 +1069,42 @@ func normalizeStatusMap(in map[finsql.ObjectKey]finsql.ObjectStatus) map[finsql.
 	return out
 }
 
-func (c *NavStatusController) publishForDB(dbKey, targetKey string, allowExportForTarget bool, dbRes navDBResult) {
+// publishForDB evaluates the open documents bound to dbKey against dbRes and
+// reports whether any notification was published. Documents are read after the
+// query returns, so documents closed or moved to another database meanwhile are
+// skipped.
+func (c *NavStatusController) publishForDB(dbKey, targetKey string, allowExportForTarget bool, dbRes navDBResult) bool {
+	published := false
 	snaps := c.srv.Documents().snapshots()
 	for _, snap := range snaps {
 		if c.isStopped() {
-			return
+			return published
 		}
 		target := c.resolveDocTarget(snap)
 		if !target.validObject || !target.configured || target.dbKey != dbKey {
 			continue
 		}
 		allowExport := allowExportForTarget && target.key == targetKey
-		c.evaluateAndPublish(target, snap, dbRes, allowExport)
+		if c.evaluateAndPublish(target, snap, dbRes, allowExport) {
+			published = true
+		}
 	}
+	return published
 }
 
-func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap DocumentSnapshot, dbRes navDBResult, allowExportForTarget bool) {
+// navDocOpenLocked reports whether uri is still open. Callers hold c.mu;
+// DocumentStore never calls back into the controller, so this lock order is safe.
+func (c *NavStatusController) navDocOpenLocked(uri string) bool {
+	_, ok := c.srv.Documents().Get(uri)
+	return ok
+}
+
+// evaluateAndPublish publishes the status of one document and reports whether a
+// notification was sent. CodeLens refresh is left to the caller so bulk passes
+// can coalesce it.
+func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap DocumentSnapshot, dbRes navDBResult, allowExportForTarget bool) bool {
 	if c.isStopped() {
-		return
+		return false
 	}
 	c.ensureDiskCacheLoaded(target.baseDir)
 
@@ -1080,9 +1136,9 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			CheckedAt:  checkedAt,
 		}
 		c.mu.Lock()
-		if c.stopped {
+		if c.stopped || !c.navDocOpenLocked(snap.URI) {
 			c.mu.Unlock()
-			return
+			return false
 		}
 		c.docStates[target.key] = &navDocState{
 			uri:          snap.URI,
@@ -1106,9 +1162,9 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 			CheckedAt:  checkedAt,
 		}
 		c.mu.Lock()
-		if c.stopped {
+		if c.stopped || !c.navDocOpenLocked(snap.URI) {
 			c.mu.Unlock()
-			return
+			return false
 		}
 		c.docStates[target.key] = &navDocState{
 			uri:          snap.URI,
@@ -1146,9 +1202,9 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 		// and claim the export slot so concurrent didOpen/navFocus goroutines
 		// never launch duplicate exports or regress SyncState to "checking".
 		c.mu.Lock()
-		if c.stopped {
+		if c.stopped || !c.navDocOpenLocked(snap.URI) {
 			c.mu.Unlock()
-			return
+			return false
 		}
 		isActive := c.activeURI == target.key || allowExportForTarget
 		dbHash, hasHash := "", false
@@ -1220,11 +1276,11 @@ func (c *NavStatusController) evaluateAndPublish(target navDocTarget, snap Docum
 	}
 
 	c.notifyStatus(notif)
-	c.srv.RefreshCodeLenses()
 
 	if spawnExport {
 		c.runLazyExport(expCtx, expCancel, expGen, exportFn, target, hashKey)
 	}
+	return true
 }
 
 func (c *NavStatusController) runLazyExport(expCtx context.Context, cancel context.CancelFunc, gen uint64, exportFn NavObjectExportFunc, target navDocTarget, hashKey navHashKey) {
