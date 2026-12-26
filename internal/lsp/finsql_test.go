@@ -1117,3 +1117,192 @@ func finsqlSameHash(t *testing.T, a, b string) bool {
 	}
 	return ha == hb
 }
+
+func TestFinsqlNeverRan(t *testing.T) {
+	cases := []struct {
+		name string
+		res  finsql.Result
+		err  error
+		want bool
+	}{
+		{"unrepresentable encoding", finsql.Result{OK: false}, nil, true},
+		{"successful run", finsql.Result{OK: true}, nil, false},
+		{"failed run with exit code", finsql.Result{OK: false, ExitCode: 1}, nil, false},
+		{"failed run with command result", finsql.Result{OK: false, CommandResult: "The command failed."}, nil, false},
+		{"prelaunch error", finsql.Result{OK: false}, errors.New("password required"), true},
+		{"prelaunch error with exit code", finsql.Result{OK: false, ExitCode: 2}, errors.New("failed"), false},
+		{"cancelled error", finsql.Result{OK: false}, context.Canceled, false},
+		{"deadline error", finsql.Result{OK: false}, context.DeadlineExceeded, false},
+		{"wrapped cancelled error", finsql.Result{OK: false}, fmt.Errorf("run: %w", context.Canceled), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := finsqlNeverRan(tc.res, tc.err); got != tc.want {
+				t.Fatalf("finsqlNeverRan(%+v, %v) = %v, want %v", tc.res, tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNavSyncSaveBlockedResolvesRepoFromDocument(t *testing.T) {
+	t.Run("external worktree on another branch is blocked", func(t *testing.T) {
+		isolateNavLockDataDir(t)
+		root := navSyncRepo(t, "enu") // branch "feature"
+		fin := configuredTestFinsql()
+		writeNavSyncState(t, root, fin, "feature")
+		cfg := config.Default()
+		cfg.Finsql = fin
+		srv := newFinsqlTestServer(t, root, fin)
+
+		inRoot := DocumentSnapshot{Path: filepath.Join(root, "Codeunit50100.txt"), Text: finsqlTestObject}
+		if srv.finsql.navSyncSaveBlocked(inRoot, cfg, false) {
+			t.Fatal("file on the deployment branch must not be blocked")
+		}
+
+		wt := filepath.Join(t.TempDir(), "wt-feature-b")
+		navSyncGit(t, root, "worktree", "add", "-b", "feature-b", wt)
+		external := DocumentSnapshot{Path: filepath.Join(wt, "Codeunit50100.txt"), Text: finsqlTestObject}
+		if !srv.finsql.navSyncSaveBlocked(external, cfg, false) {
+			t.Fatal("file from external worktree on feature-b must be blocked when DB is on feature")
+		}
+	})
+
+	t.Run("nested repo in non-git parent is not falsely blocked", func(t *testing.T) {
+		isolateNavLockDataDir(t)
+		parent := t.TempDir()
+		nested := filepath.Join(parent, "nested")
+		if err := os.MkdirAll(nested, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		navSyncGit(t, nested, "init", "-b", "feature")
+		navSyncGit(t, nested, "config", "user.name", "NAV Sync Test")
+		navSyncGit(t, nested, "config", "user.email", "navsync@example.com")
+		navSyncGit(t, nested, "config", "commit.gpgsign", "false")
+		navSyncWriteFile(t, filepath.Join(nested, "README.md"), "demo\n")
+		navSyncGit(t, nested, "add", "-A")
+		navSyncGit(t, nested, "commit", "-m", "base")
+
+		fin := configuredTestFinsql()
+		writeNavSyncState(t, nested, fin, "feature")
+		cfg := config.Default()
+		cfg.Finsql = fin
+		srv := newFinsqlTestServer(t, parent, fin)
+
+		snap := DocumentSnapshot{Path: filepath.Join(nested, "Codeunit50100.txt"), Text: finsqlTestObject}
+		if srv.finsql.navSyncSaveBlocked(snap, cfg, false) {
+			t.Fatal("file in nested repo on the deployment branch must not be blocked")
+		}
+	})
+}
+
+func TestFinsqlOnDidSaveReturnsPromptlyAndBlocksAsync(t *testing.T) {
+	isolateNavLockDataDir(t)
+	root := navSyncRepo(t, "enu")
+	fin := configuredTestFinsql()
+	fin.CompileOnSave = true
+	writeNavSyncState(t, root, fin, "feature")
+	wt := filepath.Join(t.TempDir(), "wt-feature-b")
+	navSyncGit(t, root, "worktree", "add", "-b", "feature-b", wt)
+	wtPath := filepath.Join(wt, "Codeunit50100.txt")
+	navSyncWriteFile(t, wtPath, finsqlTestObject)
+
+	srv := newFinsqlTestServer(t, root, fin)
+	ctrl, _ := newFinsqlTestController(t, srv)
+	snap := DocumentSnapshot{URI: PathToFileURI(wtPath), Path: wtPath, Text: finsqlTestObject}
+
+	start := time.Now()
+	ctrl.OnDidSave(snap)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("OnDidSave blocked for %v, want prompt return (git check must be async)", elapsed)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ctrl.compiles.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("async compile goroutine did not finish")
+	}
+	if got := ctrl.DiagnosticsForURI(snap.URI); len(got) != 0 {
+		t.Fatalf("blocked compileOnSave published diagnostics: %+v", got)
+	}
+	if data, err := os.ReadFile(wtPath); err != nil || string(data) != finsqlTestObject {
+		t.Fatalf("blocked compileOnSave changed disk: %q, %v", data, err)
+	}
+}
+
+func navSyncStateRecordForTest(t *testing.T, fin config.FinsqlConfig) (rowVersion, source string) {
+	t.Helper()
+	dir, err := navlock.DataDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, navlock.DatabaseID(fin), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Objects map[string]struct {
+			RowVersion string
+			Source     string
+		}
+	}
+	if err := json.Unmarshal(data, &st); err != nil {
+		t.Fatal(err)
+	}
+	rec := st.Objects["Codeunit-50100"]
+	return rec.RowVersion, rec.Source
+}
+
+func TestFinsqlInvalidateSkippedWhenNeverRan(t *testing.T) {
+	fake := buildFakeFinsql(t)
+
+	runCompile := func(t *testing.T, text string, scenario finsqlFakeScenario) (config.FinsqlConfig, []LSPDiagnostic) {
+		t.Helper()
+		isolateNavLockDataDir(t)
+		root := navSyncRepo(t, "enu")
+		fin := configuredTestFinsql()
+		writeNavSyncState(t, root, fin, "feature")
+		scenarioPath := filepath.Join(root, "scenario.json")
+		writeFinsqlScenario(t, scenarioPath, scenario)
+		t.Setenv("PREREVIEWCAL_FINSQL", fake)
+		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
+		srv := newFinsqlTestServer(t, root, fin)
+		ctrl, events := newFinsqlTestController(t, srv)
+		snap := openFinsqlDoc(t, srv, filepath.Join(root, "Codeunit50100.txt"), text)
+		if _, err := ctrl.CompileURI(snap.URI); err != nil {
+			t.Fatal(err)
+		}
+		ev := waitFinsqlEvent(t, events)
+		return fin, ev.diags
+	}
+
+	t.Run("unrepresentable encoding does not invalidate", func(t *testing.T) {
+		text := strings.Replace(finsqlTestObject, "MESSAGE('Привет');", "MESSAGE('Price €');", 1)
+		fin, diags := runCompile(t, text, finsqlFakeScenario{})
+		if len(diags) == 0 {
+			t.Fatal("expected unrepresentable-encoding diagnostics")
+		}
+		rv, source := navSyncStateRecordForTest(t, fin)
+		if rv != "0001" || source != "import" {
+			t.Fatalf("state after pre-launch failure = rowVersion %q source %q, want 0001/import (unchanged)", rv, source)
+		}
+	})
+
+	t.Run("actual finsql failure does invalidate", func(t *testing.T) {
+		fin, diags := runCompile(t, finsqlTestObject, finsqlFakeScenario{
+			CompileLogPath:       finsqlFixture(t, "enu_compile_error.log"),
+			CompileNavResultPath: finsqlFixture(t, "navcommandresult_failure_enu.txt"),
+		})
+		if len(diags) == 0 {
+			t.Fatal("expected compile failure diagnostics")
+		}
+		rv, source := navSyncStateRecordForTest(t, fin)
+		if rv != "" || source != "external" {
+			t.Fatalf("state after actual run = rowVersion %q source %q, want empty/external", rv, source)
+		}
+	})
+}

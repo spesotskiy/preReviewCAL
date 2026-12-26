@@ -94,12 +94,20 @@ func navSyncError(lang, code string) *ResponseError {
 	}
 }
 
-func navSyncFail(err error, lang string) error {
+func navSyncFail(ctx context.Context, err error, lang string) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		if ctx != nil && ctx.Err() != nil {
+			return err
+		}
+		// An inner timeout without request cancellation is a localized
+		// service error, not a raw internal error.
+		return navSyncError(lang, i18n.NavSyncCodeUnknown)
 	}
 	code := i18n.NavSyncCodeUnknown
 	var ne *navsync.Error
@@ -179,7 +187,9 @@ func (c *NavSyncController) fallbackLanguage() string {
 	}
 	s.mu.Unlock()
 	for _, root := range roots {
-		if loaded, err := s.ResolveConfig(root); err == nil && loaded.Config != nil {
+		// Only a root with an actual config file counts; a default config
+		// must not short-circuit the search on roots[0].
+		if loaded, err := s.ResolveConfig(root); err == nil && loaded.Config != nil && loaded.ConfigDir != "" {
 			return loaded.Config.LanguageValue()
 		}
 	}
@@ -319,7 +329,7 @@ func (c *NavSyncController) call(ctx context.Context, rc navSyncContext, title s
 	if withProgress {
 		progress = c.srv.BeginProgress(c.nextProgressToken(), title, filepath.Base(rc.root))
 	}
-	endMsg := "done"
+	endMsg := ""
 	defer func() {
 		if progress == nil {
 			return
@@ -360,15 +370,28 @@ func (c *NavSyncController) call(ctx context.Context, rc navSyncContext, title s
 	}
 	svc, err := c.factory(opts)
 	if err != nil {
-		endMsg = ""
-		return nil, navSyncFail(err, rc.lang)
+		return nil, navSyncFail(ctx, err, rc.lang)
 	}
 	result, err := fn(svc)
 	if err != nil {
-		endMsg = ""
-		return nil, navSyncFail(err, rc.lang)
+		return nil, navSyncFail(ctx, err, rc.lang)
 	}
+	endMsg = "done"
 	return result, nil
+}
+
+// navSyncValidPlanID reports whether s has the persisted plan id shape:
+// 32 lowercase hex characters.
+func navSyncValidPlanID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, r := range s {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func navSyncValidKey(k finsql.ObjectKey) bool {
@@ -453,6 +476,9 @@ func (c *NavSyncController) handleApply(ctx context.Context, params json.RawMess
 	if planID == "" {
 		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
 	}
+	if !navSyncValidPlanID(planID) {
+		return nil, navSyncError(rc.lang, i18n.NavSyncCodeNotFound)
+	}
 	return c.call(ctx, rc, "NAV Sync: apply", true, planID, func(svc navSyncService) (any, error) {
 		res, err := svc.Apply(ctx, planID)
 		if err != nil {
@@ -511,15 +537,16 @@ func navSyncStepMatches(root string, step navsync.Step, snap DocumentSnapshot) b
 }
 
 func (c *NavSyncController) afterApply(rc navSyncContext, res navsync.Result) {
+	snaps := c.srv.Documents().snapshots()
 	if c.srv.navStatus != nil {
-		if snaps := c.srv.Documents().snapshots(); len(snaps) > 0 {
-			c.srv.navStatus.ResetAndRefresh(snaps)
-		}
+		// Always invalidate the DB status cache, even with no open
+		// documents, so a reopen within the TTL cannot serve stale
+		// pre-apply metadata.
+		c.srv.navStatus.ResetAndRefresh(snaps)
 	}
 	if c.srv.finsql == nil {
 		return
 	}
-	snaps := c.srv.Documents().snapshots()
 	if len(snaps) == 0 {
 		return
 	}
@@ -552,6 +579,6 @@ func (c *NavSyncController) afterApply(rc navSyncContext, res navsync.Result) {
 		if !ok {
 			continue
 		}
-		c.srv.finsql.publishDiagnostics(snap.URI, pending[key])
+		c.srv.finsql.PublishDiagnostics(snap.URI, pending[key])
 	}
 }

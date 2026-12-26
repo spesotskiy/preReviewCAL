@@ -3,7 +3,9 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1074,4 +1076,89 @@ func TestNavSyncCompileOnSaveUnchangedWithoutHistory(t *testing.T) {
 		t.Fatalf("compileOnSave did not run without history: %q %v", data, err)
 	}
 	shutdownNavTestClient(t, c)
+}
+
+func TestNavSyncAfterApplyInvalidatesCacheWithNoOpenDocuments(t *testing.T) {
+	root := t.TempDir()
+	fin := configuredTestFinsql()
+	srv := newFinsqlTestServer(t, root, fin)
+	t.Cleanup(srv.navStatus.Stop)
+
+	srv.navStatus.mu.Lock()
+	srv.navStatus.dbCaches["db"] = &navDBCache{hasData: true, objects: map[finsql.ObjectKey]finsql.ObjectStatus{}}
+	srv.navStatus.docStates["file:///x"] = &navDocState{}
+	srv.navStatus.mu.Unlock()
+
+	ctrl := NewNavSyncController(srv)
+	ctrl.afterApply(navSyncContext{root: root}, navsync.Result{})
+
+	srv.navStatus.mu.Lock()
+	defer srv.navStatus.mu.Unlock()
+	if len(srv.navStatus.dbCaches) != 0 {
+		t.Fatalf("dbCaches = %v, want invalidated even with 0 open documents", srv.navStatus.dbCaches)
+	}
+	if len(srv.navStatus.docStates) != 0 {
+		t.Fatalf("docStates = %v, want cleared even with 0 open documents", srv.navStatus.docStates)
+	}
+}
+
+func TestNavSyncHandleApplyRejectsMalformedPlanIDFast(t *testing.T) {
+	root := navSyncRepo(t, "enu")
+	ff := &navSyncFakeFactory{make: func() *navSyncFake {
+		return &navSyncFake{result: navsync.Result{Status: "succeeded"}}
+	}}
+	c := startServer(t, func(s *Server) { s.navSync.factory = ff.factory })
+	initNavSyncClient(t, c, root, true)
+	ws := PathToFileURI(root)
+
+	for i, bad := range []string{"missing", strings.Repeat("A", 32), strings.Repeat("g", 32), strings.Repeat("a", 31)} {
+		m, _ := navSyncCall(t, c, 70+i, RequestNavSyncApply, map[string]any{"workspaceUri": ws, "planId": bad})
+		expectNavSyncError(t, m, i18n.NavSyncCodeNotFound, "enu")
+	}
+	if ff.count() != 0 {
+		t.Fatalf("malformed planId created %d services, want 0 (must fail before Apply/navlock)", ff.count())
+	}
+	shutdownNavTestClient(t, c)
+}
+
+func TestNavSyncFallbackLanguageSearchesAllRoots(t *testing.T) {
+	root0 := t.TempDir() // no .prereviewcal.json
+	root1 := t.TempDir() // only this root has a config file
+	if err := os.WriteFile(filepath.Join(root1, ".prereviewcal.json"), []byte(`{"language":"rus"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(io.Discard, nil)
+	srv.mu.Lock()
+	srv.workspaceFolders = []string{root0, root1}
+	srv.workspaceRoot = ""
+	srv.mu.Unlock()
+	t.Cleanup(srv.navStatus.Stop)
+	t.Cleanup(srv.finsql.Stop)
+
+	ctrl := NewNavSyncController(srv)
+	if got := ctrl.fallbackLanguage(); got != config.LanguageRUS {
+		t.Fatalf("fallbackLanguage = %q, want %q (from roots[1])", got, config.LanguageRUS)
+	}
+}
+
+func TestNavSyncFailMapsInnerDeadlineToLocalized(t *testing.T) {
+	err := navSyncFail(context.Background(), context.DeadlineExceeded, "rus")
+	var rerr *ResponseError
+	if !errors.As(err, &rerr) {
+		t.Fatalf("navSyncFail deadline = %T %v, want *ResponseError", err, err)
+	}
+	if rerr.Code != CodeInvalidParams {
+		t.Fatalf("code = %d, want %d", rerr.Code, CodeInvalidParams)
+	}
+	if want := i18n.NavSyncMessage("rus", i18n.NavSyncCodeUnknown); rerr.Message != want {
+		t.Fatalf("message = %q, want %q", rerr.Message, want)
+	}
+	if got := navSyncFail(context.Background(), context.Canceled, "rus"); got != context.Canceled {
+		t.Fatalf("navSyncFail canceled = %v, want raw context.Canceled", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := navSyncFail(ctx, context.DeadlineExceeded, "rus"); got != context.DeadlineExceeded {
+		t.Fatalf("navSyncFail deadline with cancelled ctx = %v, want raw DeadlineExceeded", got)
+	}
 }
