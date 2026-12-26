@@ -287,6 +287,61 @@ func TestFormattingMatchesFormatOnlyRules(t *testing.T) {
 	}
 }
 
+func TestFormattingProcedureSeparators(t *testing.T) {
+	const uri = "untitled:GetSome"
+	const before = "OBJECT Codeunit 50100 Sample\n{\n  CODE\n  {\n    PROCEDURE First@1();\n    BEGIN\n    END;\n"
+	const header = "    PROCEDURE GetSome@1470001(VAR Flag@1000 : Boolean) : Boolean;\n"
+	const body = "    BEGIN\n    END;\n"
+	const after = "    PROCEDURE CheckVendAgrmt@1210000(GenJnlLine2@1210001 : Record 81;VendNo@1210003 : Code[20]);\n" + body + "  }\n}\n"
+	const enc = PositionEncodingUTF16
+	for _, tc := range []struct {
+		name, left, right, decl, inputBody, next string
+	}{
+		{"missing both", "", "", header, body, after},
+		{"existing both", "\n", "\n", header, "    BEGIN\n      \n    END;\n", after},
+		{"missing after", "\n", "", header, body, "    [Test]\n" + after},
+		{"missing before", "", "\n", "    [TryFunction]\n" + header, body, after},
+	} {
+		for _, eol := range onTypeEOLs {
+			t.Run(tc.name+"/"+eol.name, func(t *testing.T) {
+				convert := func(s string) string { return strings.ReplaceAll(s, "\n", eol.eol) }
+				src := convert(before + tc.left + tc.decl + tc.inputBody + tc.right + tc.next)
+				want := convert(before + "\n" + tc.decl + body + "\n" + tc.next)
+				s := fullFileFormattingServer(t, uri, src, enc)
+				got := formattingApply(t, src, formattingEdits(t, s, uri, nil), enc)
+				if got != want {
+					t.Fatalf("got %q\nwant %q", got, want)
+				}
+				s.Documents().Open(uri, "cal", 2, got)
+				if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
+					t.Fatalf("second formatting produced edits: %+v", edits)
+				}
+			})
+		}
+	}
+
+	comment := strings.TrimSuffix(before, "\n") + " { comment\n    } " + after
+	if edits := formattingEdits(t, fullFileFormattingServer(t, uri, comment, enc), uri, nil); len(edits) != 0 {
+		t.Errorf("unexpected edits inside a block comment: %+v", edits)
+	}
+
+	// In diff mode both neighbours are unchanged. Keep another old pair intact.
+	const old = "    PROCEDURE Legacy@2();\n" + body
+	const base = before + old + "\n" + after
+	const src = before + old + header + body + after
+	const want = before + old + "\n" + header + body + "\n" + after
+	cfg := config.Default()
+	s := formattingTestServer(t, uri, base, enc, cfg)
+	changeDiffScopeDoc(t, s, uri, src, 2)
+	if got := formattingApply(t, src, formattingEdits(t, s, uri, nil), enc); got != want {
+		t.Errorf("diff formatting got %q\nwant %q", got, want)
+	}
+	cfg.SetRuleEnabled(config.RuleBlankLinesAndSemicols, false)
+	if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
+		t.Errorf("CAL034 disabled: %+v", edits)
+	}
+}
+
 func TestFormattingKeepsCommentedOutCode(t *testing.T) {
 	ref, err := rules.Process([]byte(formattingCommentedDoc), config.Default(), nil)
 	if err != nil {

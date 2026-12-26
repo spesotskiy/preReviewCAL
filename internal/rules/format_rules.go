@@ -157,6 +157,44 @@ func formatCodeSection(cb *objectfile.CodeBlock, cfg *config.Config, obj *object
 	return edits, diags
 }
 
+// procedureSeparatorPos returns the end of the END; line when the next
+// declaration (including its attributes) starts on the very next line.
+// Insert before the line break so edits to either neighbour stay disjoint.
+func procedureSeparatorPos(raw string, prev, next *cal.ProcDecl) (int, bool) {
+	if prev.BodyEnd <= 0 || prev.EndOffset != next.StartOffset || raw[prev.BodyEnd-1] != ';' {
+		return 0, false
+	}
+	pos := lineTextEnd(raw, prev.BodyEnd)
+	// A block comment may span the line break after END;.
+	tail := strings.TrimSpace(raw[prev.BodyEnd:pos])
+	return pos, tail == "" || strings.HasPrefix(tail, "//")
+}
+
+func appendProcedureSeparators(edits []objectfile.SpanEdit, obj *objectfile.ObjectFile, scope *diffscope.FileScope) []objectfile.SpanEdit {
+	cs := obj.CodeSection()
+	if cs == nil {
+		return edits
+	}
+	original := len(edits)
+	for i := 1; i < len(cs.Procedures); i++ {
+		prev, next := cs.Procedures[i-1], cs.Procedures[i]
+		pos, ok := procedureSeparatorPos(cs.Raw, prev, next)
+		if !ok || next.BodyStart < 0 {
+			continue
+		}
+		// A new procedure owns both gaps, even between two unchanged units.
+		if scope.ProcScope(prev).Mode != diffscope.ModeFull && scope.ProcScope(next).Mode != diffscope.ModeFull {
+			continue
+		}
+		pos += obj.Code.StartOffset
+		edits = append(edits, objectfile.SpanEdit{Start: pos, End: pos, NewText: obj.LineEnding})
+	}
+	if len(edits) > original {
+		return sortAndFilterSpanEdits(edits)
+	}
+	return edits
+}
+
 // Include indentation in the shared stream so offsets match the formatter.
 // If BEGIN shares its line with a header, check only the body and let the
 // formatter lex its wider slice independently.

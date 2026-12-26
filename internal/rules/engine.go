@@ -226,6 +226,9 @@ type ProcessOptions struct {
 	// RequireBaseline makes ProcessDiffWithOptions skip edits and diagnostics
 	// when the base cannot be compared. CLI callers treat these files as new.
 	RequireBaseline bool
+	// SeparateProcedures lets editor formatting restore missing blank lines
+	// between adjacent CODE procedures under CAL034.
+	SeparateProcedures bool
 	// Renumber carries an optional CAL040 object-ID renumber decision from
 	// internal/uniqueness.Plan.
 	Renumber *uniqueness.Action
@@ -286,7 +289,7 @@ func ProcessDiffWithOptions(base, input []byte, cfg *config.Config, ws *objectfi
 		}
 		return processAnalyzeFileWith(input, cfg, ws, fscope, opts.Renumber, cur)
 	}
-	return processFile(input, cfg, ws, fscope, opts.Renumber, cur)
+	return processFile(input, cfg, ws, fscope, opts, cur)
 }
 
 // ProcessWithScope runs enabled rules on input constrained by fscope (nil = full-file mode).
@@ -317,7 +320,7 @@ func ProcessWithOptions(input []byte, cfg *config.Config, ws *objectfile.Workspa
 		}
 		return processAnalyzeFile(input, cfg, ws, fscope, opts.Renumber)
 	}
-	return processFile(input, cfg, ws, fscope, opts.Renumber, nil)
+	return processFile(input, cfg, ws, fscope, opts, nil)
 }
 
 // reusableCurrentObject returns cur when it is exactly objectfile.Parse(head),
@@ -561,7 +564,7 @@ func mapRangeThroughLayers(layers []appliedLayer, start, end int) (int, int, boo
 
 // cur, when non-nil, is an existing parse of input's head and is reused in
 // place of a fresh objectfile.Parse when reusableCurrentObject accepts it.
-func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, renum *uniqueness.Action, cur *objectfile.ObjectFile) (*Result, error) {
+func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex, fscope *diffscope.FileScope, opts ProcessOptions, cur *objectfile.ObjectFile) (*Result, error) {
 	if fscope == nil {
 		fscope = diffscope.FullFileScope()
 	}
@@ -637,7 +640,7 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 	// be nil) plus intra-object element/TextConst duplicate cleanup.
 	if cfg.IsRuleEnabled(config.RuleNumericIDUniqueness) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runCAL040Rule(obj, cfg, fscope, renum)
+			return runCAL040Rule(obj, cfg, fscope, opts.Renumber)
 		}); err != nil {
 			return nil, err
 		}
@@ -841,7 +844,11 @@ func processFile(input []byte, cfg *config.Config, ws *objectfile.WorkspaceIndex
 		cfg.IsRuleEnabled(config.RuleBeginPlacement) ||
 		cfg.IsRuleEnabled(config.RuleIndentation) {
 		if err := runPass(func(obj *objectfile.ObjectFile) ([]objectfile.SpanEdit, []Diagnostic) {
-			return runFormatRules(obj, cfg, ws, fscope)
+			edits, diags := runFormatRules(obj, cfg, ws, fscope)
+			if opts.SeparateProcedures && cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
+				edits = appendProcedureSeparators(edits, obj, fscope)
+			}
+			return edits, diags
 		}); err != nil {
 			return nil, err
 		}

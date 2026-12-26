@@ -1352,7 +1352,8 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 		return nil, false
 	}
 
-	if onTypeProcedureHasExistingBodyOrVars(raw, rel) {
+	insertBody, nextDecl := onTypeProcedureBodyInsertion(raw, rel)
+	if !insertBody {
 		return nil, false
 	}
 
@@ -1377,6 +1378,18 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	bodyIndent := strings.Repeat(" ", 4+cfg.IndentSize())
 
 	var edits []TextEdit
+	endLine := baseIndent + "END;" + eol
+	if cfg.IsRuleEnabled(config.RuleBlankLinesAndSemicols) {
+		if idx > 0 {
+			if pos, ok := procedureSeparatorPos(raw, cs.Procedures[idx-1], proc); ok {
+				at := cb.StartOffset + pos
+				edits = append(edits, TextEdit{Start: at, End: at, NewText: eol})
+			}
+		}
+		if nextDecl >= curLineEndRel && strings.Trim(raw[curLineEndRel:nextDecl], " \t") == "" {
+			endLine += eol
+		}
+	}
 	if newPrev != prevText {
 		if ed, ok := diffLineEdit(cb.StartOffset+prevLineStartRel, prevText, newPrev); ok {
 			edits = append(edits, ed)
@@ -1388,7 +1401,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	if curLineEndRel > curLineTextEndRel {
 		edits = append(edits,
 			TextEdit{Start: curLineStartAbs, End: curLineTextEndAbs, NewText: baseIndent + "BEGIN" + eol + bodyIndent},
-			TextEdit{Start: curLineEndAbs, End: curLineEndAbs, NewText: baseIndent + "END;" + eol},
+			TextEdit{Start: curLineEndAbs, End: curLineEndAbs, NewText: endLine},
 		)
 	} else {
 		edits = append(edits, TextEdit{
@@ -1698,41 +1711,30 @@ func validateOnTypeProcedureHeader(tokens []cal.Token) (hasSemi bool, lastCodeEn
 	return hasSemi, code[lastIdx].End, true
 }
 
-// onTypeProcedureHasExistingBodyOrVars reports whether the code following rel
-// already starts a local VAR section or a procedure body. A BEGIN ... END.
-// block is the Documentation trigger, not a procedure body.
-func onTypeProcedureHasExistingBodyOrVars(raw string, rel int) bool {
+// onTypeProcedureBodyInsertion reports whether a body is missing and the
+// offset of the next declaration, if any. A header missing its semicolon
+// can absorb the next declaration in the parser, so use the tokens here.
+func onTypeProcedureBodyInsertion(raw string, rel int) (insert bool, nextDecl int) {
 	if rel < 0 || rel > len(raw) {
-		return true
+		return false, -1
 	}
 	tokens := cal.Lex(raw[rel:])
 	first := cal.NextCode(tokens, 0)
 	if first == -1 {
-		return false
+		return true, -1
 	}
 	tok := tokens[first]
-	if tok.Kind == cal.TokIdent {
-		switch strings.ToUpper(tok.Text) {
-		case "VAR":
-			return true
-		case "BEGIN":
-			endIdx := findOnTypeMatchingEnd(tokens, first)
-			if endIdx < 0 {
-				return true
-			}
-			after := cal.NextCode(tokens, endIdx+1)
-			if after != -1 && tokens[after].Kind == cal.TokDot {
-				return false
-			}
-			return true
-		case "PROCEDURE", "LOCAL", "EVENT":
-			return false
+	if tok.Kind == cal.TokLBracket || tok.IsWord("PROCEDURE") || tok.IsWord("LOCAL") || tok.IsWord("EVENT") {
+		return true, rel + tok.Start
+	}
+	// BEGIN ... END. is the documentation trigger.
+	if tok.IsWord("BEGIN") {
+		if end := findOnTypeMatchingEnd(tokens, first); end >= 0 {
+			after := cal.NextCode(tokens, end+1)
+			return after != -1 && tokens[after].Kind == cal.TokDot, -1
 		}
 	}
-	if tok.Kind == cal.TokLBracket {
-		return false
-	}
-	return true
+	return false, -1
 }
 
 func findOnTypeMatchingEnd(tokens []cal.Token, beginIdx int) int {

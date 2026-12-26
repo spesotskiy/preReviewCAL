@@ -130,15 +130,17 @@ func (s *Server) computeFormatting(ctx context.Context, uri string, rng *Range) 
 		return nil, err
 	}
 	cfg := formattingConfig(loaded.Config, matchPath)
+	// Separators lie between units, outside an explicit Format Selection.
+	opts := rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath, SeparateProcedures: rng == nil}
 	var res *rules.Result
 	if rng == nil && loaded.LSP.EffectiveFixScope() == config.LSPFixScopeDiff {
 		if !snap.hasComparableChanges() {
 			return edits, nil
 		}
-		res, err = rules.ProcessDiffWithOptions([]byte(snap.savedText), []byte(snap.Text), cfg, nil,
-			rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath, RequireBaseline: true})
+		opts.RequireBaseline = true
+		res, err = rules.ProcessDiffWithOptions([]byte(snap.savedText), []byte(snap.Text), cfg, nil, opts)
 	} else {
-		res, err = rules.ProcessWithOptions([]byte(snap.Text), cfg, nil, rules.ProcessOptions{Mode: rules.ModeFix, FilePath: matchPath})
+		res, err = rules.ProcessWithOptions([]byte(snap.Text), cfg, nil, opts)
 	}
 	if err != nil {
 		s.log.Debug("lsp formatting skipped for unparseable document", "uri", snap.URI, "err", err)
