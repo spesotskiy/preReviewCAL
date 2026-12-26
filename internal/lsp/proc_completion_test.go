@@ -532,3 +532,22 @@ func TestProcCompletionEmbeddedTriggerRejectsDeclarations(t *testing.T) {
 		t.Fatalf("expected empty bracket completion inside OnRun, got %v", compLabels(list.Items))
 	}
 }
+
+func TestProcCompletionStackedAttributesPreserveEventAndHandlerBehavior(t *testing.T) {
+	t.Run("EventSubscriber plus TryFunction keeps LOCAL PROCEDURE first", func(t *testing.T) {
+		marked := procMarked("    [EventSubscriber(Codeunit,80,OnAfterPost,'',false,false)]\n    [TryFunction]\n    |\n")
+		list := compCompleteMarked(t, nil, PositionEncodingUTF16, marked)
+		if len(list.Items) < 2 || list.Items[0].Label != "LOCAL PROCEDURE" || list.Items[1].Label != "PROCEDURE" {
+			t.Fatalf("want LOCAL PROCEDURE before PROCEDURE after stacked EventSubscriber+TryFunction, got %v", compLabels(list.Items))
+		}
+	})
+
+	t.Run("MessageHandler plus TryFunction keeps handler signature", func(t *testing.T) {
+		marked := procMarked("    [MessageHandler]\n    [TryFunction]\n    |\n")
+		list := compCompleteMarked(t, nil, PositionEncodingUTF16, marked)
+		item := procRequire(t, list, "LOCAL PROCEDURE")
+		if item.TextEdit == nil || !strings.Contains(item.TextEdit.NewText, "(Message@1000 : Text[1024]);") {
+			t.Fatalf("expected MessageHandler signature with stacked TryFunction, got %+v", item.TextEdit)
+		}
+	})
+}

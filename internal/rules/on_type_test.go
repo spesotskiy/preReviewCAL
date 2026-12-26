@@ -986,7 +986,7 @@ func TestFormatOnTypeProcVarNegative(t *testing.T) {
 		{
 			name:     "procedure without BEGIN",
 			body:     "    PROCEDURE X@1();\n|\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
-			wantBody: "    PROCEDURE X@1();\n\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
+			wantBody: "    PROCEDURE X@1();\n    BEGIN\n      \n    END;\n    PROCEDURE Y@2();\n    BEGIN\n    END;\n",
 		},
 		{
 			name:     "comment line between header and BEGIN",
@@ -1097,6 +1097,12 @@ func TestFormatOnTypeNewlineProcedureHeader(t *testing.T) {
 			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();|\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
 			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    PROCEDURE Middle@2();\n" + beginEnd + "    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
 			wantEdits: 2,
+		},
+		{
+			name:      "procedure missing semicolon between existing procedures",
+			body:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Middle@2()|\n    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			want:      "    PROCEDURE First@1();\n    BEGIN\n    END;\n\n    LOCAL PROCEDURE Middle@2();\n" + beginEnd + "    PROCEDURE Last@3();\n    BEGIN\n    END;\n",
+			wantEdits: 3,
 		},
 		{
 			name:      "procedure with attribute",

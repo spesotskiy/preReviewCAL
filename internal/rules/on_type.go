@@ -1334,10 +1334,8 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	if proc == nil || proc.HeaderStart < 0 || proc.HeaderStart > prevLineTextEndRel {
 		return nil, false
 	}
-	if proc.HeaderEnd > 0 {
-		if proc.HeaderEnd <= prevLineStartRel || proc.HeaderEnd > prevLineTextEndRel {
-			return nil, false
-		}
+	if proc.HeaderEnd > 0 && proc.HeaderEnd <= prevLineStartRel {
+		return nil, false
 	}
 
 	headerStartRel := proc.HeaderStart
@@ -1350,7 +1348,7 @@ func formatNewlineAfterProcedureHeader(obj *objectfile.ObjectFile, offset int, c
 	if lastCodeEndRel <= prevLineStartRel || lastCodeEndRel > prevLineTextEndRel {
 		return nil, false
 	}
-	if proc.HeaderEnd > 0 && (!hasSemi || lastCodeEndRel != proc.HeaderEnd) {
+	if hasSemi && proc.HeaderEnd > 0 && lastCodeEndRel != proc.HeaderEnd {
 		return nil, false
 	}
 

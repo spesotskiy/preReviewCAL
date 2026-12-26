@@ -17,6 +17,7 @@
 ## 1. Подсветка и грамматика (`editors/tree-sitter-cal`, `editors/zed/languages/cal/`)
 
 - [ ] (`t3/version-list-text-parsing`) Вынести `Version List=...;` в отдельное текстовое правило (до финальной `;` в конце строки), чтобы скобки `[{...}]`, непарные `{`/`}` и `;` внутри значения не подсвечивались как скобки/код (см. `property-version-list` в `editors/vscode/syntaxes/cal.tmLanguage.json`).
+- [ ] (`t3/procedure-autocomplete-plan`) Расширить подсветку атрибутов процедур (`*Handler`, `HandlerFunctions`, `TransactionModel`, `TestPermissions`, `ServiceEnabled`, `External`) по аналогии с правилом `attribute` в `editors/vscode/syntaxes/cal.tmLanguage.json`.
 
 ---
 
@@ -60,3 +61,4 @@
 - [ ] (`t3/fix-finsql-code-actions`) Проверить в Zed, что сводные `CAL030`–`CAL034` привязаны к первому нарушению (а не к строке `OBJECT`), Quick Fix не появляется на диагностике `finsql` без строки (фильтрация по `context.diagnostics`), а сообщения `finsql` начинаются с `Compilation error: ` / `Compilation warning: `.
 - [ ] (`t3/nav-ui-cleanup`) CodeLens (`NAV: Compiled | Compile in NAV`) полностью удалён из `internal/lsp/` (оставлен только статус-бар и уведомления `prereviewcal/navObjectStatus`), а в VS Code меню `NAV Object Actions` скрывает `Diff with NAV DB`, когда `syncState === "match"` или `state === "not_in_db"` — учесть при синхронизации Zed (CodeLens больше не реализуется).
 - [ ] (`t3/finsql-auto-export-on-compile-save`) При `finsql.compileOnSave` после успешной компиляции сервер выполняет `exportobjects` и, если нормализованный текст из NAV отличается от сохранённого (C/SIDE мог переставить свойства), атомарно перезаписывает файл экспортом; ручная компиляция и внешние результаты файл не трогают. Проверить вживую в Zed: после сохранения файл перечитывается без цикла повторных сохранений, статус NAV сразу `match`, а `fixScope: diff` не принимает перезагруженный текст за правки.
+- [ ] (`t3/procedure-autocomplete-plan`) Проверить вживую в Zed автодополнение создания новых процедур и атрибутов на верхнем уровне `CODE` (включая триггер `[` без ложных срабатываний в `Arr[`/`Code[20]`, границу с глобальным `VAR`, приоритет `LOCAL PROCEDURE` после `[EventSubscriber]`/`[*Handler]`, стандартные сигнатуры обработчиков) и автовставку `BEGIN ... END;` по `Enter` после заголовка процедуры с сохранением позиции курсора внутри тела.

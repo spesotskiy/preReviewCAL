@@ -360,7 +360,7 @@ func procCompletions(doc *docSemantic, offset, regionStart, regionEnd int, zone 
 			lead = " "
 		}
 		localProcSort, procSort := "10", "11"
-		if !procAttrEventLike(zone.attrs[len(zone.attrs)-1]) {
+		if !procHasEventLikeAttr(zone.attrs) {
 			localProcSort, procSort = "11", "10"
 		}
 		if compMatchPrefix("LOCAL PROCEDURE", prefix) {
@@ -447,14 +447,15 @@ func procTemplateItem(doc *docSemantic, keyword string, attrs []string, nextID, 
 	}
 }
 
-// procTemplate returns the header-only snippet for a procedure keyword. When the
-// last pending attribute is a handler with a standard NAV signature, that
-// signature is pre-filled.
+// procTemplate returns the header-only snippet for a procedure keyword. When
+// any pending attribute is a handler with a standard NAV signature, the most
+// recent matching handler signature is pre-filled.
 func procTemplate(keyword string, attrs []string, nextID int) string {
 	name, params := "NewProc", "($2)"
-	if n := len(attrs); n > 0 {
-		if sig, ok := procHandlerSigs[strings.ToLower(attrs[n-1])]; ok {
+	for i := len(attrs) - 1; i >= 0; i-- {
+		if sig, ok := procHandlerSigs[strings.ToLower(attrs[i])]; ok {
 			name, params = sig.name, sig.params
+			break
 		}
 	}
 	return fmt.Sprintf("%s ${1:%s}@%d%s;$0", keyword, name, nextID, params)
@@ -501,6 +502,15 @@ func procAttrAvailable(spec procAttrSpec, present []string) bool {
 		}
 	}
 	return true
+}
+
+func procHasEventLikeAttr(attrs []string) bool {
+	for _, a := range attrs {
+		if procAttrEventLike(a) {
+			return true
+		}
+	}
+	return false
 }
 
 func procAttrEventLike(name string) bool {
