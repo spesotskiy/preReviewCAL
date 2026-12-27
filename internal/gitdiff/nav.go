@@ -242,13 +242,18 @@ func readNavBranch(ctx context.Context, root string) (string, error) {
 }
 
 func resolveNavCommit(ctx context.Context, root, ref string) (string, error) {
-	out, err := runNavGit(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	args := []string{"rev-parse", "--verify", "--end-of-options", ref + "^{commit}"}
+	if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/") {
+		// rev-parse also tries refs/tags/<ref> when a selected branch disappears.
+		args = []string{"show-ref", "--verify", "--hash", ref}
+	}
+	out, err := runNavGit(ctx, root, args...)
 	if err != nil {
 		return "", err
 	}
 	sha := strings.TrimRight(string(out), "\r\n")
 	if !isNavHexSHA(sha) {
-		return "", fmt.Errorf("git rev-parse %q returned invalid commit id %q", ref, sha)
+		return "", fmt.Errorf("git %s %q returned invalid commit id %q", args[0], ref, sha)
 	}
 	return sha, nil
 }
