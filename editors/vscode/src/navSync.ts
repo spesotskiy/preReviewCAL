@@ -797,11 +797,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     baseSelection: baseStore.get(workspaceUri),
   });
 
-  const isContextValid = (context: WorkspaceContext): boolean =>
-    context.workspaceUri === currentWorkspaceUri &&
+  const isContextUnchanged = (context: WorkspaceContext): boolean =>
     context.workspaceEpoch === workspaceEpoch &&
     context.baseEpoch === baseEpochFor(context.workspaceUri) &&
     sameNavSyncBaseSelection(context.baseSelection, baseStore.get(context.workspaceUri));
+
+  const isContextValid = (context: WorkspaceContext): boolean =>
+    context.workspaceUri === currentWorkspaceUri && isContextUnchanged(context);
 
   const clearStatus = (): void => {
     statusEpoch++;
@@ -1655,7 +1657,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
       target = workspace.uri;
     }
-    setCurrentWorkspace(target);
+    // Keep the current panel intact until the picker commits the new choice.
     const context = captureContext(target);
     const response = await requestWithProgress<NavSyncBaseRefs>(
       "NAV Sync: Loading base branches...",
@@ -1663,7 +1665,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       baseRefsParams(target),
     );
     if (!response.ok) {
-      if (!isContextValid(context)) {
+      if (!isContextUnchanged(context)) {
         return;
       }
       if (response.cancelled) {
@@ -1675,7 +1677,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
       return;
     }
-    if (!isContextValid(context)) {
+    if (!isContextUnchanged(context)) {
       return;
     }
     const current = baseStore.get(target);
@@ -1688,7 +1690,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     if (!picked?.baseSelection) {
       return;
     }
-    if (!isContextValid(context)) {
+    if (!isContextUnchanged(context)) {
       return;
     }
     if (sameNavSyncBaseSelection(current, picked.baseSelection)) {
@@ -1703,11 +1705,15 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return;
     }
     baseEpochs.set(target, baseEpochFor(target) + 1);
-    if (currentWorkspaceUri !== target || workspaceEpoch !== context.workspaceEpoch) {
+    if (workspaceEpoch !== context.workspaceEpoch) {
       return;
     }
-    clearStatus();
-    await deps.onBaseChange?.(target);
+    if (currentWorkspaceUri === target) {
+      clearStatus();
+      await deps.onBaseChange?.(target);
+    } else {
+      setCurrentWorkspace(target);
+    }
     await refreshStatus(target, false);
   };
 

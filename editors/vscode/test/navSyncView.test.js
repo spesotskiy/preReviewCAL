@@ -167,23 +167,23 @@ test("header shows database, DBBranch and active Base; status refresh not called
   assert.equal(formatNavSyncHeader(undefined), "NAV Sync");
   assert.equal(
     formatNavSyncHeader(status({ dbBranch: "unknown" })),
-    "DB: DEV_NAV · DB branch: unknown · Base: master",
+    "Base: master · DB: DEV_NAV · DB branch: unknown",
   );
   assert.equal(
     formatNavSyncHeader(status({ dbBranch: "mixed" })),
-    "DB: DEV_NAV · DB branch: mixed · Base: master",
+    "Base: master · DB: DEV_NAV · DB branch: mixed",
   );
   assert.equal(
     formatNavSyncHeader(status({ dbBranch: "mixed", baseRef: "refs/heads/A" })),
-    "DB: DEV_NAV · DB branch: mixed · Base: A",
+    "Base: A · DB: DEV_NAV · DB branch: mixed",
   );
   assert.equal(
     formatNavSyncHeader(status({ baseRef: "refs/remotes/origin/main" })),
-    "DB: DEV_NAV · DB branch: mixed · Base: origin/main",
+    "Base: origin/main · DB: DEV_NAV · DB branch: mixed",
   );
   assert.equal(
     formatNavSyncHeader(status({ baseRef: "" })),
-    "DB: DEV_NAV · DB branch: mixed · Base: unknown",
+    "Base: unknown · DB: DEV_NAV · DB branch: mixed",
   );
 
   const { provider, calls } = harness({
@@ -195,14 +195,14 @@ test("header shows database, DBBranch and active Base; status refresh not called
   assert.equal(provider.getHeader(), "NAV Sync");
   const loaded = await provider.refreshStatus();
   assert.equal(loaded.dbBranch, "unknown");
-  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: unknown · Base: master");
-  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: unknown · Base: master");
+  assert.equal(provider.getHeader(), "Base: master · DB: DEV_NAV · DB branch: unknown");
+  assert.equal(calls.statusChanges.at(-1).header, "Base: master · DB: DEV_NAV · DB branch: unknown");
   assert.deepEqual(calls.requests, [
     { method: navSyncMethods.status, params: { workspaceUri: "file:///C:/work/orders" } },
   ]);
   provider.setStatus(status({ dbBranch: "mixed" }));
-  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed · Base: master");
-  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: mixed · Base: master");
+  assert.equal(provider.getHeader(), "Base: master · DB: DEV_NAV · DB branch: mixed");
+  assert.equal(calls.statusChanges.at(-1).header, "Base: master · DB: DEV_NAV · DB branch: mixed");
 });
 
 test("errors become placeholders, are cached until refresh, and missing workspace does not request", async () => {
@@ -541,7 +541,7 @@ test("view list and status requests honor the selected base override", async () 
       baseRef: "refs/heads/A",
     },
   });
-  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed · Base: A");
+  assert.equal(provider.getHeader(), "Base: A · DB: DEV_NAV · DB branch: mixed");
 
   provider.invalidateForBaseChange();
   baseParams = { autoBase: true };

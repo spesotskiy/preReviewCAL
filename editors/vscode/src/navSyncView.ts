@@ -110,7 +110,7 @@ export function formatNavSyncHeader(status?: NavSyncStatus): string {
   const database = status.database || "unknown";
   const loaded = status.dbBranch || "unknown";
   const base = formatNavSyncBaseName(status.baseRef) || "unknown";
-  return `DB: ${database} · DB branch: ${loaded} · Base: ${base}`;
+  return `Base: ${base} · DB: ${database} · DB branch: ${loaded}`;
 }
 
 export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewProvider {
@@ -129,6 +129,19 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     for (const listener of [...listeners]) {
       listener(node);
     }
+  };
+
+  const resetContext = (): void => {
+    statusEpoch++;
+    status = undefined;
+    lastPlan = undefined;
+    lastPlanWorkspaceUri = undefined;
+    selectionKeys = [];
+    generation++;
+    cache.clear();
+    inflight.clear();
+    deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
+    fire(undefined);
   };
 
   const resolveWorkspace = (): string | undefined => workspaceUri ?? deps.getWorkspaceUri();
@@ -348,18 +361,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       fire(undefined);
     },
 
-    invalidateForBaseChange() {
-      generation++;
-      statusEpoch++;
-      cache.clear();
-      inflight.clear();
-      status = undefined;
-      lastPlan = undefined;
-      lastPlanWorkspaceUri = undefined;
-      selectionKeys = [];
-      deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
-      fire(undefined);
-    },
+    invalidateForBaseChange: resetContext,
 
     async refreshStatus() {
       const target = resolveWorkspace();
@@ -398,16 +400,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
         return;
       }
       workspaceUri = uri;
-      statusEpoch++;
-      status = undefined;
-      lastPlan = undefined;
-      lastPlanWorkspaceUri = undefined;
-      selectionKeys = [];
-      generation++;
-      cache.clear();
-      inflight.clear();
-      deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
-      fire(undefined);
+      resetContext();
     },
 
     setLastPlan(plan, sourceWorkspaceUri) {

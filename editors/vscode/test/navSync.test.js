@@ -1821,6 +1821,31 @@ test("negative: cancel, baseRefs error, unchanged ref and storage failure leave 
   }
 });
 
+test("choosing another folder only switches the panel after accepting a new base", async () => {
+  const other = "file:///C:/work/other";
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: params => status({ baseRef: params.baseRef ?? "main" }),
+    },
+    quickPick: [
+      items => items[1], undefined,
+      items => items[1], items => items.find(item => item.label === "A"),
+    ],
+  });
+  ctx.folders.push({ name: "other", uri: { toString: () => other } });
+  const original = await ctx.controller.refreshStatus();
+  await ctx.controller.selectBase();
+  assert.equal(ctx.calls.requests[1].params.workspaceUri, other);
+  assert.deepEqual(ctx.hooks.workspace, []);
+  assert.equal(ctx.controller.getStatus(), original);
+  await ctx.controller.selectBase();
+  assert.deepEqual(ctx.hooks.workspace, [other]);
+  assert.deepEqual(ctx.calls.requests.at(-1).params, { workspaceUri: other, baseRef: "refs/heads/A" });
+  assert.equal(ctx.controller.getStatus().baseRef, "refs/heads/A");
+  assert.deepEqual(ctx.controller.getBaseSelection("file:///C:/work/orders"), { kind: "project" });
+});
+
 test("negative: a deleted base branch is never silently replaced and the selector still works", async () => {
   const refGone = JSON.stringify({ kind: "ref", ref: "refs/heads/gone" });
   const ctx = harness({
