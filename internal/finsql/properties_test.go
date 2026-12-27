@@ -91,6 +91,45 @@ func TestPrepareForImportInsertsMissingFieldsAndNormalizes(t *testing.T) {
 	}
 }
 
+func TestPrepareForImportWithModifiedFlag(t *testing.T) {
+	now := time.Date(2026, 12, 19, 14, 5, 6, 0, time.UTC)
+
+	legacy, err := PrepareForImport(sampleObjectWithProps, "dd.MM.yy", now)
+	if err != nil {
+		t.Fatalf("PrepareForImport: %v", err)
+	}
+	yes, err := PrepareForImportWithModified(sampleObjectWithProps, "dd.MM.yy", now, true)
+	if err != nil {
+		t.Fatalf("PrepareForImportWithModified(true): %v", err)
+	}
+	if yes != legacy {
+		t.Fatalf("modified=true must equal PrepareForImport output:\n%s\n---\n%s", yes, legacy)
+	}
+
+	no, err := PrepareForImportWithModified(sampleObjectWithProps, "dd.MM.yy", now, false)
+	if err != nil {
+		t.Fatalf("PrepareForImportWithModified(false): %v", err)
+	}
+	if !strings.Contains(no, "    Modified=No;\r\n") || strings.Contains(no, "Modified=Yes;") {
+		t.Fatalf("modified=false must replace Modified=Yes with Modified=No:\n%s", no)
+	}
+	if strings.Count(no, "Modified=") != 1 {
+		t.Fatalf("exactly one Modified line expected:\n%s", no)
+	}
+	if !strings.Contains(no, "    Date=19.12.26;\r\n") || !strings.Contains(no, "    Version List=NAVW17.00;\r\n") {
+		t.Fatalf("Date and Version List must be kept:\n%s", no)
+	}
+
+	input := "OBJECT Codeunit 50100 Sales Helper\n{\n  OBJECT-PROPERTIES\n  {\n    Version List=TEST;\n  }\n}\n"
+	inserted, err := PrepareForImportWithModified(input, "dd.MM.yy", now, false)
+	if err != nil {
+		t.Fatalf("PrepareForImportWithModified insert: %v", err)
+	}
+	if !strings.Contains(inserted, "    Modified=No;\r\n") || strings.Count(inserted, "Modified=") != 1 {
+		t.Fatalf("missing Modified=No must be inserted once:\n%s", inserted)
+	}
+}
+
 func TestPrepareForImportInvalidDateFormat(t *testing.T) {
 	if _, err := PrepareForImport(sampleObjectWithProps, "dd.mm.yy", time.Now()); err == nil {
 		t.Fatalf("invalid date format must fail")

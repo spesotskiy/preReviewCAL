@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -85,7 +86,12 @@ try {
   try {
     $conn.Open()
     $cmd = $conn.CreateCommand()
-    $cmd.CommandText = 'SELECT [Type], [ID], [Name], [Compiled], [Modified], [Date], [Time], [Version List], [Locked], [Locked By], CONVERT(varchar(16), CONVERT(varbinary(8), [timestamp]), 2) AS RowVersion FROM [dbo].[Object] WITH (NOLOCK) WHERE [Type] > 0'
+    $cmd.CommandText = 'SELECT [Type], [ID], [Name], [Compiled], [Modified], [Date], [Time], [Version List], [Locked], [Locked By], CONVERT(varchar(16), CONVERT(varbinary(8), [timestamp]), 2) AS RowVersion FROM [dbo].[Object] WHERE [Type] > 0'
+    if ($env:PREREVIEWCAL_SQL_OBJECT_ID) {
+      $cmd.CommandText += ' AND [Type] = @type AND [ID] = @id'
+      $cmd.Parameters.Add('@type', [System.Data.SqlDbType]::Int).Value = [int]$env:PREREVIEWCAL_SQL_OBJECT_TYPE
+      $cmd.Parameters.Add('@id', [System.Data.SqlDbType]::Int).Value = [int]$env:PREREVIEWCAL_SQL_OBJECT_ID
+    }
     $reader = $cmd.ExecuteReader()
     $sb = New-Object System.Text.StringBuilder 262144
     [void]$sb.Append('[')
@@ -97,8 +103,8 @@ try {
       $nameVal = if ($reader.IsDBNull(2)) { '' } else { [string]$reader.GetValue(2) }
       $compiledVal = (-not $reader.IsDBNull(3)) -and ([bool]$reader.GetValue(3))
       $modifiedVal = (-not $reader.IsDBNull(4)) -and ([bool]$reader.GetValue(4))
-      $dateVal = if ($reader.IsDBNull(5)) { '' } else { ([datetime]$reader.GetValue(5)).ToString('yyyy-MM-dd') }
-      $timeVal = if ($reader.IsDBNull(6)) { '' } else { ([datetime]$reader.GetValue(6)).ToString('HH:mm:ss') }
+      $dateVal = if ($reader.IsDBNull(5)) { '' } else { ([datetime]$reader.GetValue(5)).ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture) }
+      $timeVal = if ($reader.IsDBNull(6)) { '' } else { ([datetime]$reader.GetValue(6)).ToString('HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture) }
       $verVal = if ($reader.IsDBNull(7)) { '' } else { [string]$reader.GetValue(7) }
       $lockedVal = (-not $reader.IsDBNull(8)) -and ([bool]$reader.GetValue(8))
       $lockedByVal = if ($reader.IsDBNull(9)) { '' } else { [string]$reader.GetValue(9) }
@@ -140,7 +146,7 @@ func encodePowerShellUTF16LE(script string) string {
 	return base64.StdEncoding.EncodeToString(raw)
 }
 
-func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig) (map[ObjectKey]ObjectStatus, error) {
+func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig, key *ObjectKey) (map[ObjectKey]ObjectStatus, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultSQLStatusTimeout)
@@ -163,7 +169,14 @@ func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig) (
 		user = ""
 		password = ""
 	}
+	var objectType, objectID string
+	if key != nil {
+		typ, _ := NAVIntFromObjectType(key.Type)
+		objectType, objectID = strconv.Itoa(typ), strconv.Itoa(key.ID)
+	}
 	cmd.Env = append(os.Environ(),
+		"PREREVIEWCAL_SQL_OBJECT_TYPE="+objectType,
+		"PREREVIEWCAL_SQL_OBJECT_ID="+objectID,
 		"PREREVIEWCAL_SQL_SERVER="+cfg.ServerName,
 		"PREREVIEWCAL_SQL_DATABASE="+cfg.Database,
 		"PREREVIEWCAL_SQL_NTAUTH="+ntAuth,

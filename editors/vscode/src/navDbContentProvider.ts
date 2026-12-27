@@ -36,9 +36,21 @@ export interface NavDbEventEmitter<T> {
 export interface NavDbContentProvider<T extends NavDbUriLike = NavDbUriLike> {
   readonly onDidChange: NavDbEvent<T>;
   setContent(uri: T, text: string): void;
+  deleteUri(uri: NavDbUriLike): void;
   provideTextDocumentContent(uri: NavDbUriLike): string;
   clear(): void;
   dispose(): void;
+}
+
+// Drop cached virtual document text when the editor closes its tab.
+export function handleNavDbDocumentClosed(
+  provider: Pick<NavDbContentProvider, "deleteUri">,
+  document: { uri: NavDbUriLike },
+): void {
+  if (document.uri.scheme !== navDbScheme) {
+    return;
+  }
+  provider.deleteUri(document.uri);
 }
 
 function createDefaultEmitter<T>(): NavDbEventEmitter<T> {
@@ -76,6 +88,21 @@ export function buildNavDbUri<T extends NavDbUriLike = NavDbUriLike>(
   });
 }
 
+// Virtual document for NAV Sync diff sides (NAV DB, base, or empty file).
+export function buildNavSyncUri<T extends NavDbUriLike = NavDbUriLike>(
+  uriBuilder: NavDbUriBuilder<T>,
+  label: string,
+  objectType: string,
+  objectId: number,
+  sourceUri: string,
+): T {
+  return uriBuilder({
+    scheme: navDbScheme,
+    path: `/${objectType} ${objectId} (${label}).txt`,
+    query: `src=${encodeURIComponent(sourceUri)}&navSync=1`,
+  });
+}
+
 export function createNavDbContentProvider<T extends NavDbUriLike = NavDbUriLike>(
   eventEmitterFactory?: () => NavDbEventEmitter<T>,
 ): NavDbContentProvider<T> {
@@ -88,6 +115,10 @@ export function createNavDbContentProvider<T extends NavDbUriLike = NavDbUriLike
     setContent(uri: T, text: string): void {
       contents.set(uri.toString(), text);
       emitter.fire(uri);
+    },
+
+    deleteUri(uri: NavDbUriLike): void {
+      contents.delete(uri.toString());
     },
 
     provideTextDocumentContent(uri: NavDbUriLike): string {

@@ -13,6 +13,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
+	"prereviewcal/internal/navlock"
 )
 
 const (
@@ -113,6 +114,7 @@ type navHashKey struct {
 }
 
 type navDocTarget struct {
+	lockCfg     config.FinsqlConfig
 	uri         string
 	key         string
 	baseDir     string
@@ -137,9 +139,9 @@ type navDocState struct {
 }
 
 type navResetGroup struct {
-	dbKey   string
-	cfg     config.FinsqlConfig
-	uris    []string
+	dbKey string
+	cfg   config.FinsqlConfig
+	uris  []string
 }
 
 type navDiskCache struct {
@@ -409,6 +411,7 @@ func (c *NavStatusController) resolveDocTarget(snap DocumentSnapshot) navDocTarg
 		key:         key,
 		baseDir:     baseDir,
 		cfg:         cfg,
+		lockCfg:     navlock.Profile(cfg, loaded.Config.NavSync),
 		lang:        lang,
 		dbKey:       navDBKey(cfg),
 		objKey:      objKey,
@@ -798,6 +801,18 @@ func (c *NavStatusController) ExportObjectForURI(ctx context.Context, uri string
 	}
 	defer release()
 
+	// Lock the database for the whole export and the worktree when the
+	// operation replaces the document on disk.
+	worktree := ""
+	if writeToDisk {
+		worktree = navLockWorktree(target.baseDir, snap.Path)
+	}
+	releaseLock, err := navlock.Acquire(ctx, target.lockCfg, worktree)
+	if err != nil {
+		return NavExportObjectResult{}, &ResponseError{Code: CodeInternalError, Message: err.Error()}
+	}
+	defer releaseLock()
+
 	c.mu.Lock()
 	exportFn := c.exportFn
 	c.mu.Unlock()
@@ -1168,15 +1183,15 @@ func (c *NavStatusController) evaluateAndPublishAfterExport(target navDocTarget,
 	c.ensureDiskCacheLoaded(target.baseDir)
 
 	var (
-		statusPtr    *finsql.ObjectStatus
-		notif        NavObjectStatusNotification
-		hashKey      navHashKey
-		spawnExport  bool
-		prevCancel   context.CancelFunc
-		expCtx       context.Context
-		expCancel    context.CancelFunc
-		expGen       uint64
-		exportFn     NavObjectExportFunc
+		statusPtr   *finsql.ObjectStatus
+		notif       NavObjectStatusNotification
+		hashKey     navHashKey
+		spawnExport bool
+		prevCancel  context.CancelFunc
+		expCtx      context.Context
+		expCancel   context.CancelFunc
+		expGen      uint64
+		exportFn    NavObjectExportFunc
 	)
 
 	checkedAt := ""
@@ -1381,6 +1396,18 @@ func (c *NavStatusController) runLazyExport(expCtx context.Context, cancel conte
 			return
 		}
 		defer release()
+
+		// Serialize with NAV Sync/CLI/MCP writers, following the same
+		// opSem -> navlock order as ExportObjectForURI and compileDocument.
+		lockCfg := target.lockCfg
+		if lockCfg.ServerName == "" && lockCfg.Database == "" {
+			lockCfg = target.cfg
+		}
+		releaseLock, err := navlock.Acquire(expCtx, lockCfg, "")
+		if err != nil {
+			return
+		}
+		defer releaseLock()
 
 		if expCtx.Err() != nil {
 			return

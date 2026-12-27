@@ -2,6 +2,8 @@ package gitdiff
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os/exec"
@@ -10,9 +12,13 @@ import (
 	"sync"
 )
 
+// ErrBlobMissing is returned when git cat-file --batch reports an object missing.
+var ErrBlobMissing = errors.New("git blob missing")
+
 // BlobReader serializes requests to a persistent git cat-file --batch process.
 type BlobReader struct {
 	dir    string
+	ctx    context.Context
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	in     io.WriteCloser
@@ -33,7 +39,12 @@ func (r *BlobReader) Read(spec string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid git object spec")
 	}
 	if r.cmd == nil {
-		cmd := exec.Command("git", "cat-file", "--batch")
+		var cmd *exec.Cmd
+		if r.ctx != nil {
+			cmd = navGitCommand(r.ctx, r.dir, "cat-file", "--batch")
+		} else {
+			cmd = exec.Command("git", "cat-file", "--batch")
+		}
 		cmd.Dir = r.dir
 		in, err := cmd.StdinPipe()
 		if err != nil {
@@ -57,7 +68,10 @@ func (r *BlobReader) Read(spec string) ([]byte, error) {
 		return nil, r.fail(err)
 	}
 	line = strings.TrimSuffix(line, "\n")
-	if strings.HasSuffix(line, " missing") || strings.HasSuffix(line, " ambiguous") {
+	if strings.HasSuffix(line, " missing") {
+		return nil, fmt.Errorf("%w: %s", ErrBlobMissing, line)
+	}
+	if strings.HasSuffix(line, " ambiguous") {
 		return nil, fmt.Errorf("git cat-file %s", line)
 	}
 	fields := strings.Fields(line)

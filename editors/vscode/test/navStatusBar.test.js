@@ -40,7 +40,7 @@ function makeEditor(uri, languageId = "cal", scheme = "file") {
   };
 }
 
-function setup({ platform = "win32", activeEditor, quickPickResult, useMarkdown = true } = {}) {
+function setup({ platform = "win32", activeEditor, quickPickResult, useMarkdown = true, navSync } = {}) {
   const calls = {
     shows: 0,
     hides: 0,
@@ -101,6 +101,7 @@ function setup({ platform = "win32", activeEditor, quickPickResult, useMarkdown 
     diffWithNav: (uri) => calls.diff.push(uri),
     exportFromNav: (uri) => calls.export.push(uri),
     refreshStatus: (uri) => calls.refresh.push(uri),
+    ...(navSync ? { navSync } : {}),
   });
 
   return { controller, item, vscodeApi, calls };
@@ -745,6 +746,50 @@ test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with rev
     assert.equal(errors.length, 1);
     assert.match(errors[0], /PreReviewCAL: Export from NAV failed: write denied/);
   }
+});
+
+test("NAV Sync menu entries append to the existing NAV menu and dispatch their commands", async () => {
+  const uri = "file:///C:/work/c12.txt";
+  const editor = makeEditor(uri);
+  const dispatched = [];
+  const ctx = setup({
+    activeEditor: editor,
+    quickPickResult: (items) => items.find((entry) => entry.action === "prereviewcal.navSync.importBranch"),
+    navSync: {
+      entries: [
+        { label: "$(cloud-download) NAV: Import Branch Changes…", command: "prereviewcal.navSync.importBranch" },
+        { label: "$(refresh) NAV Sync: Refresh", command: "prereviewcal.navSync.refresh" },
+      ],
+      run: (command) => dispatched.push(command),
+    },
+  });
+  ctx.controller.handleStatus({ uri, configured: true, state: "ok", syncState: "match" });
+  await ctx.controller.openMenu();
+
+  assert.deepEqual(
+    ctx.calls.quickPickItems[0].map((entry) => entry.label),
+    [
+      "$(play) Compile in NAV",
+      "$(cloud-download) Export from NAV to repo",
+      "$(refresh) Refresh NAV DB Status",
+      "$(cloud-download) NAV: Import Branch Changes…",
+      "$(refresh) NAV Sync: Refresh",
+    ],
+  );
+  assert.deepEqual(dispatched, ["prereviewcal.navSync.importBranch"]);
+  assert.deepEqual(ctx.calls.compile, []);
+  assert.deepEqual(ctx.calls.diff, []);
+  assert.deepEqual(ctx.calls.export, []);
+  assert.deepEqual(ctx.calls.refresh, []);
+
+  // Cancelling the menu still performs no action.
+  const cancelled = setup({
+    activeEditor: editor,
+    quickPickResult: undefined,
+    navSync: { entries: [], run: () => assert.fail("must not run") },
+  });
+  cancelled.controller.handleStatus({ uri, configured: true, state: "ok" });
+  await cancelled.controller.openMenu();
 });
 
 test("reset clears cached statuses and hides the status bar", () => {
