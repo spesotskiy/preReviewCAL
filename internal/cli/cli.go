@@ -44,6 +44,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runZedCommand(args[1:], stdout, stderr)
 	case "finsql":
 		return runFinsqlCommand(args[1:], stdout, stderr)
+	case "nav":
+		return runNavCommand(args[1:], stdout, stderr)
 	case "rule-stats":
 		return runRuleStatsCommand(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
@@ -66,6 +68,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
 	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
+	fmt.Fprintln(w, "  prereviewcal nav <status|list|diff|import|restore|export|compile> [flags]")
 	fmt.Fprintln(w, "  prereviewcal rule-stats [flags] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
 	fmt.Fprintln(w, "  prereviewcal version (or --version)")
 	fmt.Fprintln(w, "")
