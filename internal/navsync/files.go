@@ -191,25 +191,6 @@ type fileEntry struct {
 	name string
 }
 
-func identifyWorktreeFile(root, rel string, naming config.FileNamingConfig) (finsql.ObjectKey, string, bool) {
-	base := pathpkg.Base(filepath.ToSlash(rel))
-	if typ, id, name, ok := naming.ParseFilename(base); ok {
-		if k, ok := CanonicalKey(finsql.ObjectKey{Type: typ, ID: id}); ok {
-			return k, name, true
-		}
-	}
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
-	if err != nil {
-		return finsql.ObjectKey{}, "", false
-	}
-	typ, id, name, ok := objectfile.ParseHeader(data)
-	if !ok {
-		return finsql.ObjectKey{}, "", false
-	}
-	k, ok := CanonicalKey(finsql.ObjectKey{Type: typ, ID: id})
-	return k, name, ok
-}
-
 func identifyBranchFile(ctx context.Context, root string, id gitdiff.NavGitIdentity, rel string, naming config.FileNamingConfig) (finsql.ObjectKey, string, bool, error) {
 	base := pathpkg.Base(filepath.ToSlash(rel))
 	if typ, objID, name, ok := naming.ParseFilename(base); ok {

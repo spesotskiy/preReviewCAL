@@ -353,8 +353,8 @@ func (s *Service) runExport(ctx context.Context, ic *itemContext, selected []*re
 		for i, idx := range readyIdx {
 			keys[i] = records[idx].it.Item.Key
 		}
-		exported, _ := s.db.ExportObjectsBatch(ctx, keys)
-		if ctx.Err() != nil {
+		exported, batchErr := s.db.ExportObjectsBatch(ctx, keys)
+		if isContextDone(ctx, batchErr) {
 			for _, idx := range readyIdx {
 				r := records[idx]
 				if !r.done {
