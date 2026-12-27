@@ -1846,6 +1846,30 @@ test("choosing another folder only switches the panel after accepting a new base
   assert.deepEqual(ctx.controller.getBaseSelection("file:///C:/work/orders"), { kind: "project" });
 });
 
+test("a missing base invalidates the displayed status and rows while retaining the choice", async () => {
+  let deleted = false;
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: params => {
+        if (deleted) {
+          throw Object.assign(new Error("deleted"), { data: { code: "BASE_REF_UNAVAILABLE" } });
+        }
+        return status({ baseRef: params.baseRef });
+      },
+    },
+    quickPick: [items => items.find(item => item.label === "A")],
+  });
+  await ctx.controller.selectBase();
+  assert.equal(ctx.controller.getStatus().baseRef, "refs/heads/A");
+  deleted = true;
+  await ctx.controller.refreshStatus();
+  assert.equal(ctx.controller.getStatus(), undefined);
+  assert.equal(ctx.hooks.status.at(-1), undefined);
+  assert.equal(ctx.hooks.baseChange.length, 2);
+  assert.deepEqual(ctx.controller.getBaseOverride(), { baseRef: "refs/heads/A" });
+});
+
 test("negative: a deleted base branch is never silently replaced and the selector still works", async () => {
   const refGone = JSON.stringify({ kind: "ref", ref: "refs/heads/gone" });
   const ctx = harness({

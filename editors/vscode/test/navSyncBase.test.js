@@ -130,6 +130,9 @@ test("quick pick exposes Auto, project setting, local/remote branches and curren
   assert.deepEqual(currentRef[0].baseSelection, project);
 
   const autoItems = buildNavSyncBaseQuickPickItems(refs(), auto);
+  const unresolved = buildNavSyncBaseQuickPickItems(refs({ autoRef: "" }), project);
+  assert.equal(unresolved[0].label, "Auto (unavailable)");
+  assert.ok(unresolved.some(item => item.label === "A"));
   assert.equal(autoItems.find((item) => item.label.startsWith("Auto")).picked, true);
   assert.deepEqual(autoItems.find((item) => item.label.startsWith("Auto")).baseSelection, auto);
 

@@ -853,6 +853,10 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       if (!isCurrent()) {
         return undefined;
       }
+      if (status && serverErrorCode(error) === "BASE_REF_UNAVAILABLE") {
+        clearStatus();
+        await deps.onBaseChange?.(target);
+      }
       if (!silent && !isCancellationError(error)) {
         await ui.showErrorMessage(`PreReviewCAL: NAV Sync status failed: ${formatError(error)}`);
       }

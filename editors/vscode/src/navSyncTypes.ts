@@ -8,6 +8,7 @@ export interface NavObjectKey {
 export interface NavSyncRequest {
   mode: string;
   baseRef?: string;
+  autoBase?: boolean;
   keys?: NavObjectKey[];
   allEligible?: boolean;
   modified?: boolean;
@@ -53,6 +54,7 @@ export interface NavSyncAction {
 }
 
 export interface NavSyncPlan extends NavSyncStatus {
+  baseFullRef?: string;
   planId: string;
   expires: string;
   request: NavSyncRequest;

@@ -169,7 +169,7 @@ export function buildNavSyncBaseQuickPickItems(
   const branches = Array.isArray(refs.branches) ? refs.branches : [];
   const items: NavSyncBaseQuickPickItem[] = [];
 
-  const autoName = formatNavSyncBaseName(autoRef) || "repository default";
+  const autoName = formatNavSyncBaseName(autoRef) || "unavailable";
   const autoSelection: NavSyncBaseSelection = configuredRef
     ? { kind: "auto" }
     : projectBaseSelection();
@@ -179,9 +179,11 @@ export function buildNavSyncBaseQuickPickItems(
   items.push({
     label: `Auto (${autoName})`,
     description: autoCurrent ? "Current · repository default branch" : "Repository default branch",
-    detail: configuredRef
-      ? "Use the repository default branch even when the project configures a base"
-      : "Clear the explicit base selection",
+    detail: !autoRef
+      ? "No unambiguous default branch. Select a branch below."
+      : configuredRef
+        ? "Use the repository default branch even when the project configures a base"
+        : "Clear the explicit base selection",
     picked: autoCurrent,
     baseSelection: autoSelection,
   });
