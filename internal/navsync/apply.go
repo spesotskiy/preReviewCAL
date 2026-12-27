@@ -465,6 +465,20 @@ func (s *Service) writeExport(p *prepared, a Action) error {
 	return nil
 }
 
+// restoreLabel names the base a Restore read from, as stored in the deployment
+// record. A local branch keeps its short name, which compileOnSave compares
+// with the checked-out branch. Remote-tracking and other refs keep their full
+// name, so refs/remotes/origin/A never looks like a local branch A.
+func restoreLabel(full, display string) string {
+	if full == "" {
+		return display
+	}
+	if short, ok := strings.CutPrefix(full, "refs/heads/"); ok {
+		return short
+	}
+	return full
+}
+
 // record updates deployment ownership after a verified step. Only steps that
 // bring an object into the deployment claim it for the branch. Export, compile
 // and clear-modified steps refresh facts of objects that are already tracked
@@ -510,7 +524,7 @@ func (s *Service) record(p *prepared, a Action, meta finsql.ObjectStatus, hash s
 		entry := record{Key: k, Repository: g.CommonDir, Worktree: g.Root, Branch: g.Branch, Commit: g.HeadSHA, Source: a.Action}
 		if a.Action == "restore" || a.Action == "trackBase" {
 			entry.Source = "restore"
-			entry.Branch = p.BaseRef
+			entry.Branch = restoreLabel(p.BaseFullRef, p.BaseRef)
 			entry.Commit = p.BaseTipSHA
 		} else if p.Request.Mode != Backup {
 			p.state.Pairs[pairID(g, k)] = pair{normalized(p.source[k]), hash}

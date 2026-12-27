@@ -25,6 +25,7 @@ const (
 	RequestNavSyncApply     = "prereviewcal/navSync/apply"
 	RequestNavSyncOperation = "prereviewcal/navSync/operation"
 	RequestNavSyncHistory   = "prereviewcal/navSync/history"
+	RequestNavSyncBaseRefs  = "prereviewcal/navSync/baseRefs"
 )
 
 type navSyncParams struct {
@@ -33,14 +34,15 @@ type navSyncParams struct {
 	Key          *finsql.ObjectKey `json:"key,omitempty"`
 	PlanID       string            `json:"planId,omitempty"`
 	BaseRef      string            `json:"baseRef,omitempty"`
+	AutoBase     bool              `json:"autoBase,omitempty"`
 	Limit        int               `json:"limit,omitempty"`
 	DirtyURIs    []string          `json:"dirtyUris,omitempty"`
 }
 
 type navSyncService interface {
-	Status(context.Context) (navsync.Status, error)
+	StatusWith(context.Context, navsync.Base) (navsync.Status, error)
 	List(context.Context, navsync.Request) (navsync.Plan, error)
-	DiffObject(context.Context, finsql.ObjectKey, string) (navsync.Diff, error)
+	DiffObjectWith(context.Context, finsql.ObjectKey, navsync.Base) (navsync.Diff, error)
 	Plan(context.Context, navsync.Request) (navsync.Plan, error)
 	Apply(context.Context, string) (navsync.Result, error)
 	Operation(string) (navsync.Result, error)
@@ -76,6 +78,7 @@ func (s *Server) registerNavSync() {
 	s.HandleRequest(RequestNavSyncApply, s.navSync.handleApply)
 	s.HandleRequest(RequestNavSyncOperation, s.navSync.handleOperation)
 	s.HandleRequest(RequestNavSyncHistory, s.navSync.handleHistory)
+	s.HandleRequest(RequestNavSyncBaseRefs, s.navSync.handleBaseRefs)
 }
 
 type navSyncContext struct {
@@ -403,14 +406,52 @@ func navSyncValidKey(k finsql.ObjectKey) bool {
 	return ok && name == k.Type
 }
 
+// navSyncBase merges the top-level baseRef and autoBase fields with the ones of
+// a request. An explicit ref in the request wins over the top-level one. autoBase
+// ignores navSync.baseRef, so combining it with any explicit ref is rejected.
+func navSyncBase(rc navSyncContext, req *navsync.Request) (navsync.Base, error) {
+	b := navsync.Base{Ref: rc.params.BaseRef, Auto: rc.params.AutoBase}
+	if req != nil {
+		if req.BaseRef != "" {
+			b.Ref = req.BaseRef
+		}
+		b.Auto = b.Auto || req.AutoBase
+	}
+	if b.Auto && b.Ref != "" {
+		return navsync.Base{}, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
+	}
+	return b, nil
+}
+
 func (c *NavSyncController) handleStatus(ctx context.Context, params json.RawMessage) (any, error) {
 	rc, err := c.prepare(params)
 	if err != nil {
 		return nil, err
 	}
+	base, err := navSyncBase(rc, nil)
+	if err != nil {
+		return nil, err
+	}
 	return c.call(ctx, rc, "", false, "", func(svc navSyncService) (any, error) {
-		return svc.Status(ctx)
+		return svc.StatusWith(ctx, base)
 	})
+}
+
+// handleBaseRefs lists the selectable bases from Git refs alone. It must not
+// open the NAV database or create the NAV Sync store, so it bypasses c.call.
+func (c *NavSyncController) handleBaseRefs(ctx context.Context, params json.RawMessage) (any, error) {
+	rc, err := c.prepare(params)
+	if err != nil {
+		return nil, err
+	}
+	refs, err := navsync.ListBaseRefs(ctx, rc.root, strings.TrimSpace(rc.cfg.NavSync.BaseRef))
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidGit)
+	}
+	return refs, nil
 }
 
 func (c *NavSyncController) requestParams(rc navSyncContext) (navsync.Request, error) {
@@ -418,9 +459,11 @@ func (c *NavSyncController) requestParams(rc navSyncContext) (navsync.Request, e
 		return navsync.Request{}, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
 	}
 	req := *rc.params.Request
-	if req.BaseRef == "" && rc.params.BaseRef != "" {
-		req.BaseRef = rc.params.BaseRef
+	b, err := navSyncBase(rc, &req)
+	if err != nil {
+		return navsync.Request{}, err
 	}
+	req.BaseRef, req.AutoBase = b.Ref, b.Auto
 	return req, nil
 }
 
@@ -461,9 +504,12 @@ func (c *NavSyncController) handleDiff(ctx context.Context, params json.RawMessa
 		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
 	}
 	key := *rc.params.Key
-	ref := rc.params.BaseRef
+	base, err := navSyncBase(rc, nil)
+	if err != nil {
+		return nil, err
+	}
 	return c.call(ctx, rc, "NAV Sync: diff", true, "", func(svc navSyncService) (any, error) {
-		return svc.DiffObject(ctx, key, ref)
+		return svc.DiffObjectWith(ctx, key, base)
 	})
 }
 

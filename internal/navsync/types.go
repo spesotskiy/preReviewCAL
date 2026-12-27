@@ -45,9 +45,12 @@ type Options struct {
 	Authorize func(plan Plan) bool
 }
 
+// Request describes one NAV Sync operation. AutoBase detects the Git base and
+// ignores navSync.baseRef; it cannot be combined with BaseRef.
 type Request struct {
 	Mode            string             `json:"mode"`
 	BaseRef         string             `json:"baseRef,omitempty"`
+	AutoBase        bool               `json:"autoBase,omitempty"`
 	Keys            []finsql.ObjectKey `json:"keys,omitempty"`
 	AllEligible     bool               `json:"allEligible,omitempty"`
 	Modified        *bool              `json:"modified,omitempty"`
@@ -68,6 +71,30 @@ type Status struct {
 	BaseTipSHA    string `json:"baseTipSHA"`
 	HeadSHA       string `json:"headSHA"`
 	Revision      uint64 `json:"revision"`
+}
+
+// Base selects the Git base of a query. Ref is an explicit ref name, and Auto
+// ignores navSync.baseRef. When neither is set, the project setting applies,
+// and auto-detection applies if that is empty too.
+type Base struct {
+	Ref  string
+	Auto bool
+}
+
+func (r Request) base() Base { return Base{Ref: r.BaseRef, Auto: r.AutoBase} }
+
+// BaseRefs is the read-only catalog a client uses to offer base choices.
+type BaseRefs struct {
+	ConfiguredRef string          `json:"configuredRef"`
+	AutoRef       string          `json:"autoRef"`
+	Branches      []BaseRefOption `json:"branches"`
+}
+
+// BaseRefOption is one selectable branch. Ref is the full name to send back.
+type BaseRefOption struct {
+	Ref    string `json:"ref"`
+	Name   string `json:"name"`
+	Remote bool   `json:"remote"`
 }
 
 type Action struct {
@@ -100,6 +127,10 @@ type Plan struct {
 	Request  Request   `json:"request"`
 	Actions  []Action  `json:"actions"`
 	CanApply bool      `json:"canApply"`
+	// BaseFullRef is the full name BaseRef resolved to when the plan was made,
+	// such as refs/remotes/origin/main. Apply compares it, so a base that moved
+	// under the same display name makes the plan stale. It is empty for a bare commit.
+	BaseFullRef string `json:"baseFullRef,omitempty"`
 }
 
 type Diff struct {

@@ -108,19 +108,41 @@ func validKey(key finsql.ObjectKey) bool {
 	return ok && name == key.Type && key.ID > 0
 }
 
-func (s *Service) snapshot(ctx context.Context, ref string, extra []key) (GitSnapshot, error) {
+// baseSettings applies a base selection to the project settings. Auto ignores
+// navSync.baseRef, an explicit ref replaces it, and asking for both is invalid.
+func (s *Service) baseSettings(b Base) (config.NavSyncConfig, error) {
+	if b.Auto && b.Ref != "" {
+		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
+	}
 	settings := s.opts.Config.NavSync
-	if ref != "" {
-		settings.BaseRef = ref
+	switch {
+	case b.Auto:
+		settings.BaseRef = ""
+	case b.Ref != "":
+		settings.BaseRef = b.Ref
 	}
 	if settings.Validate() != nil {
-		return GitSnapshot{}, s.fail("INVALID_REQUEST")
+		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
+	}
+	return settings, nil
+}
+
+// snapshot reads the Git state for base b and returns the full name of the
+// base ref it resolved to.
+func (s *Service) snapshot(ctx context.Context, b Base, extra []key) (GitSnapshot, string, error) {
+	settings, err := s.baseSettings(b)
+	if err != nil {
+		return GitSnapshot{}, "", err
 	}
 	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
 	if err != nil {
-		return GitSnapshot{}, s.gitError(err)
+		return GitSnapshot{}, "", s.gitError(err)
 	}
-	return g, nil
+	full, err := gitdiff.NavBaseFullRef(ctx, g.Root, settings.EffectiveBaseRef())
+	if err != nil {
+		return GitSnapshot{}, "", s.gitError(err)
+	}
+	return g, full, nil
 }
 
 func (s *Service) gitError(err error) error {
@@ -134,6 +156,20 @@ func (s *Service) status(g GitSnapshot, st state) Status {
 	branch := branchLabel(g.CommonDir, st)
 	f := s.opts.Config.Finsql
 	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: g.BaseRef, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+}
+
+// ListBaseRefs reads the selectable bases of the repository at root. It never
+// opens the NAV database, creates the NAV Sync store or writes to Git.
+func ListBaseRefs(ctx context.Context, root, configured string) (BaseRefs, error) {
+	list, err := gitdiff.ListNavBaseRefs(ctx, root)
+	if err != nil {
+		return BaseRefs{}, err
+	}
+	out := BaseRefs{ConfiguredRef: configured, AutoRef: list.AutoRef, Branches: make([]BaseRefOption, 0, len(list.Branches))}
+	for _, b := range list.Branches {
+		out.Branches = append(out.Branches, BaseRefOption{Ref: b.Ref, Name: b.Name, Remote: b.Remote})
+	}
+	return out, nil
 }
 
 func branchLabel(common string, st state) string {
@@ -174,7 +210,16 @@ func branchLabel(common string, st state) string {
 }
 
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	g, err := ReadIdentity(ctx, s.opts.Workspace, s.opts.Config.NavSync.EffectiveBaseRef())
+	return s.StatusWith(ctx, Base{})
+}
+
+// StatusWith reports the NAV Sync status for base b, reading only Git identity.
+func (s *Service) StatusWith(ctx context.Context, b Base) (Status, error) {
+	settings, err := s.baseSettings(b)
+	if err != nil {
+		return Status{}, err
+	}
+	g, err := ReadIdentity(ctx, s.opts.Workspace, settings.EffectiveBaseRef())
 	if err != nil {
 		return Status{}, s.gitError(err)
 	}
@@ -219,6 +264,11 @@ func (s *Service) export(ctx context.Context, k finsql.ObjectKey) (string, error
 }
 
 func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string) (Diff, error) {
+	return s.DiffObjectWith(ctx, k, Base{Ref: ref})
+}
+
+// DiffObjectWith compares one object against the base b.
+func (s *Service) DiffObjectWith(ctx context.Context, k finsql.ObjectKey, b Base) (Diff, error) {
 	if !validKey(k) {
 		return Diff{}, s.fail("INVALID_REQUEST")
 	}
@@ -227,7 +277,7 @@ func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string
 		return Diff{}, err
 	}
 	defer unlock()
-	g, err := s.snapshot(ctx, ref, []key{k})
+	g, _, err := s.snapshot(ctx, b, []key{k})
 	if err != nil {
 		return Diff{}, err
 	}

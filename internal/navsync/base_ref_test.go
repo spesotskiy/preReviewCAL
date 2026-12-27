@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"prereviewcal/internal/gitdiff"
@@ -147,5 +149,166 @@ func TestAutoBaseRefStackedBranches(t *testing.T) {
 				t.Fatal(db.texts)
 			}
 		}
+	}
+}
+
+// restartService models a new process: same options and store, fresh Service.
+func restartService(t *testing.T, s *Service, db *memDB) *Service {
+	t.Helper()
+	r, err := New(s.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.db = db
+	return r
+}
+
+func TestBaseSelectionOverProjectConfig(t *testing.T) {
+	s, db, _, _ := setupSync(t)
+	ctx := context.Background()
+	repo := s.opts.Workspace
+	s.opts.Config.NavSync.BaseRef = "refs/heads/missing"
+	masterSHA := strings.TrimSpace(navsyncGit(t, repo, "rev-parse", "master"))
+	before, err := s.store.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The unresolvable project base fails the default query and is never replaced.
+	_, err = s.StatusWith(ctx, Base{})
+	requireCode(t, err, "BASE_REF_UNAVAILABLE")
+	_, err = s.Status(ctx)
+	requireCode(t, err, "BASE_REF_UNAVAILABLE")
+
+	auto, err := s.StatusWith(ctx, Base{Auto: true})
+	if err != nil || auto.BaseRef != "master" || auto.BaseTipSHA != masterSHA {
+		t.Fatal(auto, err)
+	}
+	explicit, err := s.StatusWith(ctx, Base{Ref: "refs/heads/master"})
+	if err != nil || explicit.BaseRef != "refs/heads/master" || explicit.BaseTipSHA != masterSHA {
+		t.Fatal(explicit, err)
+	}
+	_, err = s.StatusWith(ctx, Base{Ref: "refs/heads/nope"})
+	requireCode(t, err, "BASE_REF_UNAVAILABLE")
+	_, err = s.StatusWith(ctx, Base{Auto: true, Ref: "master"})
+	requireCode(t, err, "INVALID_REQUEST")
+
+	after, err := s.store.load()
+	if err != nil || after.Revision != before.Revision || len(db.writes) != 0 {
+		t.Fatalf("read-only queries changed state: revision %d -> %d, writes %v, %v", before.Revision, after.Revision, db.writes, err)
+	}
+	if s.opts.Config.NavSync.BaseRef != "refs/heads/missing" {
+		t.Fatalf("project baseRef changed to %q", s.opts.Config.NavSync.BaseRef)
+	}
+}
+
+func TestAutoBasePlanSurvivesRestartWithoutConfigChange(t *testing.T) {
+	s, db, k, _ := setupSync(t)
+	ctx := context.Background()
+	s.opts.Config.NavSync.BaseRef = "refs/heads/missing"
+	p, err := s.Plan(ctx, Request{Mode: Import, Keys: []key{k}, AutoBase: true})
+	if err != nil || !p.CanApply || p.BaseRef != "master" || p.BaseFullRef != "refs/heads/master" || !p.Request.AutoBase || p.Request.BaseRef != "" {
+		t.Fatal(p, err)
+	}
+	res := applyOK(t, restartService(t, s, db), p)
+	if res.Status != "succeeded" || len(db.writes) == 0 {
+		t.Fatal(res, db.writes)
+	}
+}
+
+func TestAutoBasePlanStaleWhenDetectedBaseChanges(t *testing.T) {
+	s, db, k, _ := setupSync(t)
+	ctx := context.Background()
+	repo := s.opts.Workspace
+	p, err := s.Plan(ctx, Request{Mode: Import, Keys: []key{k}, AutoBase: true})
+	if err != nil || !p.CanApply || p.BaseRef != "master" {
+		t.Fatal(p, err)
+	}
+	// The same commit under a new name is a different reviewed base.
+	navsyncGit(t, repo, "branch", "-m", "master", "main")
+	_, err = restartService(t, s, db).Apply(ctx, p.PlanID)
+	requireCode(t, err, "PLAN_STALE")
+	if len(db.writes) != 0 {
+		t.Fatal(db.writes)
+	}
+}
+
+func TestExplicitBasePlanStaleWhenRefDeleted(t *testing.T) {
+	s, db, k, _ := setupSync(t)
+	ctx := context.Background()
+	repo := s.opts.Workspace
+	p, err := s.Plan(ctx, Request{Mode: Import, Keys: []key{k}, BaseRef: "refs/heads/master"})
+	if err != nil || !p.CanApply || p.BaseRef != "refs/heads/master" || p.Request.BaseRef != "refs/heads/master" {
+		t.Fatal(p, err)
+	}
+	navsyncGit(t, repo, "update-ref", "-d", "refs/heads/master")
+	_, err = restartService(t, s, db).Apply(ctx, p.PlanID)
+	requireCode(t, err, "PLAN_STALE")
+	if len(db.writes) != 0 {
+		t.Fatal(db.writes)
+	}
+}
+
+func TestRestoreRecordsKeepRemoteAndLocalBaseApart(t *testing.T) {
+	s, _, k, _ := setupSync(t)
+	ctx := context.Background()
+	repo := s.opts.Workspace
+	navsyncGit(t, repo, "update-ref", "refs/remotes/origin/master", "master")
+	p, err := s.Plan(ctx, Request{Mode: Restore, Keys: []key{k}, BaseRef: "refs/remotes/origin/master"})
+	if err != nil || !p.CanApply || p.BaseRef != "refs/remotes/origin/master" || p.BaseFullRef != "refs/remotes/origin/master" {
+		t.Fatal(p, err)
+	}
+	applyOK(t, s, p)
+	branch, dbBranch, err := DeploymentBranch(repo, s.opts.Config)
+	if err != nil || branch != "feature" || dbBranch != "refs/remotes/origin/master" {
+		t.Fatalf("after remote restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)
+	}
+	// A local branch with the same short name must not inherit the remote base.
+	navsyncGit(t, repo, "branch", "origin/master", "HEAD")
+	navsyncGit(t, repo, "switch", "origin/master")
+	branch, dbBranch, err = DeploymentBranch(repo, s.opts.Config)
+	if err != nil || branch != "origin/master" || dbBranch == branch {
+		t.Fatalf("local origin/master matched the remote restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)
+	}
+}
+
+func TestRestoreFromLocalBaseGuardsCompileOnSave(t *testing.T) {
+	s, _, k, _ := setupSync(t)
+	ctx := context.Background()
+	repo := s.opts.Workspace
+	p, err := s.Plan(ctx, Request{Mode: Restore, Keys: []key{k}, BaseRef: "refs/heads/master"})
+	if err != nil || !p.CanApply || p.BaseRef != "refs/heads/master" || p.BaseFullRef != "refs/heads/master" {
+		t.Fatal(p, err)
+	}
+	applyOK(t, s, p)
+	branch, dbBranch, err := DeploymentBranch(repo, s.opts.Config)
+	if err != nil || branch != "feature" || dbBranch != "master" {
+		t.Fatalf("on feature after local restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)
+	}
+	navsyncGit(t, repo, "switch", "master")
+	branch, dbBranch, err = DeploymentBranch(repo, s.opts.Config)
+	if err != nil || branch != "master" || dbBranch != "master" {
+		t.Fatalf("on master after local restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)
+	}
+}
+
+func TestListBaseRefsServiceCatalog(t *testing.T) {
+	s, _, _, _ := setupSync(t)
+	repo := s.opts.Workspace
+	navsyncGit(t, repo, "branch", "A", "master")
+	navsyncGit(t, repo, "update-ref", "refs/remotes/origin/master", "master")
+	navsyncGit(t, repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+	got, err := ListBaseRefs(context.Background(), repo, "refs/heads/gone")
+	want := BaseRefs{ConfiguredRef: "refs/heads/gone", AutoRef: "master", Branches: []BaseRefOption{
+		{Ref: "refs/heads/A", Name: "A"},
+		{Ref: "refs/heads/feature", Name: "feature"},
+		{Ref: "refs/heads/master", Name: "master"},
+		{Ref: "refs/remotes/origin/master", Name: "origin/master", Remote: true},
+	}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListBaseRefs = %+v, %v; want %+v", got, err, want)
+	}
+	if _, err := ListBaseRefs(context.Background(), t.TempDir(), ""); err == nil {
+		t.Fatal("ListBaseRefs succeeded outside a repository")
 	}
 }
