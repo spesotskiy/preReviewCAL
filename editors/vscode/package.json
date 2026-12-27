@@ -171,6 +171,11 @@
         "title": "PreReviewCAL: NAV: Compile Uncompiled Objects…"
       },
       {
+        "command": "prereviewcal.navSync.createLocalConfig",
+        "title": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
+        "icon": "$(new-file)"
+      },
+      {
         "command": "prereviewcal.navSync.selectBase",
         "title": "PreReviewCAL: NAV: Select Base Branch…",
         "icon": "$(git-branch)"
@@ -201,6 +206,11 @@
     },
     "menus": {
       "view/title": [
+        {
+          "command": "prereviewcal.navSync.createLocalConfig",
+          "when": "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing",
+          "group": "navigation@1"
+        },
         {
           "command": "prereviewcal.navSync.selectBase",
           "when": "view == prereviewcal.navSync",
@@ -245,6 +255,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "prereviewcal.navSync.createLocalConfig",
+          "when": "false"
+        },
         {
           "command": "prereviewcal.navSync.diff",
           "when": "false"

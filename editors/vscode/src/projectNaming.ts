@@ -5,11 +5,11 @@ import { parseFileNaming, type FileNaming } from "./fileNaming";
 export const configName = ".prereviewcal.json";
 const defaults = parseFileNaming(undefined);
 
-// Follow the server's LoadConfigFile search order, including workspaces opened
-// inside a NAV project. A broken config must not prevent opening an export.
-export async function loadNaming(folder: string | undefined, directory: string): Promise<FileNaming> {
+// A workspace can be opened inside a NAV project. Keep the path even when
+// the project JSON is malformed so the local file stays beside that project.
+export async function readProjectConfig(...starts: (string | undefined)[]) {
   const visited = new Set<string>();
-  for (const start of [folder, directory]) {
+  for (const start of starts) {
     if (!start) {
       continue;
     }
@@ -17,13 +17,22 @@ export async function loadNaming(folder: string | undefined, directory: string):
       visited.add(dir);
       try {
         const json = await readFile(path.join(dir, configName), "utf8");
-        return parseFileNaming(JSON.parse(json.replace(/^\uFEFF/, ""))?.fileNaming);
+        return { dir, json };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          return defaults;
+          throw error;
         }
       }
     }
+  }
+}
+
+export async function loadNaming(folder: string | undefined, directory: string): Promise<FileNaming> {
+  try {
+    const config = await readProjectConfig(folder, directory);
+    if (config) return parseFileNaming(JSON.parse(config.json.replace(/^\uFEFF/, ""))?.fileNaming);
+  } catch {
+    // A broken config must not prevent opening an export.
   }
   return defaults;
 }

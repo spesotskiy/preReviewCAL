@@ -15,6 +15,7 @@ import (
 
 	"prereviewcal/internal/codec"
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/i18n"
 )
 
 // Microsoft Dynamics NAV 2017 Development Environment command line:
@@ -114,6 +115,10 @@ func (r *Runner) executeFinsql(ctx context.Context, command, file, filter, logfi
 	var outcome processOutcome
 	if err := r.cfg.Validate(); err != nil {
 		return outcome, err
+	}
+	// Never let an executable override select an implicit database.
+	if strings.TrimSpace(r.cfg.ServerName) == "" || strings.TrimSpace(r.cfg.Database) == "" {
+		return outcome, errors.New(i18n.Format(r.lang, "finsql.connectionRequired"))
 	}
 	exe, err := r.resolveFinsqlPath()
 	if err != nil {

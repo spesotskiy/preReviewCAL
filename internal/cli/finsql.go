@@ -235,7 +235,7 @@ func loadFinsqlCLIConfig(explicit, searchDir string) (*config.Config, config.Fin
 		}
 		return root, fin, baseDir, nil
 	}
-	root, err := config.Load(configPath)
+	root, err := config.LoadWithLocal(configPath)
 	if err != nil {
 		return nil, config.FinsqlConfig{}, "", err
 	}

@@ -276,7 +276,7 @@ func TestFinsqlExecuteCommandPublishesAndClearsDiagnostics(t *testing.T) {
 	fake := buildFakeFinsql(t)
 	root := t.TempDir()
 	workFile := filepath.Join(root, "Codeunit50100.txt")
-	srv := newFinsqlTestServer(t, root, config.DefaultFinsql())
+	srv := newFinsqlTestServer(t, root, configuredTestFinsql())
 	snap := openFinsqlDoc(t, srv, workFile, finsqlTestObject)
 	ctrl, events := newFinsqlTestController(t, srv)
 
@@ -421,7 +421,7 @@ func TestFinsqlCompileOnSaveCancelsPreviousAndReportsProgress(t *testing.T) {
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 	t.Setenv("FINSQL_FAKE_EVENTLOG", eventLog)
 
-	fin := config.DefaultFinsql()
+	fin := configuredTestFinsql()
 	fin.CompileOnSave = true
 	var srv *Server
 	c := startServer(t, func(s *Server) {

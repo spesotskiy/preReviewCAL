@@ -1,3 +1,6 @@
+# Personal NAV connection and editor settings
+.prereviewcal.local.json
+
 # Runtime cache and finsql compilation results
 .prereviewcal/
 

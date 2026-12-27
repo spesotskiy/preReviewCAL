@@ -137,11 +137,13 @@ func readCLICaptures(t *testing.T, path string) []cliCaptured {
 func writeCLIConfig(t *testing.T, dir, extra string) string {
 	t.Helper()
 	cfgPath := filepath.Join(dir, ".prereviewcal.json")
-	content := `{
+	writeFile(t, cfgPath, `{
   "language": "rus",
   "fileNaming": {
     "template": "{prefix}{id} - {name}.txt"
-  },
+  }
+}`)
+	content := `{
   "finsql": {
     "servername": ".",
     "database": "Demo Database NAV (10-0)",
@@ -153,7 +155,7 @@ func writeCLIConfig(t *testing.T, dir, extra string) string {
     "timeoutSeconds": 30
   }
 }` + extra
-	if err := os.WriteFile(cfgPath, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return cfgPath
@@ -374,23 +376,17 @@ func TestFinsqlCLI(t *testing.T) {
 
 	t.Run("export_uses_config_file_naming_and_cleans", func(t *testing.T) {
 		tmp := t.TempDir()
-		cfgPath := writeCLIConfig(t, tmp, "")
+		writeCLIConfig(t, tmp, "")
 		// Customize fileNaming.template via a second config file to test FileNamingConfig usage.
 		customCfg := filepath.Join(tmp, "custom.json")
 		customContent := `{
   "fileNaming": {
     "template": "obj_{prefix}_{id}_{name}.navobj"
-  },
-  "finsql": {
-    "servername": ".",
-    "database": "Demo",
-    "encoding": "cp866"
   }
 }`
 		if err := os.WriteFile(customCfg, []byte(customContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_ = cfgPath
 
 		exportSrc := filepath.Join(tmp, "export_cp866.txt")
 		exportText := strings.Replace(cliSampleObject, "    Date=01.01.25;", "    Date=19.12.26;", 1)
@@ -460,18 +456,33 @@ func TestFinsqlCLI(t *testing.T) {
 			t.Fatalf("expected 2 invocations via --finsql-path, got %+v", caps)
 		}
 
-		badCfg := filepath.Join(tmp, "bad.json")
+		badCfg := filepath.Join(tmp, config.LocalFileName)
 		if err := os.WriteFile(badCfg, []byte(`{"finsql":{"encoding":"latin1"}}`), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		stdout.Reset()
 		stderr.Reset()
-		code = runFinsqlCommand([]string{"compile", "--config", badCfg, workFile}, &stdout, &stderr)
+		code = runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("invalid finsql config exit code = %d, want 2", code)
 		}
 		if !strings.Contains(stderr.String(), "encoding") {
 			t.Fatalf("stderr = %q", stderr.String())
+		}
+	})
+
+	t.Run("project_connection_cannot_start_finsql", func(t *testing.T) {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"finsql":{"servername":"shared","database":"shared"}}`)
+		file := filepath.Join(dir, "c50100 - Sales Helper.txt")
+		writeFile(t, file, cliSampleObject)
+		capture := filepath.Join(dir, "capture.jsonl")
+		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("FINSQL_FAKE_CAPTURE", capture)
+		var out, stderr bytes.Buffer
+		code := runFinsqlCommand([]string{"import", file}, &out, &stderr)
+		if code == 0 || !strings.Contains(stderr.String(), config.LocalFileName) || len(readCLICaptures(t, capture)) != 0 {
+			t.Fatalf("expected a local connection error before launch, exit=%d stderr=%s", code, &stderr)
 		}
 	})
 

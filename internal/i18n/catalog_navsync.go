@@ -40,13 +40,17 @@ func NavSyncMessage(lang, code string) string {
 
 func init() {
 	registerCatalog(map[string]Entry{
+		"finsql.connectionRequired": {
+			ENU: "Set finsql.servername and finsql.database in .prereviewcal.local.json before running finsql.",
+			RUS: "Перед запуском finsql укажите finsql.servername и finsql.database в .prereviewcal.local.json.",
+		},
 		navSyncMsgPrefix + NavSyncCodeInvalidRequest: {
 			ENU: "Invalid NAV Sync request parameters.",
 			RUS: "Некорректные параметры запроса NAV Sync.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidConfig: {
-			ENU: "Invalid NAV Sync or finsql configuration.",
-			RUS: "Некорректная конфигурация NAV Sync или finsql.",
+			ENU: "Invalid NAV Sync or finsql configuration. Check the connection in .prereviewcal.local.json.",
+			RUS: "Некорректная конфигурация NAV Sync или finsql. Проверьте подключение в .prereviewcal.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidGit: {
 			ENU: "Workspace is not a valid Git repository.",

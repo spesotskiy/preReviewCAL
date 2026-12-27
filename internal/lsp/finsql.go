@@ -243,7 +243,7 @@ func finsqlCommandURI(args []json.RawMessage) (string, error) {
 // finsql.compileOnSave is enabled and the document is a NAV object. A save that
 // only echoes the text of the last auto-export is not compiled again.
 func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
-	loaded, err := c.srv.ResolveConfig(snap.Path)
+	loaded, err := c.srv.resolveNavConfig(snap.Path)
 	if err != nil {
 		c.srv.log.Debug("lsp finsql config load failed", "uri", snap.URI, "err", err)
 		return
@@ -406,7 +406,7 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 // function for the caller, which keeps the lock through the compileOnSave
 // auto-export as part of the same operation.
 func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, func(), error) {
-	loaded, err := c.srv.ResolveConfig(snap.Path)
+	loaded, err := c.srv.resolveNavConfig(snap.Path)
 	if err != nil {
 		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("load configuration: %w", err)
 	}

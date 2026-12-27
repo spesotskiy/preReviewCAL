@@ -100,7 +100,7 @@ func (r *Runner) resolveFinsqlPath() (string, error) {
 	if p := strings.TrimSpace(r.cfg.Path); p != "" {
 		return p, nil
 	}
-	return "", fmt.Errorf("finsql path is not configured (set finsql.path or PREREVIEWCAL_FINSQL)")
+	return "", fmt.Errorf("finsql path is not configured (set finsql.path in %s or PREREVIEWCAL_FINSQL)", config.LocalFileName)
 }
 
 func (r *Runner) acquire(ctx context.Context) (context.Context, func(), error) {

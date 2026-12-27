@@ -641,7 +641,8 @@ func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.Ra
 		if !ok || path == "" {
 			continue
 		}
-		if strings.EqualFold(filepath.Base(path), configFileName) {
+		name := filepath.Base(path)
+		if strings.EqualFold(name, configFileName) || strings.EqualFold(name, config.LocalFileName) {
 			if !configChanged && s.isConfigEventRelevant(path) {
 				configChanged = true
 			}

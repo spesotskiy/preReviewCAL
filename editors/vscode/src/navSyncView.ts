@@ -85,7 +85,7 @@ export function describeNavSyncError(error: unknown): NavSyncErrorPresentation {
     case "INVALID_CONFIG":
       return {
         label: "NAV database is not configured",
-        description: `Set finsql.serverName and finsql.database in .prereviewcal.json — ${detail}`,
+        description: `Set finsql.servername and finsql.database in .prereviewcal.local.json — ${detail}`,
       };
     case "INVALID_GIT":
       return { label: "Git repository is required for NAV Sync", description: detail };

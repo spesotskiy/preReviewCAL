@@ -32,7 +32,7 @@ type NavSyncConfig struct {
 	// DatabaseAlias is an optional shared identity that groups several
 	// server aliases of the same NAV database under one common key.
 	// Empty means no alias mapping is configured.
-	DatabaseAlias string `json:"databaseAlias,omitempty"`
+	DatabaseAlias string `json:"-"` // Local only, decoded by MergeNavSync.
 }
 
 // DefaultNavSync returns the default NAV Sync configuration.

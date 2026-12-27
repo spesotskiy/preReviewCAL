@@ -167,11 +167,12 @@ func TestCLIOnlySkipCAL015CAL050CAL070(t *testing.T) {
 		}
 	}
 
-	// Config Parse integration: finsql section loads into root Config.Finsql.
-	cfgJSON := `{"language":"rus","finsql":{"servername":"SQL01","database":"NAV2017","dateFormat":"dd.MM.yy","timeoutSeconds":90}}`
-	cfg, err := config.Parse([]byte(cfgJSON))
+	// NAV commands combine the project configuration and the local connection.
+	writeFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeFile(t, filepath.Join(dir, config.LocalFileName), `{"finsql":{"servername":"SQL01","database":"NAV2017","dateFormat":"dd.MM.yy","timeoutSeconds":90}}`)
+	cfg, err := loadNavConfig(dir, "")
 	if err != nil {
-		t.Fatalf("config.Parse with finsql: %v", err)
+		t.Fatal(err)
 	}
 	if cfg.Finsql.ServerName != "SQL01" || cfg.Finsql.Database != "NAV2017" || cfg.Finsql.TimeoutSeconds != 90 {
 		t.Errorf("unexpected parsed FinsqlConfig: %+v", cfg.Finsql)
