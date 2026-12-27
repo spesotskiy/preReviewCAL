@@ -29,6 +29,8 @@ type NavGitSnapshot struct {
 	CommonDir    string
 	Branch       string
 	HeadSHA      string
+	BaseRef      string
+	BaseFullRef  string
 	BaseTipSHA   string
 	MergeBaseSHA string
 	Current      []NavGitFile
@@ -48,6 +50,8 @@ type NavGitIdentity struct {
 	CommonDir    string
 	Branch       string
 	HeadSHA      string
+	BaseRef      string
+	BaseFullRef  string
 	BaseTipSHA   string
 	MergeBaseSHA string
 }
@@ -62,12 +66,6 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if workspace == "" {
 		return NavGitIdentity{}, fmt.Errorf("nav git: workspace is required")
 	}
-	if baseRef == "" {
-		baseRef = "master"
-	} else if err := validateNavBaseRef(baseRef); err != nil {
-		return NavGitIdentity{}, err
-	}
-
 	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("nav git root: %w", err)
@@ -105,9 +103,19 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("resolve HEAD: %w", err)
 	}
-	baseTipSHA, err := resolveNavCommit(ctx, root, baseRef)
+	// Keep the full ref and its commit together. Never re-detect the base
+	// after reading the worktree, as the remote HEAD could have changed.
+	baseRef, full, err := resolveNavBase(ctx, root, baseRef)
 	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("resolve base ref %q: %w", baseRef, err)
+		return NavGitIdentity{}, err
+	}
+	lookup := full
+	if lookup == "" {
+		lookup = baseRef // Bare commit.
+	}
+	baseTipSHA, err := resolveNavCommit(ctx, root, lookup)
+	if err != nil {
+		return NavGitIdentity{}, fmt.Errorf("%w %q: %w", ErrNavBaseRef, baseRef, err)
 	}
 	mergeBaseSHA, err := resolveNavMergeBase(ctx, root, headSHA, baseTipSHA)
 	if err != nil {
@@ -118,6 +126,8 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 		CommonDir:    commonDir,
 		Branch:       branch,
 		HeadSHA:      headSHA,
+		BaseRef:      baseRef,
+		BaseFullRef:  full,
 		BaseTipSHA:   baseTipSHA,
 		MergeBaseSHA: mergeBaseSHA,
 	}, nil
@@ -145,6 +155,8 @@ func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.Fi
 		CommonDir:    meta.CommonDir,
 		Branch:       meta.Branch,
 		HeadSHA:      meta.HeadSHA,
+		BaseRef:      meta.BaseRef,
+		BaseFullRef:  meta.BaseFullRef,
 		BaseTipSHA:   meta.BaseTipSHA,
 		MergeBaseSHA: meta.MergeBaseSHA,
 		Current:      current,
@@ -207,13 +219,13 @@ func runNavGit(ctx context.Context, dir string, args ...string) ([]byte, error) 
 }
 
 func readNavBranch(ctx context.Context, root string) (string, error) {
-	cmd := navGitCommand(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	cmd := navGitCommand(ctx, root, "symbolic-ref", "--quiet", "HEAD")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
-		return strings.TrimRight(stdout.String(), "\r\n"), nil
+		return strings.TrimPrefix(strings.TrimRight(stdout.String(), "\r\n"), "refs/heads/"), nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr
@@ -231,13 +243,18 @@ func readNavBranch(ctx context.Context, root string) (string, error) {
 }
 
 func resolveNavCommit(ctx context.Context, root, ref string) (string, error) {
-	out, err := runNavGit(ctx, root, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	args := []string{"rev-parse", "--verify", "--end-of-options", ref + "^{commit}"}
+	if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/") {
+		// rev-parse also tries refs/tags/<ref> when a selected branch disappears.
+		args = []string{"show-ref", "--verify", "--hash", ref}
+	}
+	out, err := runNavGit(ctx, root, args...)
 	if err != nil {
 		return "", err
 	}
 	sha := strings.TrimRight(string(out), "\r\n")
 	if !isNavHexSHA(sha) {
-		return "", fmt.Errorf("git rev-parse %q returned invalid commit id %q", ref, sha)
+		return "", fmt.Errorf("git %s %q returned invalid commit id %q", args[0], ref, sha)
 	}
 	return sha, nil
 }

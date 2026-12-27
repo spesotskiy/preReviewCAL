@@ -108,32 +108,66 @@ func validKey(key finsql.ObjectKey) bool {
 	return ok && name == key.Type && key.ID > 0
 }
 
-func (s *Service) snapshot(ctx context.Context, ref string, extra []key) (GitSnapshot, error) {
+// baseSettings applies a base selection to the project settings. Auto ignores
+// navSync.baseRef, an explicit ref replaces it, and asking for both is invalid.
+func (s *Service) baseSettings(b Base) (config.NavSyncConfig, error) {
+	if b.Auto && b.Ref != "" {
+		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
+	}
 	settings := s.opts.Config.NavSync
-	if ref != "" {
-		settings.BaseRef = ref
+	switch {
+	case b.Auto:
+		settings.BaseRef = ""
+	case b.Ref != "":
+		settings.BaseRef = b.Ref
 	}
 	if settings.Validate() != nil {
-		return GitSnapshot{}, s.fail("INVALID_REQUEST")
+		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
+	}
+	return settings, nil
+}
+
+func (s *Service) snapshot(ctx context.Context, b Base, extra []key) (GitSnapshot, error) {
+	settings, err := s.baseSettings(b)
+	if err != nil {
+		return GitSnapshot{}, err
 	}
 	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
 	if err != nil {
-		return GitSnapshot{}, s.fail("INVALID_GIT")
+		return GitSnapshot{}, s.gitError(err)
 	}
 	return g, nil
 }
 
-func (s *Service) status(g GitSnapshot, st state, ref string) Status {
-	if ref == "" {
-		ref = s.opts.Config.NavSync.EffectiveBaseRef()
+func (s *Service) gitError(err error) error {
+	if errors.Is(err, gitdiff.ErrNavBaseRef) {
+		return s.fail(i18n.NavSyncCodeBaseRef)
 	}
-	branch := branchLabel(g.CommonDir, st, ref)
-	f := s.opts.Config.Finsql
-	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: ref, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+	return s.fail("INVALID_GIT")
 }
 
-func branchLabel(common string, st state, ref string) string {
-	branch := ""
+func (s *Service) status(g GitSnapshot, st state) Status {
+	branch := branchLabel(g.CommonDir, st)
+	f := s.opts.Config.Finsql
+	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: g.BaseRef, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+}
+
+// ListBaseRefs reads the selectable bases of the repository at root. It never
+// opens the NAV database, creates the NAV Sync store or writes to Git.
+func ListBaseRefs(ctx context.Context, root, configured string) (BaseRefs, error) {
+	list, err := gitdiff.ListNavBaseRefs(ctx, root)
+	if err != nil {
+		return BaseRefs{}, err
+	}
+	out := BaseRefs{ConfiguredRef: configured, AutoRef: list.AutoRef, Branches: make([]BaseRefOption, 0, len(list.Branches))}
+	for _, b := range list.Branches {
+		out.Branches = append(out.Branches, BaseRefOption{Ref: b.Ref, Name: b.Name, Remote: b.Remote})
+	}
+	return out, nil
+}
+
+func branchLabel(common string, st state) string {
+	branch, restored := "", ""
 	if st.Active != "" || st.Partial {
 		branch = "mixed"
 	}
@@ -143,6 +177,12 @@ func branchLabel(common string, st state, ref string) string {
 			break
 		}
 		if r.Source == "restore" {
+			// A later change of remote HEAD must not relabel an earlier Restore.
+			if restored != "" && restored != r.Branch {
+				restored = "mixed"
+			} else {
+				restored = r.Branch
+			}
 			continue
 		}
 		if branch == "" {
@@ -157,22 +197,31 @@ func branchLabel(common string, st state, ref string) string {
 		if len(st.Objects) == 0 {
 			branch = "unknown"
 		} else {
-			branch = ref
+			branch = restored
 		}
 	}
 	return branch
 }
 
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	g, err := ReadIdentity(ctx, s.opts.Workspace, s.opts.Config.NavSync.EffectiveBaseRef())
+	return s.StatusWith(ctx, Base{})
+}
+
+// StatusWith reports the NAV Sync status for base b, reading only Git identity.
+func (s *Service) StatusWith(ctx context.Context, b Base) (Status, error) {
+	settings, err := s.baseSettings(b)
 	if err != nil {
-		return Status{}, s.fail("INVALID_GIT")
+		return Status{}, err
+	}
+	g, err := ReadIdentity(ctx, s.opts.Workspace, settings.EffectiveBaseRef())
+	if err != nil {
+		return Status{}, s.gitError(err)
 	}
 	st, err := s.store.load()
 	if err != nil {
 		return Status{}, s.fail("STORAGE_ERROR")
 	}
-	return s.status(g, st, ""), nil
+	return s.status(g, st), nil
 }
 
 func (s *Service) Operation(token string) (Result, error) {
@@ -209,6 +258,11 @@ func (s *Service) export(ctx context.Context, k finsql.ObjectKey) (string, error
 }
 
 func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string) (Diff, error) {
+	return s.DiffObjectWith(ctx, k, Base{Ref: ref})
+}
+
+// DiffObjectWith compares one object against the base b.
+func (s *Service) DiffObjectWith(ctx context.Context, k finsql.ObjectKey, b Base) (Diff, error) {
 	if !validKey(k) {
 		return Diff{}, s.fail("INVALID_REQUEST")
 	}
@@ -217,7 +271,7 @@ func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string
 		return Diff{}, err
 	}
 	defer unlock()
-	g, err := s.snapshot(ctx, ref, []key{k})
+	g, err := s.snapshot(ctx, b, []key{k})
 	if err != nil {
 		return Diff{}, err
 	}

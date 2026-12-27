@@ -156,7 +156,7 @@
       },
       {
         "command": "prereviewcal.navSync.restoreBase",
-        "title": "PreReviewCAL: NAV: Restore from Master…"
+        "title": "PreReviewCAL: NAV: Restore from Base Branch…"
       },
       {
         "command": "prereviewcal.navSync.exportModified",
@@ -199,6 +199,11 @@
         "title": "PreReviewCAL: NAV: Copy ID Filter"
       },
       {
+        "command": "prereviewcal.navSync.selectBase",
+        "title": "PreReviewCAL: NAV: Select Base Branch…",
+        "icon": "$(git-branch)"
+      },
+      {
         "command": "prereviewcal.navSync.refresh",
         "title": "PreReviewCAL: NAV Sync: Refresh",
         "icon": "$(refresh)"
@@ -224,6 +229,11 @@
     },
     "menus": {
       "view/title": [
+        {
+          "command": "prereviewcal.navSync.selectBase",
+          "when": "view == prereviewcal.navSync",
+          "group": "navigation"
+        },
         {
           "command": "prereviewcal.navSync.refresh",
           "when": "view == prereviewcal.navSync",

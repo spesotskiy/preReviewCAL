@@ -42,6 +42,8 @@ type GitSnapshot struct {
 	CommonDir    string
 	Branch       string
 	HeadSHA      string
+	BaseRef      string
+	BaseFullRef  string
 	BaseTipSHA   string
 	MergeBaseSHA string
 	Current      map[finsql.ObjectKey]GitFile
@@ -78,6 +80,8 @@ func ReadGit(ctx context.Context, workspace, baseRef string, naming config.FileN
 		CommonDir:    raw.CommonDir,
 		Branch:       raw.Branch,
 		HeadSHA:      raw.HeadSHA,
+		BaseRef:      raw.BaseRef,
+		BaseFullRef:  raw.BaseFullRef,
 		BaseTipSHA:   raw.BaseTipSHA,
 		MergeBaseSHA: raw.MergeBaseSHA,
 		Current:      current,

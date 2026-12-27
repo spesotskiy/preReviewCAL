@@ -90,6 +90,7 @@ type navSyncFake struct {
 	lastRequest navsync.Request
 	lastKey     finsql.ObjectKey
 	lastRef     string
+	lastBase    navsync.Base
 	lastPlanID  string
 	lastLimit   int
 	status      navsync.Status
@@ -114,8 +115,8 @@ func (f *navSyncFake) record(name string, set func()) {
 	f.mu.Unlock()
 }
 
-func (f *navSyncFake) Status(ctx context.Context) (navsync.Status, error) {
-	f.record("status", nil)
+func (f *navSyncFake) StatusWith(ctx context.Context, b navsync.Base) (navsync.Status, error) {
+	f.record("status", func() { f.lastBase = b })
 	if f.onStatus != nil {
 		if err := f.onStatus(ctx); err != nil {
 			return navsync.Status{}, err
@@ -140,10 +141,10 @@ func (f *navSyncFake) List(ctx context.Context, r navsync.Request) (navsync.Plan
 	return f.plan, nil
 }
 
-func (f *navSyncFake) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string) (navsync.Diff, error) {
-	f.record("diff", func() { f.lastKey, f.lastRef = k, ref })
+func (f *navSyncFake) DiffObjectWith(ctx context.Context, k finsql.ObjectKey, b navsync.Base) (navsync.Diff, error) {
+	f.record("diff", func() { f.lastKey, f.lastRef, f.lastBase = k, b.Ref, b })
 	if f.onDiff != nil {
-		if err := f.onDiff(ctx, k, ref); err != nil {
+		if err := f.onDiff(ctx, k, b.Ref); err != nil {
 			return navsync.Diff{}, err
 		}
 	}
@@ -205,6 +206,12 @@ func (f *navSyncFake) requestCopy() navsync.Request {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lastRequest
+}
+
+func (f *navSyncFake) baseCopy() navsync.Base {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastBase
 }
 
 func (f *navSyncFake) snapshot() (finsql.ObjectKey, string, string, int) {

@@ -10,9 +10,8 @@ import (
 	"unicode"
 )
 
-// DefaultNavSyncBaseRef is the git ref NAV Sync restores objects from when
-// navSync.baseRef is not configured.
-const DefaultNavSyncBaseRef = "master"
+// An empty BaseRef defers detection to the selected Git repository.
+const DefaultNavSyncBaseRef = ""
 
 // DefaultNavSyncExportDir is the project-relative directory new exported
 // objects are written to when navSync.exportDir is not configured.
@@ -23,7 +22,7 @@ const DefaultNavSyncExportDir = "."
 // operations themselves live outside this package.
 type NavSyncConfig struct {
 	// BaseRef is the git ref Restore reads base object versions from
-	// (for example "master" or "origin/master"). Defaults to "master".
+	// (for example "master" or "origin/master"). Empty means auto-detect.
 	BaseRef string `json:"baseRef"`
 	// ExportDir is the directory, relative to the project root, where
 	// newly exported objects are created. It must stay inside the

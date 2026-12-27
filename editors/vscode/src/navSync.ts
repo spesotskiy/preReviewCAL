@@ -5,6 +5,16 @@ import {
   type NavDbUriLike,
 } from "./navDbContentProvider";
 import {
+  baseSelectionToParams,
+  buildNavSyncBaseQuickPickItems,
+  createMemoryBaseStore,
+  sameNavSyncBaseSelection,
+  type NavSyncBaseOverride,
+  type NavSyncBaseRefs,
+  type NavSyncBaseSelection,
+  type NavSyncBaseStore,
+} from "./navSyncBase";
+import {
   NavSyncModes,
   navSyncCommands,
   navSyncMethods,
@@ -33,7 +43,7 @@ export const navSyncObjectTypes = [
 
 const modeLabels: Record<string, string> = {
   [NavSyncModes.Import]: "Import Branch Changes",
-  [NavSyncModes.Restore]: "Restore from Master",
+  [NavSyncModes.Restore]: "Restore from Base Branch",
   [NavSyncModes.Export]: "Export Modified Objects",
   [NavSyncModes.ClearModified]: "Clear Modified for Matching Objects",
   [NavSyncModes.Compare]: "Compare Branch with DB",
@@ -126,6 +136,7 @@ export interface NavSyncQuickPickItem {
   workspaceUri?: string;
   result?: NavSyncResult;
   buttons?: unknown[];
+  baseSelection?: NavSyncBaseSelection;
 }
 
 export interface NavSyncProgress {
@@ -203,6 +214,8 @@ export interface NavSyncControllerDeps {
   onPlan?(plan: NavSyncPlan, workspaceUri?: string): void;
   onStatus?(status: NavSyncStatus | undefined): void;
   onRefresh?(options?: { refreshStatus?: boolean }): void | Promise<void>;
+  onBaseChange?(workspaceUri: string): void | Promise<void>;
+  baseStore?: NavSyncBaseStore;
 }
 
 export interface NavSyncPreset {
@@ -237,6 +250,9 @@ export interface NavSyncController {
   refreshStatus(workspaceUri?: string, silent?: boolean): Promise<NavSyncStatus | undefined>;
   refreshAll(): Promise<void>;
   openMenu(): Promise<void>;
+  selectBase(workspaceUri?: string): Promise<void>;
+  getBaseSelection(workspaceUri?: string): NavSyncBaseSelection;
+  getBaseOverride(workspaceUri?: string): NavSyncBaseOverride;
   setWorkspaceUri(uri: string | undefined): void;
   getStatus(): NavSyncStatus | undefined;
   getOperation(workspaceUri: string, planId: string): Promise<NavSyncResult | undefined>;
@@ -334,36 +350,60 @@ export function buildSelectionRequest(
   return request;
 }
 
-export function statusParams(workspaceUri: string): NavSyncRequestParams {
-  return { workspaceUri };
+function withBaseParams(
+  params: NavSyncRequestParams,
+  base?: NavSyncBaseOverride,
+): NavSyncRequestParams {
+  if (base?.baseRef) {
+    params.baseRef = base.baseRef;
+  } else if (base?.autoBase) {
+    params.autoBase = true;
+  }
+  return params;
+}
+
+export function statusParams(
+  workspaceUri: string,
+  base?: NavSyncBaseOverride,
+): NavSyncRequestParams {
+  return withBaseParams({ workspaceUri }, base);
 }
 
 export function listParams(
   workspaceUri: string,
   request: NavSyncRequest,
   dirtyUris: string[],
+  base?: NavSyncBaseOverride,
 ): NavSyncRequestParams {
-  return { workspaceUri, request, dirtyUris };
+  return withBaseParams({ workspaceUri, request, dirtyUris }, base);
 }
 
 export function diffParams(
   workspaceUri: string,
   key: NavObjectKey,
-  baseRef?: string,
+  base?: string | NavSyncBaseOverride,
 ): NavSyncRequestParams {
   const params: NavSyncRequestParams = { workspaceUri, key };
-  if (baseRef) {
-    params.baseRef = baseRef;
+  if (typeof base === "string") {
+    if (base) {
+      params.baseRef = base;
+    }
+    return params;
   }
-  return params;
+  return withBaseParams(params, base);
 }
 
 export function planParams(
   workspaceUri: string,
   request: NavSyncRequest,
   dirtyUris: string[],
+  base?: NavSyncBaseOverride,
 ): NavSyncRequestParams {
-  return { workspaceUri, request, dirtyUris };
+  return withBaseParams({ workspaceUri, request, dirtyUris }, base);
+}
+
+export function baseRefsParams(workspaceUri: string): NavSyncRequestParams {
+  return { workspaceUri };
 }
 
 export function applyParams(
@@ -726,9 +766,44 @@ interface FlowState {
 
 export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncController {
   const { ui } = deps;
+  const baseStore = deps.baseStore ?? createMemoryBaseStore();
   let currentWorkspaceUri: string | undefined = deps.initialWorkspaceUri;
   let status: NavSyncStatus | undefined;
   let statusEpoch = 0;
+  let workspaceEpoch = 0;
+  const baseEpochs = new Map<string, number>();
+
+  interface WorkspaceContext {
+    workspaceUri: string;
+    workspaceEpoch: number;
+    baseEpoch: number;
+    baseSelection: NavSyncBaseSelection;
+  }
+
+  const getBaseSelection = (workspaceUri?: string): NavSyncBaseSelection => {
+    const target = workspaceUri ?? currentWorkspaceUri;
+    return target ? baseStore.get(target) : { kind: "project" };
+  };
+
+  const getBaseOverride = (workspaceUri?: string): NavSyncBaseOverride =>
+    baseSelectionToParams(getBaseSelection(workspaceUri));
+
+  const baseEpochFor = (workspaceUri: string): number => baseEpochs.get(workspaceUri) ?? 0;
+
+  const captureContext = (workspaceUri: string): WorkspaceContext => ({
+    workspaceUri,
+    workspaceEpoch,
+    baseEpoch: baseEpochFor(workspaceUri),
+    baseSelection: baseStore.get(workspaceUri),
+  });
+
+  const isContextUnchanged = (context: WorkspaceContext): boolean =>
+    context.workspaceEpoch === workspaceEpoch &&
+    context.baseEpoch === baseEpochFor(context.workspaceUri) &&
+    sameNavSyncBaseSelection(context.baseSelection, baseStore.get(context.workspaceUri));
+
+  const isContextValid = (context: WorkspaceContext): boolean =>
+    context.workspaceUri === currentWorkspaceUri && isContextUnchanged(context);
 
   const clearStatus = (): void => {
     statusEpoch++;
@@ -741,6 +816,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const setCurrentWorkspace = (uri: string | undefined): void => {
     if (currentWorkspaceUri !== uri) {
       currentWorkspaceUri = uri;
+      workspaceEpoch++;
       clearStatus();
       deps.onWorkspaceChange?.(uri);
     }
@@ -755,21 +831,31 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return undefined;
     }
     const epoch = ++statusEpoch;
+    const context = captureContext(target);
+    const isCurrent = (): boolean =>
+      epoch === statusEpoch &&
+      target === currentWorkspaceUri &&
+      isContextValid(context);
     try {
-      const next = silent ? await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target))
+      const params = statusParams(target, baseSelectionToParams(context.baseSelection));
+      const next = silent ? await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, params)
         : await ui.withProgress("NAV Sync: Reading status...", (progress, token) => {
         progress.report("Reading status...");
-        return deps.sendRequest<NavSyncStatus>(navSyncMethods.status, statusParams(target), token);
+        return deps.sendRequest<NavSyncStatus>(navSyncMethods.status, params, token);
       });
-      if (epoch !== statusEpoch || target !== currentWorkspaceUri) {
+      if (!isCurrent()) {
         return undefined;
       }
       status = next;
       deps.onStatus?.(next);
       return next;
     } catch (error) {
-      if (epoch !== statusEpoch || target !== currentWorkspaceUri) {
+      if (!isCurrent()) {
         return undefined;
+      }
+      if (status && serverErrorCode(error) === "BASE_REF_UNAVAILABLE") {
+        clearStatus();
+        await deps.onBaseChange?.(target);
       }
       if (!silent && !isCancellationError(error)) {
         await ui.showErrorMessage(`PreReviewCAL: NAV Sync status failed: ${formatError(error)}`);
@@ -826,17 +912,24 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     key: NavObjectKey,
     options?: NavSyncDiffOptions | string,
   ): Promise<boolean> => {
+    const context = captureContext(workspaceUri);
     const response = await requestWithProgress<NavSyncDiff>(
       "NAV Sync: Loading diff...",
       navSyncMethods.diff,
-      diffParams(workspaceUri, key),
+      diffParams(workspaceUri, key, baseSelectionToParams(context.baseSelection)),
     );
     if (!response.ok) {
+      if (!isContextValid(context)) {
+        return false;
+      }
       if (response.cancelled) {
         await ui.showInformationMessage("PreReviewCAL: NAV Sync cancelled.");
       } else {
         await ui.showErrorMessage(`PreReviewCAL: Diff failed: ${formatError(response.error)}`);
       }
+      return false;
+    }
+    if (!isContextValid(context)) {
       return false;
     }
     const diff = response.value;
@@ -959,12 +1052,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     workspaceUri: string,
     mode: string,
     request: NavSyncRequest,
+    base?: NavSyncBaseOverride,
   ): Promise<NavSyncPlan | undefined> => {
     const dirtyUris = collectDirtyUris(ui.textDocuments);
     const response = await requestWithProgress<NavSyncPlan>(
       `NAV Sync: Loading ${modeLabel(mode)}...`,
       navSyncMethods.list,
-      listParams(workspaceUri, request, dirtyUris),
+      listParams(workspaceUri, request, dirtyUris, base),
     );
     if (!response.ok) {
       if (response.cancelled) {
@@ -1191,7 +1285,11 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     state: FlowState,
     plan: NavSyncPlan,
     retry: () => Promise<void>,
+    context: WorkspaceContext,
   ): Promise<void> => {
+    if (!isContextValid(context)) {
+      return;
+    }
     if (!plan.canApply || !plan.planId) {
       await ui.showWarningMessage("PreReviewCAL: This NAV Sync plan cannot be applied.", {});
       return;
@@ -1264,7 +1362,10 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
   };
 
-  const runPlanFlow = async (state: FlowState): Promise<void> => {
+  const runPlanFlow = async (state: FlowState, context: WorkspaceContext): Promise<void> => {
+    if (!isContextValid(context)) {
+      return;
+    }
     const retry = async (): Promise<void> => {
       await runPlanFlow({
         ...state,
@@ -1273,10 +1374,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
           allEligible: state.selection.allEligible,
         },
         resolve: normalizeKeys(state.resolve),
-      });
+      }, context);
     };
 
     const callPlan = async (): Promise<NavSyncPlan | undefined> => {
+      if (!isContextValid(context)) {
+        return undefined;
+      }
       let request: NavSyncRequest;
       try {
         request = buildSelectionRequest(
@@ -1293,19 +1397,25 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       const response = await requestWithProgress<NavSyncPlan>(
         `NAV Sync: Planning ${modeLabel(state.mode)}...`,
         navSyncMethods.plan,
-        planParams(state.workspaceUri, request, dirtyUris),
+        planParams(state.workspaceUri, request, dirtyUris, baseSelectionToParams(context.baseSelection)),
       );
       if (!response.ok) {
+        if (!isContextValid(context)) {
+          return undefined;
+        }
         if (response.cancelled) {
           await ui.showInformationMessage("PreReviewCAL: NAV Sync cancelled.");
         } else {
           await showRetryableError(
             `PreReviewCAL: NAV Sync plan failed: ${formatError(response.error)}`,
             async () => {
-              await runPlanFlow(state);
+              await runPlanFlow(state, context);
             },
           );
         }
+        return undefined;
+      }
+      if (!isContextValid(context)) {
         return undefined;
       }
       deps.onPlan?.(response.value, state.workspaceUri);
@@ -1317,10 +1427,15 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return;
     }
     if (state.mode === NavSyncModes.Compare) {
-      await showCompare(plan, state.workspaceUri);
+      if (isContextValid(context)) {
+        await showCompare(plan, state.workspaceUri);
+      }
       return;
     }
     while (true) {
+      if (!isContextValid(context)) {
+        return;
+      }
       const confirmation = buildPlanConfirmation(plan, state);
       const hasUnsaved = plan.actions.some((a) => a.code === "UNSAVED_DOCUMENT");
       const choice = await ui.showWarningMessage(
@@ -1331,8 +1446,11 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       if (!choice || choice === "Cancel") {
         return;
       }
+      if (!isContextValid(context)) {
+        return;
+      }
       if (choice === "Apply") {
-        await applyPlan(state, plan, retry);
+        await applyPlan(state, plan, retry, context);
         return;
       }
       if (choice === "Exclude Unsaved") {
@@ -1354,6 +1472,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
       if (choice === "Change Modified") {
         const changed = await pickModifiedFlags(state);
+        if (!isContextValid(context)) {
+          return;
+        }
         if (changed) {
           plan = await callPlan();
           if (!plan) {
@@ -1364,6 +1485,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
       if (choice === "Resolve Conflicts") {
         const keys = await pickConflicts(plan.actions, state.workspaceUri);
+        if (!isContextValid(context)) {
+          return;
+        }
         if (keys && keys.length > 0) {
           state.resolve = normalizeKeys([...state.resolve, ...keys]);
           plan = await callPlan();
@@ -1391,6 +1515,8 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       workspaceUri = workspace.uri;
     }
     setCurrentWorkspace(workspaceUri);
+    const context = captureContext(workspaceUri);
+    const base = (): NavSyncBaseOverride => baseSelectionToParams(context.baseSelection);
 
     let state: FlowState;
     if (preset) {
@@ -1410,7 +1536,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       };
     } else if (mode === NavSyncModes.Backup) {
       const picked = await pickBackup(workspaceUri);
-      if (!picked) {
+      if (!picked || !isContextValid(context)) {
         return;
       }
       state = {
@@ -1424,11 +1550,11 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       };
     } else if (mode === NavSyncModes.ExportByID) {
       const key = await promptObjectKey();
-      if (!key) {
+      if (!key || !isContextValid(context)) {
         return;
       }
-      const listed = await loadList(workspaceUri, mode, buildListRequest(mode, [key]));
-      if (!listed) {
+      const listed = await loadList(workspaceUri, mode, buildListRequest(mode, [key]), base());
+      if (!listed || !isContextValid(context)) {
         return;
       }
       if (listed.actions.length === 0) {
@@ -1436,7 +1562,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         return;
       }
       const picked = await pickActions(listed.actions, workspaceUri, mode);
-      if (picked === undefined) {
+      if (picked === undefined || !isContextValid(context)) {
         return;
       }
       if (picked.length === 0) {
@@ -1452,8 +1578,8 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         resolve: [],
       };
     } else {
-      const listed = await loadList(workspaceUri, mode, buildListRequest(mode));
-      if (!listed) {
+      const listed = await loadList(workspaceUri, mode, buildListRequest(mode), base());
+      if (!listed || !isContextValid(context)) {
         return;
       }
       if (listed.actions.length === 0) {
@@ -1461,7 +1587,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         return;
       }
       const picked = await pickActions(listed.actions, workspaceUri, mode);
-      if (picked === undefined) {
+      if (picked === undefined || !isContextValid(context)) {
         return;
       }
       if (picked.length === 0) {
@@ -1481,7 +1607,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         resolve: [],
       };
     }
-    await runPlanFlow(state);
+    await runPlanFlow(state, context);
   };
 
   const copyFilter = async (
@@ -1497,12 +1623,14 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
       targetWorkspace = workspace.uri;
       setCurrentWorkspace(targetWorkspace);
+      const context = captureContext(targetWorkspace);
       const listed = await loadList(
         targetWorkspace,
         NavSyncModes.Compare,
         buildListRequest(NavSyncModes.Compare),
+        baseSelectionToParams(context.baseSelection),
       );
-      if (!listed) {
+      if (!listed || !isContextValid(context)) {
         return;
       }
       if (listed.actions.length === 0) {
@@ -1510,7 +1638,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         return;
       }
       const picked = await pickActions(listed.actions, targetWorkspace, NavSyncModes.Compare);
-      if (picked === undefined) {
+      if (picked === undefined || !isContextValid(context)) {
         return;
       }
       if (picked.length === 0) {
@@ -1524,10 +1652,80 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     await ui.showInformationMessage(`PreReviewCAL: Copied NAV filter for ${targetKeys.length} object(s).`);
   };
 
+  const selectBase = async (workspaceUri?: string): Promise<void> => {
+    let target = workspaceUri;
+    if (!target) {
+      const workspace = await selectWorkspace(ui);
+      if (!workspace) {
+        return;
+      }
+      target = workspace.uri;
+    }
+    // Keep the current panel intact until the picker commits the new choice.
+    const context = captureContext(target);
+    const response = await requestWithProgress<NavSyncBaseRefs>(
+      "NAV Sync: Loading base branches...",
+      navSyncMethods.baseRefs,
+      baseRefsParams(target),
+    );
+    if (!response.ok) {
+      if (!isContextUnchanged(context)) {
+        return;
+      }
+      if (response.cancelled) {
+        await ui.showInformationMessage("PreReviewCAL: NAV Sync cancelled.");
+      } else {
+        await ui.showErrorMessage(
+          `PreReviewCAL: NAV Sync base branches failed: ${formatError(response.error)}`,
+        );
+      }
+      return;
+    }
+    if (!isContextUnchanged(context)) {
+      return;
+    }
+    const current = baseStore.get(target);
+    const items = buildNavSyncBaseQuickPickItems(response.value, current);
+    const picked = await pickOne(ui, items, {
+      placeHolder: "Select the NAV Sync base branch",
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!picked?.baseSelection) {
+      return;
+    }
+    if (!isContextUnchanged(context)) {
+      return;
+    }
+    if (sameNavSyncBaseSelection(current, picked.baseSelection)) {
+      return;
+    }
+    try {
+      await baseStore.set(target, picked.baseSelection);
+    } catch (error) {
+      await ui.showErrorMessage(
+        `PreReviewCAL: Failed to save NAV Sync base branch: ${formatError(error)}`,
+      );
+      return;
+    }
+    baseEpochs.set(target, baseEpochFor(target) + 1);
+    if (workspaceEpoch !== context.workspaceEpoch) {
+      return;
+    }
+    if (currentWorkspaceUri === target) {
+      clearStatus();
+      await deps.onBaseChange?.(target);
+    } else {
+      setCurrentWorkspace(target);
+    }
+    await refreshStatus(target, false);
+  };
+
   const openMenu = async (): Promise<void> => {
     const entries: { label: string; command: string }[] = [
+      { label: "$(git-branch) Select Base Branch…", command: navSyncCommands.selectBase },
       { label: "$(cloud-download) Import Branch Changes…", command: navSyncCommands.importBranch },
-      { label: "$(history) Restore from Master…", command: navSyncCommands.restoreBase },
+      { label: "$(history) Restore from Base Branch…", command: navSyncCommands.restoreBase },
       { label: "$(cloud-upload) Export Modified Objects…", command: navSyncCommands.exportModified },
       { label: "$(check) Clear Modified for Matching Objects…", command: navSyncCommands.clearModified },
       { label: "$(diff) Compare Branch with DB", command: navSyncCommands.compareBranch },
@@ -1567,9 +1765,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     refreshStatus,
     refreshAll,
     openMenu,
+    selectBase,
+    getBaseSelection,
+    getBaseOverride,
     setWorkspaceUri(uri) {
       if (currentWorkspaceUri !== uri) {
         currentWorkspaceUri = uri;
+        workspaceEpoch++;
         clearStatus();
       }
     },

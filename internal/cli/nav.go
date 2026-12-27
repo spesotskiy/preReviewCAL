@@ -110,7 +110,7 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.jsonMode, "json", false, "emit one JSON envelope on stdout")
 	fs.StringVar(&opts.language, "language", "", "output language: rus or enu (default: config)")
 	fs.StringVar(&opts.mode, "mode", "", "navsync mode (default: "+navsync.Import+")")
-	fs.StringVar(&opts.baseRef, "base-ref", "", "git base ref (default: navSync.baseRef from config)")
+	fs.StringVar(&opts.baseRef, "base-ref", "", "git base ref (default: navSync.baseRef or automatic detection)")
 	fs.Var(&opts.objects, "object", "object key Type:ID (repeatable)")
 	fs.Var(&opts.resolve, "resolve", "conflict resolution key Type:ID (repeatable)")
 	fs.BoolVar(&opts.allEligible, "all-eligible", false, "select all eligible objects")
@@ -690,7 +690,7 @@ func navExitForCode(code string) int {
 		return 4
 	case "ACCESS_DENIED", "APPROVAL_REQUIRED":
 		return 3
-	case "INVALID_REQUEST", "INVALID_CONFIG", "INVALID_GIT", "NOT_FOUND":
+	case "INVALID_REQUEST", "INVALID_CONFIG", "INVALID_GIT", "BASE_REF_UNAVAILABLE", "NOT_FOUND":
 		return 2
 	default:
 		return 1
@@ -781,7 +781,7 @@ func printNavUsage(w io.Writer) {
 	fmt.Fprintln(w, "Flags:")
 	fmt.Fprintln(w, "  --workspace <dir>       Repository root (default: current directory); config is <dir>/.prereviewcal.json")
 	fmt.Fprintln(w, "  --mode <mode>           One of: "+strings.Join(navModes, ", ")+" (default: "+navsync.Import+")")
-	fmt.Fprintln(w, "  --base-ref <ref>        Git base ref for list/diff/plan (default: navSync.baseRef)")
+	fmt.Fprintln(w, "  --base-ref <ref>        Git base ref for list/diff/plan (default: navSync.baseRef or automatic detection)")
 	fmt.Fprintln(w, "  --object Type:ID        Object key, repeatable; empty plan selection is rejected")
 	fmt.Fprintln(w, "  --all-eligible          Select every eligible object (mutually exclusive with --object)")
 	fmt.Fprintln(w, "  --modified yes|no       Modified flag for imported objects (importBranch, switchBranch)")

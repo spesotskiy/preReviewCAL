@@ -43,6 +43,10 @@ import {
   type NavSyncRequestParams,
 } from "./navSyncTypes";
 import {
+  baseSelectionToParams,
+  createWorkspaceStateBaseStore,
+} from "./navSyncBase";
+import {
   createNavSyncViewProvider,
   type NavSyncTreeNode,
   type NavSyncViewProvider,
@@ -181,8 +185,9 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshStatus: (uri) => runServerCommand(navRefreshCommand, uri ? [uri] : []),
     navSync: {
       entries: [
+        { label: "$(git-branch) NAV: Select Base Branch…", command: navSyncCommands.selectBase },
         { label: "$(cloud-download) NAV: Import Branch Changes…", command: navSyncCommands.importBranch },
-        { label: "$(history) NAV: Restore from Master…", command: navSyncCommands.restoreBase },
+        { label: "$(history) NAV: Restore from Base Branch…", command: navSyncCommands.restoreBase },
         { label: "$(cloud-upload) NAV: Export Modified Objects…", command: navSyncCommands.exportModified },
         { label: "$(check) NAV: Clear Modified for Matching Objects…", command: navSyncCommands.clearModified },
         { label: "$(diff) NAV: Compare Branch with DB", command: navSyncCommands.compareBranch },
@@ -220,6 +225,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const active = await ensureNavSyncClient();
     return forwardNavSyncRequest<T>(active, method, params, token);
   };
+  const baseStore = createWorkspaceStateBaseStore(context.workspaceState);
   const navSyncViewProvider = createNavSyncViewProvider({
     sendRequest: <T>(method: string, params: NavSyncRequestParams, token?: vscode.CancellationToken) =>
       sendNavSyncRequest<T>(method, params, token),
@@ -231,6 +237,7 @@ export function activate(context: vscode.ExtensionContext): void {
           isDirty: document.isDirty,
         })),
       ),
+    getBaseParams: (workspaceUri) => baseSelectionToParams(baseStore.get(workspaceUri)),
     onStatusChange: (_status, header) => {
       if (navSyncTreeView) {
         navSyncTreeView.description = header;
@@ -346,6 +353,7 @@ export function activate(context: vscode.ExtensionContext): void {
     ui: navSyncUi,
     sendRequest: sendNavSyncRequest,
     initialWorkspaceUri: currentNavSyncWorkspace,
+    baseStore,
     getSelectionKeys: () => navSyncViewProvider.getSelectionKeys(),
     onWorkspaceChange: (uri) => {
       currentNavSyncWorkspace = uri;
@@ -364,6 +372,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (options?.refreshStatus !== false) {
         void navSyncController?.refreshStatus(undefined, true);
       }
+    },
+    onBaseChange: () => {
+      navSyncViewProvider.invalidateForBaseChange();
     },
   });
   navSyncController = syncController;
@@ -531,6 +542,8 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   context.subscriptions.push(
     vscode.commands.registerCommand(navSyncCommands.refresh, () => syncController.refreshAll()),
+    vscode.commands.registerCommand(navSyncCommands.selectBase, (arg?: unknown) =>
+      syncController.selectBase(typeof arg === "string" ? arg : undefined)),
     vscode.commands.registerCommand(navSyncCommands.menu, () => syncController.openMenu()),
     vscode.commands.registerCommand(navSyncCommands.diff, (arg?: unknown) => {
       const target = diffTargetFromArg(arg);

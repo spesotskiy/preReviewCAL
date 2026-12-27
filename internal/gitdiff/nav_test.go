@@ -2,6 +2,7 @@ package gitdiff
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,5 +99,19 @@ func TestReadNavGitRawSnapshot(t *testing.T) {
 	}
 	if snap.Root == "" || snap.CommonDir == "" || !filepath.IsAbs(snap.Root) || !filepath.IsAbs(snap.CommonDir) {
 		t.Fatalf("root/common = %q/%q", snap.Root, snap.CommonDir)
+	}
+	// A persisted picker selection must stop working when the branch is
+	// deleted, even if Git can resolve a tag with the exact same spelling.
+	for _, ref := range []string{"refs/heads/topic", "refs/remotes/origin/topic"} {
+		run("update-ref", ref, common)
+		run("tag", ref, head)
+		got, err := readNavMeta(context.Background(), repo, ref)
+		if err != nil || got.BaseTipSHA != common || got.BaseFullRef != ref {
+			t.Fatalf("selected %q: %+v, %v", ref, got, err)
+		}
+		run("update-ref", "-d", ref)
+		if _, err := readNavMeta(context.Background(), repo, ref); !errors.Is(err, ErrNavBaseRef) {
+			t.Fatalf("deleted branch %q: got %v, want ErrNavBaseRef", ref, err)
+		}
 	}
 }

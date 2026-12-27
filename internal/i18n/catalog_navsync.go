@@ -35,6 +35,7 @@ const (
 	NavSyncCodeStorageError     = "STORAGE_ERROR"
 	NavSyncCodeUnknown          = "UNKNOWN"
 	NavSyncCodeNeedsReview      = "NEEDS_REVIEW"
+	NavSyncCodeBaseRef          = "BASE_REF_UNAVAILABLE"
 )
 
 // Catalog keys for the NAV Sync messages above.
@@ -69,6 +70,7 @@ const (
 	MsgNavSyncStorageError     = "msg.navsync.storage_error"
 	MsgNavSyncUnknown          = "msg.navsync.unknown"
 	MsgNavSyncNeedsReview      = "msg.navsync.needs_review"
+	MsgNavSyncBaseRef          = "msg.navsync.base_ref_unavailable"
 )
 
 // navSyncCodeOrder lists every NAV Sync code in its stable contract order.
@@ -103,6 +105,7 @@ var navSyncCodeOrder = []string{
 	NavSyncCodeStorageError,
 	NavSyncCodeUnknown,
 	NavSyncCodeNeedsReview,
+	NavSyncCodeBaseRef,
 }
 
 // navSyncCodeToKey maps each stable NAV Sync code to its catalog key.
@@ -137,6 +140,7 @@ var navSyncCodeToKey = map[string]string{
 	NavSyncCodeStorageError:     MsgNavSyncStorageError,
 	NavSyncCodeUnknown:          MsgNavSyncUnknown,
 	NavSyncCodeNeedsReview:      MsgNavSyncNeedsReview,
+	NavSyncCodeBaseRef:          MsgNavSyncBaseRef,
 }
 
 func init() {
@@ -260,6 +264,10 @@ func init() {
 		MsgNavSyncUnknown: {
 			ENU: "An unknown NAV Sync error occurred.",
 			RUS: "Произошла неизвестная ошибка NAV Sync.",
+		},
+		MsgNavSyncBaseRef: {
+			ENU: "Cannot resolve the Git base branch. Use Select Base Branch in VS Code or check navSync.baseRef in .prereviewcal.json.",
+			RUS: "Не удалось определить базовую ветку Git. Выберите ветку через Select Base Branch в VS Code или проверьте navSync.baseRef в .prereviewcal.json.",
 		},
 		MsgNavSyncNeedsReview: {
 			ENU: "The result needs manual review before continuing.",
