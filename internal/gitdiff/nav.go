@@ -14,40 +14,9 @@ import (
 	"prereviewcal/internal/config"
 )
 
-// NavGitFile is one raw NAV object file read from a Git tree or worktree.
-// Path is relative to the repository root and always uses forward slashes.
-type NavGitFile struct {
-	Path string
-	Data []byte
-}
-
-// NavGitSnapshot is the raw Git state needed to build a NAV Sync snapshot.
-// Current includes tracked, untracked and ignored-by-nothing worktree files;
-// Base is read from the pinned base tip and MergeBase from the merge-base.
-type NavGitSnapshot struct {
-	Root         string
-	CommonDir    string
-	Branch       string
-	HeadSHA      string
-	BaseRef      string
-	BaseFullRef  string
-	BaseTipSHA   string
-	MergeBaseSHA string
-	Current      []NavGitFile
-	Base         []NavGitFile
-	MergeBase    []NavGitFile
-}
-
-type navTreeEntry struct {
-	Path string
-	OID  string
-}
-
-// NavGitIdentity is the pinned Git revision metadata shared by NAV Sync
-// snapshots. It contains no file content.
+// NavGitIdentity pins the repository metadata and revisions for a NAV Sync call.
 type NavGitIdentity struct {
 	Root         string
-	CommonDir    string
 	Branch       string
 	HeadSHA      string
 	BaseRef      string
@@ -56,125 +25,222 @@ type NavGitIdentity struct {
 	MergeBaseSHA string
 }
 
-func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity, error) {
+// ReadNavIdentity resolves the repository root, current branch, HEAD, base ref,
+// base tip commit, and merge-base without traversing repository trees.
+// It uses read-only git queries with GIT_OPTIONAL_LOCKS=0.
+func ReadNavIdentity(ctx context.Context, workspace, baseRef string) (NavGitIdentity, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return NavGitIdentity{}, err
 	}
-	if workspace == "" {
+	if strings.TrimSpace(workspace) == "" {
 		return NavGitIdentity{}, fmt.Errorf("nav git: workspace is required")
 	}
-	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
+
+	// Resolve repository root and HEAD commit in a single git invocation.
+	out, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("nav git root: %w", err)
+		return NavGitIdentity{}, fmt.Errorf("nav git identity: %w", err)
 	}
-	root, err := canonicalNavPath(strings.TrimRight(string(rootRaw), "\r\n"))
+	lines := splitNonEmptyLines(string(out))
+	if len(lines) < 2 {
+		return NavGitIdentity{}, fmt.Errorf("nav git identity: unexpected rev-parse output")
+	}
+	root, err := canonicalNavPath(lines[0])
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("canonical git root: %w", err)
 	}
-
-	commonRaw, err := runNavGit(ctx, root, "rev-parse", "--git-common-dir")
-	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("nav git common dir: %w", err)
-	}
-	commonPath := strings.TrimRight(string(commonRaw), "\r\n")
-	if commonPath == "" {
-		return NavGitIdentity{}, fmt.Errorf("nav git common dir is empty")
-	}
-	if !filepath.IsAbs(commonPath) {
-		commonPath = filepath.Join(root, commonPath)
-	}
-	commonDir, err := canonicalNavPath(commonPath)
-	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("canonical git common dir: %w", err)
-	}
-
-	if err := checkNoUnmergedIndex(ctx, root); err != nil {
-		return NavGitIdentity{}, err
+	headSHA := lines[1]
+	if !isNavHexSHA(headSHA) {
+		return NavGitIdentity{}, fmt.Errorf("nav git identity: invalid HEAD commit %q", headSHA)
 	}
 
 	branch, err := readNavBranch(ctx, root)
 	if err != nil {
 		return NavGitIdentity{}, err
 	}
-	headSHA, err := resolveNavCommit(ctx, root, "HEAD")
-	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("resolve HEAD: %w", err)
-	}
-	// Keep the full ref and its commit together. Never re-detect the base
-	// after reading the worktree, as the remote HEAD could have changed.
-	baseRef, full, err := resolveNavBase(ctx, root, baseRef)
+
+	displayBase, fullBase, err := resolveNavBase(ctx, root, baseRef)
 	if err != nil {
 		return NavGitIdentity{}, err
 	}
-	lookup := full
+	lookup := fullBase
 	if lookup == "" {
-		lookup = baseRef // Bare commit.
+		lookup = displayBase
 	}
 	baseTipSHA, err := resolveNavCommit(ctx, root, lookup)
 	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("%w %q: %w", ErrNavBaseRef, baseRef, err)
+		return NavGitIdentity{}, fmt.Errorf("%w %q: %w", ErrNavBaseRef, displayBase, err)
 	}
 	mergeBaseSHA, err := resolveNavMergeBase(ctx, root, headSHA, baseTipSHA)
 	if err != nil {
 		return NavGitIdentity{}, err
 	}
+
 	return NavGitIdentity{
 		Root:         root,
-		CommonDir:    commonDir,
 		Branch:       branch,
 		HeadSHA:      headSHA,
-		BaseRef:      baseRef,
-		BaseFullRef:  full,
+		BaseRef:      displayBase,
+		BaseFullRef:  fullBase,
 		BaseTipSHA:   baseTipSHA,
 		MergeBaseSHA: mergeBaseSHA,
 	}, nil
 }
 
-// ReadNavGit reads a read-only snapshot of the worktree and Git object store.
-// It never runs checkout, fetch, reset, add or any other index-mutating
-// command and pins refs to commit SHAs before reading trees.
-func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.FileNamingConfig) (NavGitSnapshot, error) {
+// ListNavBranchFiles returns sorted relative slash paths of NAV object files
+// changed relative to mergeBaseSHA (committed, staged, or unstaged) plus
+// non-ignored untracked object files. It runs two read-only git commands.
+func ListNavBranchFiles(ctx context.Context, root, mergeBaseSHA string, naming config.FileNamingConfig) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	meta, err := readNavMeta(ctx, workspace, baseRef)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !isNavHexSHA(mergeBaseSHA) {
+		return nil, fmt.Errorf("invalid merge-base commit id %q", mergeBaseSHA)
+	}
+	diffOut, err := runNavGit(ctx, root, "diff", "-z", "--no-ext-diff", "--no-renames", "--name-only", mergeBaseSHA, "--")
 	if err != nil {
-		return NavGitSnapshot{}, err
+		return nil, fmt.Errorf("list branch changes: %w", err)
 	}
-
-	current, err := readNavWorktreeFiles(ctx, meta.Root, naming)
+	untrackedOut, err := runNavGit(ctx, root, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
-		return NavGitSnapshot{}, err
+		return nil, fmt.Errorf("list untracked files: %w", err)
 	}
 
-	snap := NavGitSnapshot{
-		Root:         meta.Root,
-		CommonDir:    meta.CommonDir,
-		Branch:       meta.Branch,
-		HeadSHA:      meta.HeadSHA,
-		BaseRef:      meta.BaseRef,
-		BaseFullRef:  meta.BaseFullRef,
-		BaseTipSHA:   meta.BaseTipSHA,
-		MergeBaseSHA: meta.MergeBaseSHA,
-		Current:      current,
+	seen := make(map[string]bool)
+	var paths []string
+	collect := func(raw []byte) error {
+		for _, p := range strings.Split(string(raw), "\x00") {
+			if p == "" || seen[p] {
+				continue
+			}
+			if err := validateNavGitPath(p); err != nil {
+				return err
+			}
+			if !naming.IsObjectFile(p) {
+				continue
+			}
+			seen[p] = true
+			paths = append(paths, p)
+		}
+		return nil
 	}
+	if err := collect(diffOut); err != nil {
+		return nil, err
+	}
+	if err := collect(untrackedOut); err != nil {
+		return nil, err
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
 
-	batch := &BlobReader{ctx: ctx, dir: meta.Root}
-	defer batch.Close()
-	if snap.Base, err = readNavTreeFiles(ctx, meta.Root, meta.BaseTipSHA, naming, batch); err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("read base tree %s: %w", meta.BaseTipSHA, err)
+// ListNavWorktreeFiles returns sorted relative slash paths of tracked and
+// non-ignored untracked NAV object files in root.
+func ListNavWorktreeFiles(ctx context.Context, root string, naming config.FileNamingConfig) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if meta.BaseTipSHA == meta.MergeBaseSHA {
-		snap.MergeBase = snap.Base
-		return snap, nil
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if snap.MergeBase, err = readNavTreeFiles(ctx, meta.Root, meta.MergeBaseSHA, naming, batch); err != nil {
-		return NavGitSnapshot{}, fmt.Errorf("read merge-base tree %s: %w", meta.MergeBaseSHA, err)
+	out, err := runNavGit(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return nil, fmt.Errorf("list worktree files: %w", err)
 	}
-	return snap, nil
+	seen := make(map[string]bool)
+	var paths []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" || seen[p] {
+			continue
+		}
+		if err := validateNavGitPath(p); err != nil {
+			return nil, err
+		}
+		if !naming.IsObjectFile(p) {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// ListNavTreePaths returns sorted relative slash paths of NAV object files in
+// the tree of commit.
+func ListNavTreePaths(ctx context.Context, root, commit string, naming config.FileNamingConfig) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !isNavHexSHA(commit) {
+		return nil, fmt.Errorf("invalid commit id %q", commit)
+	}
+	out, err := runNavGit(ctx, root, "ls-tree", "-r", "-z", "--name-only", commit)
+	if err != nil {
+		return nil, fmt.Errorf("list tree files: %w", err)
+	}
+	var paths []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" {
+			continue
+		}
+		if err := validateNavGitPath(p); err != nil {
+			return nil, err
+		}
+		if !naming.IsObjectFile(p) {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// ReadNavBaseBlobs reads the blob contents at commit for each relative path
+// using a single persistent `git cat-file --batch` process. Paths absent from
+// commit are omitted from the returned map without error.
+func ReadNavBaseBlobs(ctx context.Context, root, commit string, paths []string) (map[string][]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(paths))
+	if len(paths) == 0 {
+		return out, nil
+	}
+	if !isNavHexSHA(commit) {
+		return nil, fmt.Errorf("invalid commit id %q", commit)
+	}
+	reader := &BlobReader{ctx: ctx, dir: root}
+	defer reader.Close()
+	for _, rel := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := validateNavGitPath(rel); err != nil {
+			return nil, err
+		}
+		data, err := reader.Read(commit + ":" + rel)
+		if err != nil {
+			if errors.Is(err, ErrBlobMissing) {
+				continue
+			}
+			return nil, fmt.Errorf("read base blob %s: %w", rel, err)
+		}
+		out[rel] = data
+	}
+	return out, nil
 }
 
 func navGitEnv() []string {
@@ -232,7 +298,6 @@ func readNavBranch(ctx context.Context, root string) (string, error) {
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(stderr.String()) == "" {
-		// Detached HEAD: symbolic-ref reports no current branch.
 		return "", nil
 	}
 	msg := strings.TrimSpace(stderr.String())
@@ -245,7 +310,7 @@ func readNavBranch(ctx context.Context, root string) (string, error) {
 func resolveNavCommit(ctx context.Context, root, ref string) (string, error) {
 	args := []string{"rev-parse", "--verify", "--end-of-options", ref + "^{commit}"}
 	if strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/remotes/") {
-		// rev-parse also tries refs/tags/<ref> when a selected branch disappears.
+		// Exact branch verification prevents a tag from shadowing a deleted branch.
 		args = []string{"show-ref", "--verify", "--hash", ref}
 	}
 	out, err := runNavGit(ctx, root, args...)
@@ -271,23 +336,13 @@ func resolveNavMergeBase(ctx context.Context, root, headSHA, baseSHA string) (st
 	return sha, nil
 }
 
-func checkNoUnmergedIndex(ctx context.Context, root string) error {
-	out, err := runNavGit(ctx, root, "ls-files", "-z", "--unmerged")
-	if err != nil {
-		return fmt.Errorf("check git index: %w", err)
-	}
-	if len(out) != 0 {
-		return fmt.Errorf("unresolved merge entries in git index")
-	}
-	return nil
-}
-
 func validateNavBaseRef(ref string) error {
 	if ref == "" || strings.TrimSpace(ref) != ref {
 		return fmt.Errorf("invalid base ref %q", ref)
 	}
 	return (config.NavSyncConfig{BaseRef: ref}).Validate()
 }
+
 func isNavHexSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
@@ -302,223 +357,34 @@ func isNavHexSHA(s string) bool {
 }
 
 func canonicalNavPath(p string) (string, error) {
-	if p == "" {
-		return "", fmt.Errorf("empty path")
-	}
-	abs, err := filepath.Abs(p)
+	abs, err := filepath.Abs(filepath.FromSlash(p))
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", err
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved), nil
 	}
-	return filepath.Clean(resolved), nil
+	return filepath.Clean(abs), nil
 }
 
 func validateNavGitPath(p string) error {
-	if p == "" || strings.ContainsRune(p, '\x00') {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") || strings.Contains(p, "\x00") {
 		return fmt.Errorf("invalid git path %q", p)
 	}
-	if strings.ContainsAny(p, "\\:") || strings.HasPrefix(p, "/") {
-		return fmt.Errorf("unsafe git path %q", p)
-	}
-	native := filepath.FromSlash(p)
-	if filepath.IsAbs(native) || filepath.VolumeName(native) != "" {
-		return fmt.Errorf("unsafe git path %q", p)
-	}
-	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("unsafe git path %q", p)
-		}
-	}
-	for _, part := range strings.Split(p, "/") {
-		if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
-			return fmt.Errorf("unsafe git path %q", p)
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.EqualFold(seg, ".git") {
+			return fmt.Errorf("invalid git path %q", p)
 		}
 	}
 	return nil
 }
 
-func listNavWorktreePaths(ctx context.Context, root string, naming config.FileNamingConfig) ([]string, error) {
-	out, err := runNavGit(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	if err != nil {
-		return nil, fmt.Errorf("list worktree files: %w", err)
+func splitNonEmptyLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		if line != "" {
+			out = append(out, line)
+		}
 	}
-	seen := make(map[string]bool)
-	var paths []string
-	for _, rawPath := range strings.Split(string(out), "\x00") {
-		if rawPath == "" {
-			continue
-		}
-		if err := validateNavGitPath(rawPath); err != nil {
-			return nil, err
-		}
-		if !naming.IsObjectFile(rawPath) {
-			continue
-		}
-		if seen[rawPath] {
-			continue
-		}
-		seen[rawPath] = true
-		paths = append(paths, rawPath)
-	}
-	sort.Strings(paths)
-	return paths, nil
-}
-
-func readNavWorktreeFiles(ctx context.Context, root string, naming config.FileNamingConfig) ([]NavGitFile, error) {
-	paths, err := listNavWorktreePaths(ctx, root, naming)
-	if err != nil {
-		return nil, err
-	}
-
-	safeDirs := make(map[string]bool)
-	files := make([]NavGitFile, 0, len(paths))
-	for _, rel := range paths {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		data, ok, err := readNavWorktreeFile(root, rel, safeDirs)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			// Tracked file deleted from the worktree, or a path replaced by a directory.
-			continue
-		}
-		files = append(files, NavGitFile{Path: rel, Data: data})
-	}
-	return files, nil
-}
-
-func readNavWorktreeFile(root, rel string, safeDirs map[string]bool) ([]byte, bool, error) {
-	parts := strings.Split(rel, "/")
-	cur := root
-	for i, part := range parts {
-		cur = filepath.Join(cur, part)
-		if i < len(parts)-1 {
-			if safeDirs[cur] {
-				continue
-			}
-			info, err := os.Lstat(cur)
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					return nil, false, nil
-				}
-				return nil, false, fmt.Errorf("stat %s: %w", rel, err)
-			}
-			if err := checkNavWorktreeEntry(rel, info); err != nil {
-				return nil, false, err
-			}
-			if !info.IsDir() {
-				return nil, false, nil
-			}
-			safeDirs[cur] = true
-			continue
-		}
-		info, err := os.Lstat(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, false, nil
-			}
-			return nil, false, fmt.Errorf("stat %s: %w", rel, err)
-		}
-		if err := checkNavWorktreeEntry(rel, info); err != nil {
-			return nil, false, err
-		}
-		if info.IsDir() {
-			return nil, false, nil
-		}
-		if !info.Mode().IsRegular() {
-			return nil, false, fmt.Errorf("%s: not a regular file", rel)
-		}
-		data, err := os.ReadFile(cur)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil, false, nil
-			}
-			return nil, false, fmt.Errorf("read %s: %w", rel, err)
-		}
-		return data, true, nil
-	}
-	return nil, false, nil
-}
-
-// checkNavWorktreeEntry rejects symlinks and irregular entries. Go reports
-// Windows NTFS directory junctions as ModeIrregular, not as directories, so
-// they must fail loudly instead of being skipped as missing files.
-func checkNavWorktreeEntry(rel string, info os.FileInfo) error {
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s: symlink is not allowed in git snapshot", rel)
-	}
-	if info.Mode()&os.ModeIrregular != 0 {
-		return fmt.Errorf("%s: irregular entry (junction or reparse point) is not allowed in git snapshot", rel)
-	}
-	return nil
-}
-
-func readNavTreeFiles(ctx context.Context, root, commit string, naming config.FileNamingConfig, batch *BlobReader) ([]NavGitFile, error) {
-	entries, err := listNavTree(ctx, root, commit, naming)
-	if err != nil {
-		return nil, err
-	}
-	cache := make(map[string][]byte)
-	files := make([]NavGitFile, 0, len(entries))
-	for _, entry := range entries {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		data, ok := cache[entry.OID]
-		if !ok {
-			data, err = batch.Read(entry.OID)
-			if err != nil {
-				return nil, fmt.Errorf("read blob %s for %s: %w", entry.OID, entry.Path, err)
-			}
-			cache[entry.OID] = data
-		}
-		files = append(files, NavGitFile{Path: entry.Path, Data: data})
-	}
-	return files, nil
-}
-
-func listNavTree(ctx context.Context, root, commit string, naming config.FileNamingConfig) ([]navTreeEntry, error) {
-	out, err := runNavGit(ctx, root, "ls-tree", "-r", "-z", commit)
-	if err != nil {
-		return nil, fmt.Errorf("git ls-tree: %w", err)
-	}
-	seen := make(map[string]bool)
-	var entries []navTreeEntry
-	for _, record := range strings.Split(string(out), "\x00") {
-		if record == "" {
-			continue
-		}
-		meta, rel, ok := strings.Cut(record, "\t")
-		if !ok {
-			return nil, fmt.Errorf("unexpected git ls-tree record %q", record)
-		}
-		fields := strings.Fields(meta)
-		if len(fields) != 3 {
-			return nil, fmt.Errorf("unexpected git ls-tree metadata %q", meta)
-		}
-		mode, objType, oid := fields[0], fields[1], fields[2]
-		if err := validateNavGitPath(rel); err != nil {
-			return nil, err
-		}
-		if !naming.IsObjectFile(rel) {
-			continue
-		}
-		if seen[rel] {
-			return nil, fmt.Errorf("duplicate git tree path %q", rel)
-		}
-		seen[rel] = true
-		if mode == "120000" || (mode != "100644" && mode != "100755") || objType != "blob" {
-			return nil, fmt.Errorf("%s: unsupported git tree entry mode %s type %s", rel, mode, objType)
-		}
-		if !isNavHexSHA(oid) {
-			return nil, fmt.Errorf("%s: invalid git blob id %q", rel, oid)
-		}
-		entries = append(entries, navTreeEntry{Path: rel, OID: oid})
-	}
-	return entries, nil
+	return out
 }

@@ -8,10 +8,15 @@ import (
 	"syscall"
 )
 
-// errorSharingViolation is ERROR_SHARING_VIOLATION: another process holds the
-// destination open without FILE_SHARE_DELETE.
-const errorSharingViolation = syscall.Errno(32)
+const (
+	errorAccessDenied     = syscall.Errno(5)
+	errorSharingViolation = syscall.Errno(32)
+	errorLockViolation    = syscall.Errno(33)
+)
 
 func retryableRenameError(err error) bool {
-	return errors.Is(err, fs.ErrPermission) || errors.Is(err, errorSharingViolation)
+	return errors.Is(err, fs.ErrPermission) ||
+		errors.Is(err, errorAccessDenied) ||
+		errors.Is(err, errorSharingViolation) ||
+		errors.Is(err, errorLockViolation)
 }

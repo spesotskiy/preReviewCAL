@@ -1,10 +1,15 @@
 package finsql
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -224,6 +229,192 @@ func (r *Runner) validateSnapshotConfig() error {
 		return fmt.Errorf("%w, got %q", ErrSchemaSyncNotYes, got)
 	}
 	return nil
+}
+
+// CanonicalObjectKey maps a NAV object type name, case-insensitively, to its
+// canonical spelling and rejects IDs that are not positive.
+func CanonicalObjectKey(key ObjectKey) (ObjectKey, error) {
+	return canonicalObjectKey(key)
+}
+
+const maxBatchFilterLen = 1500
+
+// ExportObjectsBatch exports multiple NAV objects with as few finsql.exe
+// invocations as possible by grouping keys by object Type into ID-list filters
+// (Type=<Type>;ID=1|2|...). Any key missing from a multi-object batch falls
+// back to a single ExportObject call so partial failures are isolated per key.
+func (r *Runner) ExportObjectsBatch(ctx context.Context, keys []ObjectKey) (map[ObjectKey]string, error) {
+	out := make(map[ObjectKey]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	if err := r.cfg.Validate(); err != nil {
+		return out, err
+	}
+
+	byType := make(map[string][]int)
+	seen := make(map[ObjectKey]bool, len(keys))
+	for _, raw := range keys {
+		k, err := canonicalObjectKey(raw)
+		if err != nil {
+			return out, err
+		}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		byType[k.Type] = append(byType[k.Type], k.ID)
+	}
+
+	types := make([]string, 0, len(byType))
+	for typ := range byType {
+		sort.Ints(byType[typ])
+		types = append(types, typ)
+	}
+	sort.Strings(types)
+
+	var firstErr error
+	for _, typ := range types {
+		for _, chunk := range chunkObjectIDs(typ, byType[typ], maxBatchFilterLen) {
+			if ctx != nil && ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			if len(chunk) == 1 {
+				text, err := r.ExportObject(ctx, typ, chunk[0])
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				out[ObjectKey{Type: typ, ID: chunk[0]}] = text
+				continue
+			}
+
+			exported, batchErr := r.exportObjectChunk(ctx, typ, chunk)
+			if ctx != nil && ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			for k, text := range exported {
+				out[k] = text
+			}
+			// Fallback to single export for any key that the batch run did not return.
+			for _, id := range chunk {
+				k := ObjectKey{Type: typ, ID: id}
+				if _, ok := out[k]; ok {
+					continue
+				}
+				text, err := r.ExportObject(ctx, typ, id)
+				if err != nil {
+					if firstErr == nil {
+						if batchErr != nil {
+							firstErr = err
+						} else {
+							firstErr = err
+						}
+					}
+					continue
+				}
+				out[k] = text
+			}
+		}
+	}
+	return out, firstErr
+}
+
+func chunkObjectIDs(objType string, ids []int, maxLen int) [][]int {
+	if len(ids) == 0 {
+		return nil
+	}
+	prefixLen := len("Type=") + len(objType) + len(";ID=")
+	var chunks [][]int
+	var cur []int
+	curLen := prefixLen
+	for _, id := range ids {
+		idLen := len(strconv.Itoa(id))
+		add := idLen
+		if len(cur) > 0 {
+			add++ // '|'
+		}
+		if len(cur) > 0 && curLen+add > maxLen {
+			chunks = append(chunks, cur)
+			cur = nil
+			curLen = prefixLen
+			add = idLen
+		}
+		cur = append(cur, id)
+		curLen += add
+	}
+	if len(cur) > 0 {
+		chunks = append(chunks, cur)
+	}
+	return chunks
+}
+
+func (r *Runner) exportObjectChunk(ctx context.Context, canonType string, ids []int) (map[ObjectKey]string, error) {
+	opCtx, release, err := r.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	dir, cleanup, err := newScratchDir()
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	parts := make([]string, len(ids))
+	wanted := make(map[ObjectKey]bool, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.Itoa(id)
+		wanted[ObjectKey{Type: canonType, ID: id}] = true
+	}
+	filter := fmt.Sprintf("Type=%s;ID=%s", canonType, strings.Join(parts, "|"))
+	tempExport := filepath.Join(dir, "export.txt")
+	exportLog := filepath.Join(dir, "export.log")
+
+	out, err := r.executeFinsql(opCtx, "exportobjects", tempExport, filter, exportLog)
+	if err != nil {
+		return nil, err
+	}
+	if !out.OK {
+		return nil, fmt.Errorf("finsql batch export %s failed (exit %d)", filter, out.ExitCode)
+	}
+	raw, err := os.ReadFile(tempExport)
+	if err != nil {
+		return nil, fmt.Errorf("finsql batch export did not create %s: %w", tempExport, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, fmt.Errorf("finsql batch export %s produced empty file", filter)
+	}
+	decoded, err := codec.Decode(raw, r.cfg.EffectiveEncoding())
+	if err != nil {
+		return nil, fmt.Errorf("decode batch exported %s: %w", canonType, err)
+	}
+	decoded = stripBOM(decoded)
+	chunks := splitExportObjects(decoded)
+	result := make(map[ObjectKey]string, len(chunks))
+	for _, chunk := range chunks {
+		cleaned, err := CleanForExport(chunk)
+		if err != nil {
+			continue
+		}
+		cleaned = strings.TrimLeft(cleaned, "\r\n")
+		if strings.TrimSpace(cleaned) != "" {
+			cleaned = strings.TrimRight(cleaned, " \t\r\n") + "\r\n"
+		}
+		objType, objID, _, ok := objectfile.ParseHeader([]byte(cleaned))
+		if !ok {
+			continue
+		}
+		k, err := canonicalObjectKey(ObjectKey{Type: objType, ID: objID})
+		if err != nil || !wanted[k] {
+			continue
+		}
+		result[k] = cleaned
+	}
+	return result, nil
 }
 
 // canonicalObjectKey maps a NAV object type name, case-insensitively, to its

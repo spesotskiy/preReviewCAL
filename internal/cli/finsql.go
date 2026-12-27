@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
 	"prereviewcal/internal/navlock"
-	"prereviewcal/internal/navsync"
 )
 
 // runFinsqlCommand implements `prereviewcal finsql import|compile|export`.
@@ -150,18 +148,8 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 			} else {
 				res, runErr = runner.ImportFile(ctx, file)
 			}
-			var invalidateErr error
-			if res.ObjectID > 0 && !finsqlNeverRan(res, runErr) {
-				invalidateErr = navsync.Invalidate(rootCfg, finsql.ObjectKey{Type: res.ObjectType, ID: res.ObjectID})
-			}
-			// Report the original run error first so an Invalidate failure
-			// never masks it.
 			if runErr != nil {
 				fmt.Fprintf(stderr, "error: %s: %v\n", file, runErr)
-				return 2
-			}
-			if invalidateErr != nil {
-				fmt.Fprintln(stderr, invalidateErr)
 				return 2
 			}
 			printFinsqlResult(stdout, stderr, res)
@@ -193,21 +181,6 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return 2
-}
-
-// finsqlNeverRan reports whether finsql.exe clearly never ran, so NAV Sync
-// tracking state must not be invalidated: an unrepresentable-encoding result
-// (runErr == nil, not OK, no exit code or command result) or a pre-launch
-// error such as a missing binary or password (runErr != nil with no exit
-// code or command result, and not a cancellation).
-func finsqlNeverRan(res finsql.Result, runErr error) bool {
-	if res.ExitCode != 0 || res.CommandResult != "" {
-		return false
-	}
-	if runErr == nil {
-		return !res.OK
-	}
-	return !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded)
 }
 
 func printFinsqlResult(stdout, stderr io.Writer, res finsql.Result) {

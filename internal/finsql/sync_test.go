@@ -440,3 +440,36 @@ func TestSnapshotFinsqlFailuresAreNotTrusted(t *testing.T) {
 		env.requireNoSideEffects(t, before)
 	})
 }
+
+func TestExportObjectsBatchGroupsByType(t *testing.T) {
+	fakeExe := buildFakeFinsql(t)
+	ctx := context.Background()
+
+	combined := snapshotObjectText(50100, "CU One") + "\r\n" + snapshotObjectText(50101, "CU Two")
+	exportSrc := filepath.Join(t.TempDir(), "batch.txt")
+	if err := os.WriteFile(exportSrc, []byte(combined), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := newSnapshotEnv(t, fakeExe, fakeScenario{ExportSourcePath: exportSrc}, nil)
+
+	keys := []ObjectKey{
+		{Type: "Codeunit", ID: 50101},
+		{Type: "Codeunit", ID: 50100},
+		{Type: "Codeunit", ID: 50100}, // duplicate
+	}
+	got, err := env.runner.ExportObjectsBatch(ctx, keys)
+	if err != nil {
+		t.Fatalf("ExportObjectsBatch: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("exported count = %d, want 2", len(got))
+	}
+	if !strings.Contains(got[ObjectKey{Type: "Codeunit", ID: 50100}], "CU One") ||
+		!strings.Contains(got[ObjectKey{Type: "Codeunit", ID: 50101}], "CU Two") {
+		t.Fatalf("unexpected batch contents: %+v", got)
+	}
+	invs := env.invocations(t)
+	if len(invs) != 1 || invs[0].Command != "exportobjects" || invs[0].Params["filter"] != "Type=Codeunit;ID=50100|50101" {
+		t.Fatalf("invocations = %+v, want 1 batch exportobjects", invs)
+	}
+}

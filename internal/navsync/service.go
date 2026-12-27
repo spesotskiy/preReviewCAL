@@ -5,300 +5,746 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
-	"time"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
 	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/navlock"
-	"prereviewcal/internal/objectfile"
 )
 
-type liveDB struct{ *finsql.Runner }
+type database interface {
+	Statuses(ctx context.Context) (map[finsql.ObjectKey]finsql.ObjectStatus, error)
+	OneStatus(ctx context.Context, key finsql.ObjectKey) (finsql.ObjectStatus, bool, error)
+	ExportObject(ctx context.Context, objType string, objID int) (string, error)
+	ExportObjectsBatch(ctx context.Context, keys []finsql.ObjectKey) (map[finsql.ObjectKey]string, error)
+	ValidateSnapshot(text string, key finsql.ObjectKey, modified bool) error
+	ImportSnapshot(ctx context.Context, key finsql.ObjectKey, text string, modified bool) (finsql.Result, error)
+	CompileExisting(ctx context.Context, key finsql.ObjectKey) (finsql.Result, error)
+}
+
+type liveDB struct {
+	cfg    config.FinsqlConfig
+	runner *finsql.Runner
+}
 
 func (d liveDB) Statuses(ctx context.Context) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
-	return finsql.QueryObjectStatuses(ctx, d.Config())
+	return finsql.QueryObjectStatuses(ctx, d.cfg)
 }
 
-func (s *Service) one(ctx context.Context, k key) (finsql.ObjectStatus, bool, error) {
-	if live, ok := s.db.(liveDB); ok {
-		return finsql.QueryOneStatus(ctx, live.Config(), k)
-	}
-	db, err := s.db.Statuses(ctx)
-	meta, ok := db[k]
-	return meta, ok, err
+func (d liveDB) OneStatus(ctx context.Context, key finsql.ObjectKey) (finsql.ObjectStatus, bool, error) {
+	return finsql.QueryOneStatus(ctx, d.cfg, key)
 }
 
+func (d liveDB) ExportObject(ctx context.Context, objType string, objID int) (string, error) {
+	return d.runner.ExportObject(ctx, objType, objID)
+}
+
+func (d liveDB) ExportObjectsBatch(ctx context.Context, keys []finsql.ObjectKey) (map[finsql.ObjectKey]string, error) {
+	return d.runner.ExportObjectsBatch(ctx, keys)
+}
+
+func (d liveDB) ValidateSnapshot(text string, key finsql.ObjectKey, modified bool) error {
+	return d.runner.ValidateSnapshot(text, key, modified)
+}
+
+func (d liveDB) ImportSnapshot(ctx context.Context, key finsql.ObjectKey, text string, modified bool) (finsql.Result, error) {
+	return d.runner.ImportSnapshot(ctx, key, text, modified)
+}
+
+func (d liveDB) CompileExisting(ctx context.Context, key finsql.ObjectKey) (finsql.Result, error) {
+	return d.runner.CompileExisting(ctx, key)
+}
+
+// Service executes NAV Sync operations for one workspace and configuration.
 type Service struct {
 	opts       Options
+	lang       string
 	db         database
-	store      store
-	now        func() time.Time
+	root       string
+	naming     config.FileNamingConfig
+	paths      *pathChecker
 	lockConfig config.FinsqlConfig
 }
 
-func New(opts Options) (*Service, error) {
-	if opts.Config == nil || opts.Workspace == "" || opts.Owner == "" {
-		return nil, &Error{"INVALID_REQUEST", i18n.NavSyncMessage("", "INVALID_REQUEST")}
+func codedError(lang, code string) *Error {
+	return &Error{Code: code, Message: i18n.NavSyncMessage(lang, code)}
+}
+
+func (s *Service) fail(code string) *Error { return codedError(s.lang, code) }
+func (s *Service) message(code string) string {
+	return i18n.NavSyncMessage(s.lang, code)
+}
+
+func normalizeContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
 	}
-	s := &Service{opts: opts, now: time.Now}
+	return ctx
+}
+
+// New validates opts and resolves the workspace repository root.
+func New(opts Options) (*Service, error) {
+	if opts.Config == nil || opts.Workspace == "" {
+		return nil, codedError(i18n.DefaultLang, i18n.NavSyncCodeInvalidRequest)
+	}
 	cfg := opts.Config
+	s := &Service{opts: opts, lang: cfg.LanguageValue()}
 	f := cfg.Finsql
-	if cfg.NavSync.Validate() != nil || f.Validate() != nil || strings.TrimSpace(f.ServerName) == "" || strings.TrimSpace(f.Database) == "" {
-		return nil, s.fail("INVALID_CONFIG")
+	if cfg.NavSync.Validate() != nil || f.Validate() != nil ||
+		strings.TrimSpace(f.ServerName) == "" || strings.TrimSpace(f.Database) == "" {
+		return nil, s.fail(i18n.NavSyncCodeInvalidConfig)
 	}
 	root, err := gitdiff.RepoRoot(opts.Workspace)
 	if err != nil {
-		return nil, s.fail("INVALID_GIT")
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
 	}
-	root, err = filepath.EvalSymlinks(root)
+	rootAbs, err := filepath.Abs(root)
 	if err != nil {
-		return nil, s.fail("INVALID_GIT")
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
 	}
-	wd, err := filepath.Abs(opts.Workspace)
+	rootCanon, err := filepath.EvalSymlinks(rootAbs)
 	if err != nil {
-		return nil, s.fail("INVALID_GIT")
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
 	}
-	wd, err = filepath.EvalSymlinks(wd)
-	if err != nil || wd != root {
-		return nil, s.fail("INVALID_GIT")
+	wdAbs, err := filepath.Abs(opts.Workspace)
+	if err != nil {
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
 	}
+	wdCanon, err := filepath.EvalSymlinks(wdAbs)
+	if err != nil {
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
+	}
+	rootCanon = filepath.Clean(rootCanon)
+	wdCanon = filepath.Clean(wdCanon)
+	if wdCanon != rootCanon {
+		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
+	}
+	root = rootCanon
+
+	dataDir, err := navlock.DataDir()
+	if err != nil {
+		return nil, s.fail(i18n.NavSyncCodeDBUnavailable)
+	}
+	workDir := filepath.Join(dataDir, "work")
+	if err := os.MkdirAll(workDir, 0o700); err != nil {
+		return nil, s.fail(i18n.NavSyncCodeDBUnavailable)
+	}
+
 	s.opts.Workspace = root
-	s.store, err = deploymentStore(cfg)
-	if err != nil {
-		return nil, s.fail("STORAGE_ERROR")
-	}
+	s.root = root
+	s.naming = cfg.FileNaming
+	s.paths = newPathChecker(root)
 	s.lockConfig = navlock.Profile(f, cfg.NavSync)
-	// Keep finsql's transient navcommandresult.txt out of the worktree.
-	if err = os.MkdirAll(s.store.dir, 0700); err != nil {
-		return nil, s.fail("STORAGE_ERROR")
-	}
-	s.db = liveDB{finsql.NewRunner(f, finsql.WithLanguage(cfg.Language), finsql.WithWorkingDir(s.store.dir))}
+	runner := finsql.NewRunner(f, finsql.WithLanguage(s.lang), finsql.WithWorkingDir(workDir))
+	s.db = liveDB{cfg: f, runner: runner}
 	return s, nil
 }
 
-func (s *Service) fail(code string) error { return &Error{code, s.message(code)} }
-func (s *Service) message(code string) string {
-	return i18n.NavSyncMessage(s.opts.Config.Language, code)
-}
-func (s *Service) lock(ctx context.Context) (func(), error) {
-	unlock, err := navlock.Acquire(ctx, s.lockConfig, s.opts.Workspace)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, s.fail("CANCELLED")
-		}
-		if errors.Is(err, navlock.ErrTimeout) {
-			return nil, s.fail("DB_BUSY")
-		}
-		return nil, s.fail("STORAGE_ERROR")
-	}
-	return unlock, nil
-}
-func (s *Service) progress(i, n int, k finsql.ObjectKey, step string) {
-	if fn := s.opts.Progress; fn != nil {
-		fn(i, n, k, step)
-	}
-}
-
-func validKey(key finsql.ObjectKey) bool {
-	t, ok := finsql.NAVIntFromObjectType(key.Type)
-	name, _ := finsql.ObjectTypeFromNAVInt(t)
-	return ok && name == key.Type && key.ID > 0
-}
-
-// baseSettings applies a base selection to the project settings. Auto ignores
-// navSync.baseRef, an explicit ref replaces it, and asking for both is invalid.
-func (s *Service) baseSettings(b Base) (config.NavSyncConfig, error) {
-	if b.Auto && b.Ref != "" {
-		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
-	}
-	settings := s.opts.Config.NavSync
-	switch {
-	case b.Auto:
-		settings.BaseRef = ""
-	case b.Ref != "":
-		settings.BaseRef = b.Ref
-	}
-	if settings.Validate() != nil {
-		return config.NavSyncConfig{}, s.fail("INVALID_REQUEST")
-	}
-	return settings, nil
-}
-
-func (s *Service) snapshot(ctx context.Context, b Base, extra []key) (GitSnapshot, error) {
-	settings, err := s.baseSettings(b)
-	if err != nil {
-		return GitSnapshot{}, err
-	}
-	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
-	if err != nil {
-		return GitSnapshot{}, s.gitError(err)
-	}
-	return g, nil
-}
-
-func (s *Service) gitError(err error) error {
-	if errors.Is(err, gitdiff.ErrNavBaseRef) {
-		return s.fail(i18n.NavSyncCodeBaseRef)
-	}
-	return s.fail("INVALID_GIT")
-}
-
-func (s *Service) status(g GitSnapshot, st state) Status {
-	branch := branchLabel(g.CommonDir, st)
-	f := s.opts.Config.Finsql
-	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: g.BaseRef, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
-}
-
-// ListBaseRefs reads the selectable bases of the repository at root. It never
-// opens the NAV database, creates the NAV Sync store or writes to Git.
+// ListBaseRefs lists the selectable base branches of the repository at root.
 func ListBaseRefs(ctx context.Context, root, configured string) (BaseRefs, error) {
+	ctx = normalizeContext(ctx)
 	list, err := gitdiff.ListNavBaseRefs(ctx, root)
 	if err != nil {
 		return BaseRefs{}, err
 	}
-	out := BaseRefs{ConfiguredRef: configured, AutoRef: list.AutoRef, Branches: make([]BaseRefOption, 0, len(list.Branches))}
+	out := BaseRefs{
+		ConfiguredRef: configured,
+		AutoRef:       list.AutoRef,
+		Branches:      make([]BaseRefOption, 0, len(list.Branches)),
+	}
 	for _, b := range list.Branches {
 		out.Branches = append(out.Branches, BaseRefOption{Ref: b.Ref, Name: b.Name, Remote: b.Remote})
 	}
 	return out, nil
 }
 
-func branchLabel(common string, st state) string {
-	branch, restored := "", ""
-	if st.Active != "" || st.Partial {
-		branch = "mixed"
+func (s *Service) resolveBase(base Base) (string, error) {
+	if base.Auto && base.Ref != "" {
+		return "", s.fail(i18n.NavSyncCodeInvalidRequest)
 	}
-	for _, r := range st.Objects {
-		if r.Repository != common || r.Branch == "" || r.Source == "uncertain" || r.Source == "external" {
-			branch = "mixed"
-			break
-		}
-		if r.Source == "restore" {
-			// A later change of remote HEAD must not relabel an earlier Restore.
-			if restored != "" && restored != r.Branch {
-				restored = "mixed"
-			} else {
-				restored = r.Branch
-			}
-			continue
-		}
-		if branch == "" {
-			branch = r.Branch
-		}
-		if branch != r.Branch {
-			branch = "mixed"
-			break
-		}
+	ref := ""
+	switch {
+	case base.Auto:
+		ref = ""
+	case base.Ref != "":
+		ref = base.Ref
+	default:
+		ref = s.opts.Config.NavSync.EffectiveBaseRef()
 	}
-	if branch == "" {
-		if len(st.Objects) == 0 {
-			branch = "unknown"
-		} else {
-			branch = restored
-		}
+	settings := config.NavSyncConfig{BaseRef: ref}
+	if settings.Validate() != nil {
+		return "", s.fail(i18n.NavSyncCodeInvalidRequest)
 	}
-	return branch
+	return settings.EffectiveBaseRef(), nil
 }
 
-func (s *Service) Status(ctx context.Context) (Status, error) {
-	return s.StatusWith(ctx, Base{})
+func (s *Service) gitFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return s.fail(i18n.NavSyncCodeCancelled)
+	}
+	if errors.Is(err, gitdiff.ErrNavBaseRef) {
+		return s.fail(i18n.NavSyncCodeBaseRef)
+	}
+	return s.fail(i18n.NavSyncCodeInvalidGit)
 }
 
-// StatusWith reports the NAV Sync status for base b, reading only Git identity.
-func (s *Service) StatusWith(ctx context.Context, b Base) (Status, error) {
-	settings, err := s.baseSettings(b)
+func (s *Service) readIdentity(ctx context.Context, ref string) (gitdiff.NavGitIdentity, error) {
+	id, err := gitdiff.ReadNavIdentity(ctx, s.root, ref)
+	if err != nil {
+		return gitdiff.NavGitIdentity{}, s.gitFailure(ctx, err)
+	}
+	return id, nil
+}
+
+func (s *Service) identity(ctx context.Context, base Base) (gitdiff.NavGitIdentity, error) {
+	ref, err := s.resolveBase(base)
+	if err != nil {
+		return gitdiff.NavGitIdentity{}, err
+	}
+	return s.readIdentity(ctx, ref)
+}
+
+func (s *Service) statusFrom(id gitdiff.NavGitIdentity) Status {
+	f := s.opts.Config.Finsql
+	return Status{
+		Workspace:  id.Root,
+		Server:     f.ServerName,
+		Database:   f.Database,
+		Branch:     id.Branch,
+		BaseRef:    id.BaseRef,
+		BaseTipSHA: id.BaseTipSHA,
+		HeadSHA:    id.HeadSHA,
+	}
+}
+
+func (s *Service) loadStatuses(ctx context.Context) (map[finsql.ObjectKey]finsql.ObjectStatus, error) {
+	db, err := s.db.Statuses(ctx)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, s.fail(i18n.NavSyncCodeCancelled)
+		}
+		return nil, s.fail(i18n.NavSyncCodeDBUnavailable)
+	}
+	return db, nil
+}
+
+func (s *Service) lock(ctx context.Context, worktree string) (func(), error) {
+	release, err := navlock.Acquire(ctx, s.lockConfig, worktree)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, s.fail(i18n.NavSyncCodeCancelled)
+		}
+		if errors.Is(err, navlock.ErrTimeout) {
+			return nil, s.fail(i18n.NavSyncCodeDBBusy)
+		}
+		return nil, s.fail(i18n.NavSyncCodeDBUnavailable)
+	}
+	return release, nil
+}
+
+func (s *Service) progress(done, total int, key finsql.ObjectKey, step string) {
+	if fn := s.opts.Progress; fn != nil {
+		fn(done, total, key, step)
+	}
+}
+
+func validKeys(keys []finsql.ObjectKey) bool {
+	seen := make(map[finsql.ObjectKey]bool, len(keys))
+	for _, k := range keys {
+		if !ValidKey(k) || seen[k] {
+			return false
+		}
+		seen[k] = true
+	}
+	return true
+}
+
+// Status reads only the Git identity of the workspace. It never queries the
+// NAV database or starts finsql.
+func (s *Service) Status(ctx context.Context, base Base) (Status, error) {
+	ctx = normalizeContext(ctx)
+	id, err := s.identity(ctx, base)
 	if err != nil {
 		return Status{}, err
 	}
-	g, err := ReadIdentity(ctx, s.opts.Workspace, settings.EffectiveBaseRef())
-	if err != nil {
-		return Status{}, s.gitError(err)
-	}
-	st, err := s.store.load()
-	if err != nil {
-		return Status{}, s.fail("STORAGE_ERROR")
-	}
-	return s.status(g, st), nil
+	return s.statusFrom(id), nil
 }
 
-func (s *Service) Operation(token string) (Result, error) {
-	var a archive
-	if err := loadJSON(s.store.path("operations", token), &a); err != nil {
-		if !validID(token) || errors.Is(err, os.ErrNotExist) {
-			return Result{}, s.fail("NOT_FOUND")
+// List returns metadata for every candidate object of req.Mode without
+// starting finsql.
+func (s *Service) List(ctx context.Context, req ListRequest) (ListResult, error) {
+	ctx = normalizeContext(ctx)
+	if !validMode(req.Mode) || !validKeys(req.Keys) {
+		return ListResult{}, s.fail(i18n.NavSyncCodeInvalidRequest)
+	}
+	if req.Mode == ModeExportByID && len(req.Keys) == 0 {
+		return ListResult{}, s.fail(i18n.NavSyncCodeInvalidRequest)
+	}
+	id, err := s.identity(ctx, req.Base)
+	if err != nil {
+		return ListResult{}, err
+	}
+	db, err := s.loadStatuses(ctx)
+	if err != nil {
+		return ListResult{}, err
+	}
+	ic := s.newItemContext(ctx, id, db)
+	candidates, err := ic.build(req.Mode, req.Keys, false)
+	if err != nil {
+		return ListResult{}, err
+	}
+	return ListResult{
+		Status: s.statusFrom(id),
+		Mode:   req.Mode,
+		Items:  sortedItems(candidates),
+	}, nil
+}
+
+// Summary builds branch changes, modified objects and uncompiled objects from
+// one shared status, branch and worktree snapshot.
+func (s *Service) Summary(ctx context.Context, base Base) (SummaryResult, error) {
+	ctx = normalizeContext(ctx)
+	id, err := s.identity(ctx, base)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	db, err := s.loadStatuses(ctx)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	ic := s.newItemContext(ctx, id, db)
+	branch, err := ic.build(ModeImport, nil, false)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	modified, err := ic.build(ModeExport, nil, false)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	uncompiled, err := ic.build(ModeCompile, nil, false)
+	if err != nil {
+		return SummaryResult{}, err
+	}
+	return SummaryResult{
+		Status:        s.statusFrom(id),
+		BranchChanges: sortedItems(branch),
+		Modified:      sortedItems(modified),
+		Uncompiled:    sortedItems(uncompiled),
+	}, nil
+}
+
+// DiffObject returns the worktree, base and database text of one object.
+func (s *Service) DiffObject(ctx context.Context, key finsql.ObjectKey, base Base) (Diff, error) {
+	ctx = normalizeContext(ctx)
+	k, ok := CanonicalKey(key)
+	if !ok {
+		return Diff{}, s.fail(i18n.NavSyncCodeInvalidRequest)
+	}
+	id, err := s.identity(ctx, base)
+	if err != nil {
+		return Diff{}, err
+	}
+	d := Diff{Key: k}
+	hasFile, hasBase, hasDB := false, false, false
+
+	wt, err := loadWorktreeIndex(ctx, s.root, s.naming, false)
+	if err != nil {
+		return Diff{}, s.gitFailure(ctx, err)
+	}
+	if fe, ok := wt[k]; ok {
+		d.Path = fe.path
+		if data, readErr := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(fe.path))); readErr == nil {
+			d.File = string(data)
+			hasFile = true
 		}
-		return Result{}, s.fail("STORAGE_ERROR")
 	}
-	if a.Owner != s.opts.Owner || a.Workspace != s.opts.Workspace {
-		return Result{}, s.fail("ACCESS_DENIED")
-	}
-	return a.Result, nil
-}
-func (s *Service) History(limit int) ([]Result, error) {
-	results, err := s.store.history(s.opts.Owner, s.opts.Workspace, limit)
-	if err != nil {
-		return nil, s.fail("STORAGE_ERROR")
-	}
-	return results, nil
-}
 
-func (s *Service) export(ctx context.Context, k finsql.ObjectKey) (string, error) {
-	text, err := s.db.ExportObject(ctx, k.Type, k.ID)
-	if err != nil {
-		return "", s.fail("EXPORT_FAILED")
+	if d.Path != "" {
+		blobs, err := gitdiff.ReadNavBaseBlobs(ctx, s.root, id.BaseTipSHA, []string{d.Path})
+		if err != nil {
+			return Diff{}, s.gitFailure(ctx, err)
+		}
+		if data, ok := blobs[d.Path]; ok {
+			d.Base = string(data)
+			hasBase = true
+		}
+	} else {
+		baseIdx, err := loadBaseIndex(ctx, s.root, id.BaseTipSHA, s.naming)
+		if err != nil {
+			return Diff{}, s.gitFailure(ctx, err)
+		}
+		if fe, ok := baseIdx[k]; ok {
+			blobs, err := gitdiff.ReadNavBaseBlobs(ctx, s.root, id.BaseTipSHA, []string{fe.path})
+			if err != nil {
+				return Diff{}, s.gitFailure(ctx, err)
+			}
+			if data, ok := blobs[fe.path]; ok {
+				d.Base = string(data)
+				hasBase = true
+			}
+		}
 	}
-	obj, err := objectfile.Parse([]byte(text))
-	if err != nil || obj.ObjectType != k.Type || obj.ObjectID != k.ID {
-		return "", s.fail("VERIFY_FAILED")
-	}
-	return text, nil
-}
 
-func (s *Service) DiffObject(ctx context.Context, k finsql.ObjectKey, ref string) (Diff, error) {
-	return s.DiffObjectWith(ctx, k, Base{Ref: ref})
-}
-
-// DiffObjectWith compares one object against the base b.
-func (s *Service) DiffObjectWith(ctx context.Context, k finsql.ObjectKey, b Base) (Diff, error) {
-	if !validKey(k) {
-		return Diff{}, s.fail("INVALID_REQUEST")
-	}
-	unlock, err := s.lock(ctx)
+	_, exists, err := s.db.OneStatus(ctx, k)
 	if err != nil {
-		return Diff{}, err
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return Diff{}, s.fail(i18n.NavSyncCodeCancelled)
+		}
+		return Diff{}, s.fail(i18n.NavSyncCodeDBUnavailable)
 	}
-	defer unlock()
-	g, err := s.snapshot(ctx, b, []key{k})
-	if err != nil {
-		return Diff{}, err
-	}
-	_, exists, err := s.one(ctx, k)
-	if err != nil {
-		return Diff{}, s.fail("DB_UNAVAILABLE")
-	}
-	d := Diff{Key: k, Path: g.Current[k].Path, File: g.Current[k].Text, Base: g.Base[k].Text}
 	if exists {
-		d.DB, err = s.export(ctx, k)
-	} else if d.File == "" && d.Base == "" {
-		err = s.fail("NOT_FOUND")
+		release, err := s.lock(ctx, "")
+		if err != nil {
+			return Diff{}, err
+		}
+		text, exportErr := s.db.ExportObject(ctx, k.Type, k.ID)
+		release()
+		if exportErr != nil {
+			if ctx.Err() != nil || errors.Is(exportErr, context.Canceled) || errors.Is(exportErr, context.DeadlineExceeded) {
+				return Diff{}, s.fail(i18n.NavSyncCodeCancelled)
+			}
+			return Diff{}, s.fail(i18n.NavSyncCodeExportFailed)
+		}
+		d.DB = text
+		hasDB = true
 	}
-	return d, err
+	if !hasFile && !hasBase && !hasDB {
+		return Diff{}, s.fail(i18n.NavSyncCodeNotFound)
+	}
+	return d, nil
 }
 
-func (s *Service) GetPlan(token string) (Plan, error) {
-	sp, err := s.saved(token)
-	return sp.Plan, err
+type resolvedItem struct {
+	Item
+	fileExists   bool
+	basePath     string
+	baseExists   bool
+	existingFile bool
+	missing      bool
 }
-func (s *Service) saved(token string) (savedPlan, error) {
-	var sp savedPlan
-	if !validID(token) || loadJSON(s.store.path("plans", token), &sp) != nil || sp.Plan.PlanID != token || sp.Plan.SchemaVersion != format {
-		return savedPlan{}, s.fail("NOT_FOUND")
+
+type itemContext struct {
+	s            *Service
+	ctx          context.Context
+	root         string
+	id           gitdiff.NavGitIdentity
+	db           map[finsql.ObjectKey]finsql.ObjectStatus
+	naming       config.FileNamingConfig
+	branchLoaded bool
+	branch       map[finsql.ObjectKey]*resolvedItem
+	baseLoaded   bool
+	base         map[finsql.ObjectKey]fileEntry
+	wtLoaded     bool
+	wt           map[finsql.ObjectKey]fileEntry
+}
+
+func (s *Service) newItemContext(ctx context.Context, id gitdiff.NavGitIdentity, db map[finsql.ObjectKey]finsql.ObjectStatus) *itemContext {
+	return &itemContext{s: s, ctx: ctx, root: s.root, id: id, db: db, naming: s.naming}
+}
+
+func (ic *itemContext) loadBranch() error {
+	if ic.branchLoaded {
+		return nil
 	}
-	if sp.Owner != s.opts.Owner || sp.Plan.Workspace != s.opts.Workspace {
-		return savedPlan{}, s.fail("ACCESS_DENIED")
+	files, err := gitdiff.ListNavBranchFiles(ic.ctx, ic.root, ic.id.MergeBaseSHA, ic.naming)
+	if err != nil {
+		return ic.s.gitFailure(ic.ctx, err)
 	}
-	return sp, nil
+	m := make(map[finsql.ObjectKey]*resolvedItem, len(files))
+	for _, rel := range files {
+		if ic.ctx.Err() != nil {
+			return ic.s.fail(i18n.NavSyncCodeCancelled)
+		}
+		k, name, ok, err := identifyBranchFile(ic.ctx, ic.root, ic.id, rel, ic.naming)
+		if err != nil {
+			return ic.s.gitFailure(ic.ctx, err)
+		}
+		if !ok {
+			continue
+		}
+		if _, dup := m[k]; dup {
+			continue
+		}
+		info, statErr := os.Stat(filepath.Join(ic.root, filepath.FromSlash(rel)))
+		exists := statErr == nil && info.Mode().IsRegular()
+		m[k] = &resolvedItem{Item: Item{Key: k, Name: name, Path: rel}, fileExists: exists}
+	}
+	ic.branch = m
+	ic.branchLoaded = true
+	return nil
+}
+
+func (ic *itemContext) loadBase() error {
+	if ic.baseLoaded {
+		return nil
+	}
+	idx, err := loadBaseIndex(ic.ctx, ic.root, ic.id.BaseTipSHA, ic.naming)
+	if err != nil {
+		return ic.s.gitFailure(ic.ctx, err)
+	}
+	ic.base = idx
+	ic.baseLoaded = true
+	return nil
+}
+
+func (ic *itemContext) loadWorktree() error {
+	if ic.wtLoaded {
+		return nil
+	}
+	idx, err := loadWorktreeIndex(ic.ctx, ic.root, ic.naming, true)
+	if err != nil {
+		return ic.s.gitFailure(ic.ctx, err)
+	}
+	ic.wt = idx
+	ic.wtLoaded = true
+	return nil
+}
+
+func (ic *itemContext) applyExportPath(it *resolvedItem) {
+	if it.missing {
+		return
+	}
+	if fe, ok := ic.wt[it.Item.Key]; ok {
+		it.Item.Path = fe.path
+		it.existingFile = true
+		if it.Item.Name == "" {
+			it.Item.Name = fe.name
+		}
+		return
+	}
+	filename := ic.naming.FormatFilename(it.Item.Key.Type, it.Item.Key.ID, it.Item.Name)
+	it.Item.Path = filepath.ToSlash(filepath.Join(ic.s.opts.Config.NavSync.EffectiveExportDir(), filename))
+	it.existingFile = false
+}
+
+func (ic *itemContext) build(mode string, keys []finsql.ObjectKey, includeMissing bool) (map[finsql.ObjectKey]*resolvedItem, error) {
+	action := actionForMode(mode)
+	requested := make(map[finsql.ObjectKey]bool, len(keys))
+	for _, k := range keys {
+		requested[k] = true
+	}
+	result := make(map[finsql.ObjectKey]*resolvedItem)
+
+	switch mode {
+	case ModeImport:
+		if err := ic.loadBranch(); err != nil {
+			return nil, err
+		}
+		if len(keys) == 0 {
+			for k, v := range ic.branch {
+				clone := *v
+				clone.Item.Action = action
+				result[k] = &clone
+			}
+		} else {
+			for _, k := range keys {
+				if v, ok := ic.branch[k]; ok {
+					clone := *v
+					clone.Item.Action = action
+					result[k] = &clone
+				} else if includeMissing {
+					result[k] = &resolvedItem{Item: Item{Key: k, Action: action}, missing: true}
+				}
+			}
+		}
+
+	case ModeRestore:
+		if err := ic.loadBranch(); err != nil {
+			return nil, err
+		}
+		if err := ic.loadBase(); err != nil {
+			return nil, err
+		}
+		addRestore := func(k finsql.ObjectKey, fromBranch *resolvedItem) {
+			it := &resolvedItem{Item: Item{Key: k, Action: action}}
+			if fromBranch != nil {
+				it.Item.Path = fromBranch.Item.Path
+				it.Item.Name = fromBranch.Item.Name
+				it.fileExists = fromBranch.fileExists
+			}
+			if be, ok := ic.base[k]; ok {
+				it.basePath = be.path
+				it.baseExists = true
+				if it.Item.Name == "" {
+					it.Item.Name = be.name
+				}
+				if it.Item.Path == "" {
+					it.Item.Path = be.path
+				}
+			}
+			result[k] = it
+		}
+		if len(keys) == 0 {
+			for k, v := range ic.branch {
+				addRestore(k, v)
+			}
+		} else {
+			for _, k := range keys {
+				from := ic.branch[k]
+				if from != nil {
+					addRestore(k, from)
+					continue
+				}
+				if _, ok := ic.base[k]; ok || includeMissing {
+					addRestore(k, nil)
+				}
+			}
+		}
+
+	case ModeExport:
+		for k, meta := range ic.db {
+			if meta.Modified {
+				result[k] = &resolvedItem{Item: Item{Key: k, Name: meta.Name, Action: action}}
+			}
+		}
+		if len(keys) > 0 {
+			for k := range result {
+				if !requested[k] {
+					delete(result, k)
+				}
+			}
+			if includeMissing {
+				for _, k := range keys {
+					if _, ok := result[k]; !ok {
+						it := &resolvedItem{Item: Item{Key: k, Action: action}, missing: true}
+						if meta, exists := ic.db[k]; exists {
+							it.Item.Name = meta.Name
+						}
+						result[k] = it
+					}
+				}
+			}
+		}
+		if len(result) > 0 {
+			if err := ic.loadWorktree(); err != nil {
+				return nil, err
+			}
+			for _, it := range result {
+				ic.applyExportPath(it)
+			}
+		}
+
+	case ModeExportByID:
+		hasReal := false
+		for _, k := range keys {
+			if meta, ok := ic.db[k]; ok {
+				result[k] = &resolvedItem{Item: Item{Key: k, Name: meta.Name, Action: action}}
+				hasReal = true
+			} else if includeMissing {
+				result[k] = &resolvedItem{Item: Item{Key: k, Action: action}, missing: true}
+			}
+		}
+		if hasReal {
+			if err := ic.loadWorktree(); err != nil {
+				return nil, err
+			}
+			for _, it := range result {
+				ic.applyExportPath(it)
+			}
+		}
+
+	case ModeCompile:
+		if len(keys) == 0 {
+			for k, meta := range ic.db {
+				if !meta.Compiled {
+					result[k] = &resolvedItem{Item: Item{Key: k, Name: meta.Name, Action: action}}
+				}
+			}
+		} else {
+			for _, k := range keys {
+				if meta, ok := ic.db[k]; ok {
+					result[k] = &resolvedItem{Item: Item{Key: k, Name: meta.Name, Action: action}}
+				} else if includeMissing {
+					result[k] = &resolvedItem{Item: Item{Key: k, Action: action}, missing: true}
+				}
+			}
+		}
+	}
+
+	for k, it := range result {
+		it.Item.Key = k
+		ic.finalize(mode, it)
+	}
+	return result, nil
+}
+
+func (ic *itemContext) finalize(mode string, it *resolvedItem) {
+	k := it.Item.Key
+	meta, exists := ic.db[k]
+	if it.Item.Name == "" && exists {
+		it.Item.Name = meta.Name
+	}
+	it.Item.Action = actionForMode(mode)
+	it.Item.ExistsInDB = exists
+	it.Item.Compiled = meta.Compiled
+	it.Item.DBModified = meta.Modified
+	it.Item.Locked = meta.Locked
+	it.Item.LockedBy = meta.LockedBy
+
+	code := ""
+	hard := false
+	if meta.Locked && (mode == ModeImport || mode == ModeRestore || mode == ModeCompile) {
+		code, hard = i18n.NavSyncCodeObjectLocked, true
+	}
+	if code == "" && mode == ModeRestore && !it.baseExists {
+		code, hard = i18n.NavSyncCodeNoBaseObject, true
+	}
+	if code == "" && mode == ModeImport && (!it.fileExists || it.missing) {
+		code, hard = i18n.NavSyncCodeDeleted, true
+	}
+	if code == "" && (mode == ModeExport || mode == ModeExportByID || mode == ModeCompile) && it.missing {
+		code, hard = i18n.NavSyncCodeNotFound, true
+	}
+	if code == "" && it.Item.Path != "" && !ic.s.paths.safePath(it.Item.Path) {
+		code, hard = i18n.NavSyncCodeAccessDenied, true
+	}
+	if code == "" && it.Item.Path != "" && ic.s.opts.Guard != nil {
+		if ic.s.opts.Guard(filepath.Join(ic.root, filepath.FromSlash(it.Item.Path))) != nil {
+			code, hard = i18n.NavSyncCodeUnsavedDocument, true
+		}
+	}
+	if code == "" {
+		switch {
+		case (mode == ModeImport || mode == ModeRestore) && exists && meta.Modified:
+			code = i18n.NavSyncCodeDBModified
+		case mode == ModeImport && !exists:
+			code = i18n.NavSyncCodeNewObject
+		case (mode == ModeExport || mode == ModeExportByID) && !it.existingFile && !it.missing:
+			code = i18n.NavSyncCodeNewObject
+		case mode == ModeCompile || (exists && !meta.Compiled):
+			code = i18n.NavSyncCodeUncompiled
+		}
+	}
+	it.Item.Selectable = !hard
+	if code != "" {
+		it.Item.Warning = code
+		it.Item.Message = ic.s.message(code)
+	}
+}
+
+func sortedResolved(m map[finsql.ObjectKey]*resolvedItem) []*resolvedItem {
+	out := make([]*resolvedItem, 0, len(m))
+	for _, it := range m {
+		out = append(out, it)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i].Item.Key, out[j].Item.Key
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		return a.ID < b.ID
+	})
+	return out
+}
+
+func sortedItems(m map[finsql.ObjectKey]*resolvedItem) []Item {
+	resolved := sortedResolved(m)
+	items := make([]Item, 0, len(resolved))
+	for _, it := range resolved {
+		items = append(items, it.Item)
+	}
+	return items
 }

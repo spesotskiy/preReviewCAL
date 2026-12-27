@@ -66,8 +66,8 @@ type Server struct {
 	finsql *FinsqlController
 	// navStatus tracks read-only NAV DB object status and diff cache.
 	navStatus *NavStatusController
-	// navSync exposes the NAV Sync service requests.
-	navSync *NavSyncController
+	// navSyncFactory builds the NAV Sync service of a request; nil uses navsync.New.
+	navSyncFactory navSyncServiceFactory
 
 	// docCache is the single per-document cache (parsed layer, semantic bind
 	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
@@ -90,7 +90,7 @@ type Server struct {
 	initFixScope     *string
 	workDoneProgress bool
 	stopped          bool
-	analyzeHook      func(context.Context, DocumentSnapshot) error
+	analyzeHook        func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
 	workspaceStore   *workspace.Store
 	workspaceConfig  *workspaceSettings
@@ -126,8 +126,6 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	}
 	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
 	s.navStatus = NewNavStatusController(s)
-	s.navSync = NewNavSyncController(s)
-	s.registerNavSync()
 	s.registerDocumentSync()
 	s.registerFormatting()
 	s.registerOnTypeFormatting()
@@ -144,6 +142,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	s.HandleNotification(NotificationNavFocus, s.handleNavFocus)
 	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
+	s.registerNavSync()
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }

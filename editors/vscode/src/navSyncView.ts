@@ -1,452 +1,213 @@
+// SCM TreeView model for NAV Sync. Pure data + request logic, no vscode runtime
+// imports, so it can be tested directly under Node.
 import {
-  formatActionDescription,
-  formatActionLabel,
-  formatError,
-  isConflictAction,
-  listParams,
-  statusParams,
-  type NavSyncCancellationToken,
+  formatNavSyncError, formatNavSyncItemDescription, formatNavSyncItemLabel,
+  navSyncErrorCode, navSyncMethods,
+  type NavSyncItem, type NavSyncStatus, type NavSyncSummaryResult,
 } from "./navSync";
-import {
-  formatNavSyncBaseName,
-  type NavSyncBaseOverride,
-} from "./navSyncBase";
-import {
-  NavSyncModes,
-  navSyncCommands,
-  navSyncMethods,
-  type NavObjectKey,
-  type NavSyncAction,
-  type NavSyncPlan,
-  type NavSyncRequestParams,
-  type NavSyncStatus,
-} from "./navSyncTypes";
-
-export type NavSyncGroupId = "branchChanges" | "modified" | "conflicts" | "uncompiled";
-
-export interface NavSyncGroupDefinition {
-  id: NavSyncGroupId;
-  label: string;
-  mode?: string;
-}
-
-export const navSyncViewGroups: readonly NavSyncGroupDefinition[] = [
-  { id: "branchChanges", label: "Branch Changes", mode: NavSyncModes.Import },
-  { id: "modified", label: "Modified in NAV", mode: NavSyncModes.Export },
-  { id: "conflicts", label: "Conflicts" },
-  { id: "uncompiled", label: "Uncompiled", mode: NavSyncModes.Compile },
+import { formatNavSyncBaseName, type NavSyncBaseOverride } from "./navSyncBase";
+export type NavSyncGroupId = "branchChanges" | "modified" | "uncompiled";
+export interface NavSyncGroupDefinition { id: NavSyncGroupId; label: string; contextValue: string; }
+export const navSyncGroups: readonly NavSyncGroupDefinition[] = [
+  { id: "branchChanges", label: "Branch Changes", contextValue: "navSyncGroup.branchChanges" },
+  { id: "modified", label: "Modified in NAV", contextValue: "navSyncGroup.modified" },
+  { id: "uncompiled", label: "Uncompiled", contextValue: "navSyncGroup.uncompiled" },
 ];
-
-export interface NavSyncTreeNode {
-  kind: "group" | "action" | "placeholder";
-  id: string;
-  label: string;
-  group?: NavSyncGroupId;
-  action?: NavSyncAction;
-  workspaceUri?: string;
-  description?: string;
-  tooltip?: string;
-  contextValue?: string;
+export interface NavSyncTreeCommand { command: string; title: string; arguments?: unknown[]; }
+interface NavSyncTreeNodeBase {
+  id: string; label: string; description?: string; tooltip?: string;
+  contextValue: string; command?: NavSyncTreeCommand;
 }
-
+export interface NavSyncHeaderNode extends NavSyncTreeNodeBase { kind: "header"; status?: NavSyncStatus; errorCode?: string; }
+export interface NavSyncInfoNode extends NavSyncTreeNodeBase { kind: "info"; errorCode?: string; }
+export interface NavSyncGroupNode extends NavSyncTreeNodeBase {
+  kind: "group"; group: NavSyncGroupId; items: NavSyncItem[];
+}
+export interface NavSyncItemNode extends NavSyncTreeNodeBase {
+  kind: "item"; group: NavSyncGroupId; item: NavSyncItem;
+}
+export type NavSyncTreeNode = NavSyncHeaderNode | NavSyncInfoNode | NavSyncGroupNode | NavSyncItemNode;
 export interface NavSyncTreeItem {
-  id: string;
-  label: string;
-  description?: string;
-  tooltip?: string;
-  contextValue?: string;
-  collapsibleState: number;
-  command?: {
-    command: string;
-    title: string;
-    arguments: unknown[];
-  };
+  id: string; label: string; description?: string; tooltip?: string; contextValue: string;
+  collapsibleState: number; command?: NavSyncTreeCommand;
 }
-
 export interface NavSyncViewDeps {
-  sendRequest<T>(
-    method: string,
-    params: NavSyncRequestParams,
-    token?: NavSyncCancellationToken,
-  ): Promise<T>;
+  sendRequest<T>(method: string, params: Record<string, unknown>): Promise<T>;
   getWorkspaceUri(): string | undefined;
-  getDirtyUris(): string[];
   getBaseParams?(workspaceUri: string): NavSyncBaseOverride;
-  onStatusChange?(status: NavSyncStatus | undefined, header: string): void;
+  onError?(error: unknown): void;
 }
-
-export type NavSyncTreeDataEvent = (
-  listener: (node: NavSyncTreeNode | undefined) => unknown,
-  thisArgs?: unknown,
-  disposables?: { dispose(): unknown }[],
-) => { dispose(): void };
-
 export interface NavSyncViewProvider {
-  readonly onDidChangeTreeData: NavSyncTreeDataEvent;
+  onDidChangeTreeData(
+    listener: (node?: NavSyncTreeNode) => unknown,
+    thisArgs?: unknown,
+    disposables?: { dispose(): unknown }[],
+  ): { dispose(): void };
   getChildren(element?: NavSyncTreeNode): Promise<NavSyncTreeNode[]>;
   getTreeItem(node: NavSyncTreeNode): NavSyncTreeItem;
   refresh(): void;
-  invalidateForBaseChange(): void;
-  refreshStatus(): Promise<NavSyncStatus | undefined>;
-  setStatus(status: NavSyncStatus | undefined): void;
-  setWorkspaceUri(uri: string | undefined): void;
-  setLastPlan(plan: NavSyncPlan, workspaceUri?: string): void;
-  getStatus(): NavSyncStatus | undefined;
-  getHeader(): string;
-  handleSelectionChange(nodes: readonly NavSyncTreeNode[]): void;
-  getSelectionKeys(): NavObjectKey[];
   dispose(): void;
 }
-
-interface LoadResult {
-  actions?: NavSyncAction[];
-  error?: string;
-}
-
 export function formatNavSyncHeader(status?: NavSyncStatus): string {
-  if (!status) {
-    return "NAV Sync";
-  }
-  const database = status.database || "unknown";
-  const loaded = status.dbBranch || "unknown";
-  const base = formatNavSyncBaseName(status.baseRef) || "unknown";
-  return `Base: ${base} · DB: ${database} · DB branch: ${loaded}`;
+  if (!status) return "NAV Sync";
+  const branch = status.branch || "unknown";
+  const base = formatNavSyncBaseName(status.baseRef) || status.baseRef || "unknown";
+  return `Branch: ${branch} → Base: ${base}`;
 }
-
+export function formatNavSyncHeaderTooltip(status: NavSyncStatus): string {
+  return [
+    `Workspace: ${status.workspace || "unknown"}`, `Server: ${status.server || "unknown"}`,
+    `Database: ${status.database || "unknown"}`, `Branch: ${status.branch || "unknown"}`,
+    `Base: ${status.baseRef || "unknown"}`, status.baseTipSHA ? `Base tip: ${status.baseTipSHA}` : "",
+    status.headSHA ? `HEAD: ${status.headSHA}` : "",
+  ].filter(Boolean).join("\n");
+}
+export function formatNavSyncItemTooltip(item: NavSyncItem): string {
+  const lines = [formatNavSyncItemLabel(item)];
+  if (item.path) lines.push(`Path: ${item.path}`);
+  lines.push(`Exists in DB: ${item.existsInDB ? "Yes" : "No"}`);
+  lines.push(`Compiled: ${item.compiled ? "Yes" : "No"}`);
+  lines.push(`Modified in DB: ${item.dbModified ? "Yes" : "No"}`);
+  lines.push(`Locked: ${item.locked ? (item.lockedBy ? `Yes (${item.lockedBy})` : "Yes") : "No"}`);
+  if (item.message) lines.push(item.message);
+  return lines.join("\n");
+}
+export interface NavSyncErrorPresentation { label: string; description: string; command?: string; }
+export function describeNavSyncError(error: unknown): NavSyncErrorPresentation {
+  const code = navSyncErrorCode(error);
+  const detail = formatNavSyncError(error);
+  switch (code) {
+    case "BASE_REF_UNAVAILABLE":
+      return {
+        label: "Select a base branch to continue", command: "prereviewcal.navSync.selectBase",
+        description: `Base branch unavailable — ${detail}`,
+      };
+    case "INVALID_CONFIG":
+      return {
+        label: "NAV database is not configured",
+        description: `Set finsql.serverName and finsql.database in .prereviewcal.json — ${detail}`,
+      };
+    case "INVALID_GIT":
+      return { label: "Git repository is required for NAV Sync", description: detail };
+    case "DB_UNAVAILABLE": case "DB_BUSY":
+      return { label: "NAV database is unavailable", description: detail };
+    default:
+      return { label: "NAV Sync unavailable", description: detail };
+  }
+}
+function selectBaseCommand(): NavSyncTreeCommand {
+  return { command: "prereviewcal.navSync.selectBase", title: "Select Base Branch", arguments: [] };
+}
 export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewProvider {
-  const listeners = new Set<(node: NavSyncTreeNode | undefined) => unknown>();
-  const cache = new Map<NavSyncGroupId, LoadResult>();
-  const inflight = new Map<NavSyncGroupId, Promise<LoadResult>>();
-  let generation = 0;
-  let statusEpoch = 0;
-  let workspaceUri: string | undefined;
-  let status: NavSyncStatus | undefined;
-  let lastPlan: NavSyncPlan | undefined;
-  let lastPlanWorkspaceUri: string | undefined;
-  let selectionKeys: NavObjectKey[] = [];
-
-  const fire = (node?: NavSyncTreeNode): void => {
-    for (const listener of [...listeners]) {
-      listener(node);
-    }
-  };
-
-  const resetContext = (): void => {
-    statusEpoch++;
-    status = undefined;
-    lastPlan = undefined;
-    lastPlanWorkspaceUri = undefined;
-    selectionKeys = [];
-    generation++;
-    cache.clear();
-    inflight.clear();
-    deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
-    fire(undefined);
-  };
-
-  const resolveWorkspace = (): string | undefined => workspaceUri ?? deps.getWorkspaceUri();
-
-  const groupDefinition = (id: NavSyncGroupId): NavSyncGroupDefinition => {
-    const found = navSyncViewGroups.find((group) => group.id === id);
-    if (!found) {
-      throw new Error(`Unknown NAV Sync group: ${id}`);
-    }
-    return found;
-  };
-
-  const actionNodes = (
-    group: NavSyncGroupId,
-    actions: readonly NavSyncAction[],
-    sourceWorkspace: string | undefined,
-  ): NavSyncTreeNode[] =>
-    actions.map((action) => ({
-      kind: "action",
-      id: `action:${group}:${action.key.type}:${action.key.id}`,
-      label: formatActionLabel(action),
-      group,
-      action,
-      workspaceUri: sourceWorkspace,
-      description: formatActionDescription(action),
-      tooltip: [formatActionLabel(action), action.path, action.message].filter(Boolean).join("\n"),
-      contextValue: `navSyncAction.${group}`,
-    }));
-
-  const placeholder = (group: NavSyncGroupId, label: string): NavSyncTreeNode => ({
-    kind: "placeholder",
-    id: `placeholder:${group}:${label}`,
-    label,
-    group,
-    contextValue: "navSyncPlaceholder",
+  const listeners = new Set<{ listener: (node?: NavSyncTreeNode) => unknown; thisArgs?: unknown }>();
+  let rootPromise: Promise<NavSyncTreeNode[]> | undefined;
+  const infoNode = (
+    id: string,
+    presentation: NavSyncErrorPresentation,
+    errorCode?: string,
+    command?: NavSyncTreeCommand,
+  ): NavSyncInfoNode => ({
+    kind: "info", id, label: presentation.label, description: presentation.description,
+    tooltip: presentation.description, contextValue: "navSyncInfo", errorCode, command,
   });
-
-  const conflictActions = (plan: NavSyncPlan): NavSyncAction[] => {
-    const compare = plan.request?.mode === NavSyncModes.Compare;
-    return plan.actions.filter((action) => {
-      if (
-        compare &&
-        (action.code === "FILE_CHANGED" || action.code === "DB_CHANGED") &&
-        !action.resolvable
-      ) {
-        return false;
-      }
-      return isConflictAction(action);
-    });
+  const headerNode = (
+    status: NavSyncStatus | undefined,
+    extra: { label?: string; description?: string; tooltip?: string; errorCode?: string } = {},
+  ): NavSyncHeaderNode => ({
+    kind: "header", id: "header",
+    label: extra.label ?? formatNavSyncHeader(status),
+    description: extra.description ?? (status?.database ? `DB: ${status.database}` : undefined),
+    tooltip: extra.tooltip ?? (status ? formatNavSyncHeaderTooltip(status) : undefined),
+    contextValue: "navSyncHeader", status, errorCode: extra.errorCode,
+    command: status || extra.errorCode === "BASE_REF_UNAVAILABLE" ? selectBaseCommand() : undefined,
+  });
+  const errorRoot = (error: unknown): NavSyncTreeNode[] => {
+    deps.onError?.(error);
+    const presentation = describeNavSyncError(error);
+    const code = navSyncErrorCode(error);
+    const command = presentation.command ? selectBaseCommand() : undefined;
+    if (code === "BASE_REF_UNAVAILABLE") {
+      return [
+        headerNode(undefined, {
+          label: "Base branch unavailable", description: "Click to select a base branch",
+          tooltip: presentation.description, errorCode: code,
+        }),
+        infoNode(`info:error:${code}`, presentation, code, command),
+      ];
+    }
+    return [
+      headerNode(undefined, { description: "unavailable", errorCode: code }),
+      infoNode(`info:error:${code ?? "unknown"}`, presentation, code, command),
+    ];
   };
-
-  const loadGroup = async (
-    id: NavSyncGroupId,
-    node?: NavSyncTreeNode,
-  ): Promise<LoadResult> => {
-    const cached = cache.get(id);
-    if (cached) {
-      return cached;
+  const buildRoot = async (): Promise<NavSyncTreeNode[]> => {
+    const workspaceUri = deps.getWorkspaceUri();
+    if (!workspaceUri) {
+      return [
+        headerNode(undefined, { label: "NAV Sync", description: "No workspace folder" }),
+        infoNode("info:workspace", { label: "Open a workspace folder to use NAV Sync", description: "" }),
+      ];
     }
-    const existing = inflight.get(id);
-    if (existing) {
-      return existing;
+    const params: Record<string, unknown> = {
+      workspaceUri, ...(deps.getBaseParams?.(workspaceUri) ?? {}),
+    };
+    try {
+      const summary = await deps.sendRequest<NavSyncSummaryResult>(navSyncMethods.summary, params);
+      const groups = navSyncGroups.map((group): NavSyncGroupNode => {
+        const items = summary[group.id] ?? [];
+        return {
+          kind: "group", id: `group:${group.id}`, label: group.label,
+          description: String(items.length), tooltip: `${group.label}: ${items.length}`,
+          contextValue: group.contextValue, group: group.id, items,
+        };
+      });
+      return [headerNode(summary.status), ...groups];
+    } catch (error) {
+      return errorRoot(error);
     }
-    const sourceWorkspace = resolveWorkspace();
-    if (!sourceWorkspace) {
-      return { error: "Open a workspace folder to load NAV Sync." };
-    }
-    const group = groupDefinition(id);
-    const mode = group.mode;
-    if (!mode) {
-      return { actions: [] };
-    }
-    const epoch = generation;
-    const promise = (async (): Promise<LoadResult> => {
-      let result: LoadResult;
-      try {
-        const plan = await deps.sendRequest<NavSyncPlan>(
-          navSyncMethods.list,
-          listParams(
-            sourceWorkspace,
-            { mode },
-            deps.getDirtyUris(),
-            deps.getBaseParams?.(sourceWorkspace),
-          ),
-        );
-        result = { actions: plan.actions };
-      } catch (error) {
-        result = { error: formatError(error) };
-      }
-      if (epoch !== generation) {
-        return {};
-      }
-      cache.set(id, result);
-      if (node) {
-        fire(node);
-      }
-      return result;
-    })().finally(() => {
-      if (epoch === generation) {
-        inflight.delete(id);
-      }
-    });
-    inflight.set(id, promise);
-    return promise;
   };
-
-  const conflictNodes = (): NavSyncTreeNode[] => {
-    if (!lastPlan) {
-      return [placeholder("conflicts", "Run Compare Branch with DB or a plan to see conflicts")];
-    }
-    const actions = conflictActions(lastPlan);
-    if (actions.length === 0) {
-      return [placeholder("conflicts", "No conflicts in the last comparison/plan")];
-    }
-    return actionNodes("conflicts", actions, resolveWorkspace() ?? lastPlanWorkspaceUri);
-  };
-
+  const itemNodes = (group: NavSyncGroupNode): NavSyncItemNode[] =>
+    group.items.map(item => ({
+      kind: "item", id: `item:${group.group}:${item.key.type}:${item.key.id}`,
+      label: formatNavSyncItemLabel(item), description: formatNavSyncItemDescription(item),
+      tooltip: formatNavSyncItemTooltip(item), contextValue: `navSyncItem.${group.group}`,
+      group: group.group, item,
+      command: { command: "prereviewcal.navSync.diff", title: "Show Diff", arguments: [item] },
+    }));
   return {
     onDidChangeTreeData(listener, thisArgs, disposables) {
-      const wrapped = (node: NavSyncTreeNode | undefined): unknown =>
-        listener.call(thisArgs, node);
-      listeners.add(wrapped);
-      const disposable = {
-        dispose: () => {
-          listeners.delete(wrapped);
-        },
-      };
-      if (disposables) {
-        disposables.push(disposable);
-      }
+      const entry = { listener, thisArgs };
+      listeners.add(entry);
+      const disposable = { dispose: () => { listeners.delete(entry); } };
+      if (disposables) disposables.push(disposable);
       return disposable;
     },
-
     async getChildren(element) {
       if (!element) {
-        return navSyncViewGroups.map((group) => ({
-          kind: "group" as const,
-          id: `group:${group.id}`,
-          label: group.label,
-          group: group.id,
-          contextValue: "navSyncGroup",
-        }));
-      }
-      if (element.kind !== "group" || !element.group) {
-        return [];
-      }
-      if (element.group === "conflicts") {
-        return conflictNodes();
-      }
-      const loaded = await loadGroup(element.group, element);
-      if (loaded.error) {
-        return [placeholder(element.group, `Error: ${loaded.error}`)];
-      }
-      const actions = loaded.actions ?? [];
-      if (actions.length === 0) {
-        return [placeholder(element.group, "No objects")];
-      }
-      return actionNodes(element.group, actions, resolveWorkspace());
-    },
-
-    getTreeItem(node) {
-      if (node.kind === "group" && node.group) {
-        let description: string | undefined;
-        if (node.group === "conflicts") {
-          if (lastPlan) {
-            description = `${conflictActions(lastPlan).length}`;
-          }
-        } else {
-          const loaded = cache.get(node.group);
-          if (loaded?.actions) {
-            description = `${loaded.actions.length}`;
-          } else if (loaded?.error) {
-            description = "error";
-          }
+        if (!rootPromise) {
+          rootPromise = buildRoot().catch(error => {
+            deps.onError?.(error);
+            return [infoNode("info:unexpected", describeNavSyncError(error))];
+          });
         }
-        return {
-          id: node.id,
-          label: node.label,
-          description,
-          collapsibleState: 1,
-          contextValue: "navSyncGroup",
-        };
+        return rootPromise;
       }
-      if (node.kind === "action" && node.action && node.workspaceUri) {
-        return {
-          id: node.id,
-          label: node.label,
-          description: node.description,
-          tooltip: node.tooltip,
-          contextValue: node.contextValue ?? `navSyncAction.${node.group}`,
-          collapsibleState: 0,
-          command: {
-            command: navSyncCommands.diff,
-            title: "Show Diff",
-            arguments: [{
-              workspaceUri: node.workspaceUri,
-              key: node.action.key,
-              action: node.action.action,
-            }],
-          },
-        };
-      }
+      return element.kind === "group" ? itemNodes(element) : [];
+    },
+    getTreeItem(node) {
       return {
-        id: node.id,
-        label: node.label,
-        description: node.description,
-        tooltip: node.tooltip,
-        contextValue: node.contextValue ?? "navSyncPlaceholder",
-        collapsibleState: 0,
+        id: node.id, label: node.label, description: node.description, tooltip: node.tooltip,
+        contextValue: node.contextValue, collapsibleState: node.kind === "group" ? 1 : 0,
+        command: node.command,
       };
     },
-
     refresh() {
-      generation++;
-      cache.clear();
-      inflight.clear();
-      fire(undefined);
+      rootPromise = undefined;
+      for (const entry of [...listeners]) entry.listener.call(entry.thisArgs, undefined);
     },
-
-    invalidateForBaseChange: resetContext,
-
-    async refreshStatus() {
-      const target = resolveWorkspace();
-      if (!target) {
-        return undefined;
-      }
-      const epoch = ++statusEpoch;
-      try {
-        const next = await deps.sendRequest<NavSyncStatus>(
-          navSyncMethods.status,
-          statusParams(target, deps.getBaseParams?.(target)),
-        );
-        if (epoch !== statusEpoch || target !== resolveWorkspace()) {
-          return undefined;
-        }
-        status = next;
-        deps.onStatusChange?.(next, formatNavSyncHeader(next));
-        return next;
-      } catch {
-        if (epoch !== statusEpoch || target !== resolveWorkspace()) {
-          return undefined;
-        }
-        status = undefined;
-        deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
-        return undefined;
-      }
-    },
-
-    setStatus(next) {
-      status = next;
-      deps.onStatusChange?.(next, formatNavSyncHeader(next));
-    },
-
-    setWorkspaceUri(uri) {
-      if (workspaceUri === uri) {
-        return;
-      }
-      workspaceUri = uri;
-      resetContext();
-    },
-
-    setLastPlan(plan, sourceWorkspaceUri) {
-      lastPlan = plan;
-      lastPlanWorkspaceUri = sourceWorkspaceUri;
-      fire(undefined);
-    },
-
-    getStatus() {
-      return status;
-    },
-
-    getHeader() {
-      return formatNavSyncHeader(status);
-    },
-
-    handleSelectionChange(nodes) {
-      const seen = new Set<string>();
-      const keys: NavObjectKey[] = [];
-      for (const node of nodes) {
-        if (node.kind !== "action" || !node.action) {
-          continue;
-        }
-        const key = node.action.key;
-        const id = `${key.type}:${key.id}`;
-        if (!seen.has(id)) {
-          seen.add(id);
-          keys.push({ type: key.type, id: key.id });
-        }
-      }
-      selectionKeys = keys;
-    },
-
-    getSelectionKeys() {
-      return selectionKeys.map((key) => ({ type: key.type, id: key.id }));
-    },
-
     dispose() {
+      rootPromise = undefined;
       listeners.clear();
-      generation++;
-      statusEpoch++;
-      cache.clear();
-      inflight.clear();
-      lastPlan = undefined;
-      lastPlanWorkspaceUri = undefined;
-      selectionKeys = [];
     },
   };
 }

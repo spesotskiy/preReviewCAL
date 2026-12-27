@@ -2,449 +2,713 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"prereviewcal/internal/finsql"
 	"prereviewcal/internal/navsync"
 )
 
-type navTestEnvelope struct {
-	SchemaVersion int             `json:"schemaVersion"`
-	Command       string          `json:"command"`
-	OK            bool            `json:"ok"`
-	Data          json.RawMessage `json:"data"`
-	Error         *struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	} `json:"error"`
+type fakeNavService struct {
+	status     navsync.Status
+	statusErr  error
+	listResult navsync.ListResult
+	listErr    error
+	diff       navsync.Diff
+	diffErr    error
+	runResult  navsync.RunResult
+	runErr     error
+	newErr     error
+
+	ctorCalls   int
+	statusCalls int
+	listCalls   int
+	runCalls    int
+	diffCalls   int
+
+	opts          navsync.Options
+	lastBase      navsync.Base
+	lastListReq   navsync.ListRequest
+	lastDiffKey   finsql.ObjectKey
+	lastDiffBase  navsync.Base
+	lastRunReq    navsync.RunRequest
+	lastStatusReq navsync.Base
 }
 
-func navTestGit(t *testing.T, dir string, args ...string) string {
+func (f *fakeNavService) Status(_ context.Context, base navsync.Base) (navsync.Status, error) {
+	f.statusCalls++
+	f.lastStatusReq = base
+	f.lastBase = base
+	return f.status, f.statusErr
+}
+
+func (f *fakeNavService) List(_ context.Context, req navsync.ListRequest) (navsync.ListResult, error) {
+	f.listCalls++
+	f.lastListReq = req
+	f.lastBase = req.Base
+	return f.listResult, f.listErr
+}
+
+func (f *fakeNavService) DiffObject(_ context.Context, key finsql.ObjectKey, base navsync.Base) (navsync.Diff, error) {
+	f.diffCalls++
+	f.lastDiffKey = key
+	f.lastDiffBase = base
+	f.lastBase = base
+	return f.diff, f.diffErr
+}
+
+func (f *fakeNavService) Run(_ context.Context, req navsync.RunRequest) (navsync.RunResult, error) {
+	f.runCalls++
+	f.lastRunReq = req
+	f.lastBase = req.Base
+	return f.runResult, f.runErr
+}
+
+func installFakeNav(t *testing.T, fake *fakeNavService) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	orig := newNavService
+	newNavService = func(opts navsync.Options) (navService, error) {
+		fake.ctorCalls++
+		fake.opts = opts
+		if fake.newErr != nil {
+			return nil, fake.newErr
+		}
+		return fake, nil
 	}
-	return string(out)
+	t.Cleanup(func() { newNavService = orig })
 }
 
-func navTestObject(objType string, id int, name, body string) string {
-	return fmt.Sprintf("OBJECT %s %d %s\n{\n  // %s\n}\n", objType, id, name, body)
-}
-
-// navTestRepo builds a committed temp Git repo (master == HEAD) whose config
-// names a fake NAV database. Status/history/not-found paths never query NAV.
-func navTestRepo(t *testing.T) (repo, objectRel, objectText, headSHA string) {
+func runNav(t *testing.T, fake *fakeNavService, args ...string) (int, string, string) {
 	t.Helper()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
-	}
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", filepath.Join(t.TempDir(), "navdata"))
-	repo = t.TempDir()
-	navTestGit(t, repo, "init", "-b", "master")
-	navTestGit(t, repo, "config", "user.name", "NAV CLI Test")
-	navTestGit(t, repo, "config", "user.email", "navcli@example.com")
-	navTestGit(t, repo, "config", "core.autocrlf", "false")
-	navTestGit(t, repo, "config", "commit.gpgsign", "false")
-
-	objectRel = config.Default().FileNaming.FormatFilename("Codeunit", 50010, "Demo")
-	objectText = navTestObject("Codeunit", 50010, "Demo", "master")
-	if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(objectRel)), []byte(objectText), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	cfgText := `{"language":"enu","finsql":{"servername":"test-server","database":"TESTDB","synchronizeschemachanges":"yes"}}`
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(cfgText), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	navTestGit(t, repo, "add", "-A")
-	navTestGit(t, repo, "commit", "-m", "base")
-	headSHA = strings.TrimSpace(navTestGit(t, repo, "rev-parse", "HEAD"))
-	return repo, objectRel, objectText, headSHA
-}
-
-func navTestRun(args ...string) (int, string, string) {
+	installFakeNav(t, fake)
 	var stdout, stderr bytes.Buffer
-	code := Run(append([]string{"nav"}, args...), &stdout, &stderr)
+	code := runNavCommand(args, &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
-func TestNavStatusAutoBaseRef(t *testing.T) {
-	repo, _, _, _ := navTestRepo(t)
-	navTestGit(t, repo, "branch", "-m", "main")
-	code, stdout, stderr := navTestRun("status", "--workspace", repo, "--json")
-	if code != 0 || !strings.Contains(stdout, `"baseRef":"main"`) {
-		t.Fatalf("exit=%d stdout=%s stderr=%s", code, stdout, stderr)
-	}
-	navTestGit(t, repo, "branch", "-m", "topic")
-	code, stdout, stderr = navTestRun("status", "--workspace", repo, "--json")
-	env := navTestDecode(t, stdout)
-	if code != 2 || env.Error == nil || env.Error.Code != "BASE_REF_UNAVAILABLE" || !strings.Contains(env.Error.Message, "navSync.baseRef") {
-		t.Fatalf("exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+func navSampleStatus() navsync.Status {
+	return navsync.Status{
+		Workspace:  "ws",
+		Server:     "srv",
+		Database:   "db1",
+		Branch:     "feature/x",
+		BaseRef:    "master",
+		BaseTipSHA: "base123",
+		HeadSHA:    "head456",
 	}
 }
 
-// navTestDecode asserts stdout holds exactly one JSON value and no extra lines.
-func navTestDecode(t *testing.T, stdout string) navTestEnvelope {
-	t.Helper()
-	if trimmed := strings.TrimSpace(stdout); strings.Contains(trimmed, "\n") {
-		t.Fatalf("stdout must be a single-line JSON envelope, got:\n%s", stdout)
-	}
-	dec := json.NewDecoder(strings.NewReader(stdout))
-	var env navTestEnvelope
-	if err := dec.Decode(&env); err != nil {
-		t.Fatalf("decode stdout JSON: %v\n%s", err, stdout)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		t.Fatalf("stdout must contain exactly one JSON structure, extra decode err=%v", err)
-	}
-	return env
-}
-
-func navTestCanonical(t *testing.T, path string) string {
-	t.Helper()
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(resolved)
-}
-
-func navTestAssertUnchanged(t *testing.T, repo, objectRel, objectText string) {
-	t.Helper()
-	if porcelain := navTestGit(t, repo, "status", "--porcelain"); porcelain != "" {
-		t.Fatalf("repo changed:\n%s", porcelain)
-	}
-	data, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(objectRel)))
-	if err != nil || string(data) != objectText {
-		t.Fatalf("object file changed: %q, %v", data, err)
+func navSampleList(mode string) navsync.ListResult {
+	return navsync.ListResult{
+		Status: navSampleStatus(),
+		Mode:   mode,
+		Items: []navsync.Item{
+			{Key: finsql.ObjectKey{Type: "Codeunit", ID: 50000}, Name: "Sales Helper", Path: "c50000 - Sales Helper.txt", Action: "import", Warning: "DB_MODIFIED", Selectable: true},
+			{Key: finsql.ObjectKey{Type: "Table", ID: 50001}, Name: "Customer", Path: "t50001 - Customer.txt", Action: "import", Selectable: true},
+		},
 	}
 }
 
-func TestNavStatusJSONWithoutNAV(t *testing.T) {
-	repo, objectRel, objectText, headSHA := navTestRepo(t)
+func navSampleRunOK(mode string) navsync.RunResult {
+	return navsync.RunResult{
+		Status:    "succeeded",
+		Mode:      mode,
+		Branch:    "feature/x",
+		Succeeded: 1,
+		Failed:    0,
+		Steps: []navsync.Step{
+			{Key: finsql.ObjectKey{Type: "Codeunit", ID: 50000}, Path: "c50000.txt", Action: "import", OK: true},
+		},
+	}
+}
 
-	code, stdout, stderr := navTestRun("status", "--workspace", repo, "--json")
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (stderr=%s stdout=%s)", code, stderr, stdout)
+func boolVal(p *bool) (bool, bool) {
+	if p == nil {
+		return false, false
 	}
-	if stderr != "" {
-		t.Fatalf("stderr = %q, want empty", stderr)
-	}
-	env := navTestDecode(t, stdout)
-	if env.SchemaVersion != 1 || env.Command != "status" || !env.OK || env.Error != nil {
-		t.Fatalf("envelope = %+v", env)
-	}
-	var data map[string]any
-	if err := json.Unmarshal(env.Data, &data); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{
-		"schemaVersion": float64(1),
-		"workspace":     navTestCanonical(t, repo),
-		"server":        "test-server",
-		"database":      "TESTDB",
-		"branch":        "master",
-		"dbBranch":      "unknown",
-		"baseRef":       "master",
-		"baseTipSHA":    headSHA,
-		"headSHA":       headSHA,
-		"revision":      float64(0),
-	}
-	if len(data) != len(want) {
-		t.Fatalf("status data = %v, want exactly %v", data, want)
-	}
-	for k, v := range want {
-		if data[k] != v {
-			t.Errorf("data[%s] = %v, want %v", k, data[k], v)
+	return *p, true
+}
+
+func TestNavHelp(t *testing.T) {
+	for _, args := range [][]string{
+		{"--help"},
+		{"help"},
+		{"-h"},
+		{"import", "--help"},
+		{"status", "-h"},
+		{"diff", "--help"},
+	} {
+		fake := &fakeNavService{}
+		code, out, _ := runNav(t, fake, args...)
+		if code != 0 {
+			t.Fatalf("%v: exit = %d, want 0", args, code)
+		}
+		if strings.TrimSpace(out) == "" {
+			t.Fatalf("%v: empty stdout", args)
+		}
+		for _, want := range []string{"nav status", "nav list", "nav diff", "nav import", "nav restore", "nav export", "nav compile", "--key", "--json"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%v: usage missing %q:\n%s", args, want, out)
+			}
+		}
+		if fake.ctorCalls != 0 || fake.statusCalls+fake.listCalls+fake.runCalls+fake.diffCalls != 0 {
+			t.Fatalf("%v: service must not be called for help", args)
 		}
 	}
-	navTestAssertUnchanged(t, repo, objectRel, objectText)
-
-	// Text mode stays human-readable on stdout and agrees on the database.
-	code, stdout, stderr = navTestRun("status", "--workspace", repo)
-	if code != 0 || !strings.Contains(stdout, "database=TESTDB") || !strings.Contains(stdout, "branch=master") {
-		t.Fatalf("text status: exit=%d stdout=%q stderr=%q", code, stdout, stderr)
-	}
-	navTestAssertUnchanged(t, repo, objectRel, objectText)
 }
 
-func TestNavHistoryEmptyJSON(t *testing.T) {
-	repo, objectRel, objectText, _ := navTestRepo(t)
+func TestNavStatus(t *testing.T) {
+	ws := t.TempDir()
 
-	code, stdout, stderr := navTestRun("history", "--workspace", repo, "--json", "--limit", "5")
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0 (stderr=%s stdout=%s)", code, stderr, stdout)
-	}
-	env := navTestDecode(t, stdout)
-	if env.SchemaVersion != 1 || env.Command != "history" || !env.OK || env.Error != nil {
-		t.Fatalf("envelope = %+v", env)
-	}
-	if !strings.Contains(string(env.Data), `"items":[]`) {
-		t.Fatalf("data = %s, want empty items array", env.Data)
-	}
-	navTestAssertUnchanged(t, repo, objectRel, objectText)
+	t.Run("json", func(t *testing.T) {
+		fake := &fakeNavService{status: navSampleStatus()}
+		code, out, errOut := runNav(t, fake, "status", "--workspace", ws, "--json")
+		if code != 0 {
+			t.Fatalf("exit = %d, stdout=%s stderr=%s", code, out, errOut)
+		}
+		var st navsync.Status
+		if err := json.Unmarshal([]byte(out), &st); err != nil {
+			t.Fatalf("decode json: %v\n%s", err, out)
+		}
+		if st != navSampleStatus() {
+			t.Fatalf("status = %+v, want %+v", st, navSampleStatus())
+		}
+		if fake.opts.Workspace != ws {
+			t.Fatalf("workspace passed to service = %q, want %q", fake.opts.Workspace, ws)
+		}
+		if fake.opts.Config == nil {
+			t.Fatal("config must be passed to service")
+		}
+	})
+
+	t.Run("text_and_base", func(t *testing.T) {
+		fake := &fakeNavService{status: navSampleStatus()}
+		code, out, _ := runNav(t, fake, "status", "--workspace", ws, "--base", "master")
+		if code != 0 {
+			t.Fatalf("exit = %d", code)
+		}
+		for _, want := range []string{"feature/x", "srv", "db1", "master", "base123", "head456"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("text output missing %q:\n%s", want, out)
+			}
+		}
+		if fake.lastStatusReq.Ref != "master" || fake.lastStatusReq.Auto {
+			t.Fatalf("base passed = %+v", fake.lastStatusReq)
+		}
+	})
 }
 
-func TestNavNegativePathsWithoutNAV(t *testing.T) {
-	repo, objectRel, objectText, _ := navTestRepo(t)
-	dataDir := os.Getenv("PREREVIEWCAL_NAV_DATA_DIR")
-	planID := strings.Repeat("a", 32)
-	ws := []string{"--workspace", repo}
+func TestNavList(t *testing.T) {
+	ws := t.TempDir()
 
-	// Apply without --yes is refused before the service/storage is created.
-	code, stdout, stderr := navTestRun(append([]string{"apply", "--plan-id", planID, "--json"}, ws...)...)
-	env := navTestDecode(t, stdout)
-	if code != 3 || env.OK || env.Error == nil || env.Error.Code != "APPROVAL_REQUIRED" {
-		t.Fatalf("apply without --yes: exit=%d env=%+v stderr=%s", code, env, stderr)
-	}
-	if !strings.Contains(stderr, "APPROVAL_REQUIRED") {
-		t.Fatalf("stderr must carry the diagnostic code, got %q", stderr)
-	}
-	if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
-		t.Fatalf("apply without --yes must not create NAV Sync storage (stat err=%v)", err)
-	}
-	navTestAssertUnchanged(t, repo, objectRel, objectText)
+	t.Run("exportModified_json", func(t *testing.T) {
+		fake := &fakeNavService{listResult: navSampleList("exportModified")}
+		code, out, errOut := runNav(t, fake, "list", "--workspace", ws, "--mode", "exportModified", "--json")
+		if code != 0 {
+			t.Fatalf("exit = %d stdout=%s stderr=%s", code, out, errOut)
+		}
+		if fake.lastListReq.Mode != navsync.ModeExport {
+			t.Fatalf("mode = %q", fake.lastListReq.Mode)
+		}
+		var res navsync.ListResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		if res.Mode != "exportModified" || len(res.Items) != 2 ||
+			res.Items[0].Key != (finsql.ObjectKey{Type: "Codeunit", ID: 50000}) ||
+			res.Items[1].Name != "Customer" {
+			t.Fatalf("list result = %+v", res)
+		}
+	})
 
+	t.Run("exportById_canonical_key", func(t *testing.T) {
+		fake := &fakeNavService{listResult: navSampleList("exportById")}
+		code, out, errOut := runNav(t, fake, "list", "--workspace", ws, "--mode", "exportById", "--key", "codeunit:50000", "--json")
+		if code != 0 {
+			t.Fatalf("exit = %d stdout=%s stderr=%s", code, out, errOut)
+		}
+		if len(fake.lastListReq.Keys) != 1 || fake.lastListReq.Keys[0] != (finsql.ObjectKey{Type: "Codeunit", ID: 50000}) {
+			t.Fatalf("keys = %+v (want canonical Codeunit 50000)", fake.lastListReq.Keys)
+		}
+		if fake.lastListReq.Mode != navsync.ModeExportByID {
+			t.Fatalf("mode = %q", fake.lastListReq.Mode)
+		}
+		var res navsync.ListResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if res.Items[0].Key.Type != "Codeunit" || res.Items[0].Key.ID != 50000 {
+			t.Fatalf("items = %+v", res.Items)
+		}
+	})
+
+	t.Run("default_mode_text_and_repeat_keys", func(t *testing.T) {
+		fake := &fakeNavService{listResult: navSampleList(navsync.ModeImport)}
+		code, out, _ := runNav(t, fake, "list", "--workspace", ws,
+			"--key", "Codeunit:50000", "--key", "TABLE:50001")
+		if code != 0 {
+			t.Fatalf("exit = %d out=%s", code, out)
+		}
+		if fake.lastListReq.Mode != navsync.ModeImport {
+			t.Fatalf("default mode = %q", fake.lastListReq.Mode)
+		}
+		if len(fake.lastListReq.Keys) != 2 || fake.lastListReq.Keys[1] != (finsql.ObjectKey{Type: "Table", ID: 50001}) {
+			t.Fatalf("keys = %+v", fake.lastListReq.Keys)
+		}
+		for _, want := range []string{"Codeunit", "50000", "Sales Helper", "import", "DB_MODIFIED", "c50000 - Sales Helper.txt", "Table", "Customer"} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("list text missing %q:\n%s", want, out)
+			}
+		}
+	})
+}
+
+func TestNavDiff(t *testing.T) {
+	ws := t.TempDir()
+	sample := navsync.Diff{
+		Key:  finsql.ObjectKey{Type: "Codeunit", ID: 50000},
+		Path: "c50000.txt",
+		File: "file-body\n",
+		DB:   "db-body\n",
+		Base: "base-body\n",
+	}
+
+	t.Run("json", func(t *testing.T) {
+		fake := &fakeNavService{diff: sample}
+		code, out, errOut := runNav(t, fake, "diff", "--workspace", ws, "--key", "codeunit:50000", "--json")
+		if code != 0 {
+			t.Fatalf("exit = %d stdout=%s stderr=%s", code, out, errOut)
+		}
+		var d navsync.Diff
+		if err := json.Unmarshal([]byte(out), &d); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		if d != sample {
+			t.Fatalf("diff = %+v, want %+v", d, sample)
+		}
+		if fake.lastDiffKey != (finsql.ObjectKey{Type: "Codeunit", ID: 50000}) {
+			t.Fatalf("key passed = %+v", fake.lastDiffKey)
+		}
+	})
+
+	t.Run("text_sides", func(t *testing.T) {
+		for _, tc := range []struct {
+			side    string
+			present []string
+			absent  []string
+		}{
+			{"db", []string{"file-body", "db-body"}, []string{"base-body"}},
+			{"base", []string{"file-body", "base-body"}, []string{"db-body"}},
+			{"both", []string{"file-body", "db-body", "base-body"}, nil},
+		} {
+			fake := &fakeNavService{diff: sample}
+			args := []string{"diff", "--workspace", ws, "--key", "Codeunit:50000"}
+			if tc.side != "db" {
+				args = append(args, "--side", tc.side)
+			}
+			code, out, _ := runNav(t, fake, args...)
+			if code != 0 {
+				t.Fatalf("side %s: exit = %d out=%s", tc.side, code, out)
+			}
+			for _, want := range tc.present {
+				if !strings.Contains(out, want) {
+					t.Fatalf("side %s: output missing %q:\n%s", tc.side, want, out)
+				}
+			}
+			for _, bad := range tc.absent {
+				if strings.Contains(out, bad) {
+					t.Fatalf("side %s: output must not contain %q:\n%s", tc.side, bad, out)
+				}
+			}
+		}
+	})
+}
+
+func TestNavRunRequests(t *testing.T) {
+	ws := t.TempDir()
 	cases := []struct {
-		name    string
-		args    []string
-		exit    int
-		code    string
-		command string
-		detail  string
+		name     string
+		args     []string
+		wantMode string
+		wantAll  bool
+		wantKeys []finsql.ObjectKey
+		wantMod  *bool
+		wantComp *bool
+		wantBase navsync.Base
 	}{
-		{"empty selection", []string{"plan", "--mode", "importBranch", "--json"}, 2, "INVALID_REQUEST", "plan", "--all-eligible"},
-		{"selection conflict", []string{"plan", "--mode", "importBranch", "--all-eligible", "--object", "Codeunit:50010", "--json"}, 2, "INVALID_REQUEST", "plan", "mutually exclusive"},
-		{"invalid mode", []string{"plan", "--mode", "bogus", "--all-eligible", "--json"}, 2, "INVALID_REQUEST", "plan", "invalid mode"},
-		{"invalid object", []string{"plan", "--mode", "importBranch", "--object", "Codeunit:abc", "--json"}, 2, "INVALID_REQUEST", "plan", "invalid object"},
-		{"duplicate object", []string{"plan", "--mode", "importBranch", "--object", "Codeunit:50010", "--object", "codeunit:50010", "--json"}, 2, "INVALID_REQUEST", "plan", "duplicate"},
-		{"resolve outside selection", []string{"plan", "--mode", "importBranch", "--object", "Codeunit:50010", "--resolve", "Page:50011", "--json"}, 2, "INVALID_REQUEST", "plan", "--resolve"},
-		{"modified bad value", []string{"plan", "--mode", "importBranch", "--object", "Codeunit:50010", "--modified", "maybe", "--json"}, 2, "INVALID_REQUEST", "plan", "maybe"},
-		{"modified not applicable", []string{"plan", "--mode", "restoreBase", "--object", "Codeunit:50010", "--modified", "yes", "--json"}, 2, "INVALID_REQUEST", "plan", "--modified"},
-		{"backup id required", []string{"plan", "--mode", "restoreBackup", "--all-eligible", "--json"}, 2, "INVALID_REQUEST", "plan", "--backup-id"},
-		{"diff needs one object", []string{"diff", "--json"}, 2, "INVALID_REQUEST", "diff", "exactly one"},
-		{"status positional", []string{"status", "--language", "enu", "extra", "--json"}, 2, "INVALID_REQUEST", "status", "positional"},
-		{"status mode inapplicable", []string{"status", "--mode", "importBranch", "--json"}, 2, "INVALID_REQUEST", "status", "--mode"},
-		{"malformed plan id", []string{"show-plan", "--plan-id", "XYZ", "--json"}, 2, "INVALID_REQUEST", "show-plan", "invalid value"},
-		{"unknown command", []string{"bogus", "--json"}, 2, "INVALID_REQUEST", "bogus", ""},
-		{"operation not found", []string{"operation", "--operation-id", planID, "--json"}, 2, "NOT_FOUND", "operation", ""},
-		{"negative limit", []string{"history", "--limit", "-1", "--json"}, 2, "INVALID_REQUEST", "history", "--limit"},
+		{"import_all_json", []string{"import", "--all", "--json"}, navsync.ModeImport, true, nil, nil, nil, navsync.Base{}},
+		{"import_key_modified_false_no_compile", []string{"import", "--key", "Codeunit:50000", "--modified=false", "--no-compile"}, navsync.ModeImport, false, []finsql.ObjectKey{{Type: "Codeunit", ID: 50000}}, boolPtrForTest(false), boolPtrForTest(false), navsync.Base{}},
+		{"import_modified_true_base", []string{"import", "--all", "--modified", "true", "--base", "master"}, navsync.ModeImport, true, nil, boolPtrForTest(true), nil, navsync.Base{Ref: "master"}},
+		{"restore_all_auto_base", []string{"restore", "--all", "--auto-base"}, navsync.ModeRestore, true, nil, nil, nil, navsync.Base{Auto: true}},
+		{"restore_key_modified_true_no_compile", []string{"restore", "--key", "Table:50001", "--modified=true", "--no-compile"}, navsync.ModeRestore, false, []finsql.ObjectKey{{Type: "Table", ID: 50001}}, boolPtrForTest(true), boolPtrForTest(false), navsync.Base{}},
+		{"export_all", []string{"export", "--all"}, navsync.ModeExport, true, nil, nil, nil, navsync.Base{}},
+		{"export_key", []string{"export", "--key", "Table:50001"}, navsync.ModeExport, false, []finsql.ObjectKey{{Type: "Table", ID: 50001}}, nil, nil, navsync.Base{}},
+		{"export_by_id", []string{"export", "--by-id", "--key", "Table:50001"}, navsync.ModeExportByID, false, []finsql.ObjectKey{{Type: "Table", ID: 50001}}, nil, nil, navsync.Base{}},
+		{"compile_all", []string{"compile", "--all"}, navsync.ModeCompile, true, nil, nil, nil, navsync.Base{}},
+		{"compile_key", []string{"compile", "--key", "Codeunit:50000"}, navsync.ModeCompile, false, []finsql.ObjectKey{{Type: "Codeunit", ID: 50000}}, nil, nil, navsync.Base{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			args := append(append([]string{}, tc.args...), ws...)
-			code, stdout, stderr := navTestRun(args...)
-			env := navTestDecode(t, stdout)
-			if code != tc.exit {
-				t.Fatalf("exit = %d, want %d (stderr=%s stdout=%s)", code, tc.exit, stderr, stdout)
+			fake := &fakeNavService{runResult: navSampleRunOK(tc.wantMode)}
+			args := append([]string{}, tc.args...)
+			// Insert --workspace after the subcommand.
+			args = append([]string{args[0], "--workspace", ws}, args[1:]...)
+			code, out, errOut := runNav(t, fake, args...)
+			if code != 0 {
+				t.Fatalf("exit = %d stdout=%s stderr=%s", code, out, errOut)
 			}
-			if env.SchemaVersion != 1 || env.Command != tc.command || env.OK || env.Error == nil {
-				t.Fatalf("envelope = %+v, want command=%s ok=false with error", env, tc.command)
+			if fake.runCalls != 1 || fake.listCalls != 0 {
+				t.Fatalf("runCalls=%d listCalls=%d, want Run only", fake.runCalls, fake.listCalls)
 			}
-			if env.Error.Code != tc.code {
-				t.Fatalf("error.code = %q, want %q (message=%q)", env.Error.Code, tc.code, env.Error.Message)
+			req := fake.lastRunReq
+			if req.Mode != tc.wantMode || req.All != tc.wantAll || req.Base != tc.wantBase {
+				t.Fatalf("request = %+v, want mode=%s all=%v base=%+v", req, tc.wantMode, tc.wantAll, tc.wantBase)
 			}
-			if env.Error.Message == "" {
-				t.Fatal("error.message must be localized and non-empty")
+			if len(req.Keys) != len(tc.wantKeys) {
+				t.Fatalf("keys = %+v, want %+v", req.Keys, tc.wantKeys)
 			}
-			if tc.detail != "" && !strings.Contains(env.Error.Message, tc.detail) {
-				t.Fatalf("error.message = %q, want substring %q", env.Error.Message, tc.detail)
+			for i := range tc.wantKeys {
+				if req.Keys[i] != tc.wantKeys[i] {
+					t.Fatalf("keys[%d] = %+v, want %+v", i, req.Keys[i], tc.wantKeys[i])
+				}
 			}
-			if !strings.Contains(stderr, tc.code) {
-				t.Fatalf("stderr %q must carry code %s", stderr, tc.code)
+			gotMod, gotModSet := boolVal(req.Modified)
+			wantMod, wantModSet := boolVal(tc.wantMod)
+			gotComp, gotCompSet := boolVal(req.Compile)
+			wantComp, wantCompSet := boolVal(tc.wantComp)
+			if gotModSet != wantModSet || gotMod != wantMod {
+				t.Fatalf("Modified: got set=%v val=%v, want set=%v val=%v", gotModSet, gotMod, wantModSet, wantMod)
 			}
-			navTestAssertUnchanged(t, repo, objectRel, objectText)
+			if gotCompSet != wantCompSet || gotComp != wantComp {
+				t.Fatalf("Compile: got set=%v val=%v, want set=%v val=%v", gotCompSet, gotComp, wantCompSet, wantComp)
+			}
+			if strings.Contains(strings.Join(tc.args, " "), "--json") {
+				var res navsync.RunResult
+				if err := json.Unmarshal([]byte(out), &res); err != nil {
+					t.Fatalf("decode run json: %v\n%s", err, out)
+				}
+				if res.Status != "succeeded" || res.Mode != tc.wantMode {
+					t.Fatalf("run json = %+v", res)
+				}
+			} else if !strings.Contains(out, "succeeded") {
+				t.Fatalf("text output missing succeeded:\n%s", out)
+			}
 		})
 	}
 }
 
-func TestNavStatusRejectsNonRepositoryWorkspace(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", filepath.Join(t.TempDir(), "navdata"))
-	cfgText := `{"language":"enu","finsql":{"servername":"test-server","database":"TESTDB"}}`
-	if err := os.WriteFile(filepath.Join(dir, ".prereviewcal.json"), []byte(cfgText), 0o644); err != nil {
-		t.Fatal(err)
-	}
+func boolPtrForTest(v bool) *bool { return &v }
 
-	code, stdout, stderr := navTestRun("status", "--workspace", dir, "--json")
-	env := navTestDecode(t, stdout)
-	if code != 2 || env.OK || env.Error == nil || env.Error.Code != "INVALID_GIT" {
-		t.Fatalf("exit=%d env=%+v stderr=%s, want 2 INVALID_GIT", code, env, stderr)
-	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
-		t.Fatalf("non-repo workspace must stay untouched, entries=%v", entries)
-	}
-}
-
-func TestNavListBackupIDAndExportByIDValidation(t *testing.T) {
-	validID := strings.Repeat("a", 32)
-
-	// Unit level: a valid restoreBackup list request carries the backup id.
-	opts := &navOpts{mode: navsync.Backup, backupID: validID}
-	req, _, _, failure := navValidate("list", opts, map[string]bool{"backup-id": true}, "enu")
-	if failure != nil {
-		t.Fatalf("list restoreBackup with valid --backup-id rejected: %+v", failure)
-	}
-	if req.Mode != navsync.Backup || req.BackupID != validID {
-		t.Fatalf("list request = %+v, want mode=%s backupID=%s", req, navsync.Backup, validID)
-	}
-
-	repo, objectRel, objectText, _ := navTestRepo(t)
-	dataDir := os.Getenv("PREREVIEWCAL_NAV_DATA_DIR")
-	ws := []string{"--workspace", repo}
-
+func TestNavDryRun(t *testing.T) {
+	ws := t.TempDir()
 	cases := []struct {
-		name   string
-		args   []string
-		detail string
+		name     string
+		args     []string
+		wantMode string
+		wantKeys []finsql.ObjectKey
 	}{
-		{"restoreBackup missing backup-id", []string{"list", "--mode", "restoreBackup", "--json"}, "--backup-id"},
-		{"restoreBackup invalid backup-id", []string{"list", "--mode", "restoreBackup", "--backup-id", "XYZ", "--json"}, "XYZ"},
-		{"backup-id on importBranch list", []string{"list", "--mode", "importBranch", "--backup-id", validID, "--json"}, "not applicable to mode importBranch"},
-		{"exportById without object", []string{"list", "--mode", "exportById", "--json"}, "--object"},
+		{"import_all", []string{"import", "--all", "--dry-run"}, navsync.ModeImport, nil},
+		{"restore_key", []string{"restore", "--key", "Codeunit:50000", "--dry-run"}, navsync.ModeRestore, []finsql.ObjectKey{{Type: "Codeunit", ID: 50000}}},
+		{"export_all", []string{"export", "--all", "--dry-run"}, navsync.ModeExport, nil},
+		{"export_by_id", []string{"export", "--by-id", "--key", "Table:50001", "--dry-run"}, navsync.ModeExportByID, []finsql.ObjectKey{{Type: "Table", ID: 50001}}},
+		{"compile_all", []string{"compile", "--all", "--dry-run"}, navsync.ModeCompile, nil},
+		{"import_no_selector", []string{"import", "--dry-run"}, navsync.ModeImport, nil},
+		{"restore_json", []string{"restore", "--all", "--dry-run", "--json"}, navsync.ModeRestore, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, stdout, stderr := navTestRun(append(append([]string{}, tc.args...), ws...)...)
-			env := navTestDecode(t, stdout)
-			if code != 2 || env.Error == nil || env.Error.Code != "INVALID_REQUEST" {
-				t.Fatalf("exit=%d env=%+v stderr=%s, want 2 INVALID_REQUEST", code, env, stderr)
+			fake := &fakeNavService{
+				listResult: navSampleList(tc.wantMode),
+				runResult:  navSampleRunOK(tc.wantMode),
 			}
-			if !strings.Contains(env.Error.Message, tc.detail) {
-				t.Fatalf("error.message = %q, want substring %q", env.Error.Message, tc.detail)
+			args := append([]string{tc.args[0], "--workspace", ws}, tc.args[1:]...)
+			code, out, errOut := runNav(t, fake, args...)
+			if code != 0 {
+				t.Fatalf("exit = %d stdout=%s stderr=%s", code, out, errOut)
 			}
-			if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
-				t.Fatalf("validation failure must not create NAV Sync storage (stat err=%v)", err)
+			if fake.listCalls != 1 || fake.runCalls != 0 {
+				t.Fatalf("listCalls=%d runCalls=%d, want List only", fake.listCalls, fake.runCalls)
 			}
-			navTestAssertUnchanged(t, repo, objectRel, objectText)
-		})
-	}
-}
-
-func TestNavJSONAndLanguageScanners(t *testing.T) {
-	jsonCases := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"plain", []string{"--json"}, true},
-		{"single dash", []string{"-json"}, true},
-		{"last wins false", []string{"--json", "--json=false"}, false},
-		{"last wins true", []string{"--json=false", "--json"}, true},
-		{"explicit true", []string{"--json=true"}, true},
-		{"explicit zero", []string{"--json=0"}, false},
-		{"invalid bool", []string{"--json=maybe"}, false},
-		{"value of base-ref is not a flag", []string{"--base-ref", "--json"}, false},
-		{"value of workspace is not a flag", []string{"--workspace", "--json"}, false},
-		{"equals value then flag", []string{"--base-ref=--json", "--json"}, true},
-		{"stops at terminator", []string{"--", "--json"}, false},
-		{"json after positional", []string{"extra", "--json"}, true},
-	}
-	for _, tc := range jsonCases {
-		t.Run("json/"+tc.name, func(t *testing.T) {
-			if got := navJSONRequested(tc.args); got != tc.want {
-				t.Fatalf("navJSONRequested(%v) = %v, want %v", tc.args, got, tc.want)
+			if fake.lastListReq.Mode != tc.wantMode {
+				t.Fatalf("list mode = %q, want %q", fake.lastListReq.Mode, tc.wantMode)
 			}
-		})
-	}
-
-	langCases := []struct {
-		name string
-		args []string
-		want string
-	}{
-		{"plain", []string{"--language", "rus"}, "rus"},
-		{"last wins", []string{"--language", "rus", "--language", "enu"}, "enu"},
-		{"equals form", []string{"--language=rus"}, "rus"},
-		{"value of base-ref skipped", []string{"--base-ref", "--language", "enu"}, "rus"},
-		{"stops at terminator", []string{"--", "--language", "enu"}, "rus"},
-		{"invalid last falls back", []string{"--language", "enu", "--language", "bogus"}, "rus"},
-	}
-	for _, tc := range langCases {
-		t.Run("language/"+tc.name, func(t *testing.T) {
-			if got := navProvisionalLanguage(tc.args); got != tc.want {
-				t.Fatalf("navProvisionalLanguage(%v) = %q, want %q", tc.args, got, tc.want)
+			if len(fake.lastListReq.Keys) != len(tc.wantKeys) {
+				t.Fatalf("list keys = %+v, want %+v", fake.lastListReq.Keys, tc.wantKeys)
+			}
+			if !strings.Contains(out, "Codeunit") {
+				t.Fatalf("dry-run output missing list data:\n%s", out)
 			}
 		})
 	}
 }
 
-func TestNavJSONLastWinsIntegration(t *testing.T) {
-	repo, _, _, _ := navTestRepo(t)
-
-	code, stdout, stderr := navTestRun("status", "--workspace", repo, "--json", "--json=false")
-	if code != 0 {
-		t.Fatalf("exit=%d want 0 (stderr=%s stdout=%s)", code, stderr, stdout)
+func TestNavRunPartialAndFailed(t *testing.T) {
+	ws := t.TempDir()
+	mkResult := func(status string) navsync.RunResult {
+		return navsync.RunResult{
+			Status:    status,
+			Mode:      navsync.ModeImport,
+			Branch:    "feature/x",
+			Succeeded: 1,
+			Failed:    1,
+			Steps: []navsync.Step{
+				{Key: finsql.ObjectKey{Type: "Codeunit", ID: 50000}, Path: "c50000.txt", Action: "import", OK: true},
+				{Key: finsql.ObjectKey{Type: "Table", ID: 50001}, Path: "t50001.txt", Action: "import", OK: false, Code: "IMPORT_FAILED", Message: "import blew up",
+					Diagnostics: []finsql.Diagnostic{{Message: "boom diagnostic", Severity: "error", Line: 3}}},
+			},
+		}
 	}
-	if trimmed := strings.TrimSpace(stdout); strings.HasPrefix(trimmed, "{") || !strings.Contains(trimmed, "database=TESTDB") {
-		t.Fatalf("stdout = %q, want text status (not JSON)", stdout)
+	for _, status := range []string{"partial", "failed", "cancelled"} {
+		t.Run(status+"_text", func(t *testing.T) {
+			fake := &fakeNavService{runResult: mkResult(status)}
+			code, out, errOut := runNav(t, fake, "import", "--workspace", ws, "--all")
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1 (stdout=%s stderr=%s)", code, out, errOut)
+			}
+			combined := out + errOut
+			for _, want := range []string{"IMPORT_FAILED", "boom diagnostic", "import blew up"} {
+				if !strings.Contains(combined, want) {
+					t.Fatalf("output missing %q:\n%s", want, combined)
+				}
+			}
+		})
 	}
-
-	code, stdout, stderr = navTestRun("status", "--workspace", repo, "--json=false", "--json")
-	if code != 0 {
-		t.Fatalf("exit=%d want 0 (stderr=%s stdout=%s)", code, stderr, stdout)
-	}
-	env := navTestDecode(t, stdout)
-	if !env.OK || env.Command != "status" {
-		t.Fatalf("envelope = %+v, want ok status", env)
-	}
+	t.Run("partial_json", func(t *testing.T) {
+		fake := &fakeNavService{runResult: mkResult("partial")}
+		code, out, _ := runNav(t, fake, "import", "--workspace", ws, "--all", "--json")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1", code)
+		}
+		var res navsync.RunResult
+		if err := json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		if res.Status != "partial" || res.Failed != 1 || res.Steps[1].Code != "IMPORT_FAILED" {
+			t.Fatalf("res = %+v", res)
+		}
+	})
 }
 
-func TestNavConfigLoadErrorDetailSurfaces(t *testing.T) {
-	repo, _, _, _ := navTestRepo(t)
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte("{broken json"), 0o644); err != nil {
-		t.Fatal(err)
+func TestNavNegativeCases(t *testing.T) {
+	ws := t.TempDir()
+	assertNotCalled := func(t *testing.T, fake *fakeNavService) {
+		t.Helper()
+		if fake.statusCalls+fake.listCalls+fake.runCalls+fake.diffCalls != 0 {
+			t.Fatalf("service methods must not be called: status=%d list=%d run=%d diff=%d",
+				fake.statusCalls, fake.listCalls, fake.runCalls, fake.diffCalls)
+		}
 	}
-	code, stdout, stderr := navTestRun("status", "--workspace", repo, "--json")
-	env := navTestDecode(t, stdout)
-	if code != 2 || env.Error == nil || env.Error.Code != "INVALID_CONFIG" {
-		t.Fatalf("exit=%d env=%+v stderr=%s, want 2 INVALID_CONFIG", code, env, stderr)
-	}
-	if !strings.Contains(env.Error.Message, "invalid character") {
-		t.Fatalf("error.message = %q, want config.Load detail containing %q", env.Error.Message, "invalid character")
-	}
+
+	t.Run("unknown_subcommand", func(t *testing.T) {
+		fake := &fakeNavService{}
+		code, _, _ := runNav(t, fake, "bogus")
+		if code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		assertNotCalled(t, fake)
+	})
+
+	t.Run("invalid_keys", func(t *testing.T) {
+		for _, key := range []string{"Codeunit", "Codeunit:abc", "Bogus:1", "Codeunit:0", "Codeunit:-1", ":50000", "Codeunit:"} {
+			fake := &fakeNavService{}
+			code, _, _ := runNav(t, fake, "list", "--workspace", ws, "--key", key)
+			if code != 2 {
+				t.Fatalf("key %q: exit = %d, want 2", key, code)
+			}
+			assertNotCalled(t, fake)
+
+			fake = &fakeNavService{}
+			code, _, _ = runNav(t, fake, "import", "--workspace", ws, "--key", key)
+			if code != 2 {
+				t.Fatalf("import key %q: exit = %d, want 2", key, code)
+			}
+			assertNotCalled(t, fake)
+		}
+	})
+
+	t.Run("mutating_without_selector", func(t *testing.T) {
+		for _, sub := range []string{"import", "restore", "export", "compile"} {
+			fake := &fakeNavService{}
+			code, _, _ := runNav(t, fake, sub, "--workspace", ws)
+			if code != 2 {
+				t.Fatalf("%s without selector: exit = %d, want 2", sub, code)
+			}
+			assertNotCalled(t, fake)
+		}
+	})
+
+	t.Run("all_plus_key", func(t *testing.T) {
+		for _, sub := range []string{"import", "restore", "export", "compile"} {
+			fake := &fakeNavService{}
+			code, _, _ := runNav(t, fake, sub, "--workspace", ws, "--all", "--key", "Codeunit:50000")
+			if code != 2 {
+				t.Fatalf("%s --all --key: exit = %d, want 2", sub, code)
+			}
+			assertNotCalled(t, fake)
+		}
+	})
+
+	t.Run("base_plus_auto_base", func(t *testing.T) {
+		fake := &fakeNavService{}
+		code, _, _ := runNav(t, fake, "status", "--workspace", ws, "--base", "master", "--auto-base")
+		if code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		assertNotCalled(t, fake)
+
+		fake = &fakeNavService{}
+		code, out, _ := runNav(t, fake, "import", "--workspace", ws, "--all", "--base", "master", "--auto-base", "--json")
+		if code != 2 {
+			t.Fatalf("json exit = %d, want 2", code)
+		}
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Error.Code != "INVALID_REQUEST" {
+			t.Fatalf("json error payload = %q err=%v", out, err)
+		}
+		assertNotCalled(t, fake)
+	})
+
+	t.Run("export_by_id_requires_key", func(t *testing.T) {
+		for _, extra := range [][]string{{}, {"--all"}} {
+			fake := &fakeNavService{}
+			args := append([]string{"export", "--workspace", ws, "--by-id"}, extra...)
+			code, _, _ := runNav(t, fake, args...)
+			if code != 2 {
+				t.Fatalf("args %v: exit = %d, want 2", args, code)
+			}
+			assertNotCalled(t, fake)
+		}
+	})
+
+	t.Run("invalid_mode_side_modified_and_diff_key", func(t *testing.T) {
+		cases := [][]string{
+			{"list", "--workspace", ws, "--mode", "bogus"},
+			{"diff", "--workspace", ws, "--key", "Codeunit:50000", "--side", "bogus"},
+			{"diff", "--workspace", ws},
+			{"diff", "--workspace", ws, "--key", "Codeunit:50000", "--key", "Table:50001"},
+			{"import", "--workspace", ws, "--all", "--modified", "maybe"},
+			{"list", "--workspace", ws, "--mode", "exportById"},
+			{"status", "--workspace", ws, "extra"},
+		}
+		for _, args := range cases {
+			fake := &fakeNavService{}
+			code, _, _ := runNav(t, fake, args...)
+			if code != 2 {
+				t.Fatalf("args %v: exit = %d, want 2", args, code)
+			}
+			assertNotCalled(t, fake)
+		}
+	})
 }
 
-func TestNavRussianInapplicableFlagWording(t *testing.T) {
-	repo, _, _, _ := navTestRepo(t)
-	cfgText := `{"language":"rus","finsql":{"servername":"test-server","database":"TESTDB"}}`
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(cfgText), 0o644); err != nil {
-		t.Fatal(err)
-	}
+func TestNavCodedErrors(t *testing.T) {
+	ws := t.TempDir()
 
-	code, _, stderr := navTestRun("status", "--workspace", repo, "--language", "rus", "--mode", "importBranch")
-	if code != 2 {
-		t.Fatalf("exit=%d want 2 (stderr=%s)", code, stderr)
-	}
-	if !strings.Contains(stderr, "неприменим к команде status") {
-		t.Fatalf("stderr = %q, want Russian command wording", stderr)
-	}
-	if strings.Contains(stderr, "command") {
-		t.Fatalf("stderr = %q, must not contain English %q", stderr, "command")
-	}
+	t.Run("invalid_config_json_exit2", func(t *testing.T) {
+		fake := &fakeNavService{statusErr: &navsync.Error{Code: "INVALID_CONFIG", Message: "bad config"}}
+		code, out, _ := runNav(t, fake, "status", "--workspace", ws, "--json")
+		if code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		var payload struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil {
+			t.Fatalf("decode: %v\n%s", err, out)
+		}
+		if payload.Error.Code != "INVALID_CONFIG" || payload.Error.Message != "bad config" {
+			t.Fatalf("payload = %+v", payload)
+		}
+	})
 
-	code, _, stderr = navTestRun("plan", "--workspace", repo, "--language", "rus", "--mode", "restoreBase", "--object", "Codeunit:50010", "--modified", "yes")
-	if code != 2 {
-		t.Fatalf("exit=%d want 2 (stderr=%s)", code, stderr)
+	t.Run("db_busy_json_exit1", func(t *testing.T) {
+		fake := &fakeNavService{listErr: &navsync.Error{Code: "DB_BUSY", Message: "busy"}}
+		code, out, _ := runNav(t, fake, "list", "--workspace", ws, "--json")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1", code)
+		}
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Error.Code != "DB_BUSY" {
+			t.Fatalf("payload = %q err=%v", out, err)
+		}
+	})
+
+	t.Run("invalid_git_exit2_and_not_found_exit1", func(t *testing.T) {
+		fake := &fakeNavService{statusErr: &navsync.Error{Code: "INVALID_GIT", Message: "no git"}}
+		if code, _, _ := runNav(t, fake, "status", "--workspace", ws); code != 2 {
+			t.Fatalf("INVALID_GIT exit = %d, want 2", code)
+		}
+		fake = &fakeNavService{diffErr: &navsync.Error{Code: "NOT_FOUND", Message: "missing"}}
+		code, _, errOut := runNav(t, fake, "diff", "--workspace", ws, "--key", "Codeunit:50000")
+		if code != 1 {
+			t.Fatalf("NOT_FOUND exit = %d, want 1", code)
+		}
+		if !strings.Contains(errOut, "NOT_FOUND") {
+			t.Fatalf("stderr = %q", errOut)
+		}
+	})
+
+	t.Run("constructor_coded_error", func(t *testing.T) {
+		fake := &fakeNavService{newErr: &navsync.Error{Code: "INVALID_CONFIG", Message: "ctor bad"}}
+		code, out, _ := runNav(t, fake, "compile", "--workspace", ws, "--all", "--json")
+		if code != 2 {
+			t.Fatalf("exit = %d, want 2", code)
+		}
+		var payload struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Error.Code != "INVALID_CONFIG" {
+			t.Fatalf("payload = %q err=%v", out, err)
+		}
+		if fake.runCalls != 0 || fake.listCalls != 0 {
+			t.Fatalf("service methods must not run after ctor error")
+		}
+	})
+
+	t.Run("run_coded_error_json", func(t *testing.T) {
+		fake := &fakeNavService{runErr: &navsync.Error{Code: "DB_UNAVAILABLE", Message: "db down"}}
+		code, out, _ := runNav(t, fake, "import", "--workspace", ws, "--all", "--json")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1", code)
+		}
+		if !strings.Contains(out, `"DB_UNAVAILABLE"`) {
+			t.Fatalf("stdout = %q", out)
+		}
+	})
+}
+
+func TestNavTopLevelHelpStillWorks(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("top-level --help exit = %d", code)
 	}
-	if !strings.Contains(stderr, "неприменим к режиму restoreBase") {
-		t.Fatalf("stderr = %q, want Russian mode wording", stderr)
+	if !strings.Contains(stdout.String(), "prereviewcal nav") {
+		t.Fatalf("top-level usage missing nav:\n%s", stdout.String())
 	}
-	if strings.Contains(stderr, " mode ") {
-		t.Fatalf("stderr = %q, must not contain English %q", stderr, "mode")
+	// Dispatch through Run reaches the nav handler (fake service avoids a real DB).
+	fake := &fakeNavService{status: navSampleStatus()}
+	installFakeNav(t, fake)
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"nav", "status", "--workspace", t.TempDir()}, &stdout, &stderr); code != 0 {
+		t.Fatalf("nav status via Run exit = %d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+	}
+	if fake.statusCalls != 1 {
+		t.Fatalf("statusCalls = %d", fake.statusCalls)
 	}
 }

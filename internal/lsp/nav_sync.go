@@ -1,630 +1,378 @@
 package lsp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/i18n"
 	"prereviewcal/internal/navsync"
 )
 
+// JSON-RPC methods of the stateless NAV Sync v2 protocol. Each request is
+// self-contained: no plan or backup is kept between calls.
 const (
-	RequestNavSyncStatus    = "prereviewcal/navSync/status"
-	RequestNavSyncList      = "prereviewcal/navSync/list"
-	RequestNavSyncDiff      = "prereviewcal/navSync/diff"
-	RequestNavSyncPlan      = "prereviewcal/navSync/plan"
-	RequestNavSyncApply     = "prereviewcal/navSync/apply"
-	RequestNavSyncOperation = "prereviewcal/navSync/operation"
-	RequestNavSyncHistory   = "prereviewcal/navSync/history"
-	RequestNavSyncBaseRefs  = "prereviewcal/navSync/baseRefs"
+	RequestNavSyncStatus   = "prereviewcal/navSyncStatus"
+	RequestNavSyncBaseRefs = "prereviewcal/navSyncBaseRefs"
+	RequestNavSyncSummary  = "prereviewcal/navSyncSummary"
+	RequestNavSyncList     = "prereviewcal/navSyncList"
+	RequestNavSyncRun      = "prereviewcal/navSyncRun"
+	RequestNavSyncDiff     = "prereviewcal/navSyncDiff"
 )
 
-type navSyncParams struct {
-	WorkspaceURI string            `json:"workspaceUri"`
-	Request      *navsync.Request  `json:"request,omitempty"`
-	Key          *finsql.ObjectKey `json:"key,omitempty"`
-	PlanID       string            `json:"planId,omitempty"`
-	BaseRef      string            `json:"baseRef,omitempty"`
-	AutoBase     bool              `json:"autoBase,omitempty"`
-	Limit        int               `json:"limit,omitempty"`
-	DirtyURIs    []string          `json:"dirtyUris,omitempty"`
+// NavSyncStatusParams are the parameters of RequestNavSyncStatus.
+type NavSyncStatusParams struct {
+	WorkspaceURI string `json:"workspaceUri,omitempty"`
+	BaseRef      string `json:"baseRef,omitempty"`
+	AutoBase     bool   `json:"autoBase,omitempty"`
 }
 
+// NavSyncBaseRefsParams are the parameters of RequestNavSyncBaseRefs.
+type NavSyncBaseRefsParams struct {
+	WorkspaceURI string `json:"workspaceUri,omitempty"`
+}
+
+// NavSyncListParams are the parameters of RequestNavSyncList.
+type NavSyncListParams struct {
+	WorkspaceURI string             `json:"workspaceUri,omitempty"`
+	Mode         string             `json:"mode"`
+	BaseRef      string             `json:"baseRef,omitempty"`
+	AutoBase     bool               `json:"autoBase,omitempty"`
+	Keys         []finsql.ObjectKey `json:"keys,omitempty"`
+}
+
+// NavSyncRunParams are the parameters of RequestNavSyncRun.
+type NavSyncRunParams struct {
+	WorkspaceURI string             `json:"workspaceUri,omitempty"`
+	Mode         string             `json:"mode"`
+	BaseRef      string             `json:"baseRef,omitempty"`
+	AutoBase     bool               `json:"autoBase,omitempty"`
+	Keys         []finsql.ObjectKey `json:"keys,omitempty"`
+	All          bool               `json:"all,omitempty"`
+	Modified     *bool              `json:"modified,omitempty"`
+	Compile      *bool              `json:"compile,omitempty"`
+}
+
+// NavSyncDiffParams are the parameters of RequestNavSyncDiff.
+type NavSyncDiffParams struct {
+	WorkspaceURI string           `json:"workspaceUri,omitempty"`
+	Key          finsql.ObjectKey `json:"key"`
+	BaseRef      string           `json:"baseRef,omitempty"`
+	AutoBase     bool             `json:"autoBase,omitempty"`
+}
+
+// navSyncService is the part of navsync.Service used by the LSP handlers.
 type navSyncService interface {
-	StatusWith(context.Context, navsync.Base) (navsync.Status, error)
-	List(context.Context, navsync.Request) (navsync.Plan, error)
-	DiffObjectWith(context.Context, finsql.ObjectKey, navsync.Base) (navsync.Diff, error)
-	Plan(context.Context, navsync.Request) (navsync.Plan, error)
-	Apply(context.Context, string) (navsync.Result, error)
-	Operation(string) (navsync.Result, error)
-	History(int) ([]navsync.Result, error)
+	Status(ctx context.Context, base navsync.Base) (navsync.Status, error)
+	List(ctx context.Context, req navsync.ListRequest) (navsync.ListResult, error)
+	Summary(ctx context.Context, base navsync.Base) (navsync.SummaryResult, error)
+	DiffObject(ctx context.Context, key finsql.ObjectKey, base navsync.Base) (navsync.Diff, error)
+	Run(ctx context.Context, req navsync.RunRequest) (navsync.RunResult, error)
 }
 
-type navSyncServiceFactory func(navsync.Options) (navSyncService, error)
+// navSyncServiceFactory builds the service of one request. Server.navSyncFactory
+// overrides it in tests; nil selects navsync.New.
+type navSyncServiceFactory func(opts navsync.Options) (navSyncService, error)
 
-// NavSyncController exposes the editor-independent NAV Sync service over
-// JSON-RPC. Every request resolves its workspace root from workspaceUri and
-// never depends on an open document.
-type NavSyncController struct {
-	srv         *Server
-	factory     navSyncServiceFactory
-	mu          sync.Mutex
-	progressSeq int
-}
-
-func NewNavSyncController(srv *Server) *NavSyncController {
-	return &NavSyncController{
-		srv: srv,
-		factory: func(opts navsync.Options) (navSyncService, error) {
-			return navsync.New(opts)
-		},
-	}
-}
+var errNavSyncUnsavedDocument = errors.New("document has unsaved changes")
 
 func (s *Server) registerNavSync() {
-	s.HandleRequest(RequestNavSyncStatus, s.navSync.handleStatus)
-	s.HandleRequest(RequestNavSyncList, s.navSync.handleList)
-	s.HandleRequest(RequestNavSyncDiff, s.navSync.handleDiff)
-	s.HandleRequest(RequestNavSyncPlan, s.navSync.handlePlan)
-	s.HandleRequest(RequestNavSyncApply, s.navSync.handleApply)
-	s.HandleRequest(RequestNavSyncOperation, s.navSync.handleOperation)
-	s.HandleRequest(RequestNavSyncHistory, s.navSync.handleHistory)
-	s.HandleRequest(RequestNavSyncBaseRefs, s.navSync.handleBaseRefs)
+	s.HandleRequest(RequestNavSyncStatus, s.handleNavSyncStatus)
+	s.HandleRequest(RequestNavSyncBaseRefs, s.handleNavSyncBaseRefs)
+	s.HandleRequest(RequestNavSyncSummary, s.handleNavSyncSummary)
+	s.HandleRequest(RequestNavSyncList, s.handleNavSyncList)
+	s.HandleRequest(RequestNavSyncRun, s.handleNavSyncRun)
+	s.HandleRequest(RequestNavSyncDiff, s.handleNavSyncDiff)
 }
 
-type navSyncContext struct {
-	root   string
-	cfg    *config.Config
-	lang   string
-	params navSyncParams
-}
-
-func navSyncError(lang, code string) *ResponseError {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	return &ResponseError{
-		Code:    CodeInvalidParams,
-		Message: i18n.NavSyncMessage(lang, code),
-		Data:    map[string]string{"code": code},
+func (s *Server) handleNavSyncStatus(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncStatusParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
+		return nil, err
 	}
-}
-
-func navSyncFail(ctx context.Context, err error, lang string) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, context.Canceled) {
-		return err
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		if ctx != nil && ctx.Err() != nil {
-			return err
-		}
-		// An inner timeout without request cancellation is a localized
-		// service error, not a raw internal error.
-		return navSyncError(lang, i18n.NavSyncCodeUnknown)
-	}
-	code := i18n.NavSyncCodeUnknown
-	var ne *navsync.Error
-	if errors.As(err, &ne) {
-		code = ne.Code
-	}
-	return navSyncError(lang, code)
-}
-
-func navSyncLocalPath(uri string) (string, bool) {
-	raw := strings.TrimSpace(uri)
-	if raw == "" {
-		return "", false
-	}
-	if len(raw) >= 5 && strings.EqualFold(raw[:5], "file:") {
-		p, ok := FileURIToPath(raw)
-		if !ok {
-			return "", false
-		}
-		raw = p
-	}
-	if !filepath.IsAbs(raw) {
-		return "", false
-	}
-	abs, err := filepath.Abs(raw)
-	if err != nil {
-		return "", false
-	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		return "", false
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", false
-	}
-	return filepath.Clean(resolved), true
-}
-
-func (s *Server) navSyncAllowedRoots() []string {
-	s.mu.Lock()
-	roots := append([]string(nil), s.workspaceFolders...)
-	if s.workspaceRoot != "" {
-		roots = append(roots, s.workspaceRoot)
-	}
-	s.mu.Unlock()
-	seen := map[string]bool{}
-	out := make([]string, 0, len(roots))
-	for _, root := range roots {
-		if strings.TrimSpace(root) == "" {
-			continue
-		}
-		abs, err := filepath.Abs(root)
-		if err != nil {
-			continue
-		}
-		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-			abs = resolved
-		}
-		abs = filepath.Clean(abs)
-		key := normalizedPathKey(abs)
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, abs)
-	}
-	return out
-}
-
-func (c *NavSyncController) fallbackLanguage() string {
-	s := c.srv
-	s.mu.Lock()
-	roots := append([]string(nil), s.workspaceFolders...)
-	if s.workspaceRoot != "" {
-		roots = append(roots, s.workspaceRoot)
-	}
-	s.mu.Unlock()
-	for _, root := range roots {
-		// Only a root with an actual config file counts; a default config
-		// must not short-circuit the search on roots[0].
-		if loaded, err := s.ResolveConfig(root); err == nil && loaded.Config != nil && loaded.ConfigDir != "" {
-			return loaded.Config.LanguageValue()
-		}
-	}
-	return config.DefaultLanguage
-}
-
-func (c *NavSyncController) prepare(params json.RawMessage) (navSyncContext, error) {
-	fallback := c.fallbackLanguage()
-	var p navSyncParams
-	trimmed := strings.TrimSpace(string(params))
-	if trimmed != "" && trimmed != "null" {
-		if err := json.Unmarshal(params, &p); err != nil {
-			return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidRequest)
-		}
-	}
-	if strings.TrimSpace(p.WorkspaceURI) == "" {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidRequest)
-	}
-	target, ok := navSyncLocalPath(p.WorkspaceURI)
-	if !ok {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidRequest)
-	}
-	allowed := false
-	for _, root := range c.srv.navSyncAllowedRoots() {
-		if navSyncPathKey(root) == navSyncPathKey(target) {
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeAccessDenied)
-	}
-	root, err := gitdiff.RepoRoot(target)
-	if err != nil {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidGit)
-	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidGit)
-	}
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
-	}
-	root = filepath.Clean(root)
-	if navSyncPathKey(root) != navSyncPathKey(target) {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeAccessDenied)
-	}
-	loaded, err := c.srv.ResolveConfig(target)
-	if err != nil || (loaded.ConfigDir != "" && navSyncPathKey(loaded.ConfigDir) != navSyncPathKey(root)) {
-		return navSyncContext{}, navSyncError(fallback, i18n.NavSyncCodeInvalidConfig)
-	}
-	cfg := loaded.Config
-	if cfg == nil {
-		cfg = config.Default()
-	}
-	return navSyncContext{root: root, cfg: cfg, lang: cfg.LanguageValue(), params: p}, nil
-}
-
-func navSyncPathKey(p string) string {
-	if p == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		p = resolved
-	} else if os.IsNotExist(err) {
-		// New export targets may not exist yet. Resolve aliases in the
-		// existing parent so dirty buffers still match the destination.
-		if parent := filepath.Dir(p); parent != p {
-			p = filepath.Join(navSyncPathKey(parent), filepath.Base(p))
-		}
-	}
-	return normalizedPathKey(filepath.Clean(p))
-}
-
-func navSyncTextEqual(a, b string) bool {
-	norm := func(s string) string {
-		s = strings.TrimPrefix(s, "\uFEFF")
-		return strings.ReplaceAll(s, "\r\n", "\n")
-	}
-	return norm(a) == norm(b)
-}
-
-func (c *NavSyncController) makeGuard(dirtyURIs []string) func(string) error {
-	dirty := map[string]bool{}
-	for _, raw := range dirtyURIs {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		p := raw
-		if len(raw) >= 5 && strings.EqualFold(raw[:5], "file:") {
-			decoded, ok := FileURIToPath(raw)
-			if !ok {
-				continue
-			}
-			p = decoded
-		} else if strings.Contains(raw, "://") {
-			continue
-		}
-		if key := navSyncPathKey(p); key != "" {
-			dirty[key] = true
-		}
-	}
-	return func(path string) error {
-		key := navSyncPathKey(path)
-		if key == "" {
-			return errors.New("invalid path")
-		}
-		if dirty[key] {
-			return errors.New("dirty document")
-		}
-		for _, snap := range c.srv.Documents().snapshots() {
-			if snap.Path == "" || navSyncPathKey(snap.Path) != key {
-				continue
-			}
-			data, err := os.ReadFile(path)
-			if err != nil || !navSyncTextEqual(snap.Text, string(data)) {
-				return errors.New("unsaved document")
-			}
-		}
-		return nil
-	}
-}
-
-func (c *NavSyncController) nextProgressToken() string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.progressSeq++
-	return fmt.Sprintf("prereviewcal/navsync/%d", c.progressSeq)
-}
-
-func (c *NavSyncController) call(ctx context.Context, rc navSyncContext, title string, withProgress bool, applyID string, fn func(navSyncService) (any, error)) (any, error) {
-	var progress *Progress
-	if withProgress {
-		progress = c.srv.BeginProgress(c.nextProgressToken(), title, filepath.Base(rc.root))
-	}
-	endMsg := ""
-	defer func() {
-		if progress == nil {
-			return
-		}
-		if ctx.Err() != nil {
-			endMsg = "cancelled"
-		} else if endMsg == "" {
-			endMsg = "failed"
-		}
-		progress.End(endMsg)
-	}()
-	opts := navsync.Options{
-		Workspace: rc.root,
-		Config:    rc.cfg,
-		Owner:     "vscode",
-		Access:    navsync.Full,
-		Guard:     c.makeGuard(rc.params.DirtyURIs),
-		Progress: func(done, total int, key finsql.ObjectKey, step string) {
-			if progress == nil {
-				return
-			}
-			pct := 0
-			if total > 0 {
-				pct = done * 100 / total
-				if pct < 0 {
-					pct = 0
-				}
-				if pct > 100 {
-					pct = 100
-				}
-			}
-			progress.Report(fmt.Sprintf("%s %s %d", step, key.Type, key.ID), &pct)
-		},
-	}
-	if applyID != "" {
-		id := applyID
-		opts.Authorize = func(plan navsync.Plan) bool { return plan.PlanID == id }
-	}
-	svc, err := c.factory(opts)
-	if err != nil {
-		return nil, navSyncFail(ctx, err, rc.lang)
-	}
-	result, err := fn(svc)
-	if err != nil {
-		return nil, navSyncFail(ctx, err, rc.lang)
-	}
-	endMsg = "done"
-	return result, nil
-}
-
-// navSyncValidPlanID reports whether s has the persisted plan id shape:
-// 32 lowercase hex characters.
-func navSyncValidPlanID(s string) bool {
-	if len(s) != 32 {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func navSyncValidKey(k finsql.ObjectKey) bool {
-	t, ok := finsql.NAVIntFromObjectType(k.Type)
-	if !ok || k.ID <= 0 {
-		return false
-	}
-	name, ok := finsql.ObjectTypeFromNAVInt(t)
-	return ok && name == k.Type
-}
-
-// navSyncBase merges the top-level baseRef and autoBase fields with the ones of
-// a request. An explicit ref in the request wins over the top-level one. autoBase
-// ignores navSync.baseRef, so combining it with any explicit ref is rejected.
-func navSyncBase(rc navSyncContext, req *navsync.Request) (navsync.Base, error) {
-	b := navsync.Base{Ref: rc.params.BaseRef, Auto: rc.params.AutoBase}
-	if req != nil {
-		if req.BaseRef != "" {
-			b.Ref = req.BaseRef
-		}
-		b.Auto = b.Auto || req.AutoBase
-	}
-	if b.Auto && b.Ref != "" {
-		return navsync.Base{}, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
-	}
-	return b, nil
-}
-
-func (c *NavSyncController) handleStatus(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
+	_, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
 	if err != nil {
 		return nil, err
 	}
-	base, err := navSyncBase(rc, nil)
+	res, err := svc.Status(ctx, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
 	if err != nil {
-		return nil, err
+		return nil, navSyncResponseError(err)
 	}
-	return c.call(ctx, rc, "", false, "", func(svc navSyncService) (any, error) {
-		return svc.StatusWith(ctx, base)
-	})
+	return res, nil
 }
 
-// handleBaseRefs lists the selectable bases from Git refs alone. It must not
-// open the NAV database or create the NAV Sync store, so it bypasses c.call.
-func (c *NavSyncController) handleBaseRefs(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
+// handleNavSyncBaseRefs reads the branch catalog directly, so it works even
+// when finsql or the NAV database is not configured or reachable.
+func (s *Server) handleNavSyncBaseRefs(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncBaseRefsParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
+		return nil, err
+	}
+	root, cfg, err := s.navSyncWorkspace(p.WorkspaceURI)
 	if err != nil {
 		return nil, err
 	}
-	refs, err := navsync.ListBaseRefs(ctx, rc.root, strings.TrimSpace(rc.cfg.NavSync.BaseRef))
+	refs, err := navsync.ListBaseRefs(ctx, root, cfg.NavSync.EffectiveBaseRef())
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, navSyncResponseError(err)
 		}
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidGit)
+		return nil, navSyncFail(cfg.LanguageValue(), i18n.NavSyncCodeInvalidGit)
 	}
 	return refs, nil
 }
 
-func (c *NavSyncController) requestParams(rc navSyncContext) (navsync.Request, error) {
-	if rc.params.Request == nil {
-		return navsync.Request{}, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
+func (s *Server) handleNavSyncSummary(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncStatusParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
+		return nil, err
 	}
-	req := *rc.params.Request
-	b, err := navSyncBase(rc, &req)
+	_, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
 	if err != nil {
-		return navsync.Request{}, err
+		return nil, err
 	}
-	req.BaseRef, req.AutoBase = b.Ref, b.Auto
-	return req, nil
+	res, err := svc.Summary(ctx, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
+	if err != nil {
+		return nil, navSyncResponseError(err)
+	}
+	return res, nil
 }
 
-func (c *NavSyncController) handleList(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
+func (s *Server) handleNavSyncList(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncListParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
+		return nil, err
+	}
+	_, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
 	if err != nil {
 		return nil, err
 	}
-	req, err := c.requestParams(rc)
-	if err != nil {
-		return nil, err
-	}
-	return c.call(ctx, rc, "NAV Sync: list", true, "", func(svc navSyncService) (any, error) {
-		return svc.List(ctx, req)
+	res, err := svc.List(ctx, navsync.ListRequest{
+		Mode: p.Mode,
+		Base: navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase},
+		Keys: p.Keys,
 	})
+	if err != nil {
+		return nil, navSyncResponseError(err)
+	}
+	return res, nil
 }
 
-func (c *NavSyncController) handlePlan(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
-	if err != nil {
+func (s *Server) handleNavSyncRun(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncRunParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
 		return nil, err
 	}
-	req, err := c.requestParams(rc)
-	if err != nil {
-		return nil, err
-	}
-	return c.call(ctx, rc, "NAV Sync: plan", true, "", func(svc navSyncService) (any, error) {
-		return svc.Plan(ctx, req)
-	})
-}
-
-func (c *NavSyncController) handleDiff(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
-	if err != nil {
-		return nil, err
-	}
-	if rc.params.Key == nil || !navSyncValidKey(*rc.params.Key) {
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
-	}
-	key := *rc.params.Key
-	base, err := navSyncBase(rc, nil)
-	if err != nil {
-		return nil, err
-	}
-	return c.call(ctx, rc, "NAV Sync: diff", true, "", func(svc navSyncService) (any, error) {
-		return svc.DiffObjectWith(ctx, key, base)
-	})
-}
-
-func (c *NavSyncController) handleApply(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
-	if err != nil {
-		return nil, err
-	}
-	planID := strings.TrimSpace(rc.params.PlanID)
-	if planID == "" {
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
-	}
-	if !navSyncValidPlanID(planID) {
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeNotFound)
-	}
-	return c.call(ctx, rc, "NAV Sync: apply", true, planID, func(svc navSyncService) (any, error) {
-		res, err := svc.Apply(ctx, planID)
-		if err != nil {
-			return nil, err
+	progress := s.BeginProgress(s.finsql.nextProgressToken(), "PreReviewCAL: NAV Sync "+p.Mode, "")
+	defer progress.End("")
+	root, svc, err := s.navSyncFor(p.WorkspaceURI, func(done, total int, key finsql.ObjectKey, step string) {
+		pct := 0
+		if total > 0 {
+			pct = done * 100 / total
 		}
-		c.afterApply(rc, res)
-		return res, nil
+		progress.Report(fmt.Sprintf("%s %s %d", step, key.Type, key.ID), &pct)
 	})
-}
-
-func (c *NavSyncController) handleOperation(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
 	if err != nil {
 		return nil, err
 	}
-	planID := strings.TrimSpace(rc.params.PlanID)
-	if planID == "" {
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
-	}
-	return c.call(ctx, rc, "", false, "", func(svc navSyncService) (any, error) {
-		return svc.Operation(planID)
+	res, err := svc.Run(ctx, navsync.RunRequest{
+		Mode:     p.Mode,
+		Base:     navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase},
+		Keys:     p.Keys,
+		All:      p.All,
+		Modified: p.Modified,
+		Compile:  p.Compile,
 	})
+	if err != nil {
+		return nil, navSyncResponseError(err)
+	}
+	s.applyNavSyncRunEffects(root, res)
+	return res, nil
 }
 
-func (c *NavSyncController) handleHistory(ctx context.Context, params json.RawMessage) (any, error) {
-	rc, err := c.prepare(params)
+func (s *Server) handleNavSyncDiff(ctx context.Context, params json.RawMessage) (any, error) {
+	var p NavSyncDiffParams
+	if err := decodeNavSyncParams(params, &p); err != nil {
+		return nil, err
+	}
+	_, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
 	if err != nil {
 		return nil, err
 	}
-	if rc.params.Limit < 0 {
-		return nil, navSyncError(rc.lang, i18n.NavSyncCodeInvalidRequest)
+	res, err := svc.DiffObject(ctx, p.Key, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
+	if err != nil {
+		return nil, navSyncResponseError(err)
 	}
-	return c.call(ctx, rc, "", false, "", func(svc navSyncService) (any, error) {
-		return svc.History(rc.params.Limit)
-	})
+	return res, nil
 }
 
-func navSyncStepMatches(root string, step navsync.Step, snap DocumentSnapshot) bool {
-	// Git can report the long workspace path while the editor uses an 8.3
-	// alias. Check containment and equality in the same canonical form.
-	docPath := navSyncPathKey(snap.Path)
-	if !pathWithinDir(navSyncPathKey(root), docPath) {
-		return false
-	}
-	if step.Path != "" {
-		return navSyncPathKey(filepath.Join(root, filepath.FromSlash(step.Path))) == docPath
-	}
-	if navSyncValidKey(step.Key) && snap.Text != "" {
-		if objType, objID, ok := parseFinsqlHeader(snap.Text); ok {
-			if key, ok := canonicalNavObjectKey(objType, objID); ok && key == step.Key {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (c *NavSyncController) afterApply(rc navSyncContext, res navsync.Result) {
-	snaps := c.srv.Documents().snapshots()
-	if c.srv.navStatus != nil {
-		// Always invalidate the DB status cache, even with no open
-		// documents, so a reopen within the TTL cannot serve stale
-		// pre-apply metadata.
-		c.srv.navStatus.ResetAndRefresh(snaps)
-	}
-	if c.srv.finsql == nil {
-		return
-	}
-	if len(snaps) == 0 {
-		return
-	}
-	enc := c.srv.PositionEncoding()
-	pending := map[string][]LSPDiagnostic{}
-	touched := map[string]bool{}
+// applyNavSyncRunEffects refreshes finsql diagnostics of the open documents a
+// run touched. An empty set clears stale finsql diagnostics. The NAV status
+// bar is refreshed after any successful step.
+func (s *Server) applyNavSyncRunEffects(root string, res navsync.RunResult) {
+	enc := s.PositionEncoding()
 	for _, step := range res.Steps {
-		if step.Action == "export" {
+		if step.Path == "" {
 			continue
 		}
-		for _, snap := range snaps {
-			if !navSyncStepMatches(rc.root, step, snap) {
-				continue
-			}
-			key := CanonicalURI(snap.URI)
-			touched[key] = true
-			if _, ok := pending[key]; !ok {
-				pending[key] = []LSPDiagnostic{}
-			}
-			// Restore diagnostics belong to the base text, not to the open
-			// worktree buffer; keep them in the operation report only.
-			if step.Action == "restore" {
-				continue
-			}
-			pending[key] = append(pending[key], convertFinsqlDiagnostics(snap, enc, step.Diagnostics)...)
-		}
-	}
-	for key := range touched {
-		snap, ok := c.srv.Documents().Get(key)
+		uri := PathToFileURI(filepath.Join(root, filepath.FromSlash(step.Path)))
+		snap, ok := s.documents.Get(uri)
 		if !ok {
 			continue
 		}
-		c.srv.finsql.PublishDiagnostics(snap.URI, pending[key])
+		s.finsql.PublishDiagnostics(snap.URI, convertFinsqlDiagnostics(snap, enc, step.Diagnostics))
 	}
+	if res.Succeeded > 0 && s.navStatus != nil {
+		s.navStatus.ResetAndRefresh(s.documents.snapshots())
+	}
+}
+
+// navSyncGuard reports errNavSyncUnsavedDocument when the editor holds unsaved
+// changes for absPath. The match compares canonical paths, so case and symlink
+// differences between the editor path and the Git root do not hide a buffer.
+func (s *Server) navSyncGuard() func(absPath string) error {
+	return func(absPath string) error {
+		for _, snap := range s.documents.snapshots() {
+			if snap.Text == snap.savedText || snap.Path == "" {
+				continue
+			}
+			if navSyncCanonicalPath(snap.Path) == navSyncCanonicalPath(absPath) {
+				return errNavSyncUnsavedDocument
+			}
+		}
+		return nil
+	}
+}
+
+func navSyncCanonicalPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	return normalizedPathKey(p)
+}
+
+// navSyncFor resolves the workspace, loads its configuration and builds the
+// NAV Sync service for one request. It returns the workspace root too.
+func (s *Server) navSyncFor(workspaceURI string, progress func(done, total int, key finsql.ObjectKey, step string)) (string, navSyncService, error) {
+	root, cfg, err := s.navSyncWorkspace(workspaceURI)
+	if err != nil {
+		return "", nil, err
+	}
+	factory := s.navSyncFactory
+	if factory == nil {
+		factory = defaultNavSyncService
+	}
+	svc, err := factory(navsync.Options{Workspace: root, Config: cfg, Progress: progress, Guard: s.navSyncGuard()})
+	if err != nil {
+		return "", nil, navSyncResponseError(err)
+	}
+	return root, svc, nil
+}
+
+func defaultNavSyncService(opts navsync.Options) (navSyncService, error) {
+	svc, err := navsync.New(opts)
+	if err != nil {
+		return nil, err
+	}
+	return svc, nil
+}
+
+// navSyncWorkspace resolves the workspace root and loads its configuration.
+func (s *Server) navSyncWorkspace(workspaceURI string) (string, *config.Config, error) {
+	root, err := s.navSyncRoot(workspaceURI)
+	if err != nil {
+		return "", nil, err
+	}
+	loaded, err := s.ResolveConfig(root)
+	if err != nil {
+		s.log.Debug("lsp navSync config load failed", "root", root, "err", err)
+		return "", nil, navSyncFail(i18n.DefaultLang, i18n.NavSyncCodeInvalidConfig)
+	}
+	return root, loaded.Config, nil
+}
+
+// navSyncRoot maps workspaceUri to a registered workspace folder. An empty URI
+// selects the primary folder. When no folders are configured, any file URI is
+// accepted.
+func (s *Server) navSyncRoot(workspaceURI string) (string, error) {
+	s.mu.Lock()
+	primary := s.workspaceRoot
+	folders := append([]string(nil), s.workspaceFolders...)
+	s.mu.Unlock()
+
+	uri := strings.TrimSpace(workspaceURI)
+	if uri == "" {
+		if primary == "" && len(folders) > 0 {
+			primary = folders[0]
+		}
+		if primary == "" {
+			return "", navSyncFail(i18n.DefaultLang, i18n.NavSyncCodeInvalidRequest)
+		}
+		return primary, nil
+	}
+	p, ok := FileURIToPath(uri)
+	if !ok {
+		return "", navSyncFail(i18n.DefaultLang, i18n.NavSyncCodeInvalidRequest)
+	}
+	if len(folders) == 0 {
+		return p, nil
+	}
+	for _, folder := range folders {
+		if normalizedPathKey(folder) == normalizedPathKey(p) {
+			return folder, nil
+		}
+	}
+	return "", navSyncFail(i18n.DefaultLang, i18n.NavSyncCodeInvalidRequest)
+}
+
+// decodeNavSyncParams decodes strictly. Empty and null params leave dst at its
+// zero value.
+func decodeNavSyncParams(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return &ResponseError{Code: CodeInvalidParams, Message: "invalid navSync params: " + err.Error()}
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return &ResponseError{Code: CodeInvalidParams, Message: "invalid navSync params: unexpected data after object"}
+	}
+	return nil
+}
+
+func navSyncFail(lang, code string) error {
+	return navSyncResponseError(&navsync.Error{Code: code, Message: i18n.NavSyncMessage(lang, code)})
+}
+
+// navSyncResponseError maps NAV Sync errors to JSON-RPC errors. The stable
+// NAV Sync code is kept in Data["code"]. Other errors pass through unchanged.
+func navSyncResponseError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &ResponseError{Code: CodeRequestCancelled, Message: "request cancelled"}
+	}
+	var navErr *navsync.Error
+	if !errors.As(err, &navErr) {
+		return err
+	}
+	code := CodeInternalError
+	switch navErr.Code {
+	case i18n.NavSyncCodeInvalidRequest:
+		code = CodeInvalidParams
+	case i18n.NavSyncCodeCancelled:
+		code = CodeRequestCancelled
+	}
+	return &ResponseError{Code: code, Message: navErr.Message, Data: map[string]string{"code": navErr.Code}}
 }
