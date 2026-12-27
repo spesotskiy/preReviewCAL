@@ -290,7 +290,7 @@ func (s *Server) navSyncWorkspace(workspaceURI string) (string, *config.Config, 
 	if err != nil {
 		return "", nil, err
 	}
-	loaded, err := s.ResolveConfig(root)
+	loaded, err := s.resolveNavConfig(root)
 	if err != nil {
 		s.log.Debug("lsp navSync config load failed", "root", root, "err", err)
 		return "", nil, navSyncFail(i18n.DefaultLang, i18n.NavSyncCodeInvalidConfig)

@@ -5,7 +5,7 @@
 ## Что нужно заранее
 
 1. Бинарник `prereviewcal` (или `prereviewcal.exe`) доступен в `PATH`. Иначе укажите полный путь к нему в поле `command`.
-2. В `.prereviewcal.json` проекта настроена секция `finsql`, например:
+2. В репозитории с объектами NAV добавьте `.prereviewcal.local.json` в `.gitignore`. Рядом с проектным `.prereviewcal.json` создайте `.prereviewcal.local.json` по [шаблону](../.prereviewcal.local.example.json). Перенесите туда всю секцию `finsql` и, если используется, `navSync.databaseAlias`. Пример личного файла для Windows-аутентификации приведён ниже.
 
    ```json
    {
@@ -25,7 +25,7 @@
    }
    ```
 
-   Путь к `finsql.exe` можно переопределить переменной окружения `PREREVIEWCAL_FINSQL`. Пароль SQL-пользователя (`ntauthentication: false`) читается только из переменной `PREREVIEWCAL_FINSQL_PASSWORD`. **Не записывайте пароль в `tasks.json` и в `.prereviewcal.json`.**
+   Путь к `finsql.exe` можно переопределить переменной окружения `PREREVIEWCAL_FINSQL`. Параметры `servername` и `database` обязательны даже при явном выборе программы. Пароль SQL-пользователя (`ntauthentication: false`) читается только из переменной `PREREVIEWCAL_FINSQL_PASSWORD`. **Не записывайте пароль в файлы конфигурации или задач.**
 
 ## Команды CLI
 

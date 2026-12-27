@@ -227,6 +227,9 @@ test("handles offline, unconfigured, invalid git and unexpected errors without t
     assert.equal(root[1].kind, "info", code);
     assert.match(root[1].label, pattern, code);
     assert.match(root[1].description, new RegExp(code), code);
+    if (code === "INVALID_CONFIG") {
+      assert.match(root[1].description, /\.prereviewcal\.local\.json/);
+    }
     assert.equal(root[1].command, undefined, code);
   }
 
@@ -242,6 +245,17 @@ test("handles offline, unconfigured, invalid git and unexpected errors without t
   assert.equal(missingRoot[0].description, "No workspace folder");
   assert.equal(missingRoot[1].kind, "info");
   assert.match(missingRoot[1].label, /Open a workspace folder/);
+});
+
+test("refresh drops the unconfigured state after the first local setup", async () => {
+  const { provider } = createView((method, params, count) => {
+    if (count === 1) throw Object.assign(new Error("missing"), { data: { code: "INVALID_CONFIG" } });
+    return summary();
+  });
+  assert.equal((await provider.getChildren())[1].errorCode, "INVALID_CONFIG");
+  provider.refresh();
+  assert.equal((await provider.getChildren())[0].description, "DB: CRONUS");
+  provider.dispose();
 });
 
 test("caches summary until refresh and emits tree data changes", async () => {

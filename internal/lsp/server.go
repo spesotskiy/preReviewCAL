@@ -86,19 +86,14 @@ type Server struct {
 	workspaces       map[string]*workspaceEntry
 	folderRoots      map[string]string
 	overlayStores    map[string]*workspace.Store
-	initShowFormat   *bool
-	initFixScope     *string
+	clientSettings   clientSettings
 	workDoneProgress bool
 	stopped          bool
-	analyzeHook        func(context.Context, DocumentSnapshot) error
+	analyzeHook      func(context.Context, DocumentSnapshot) error
 	onTier1Complete  func(DocumentSnapshot)
 	workspaceStore   *workspace.Store
 	workspaceConfig  *workspaceSettings
 	explicitStore    bool
-
-	// initFormatGroupThreshold is the initializationOptions override of
-	// formatGroupThreshold; nil when the client did not send one.
-	initFormatGroupThreshold *int
 }
 
 // NewServer returns a server that writes protocol messages to stdout and
@@ -122,7 +117,6 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		workspaces:     make(map[string]*workspaceEntry),
 		folderRoots:    make(map[string]string),
 		overlayStores:  make(map[string]*workspace.Store),
-		configLoader:   LoadConfigFile,
 	}
 	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
 	s.navStatus = NewNavStatusController(s)
@@ -384,13 +378,13 @@ func (s *Server) initialize(msg incomingMessage) {
 		}
 	}
 	if showFormat != nil {
-		s.initShowFormat = showFormat
+		s.clientSettings.showFormat = showFormat
 	}
 	if fixScope != nil {
-		s.initFixScope = fixScope
+		s.clientSettings.fixScope = fixScope
 	}
 	if formatGroupThreshold != nil {
-		s.initFormatGroupThreshold = formatGroupThreshold
+		s.clientSettings.formatGroupThreshold = formatGroupThreshold
 	}
 	s.workDoneProgress = workDoneProgress
 	explicit := s.explicitStore

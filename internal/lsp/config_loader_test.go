@@ -127,6 +127,16 @@ func TestLoadConfigFileDefaultsWhenMissing(t *testing.T) {
 }
 
 func TestLoadConfigFileErrors(t *testing.T) {
+	t.Run("invalid local settings preserve project rules and disable NAV", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+		writeTestFile(t, filepath.Join(root, config.LocalFileName), `{"finsql":{"database":"private","compileOnSave":true},"lsp":{"fixScope":"bad"}}`)
+		loaded, err := LoadConfigFile(root, "")
+		if err != nil || loaded.localErr == nil || loaded.Config.IsRuleEnabled(config.RuleNoWith) ||
+			loaded.Config.Finsql.Database != "" || loaded.Config.Finsql.CompileOnSave {
+			t.Fatalf("invalid local settings changed project behavior: %+v, %v", loaded, err)
+		}
+	})
 	t.Run("invalid config json", func(t *testing.T) {
 		root := t.TempDir()
 		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{`)
@@ -232,6 +242,7 @@ func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
 	parent := t.TempDir()
 	str := filepath.Join(parent, "STR")
 	writeTestFile(t, filepath.Join(parent, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeTestFile(t, filepath.Join(parent, config.LocalFileName), `{"finsql":{"database":"parent"},"lsp":{"fixScope":"file"}}`)
 	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"language":"enu","symbolsDir":"Store"}`)
 	nestedDoc := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
 	writeTestFile(t, nestedDoc, "x")
@@ -242,6 +253,9 @@ func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
 	}
 	if loaded.ConfigDir != str {
 		t.Fatalf("ConfigDir = %q, want nested config dir %q", loaded.ConfigDir, str)
+	}
+	if loaded.Config.Finsql.Database != "" || loaded.LSP.EffectiveFixScope() != "diff" {
+		t.Fatal("nested project inherited parent developer settings")
 	}
 	if loaded.Config.LanguageValue() != config.LanguageENU {
 		t.Fatalf("language = %q, want enu", loaded.Config.LanguageValue())
@@ -258,6 +272,62 @@ func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
 	}
 	if loadedParent.ConfigDir != parent || loadedParent.Config.LanguageValue() != config.LanguageRUS {
 		t.Fatalf("parent doc config = dir %q lang %q, want root config", loadedParent.ConfigDir, loadedParent.Config.LanguageValue())
+	}
+	if loadedParent.Config.Finsql.Database != "parent" || loadedParent.LSP.EffectiveFixScope() != "file" {
+		t.Fatal("missing developer settings for parent project")
+	}
+}
+
+func TestLocalLSPTemplateOverridesProjectAndClient(t *testing.T) {
+	root := t.TempDir()
+	doc := filepath.Join(root, "obj.txt")
+	local := filepath.Join(root, config.LocalFileName)
+	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{
+		"lsp":{"hideGetInlayHints":true,"formatOnType":false,"formatGroupThreshold":8}
+	}`)
+	template, err := os.ReadFile(filepath.Join("..", "..", ".prereviewcal.local.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, local, string(template))
+	var srv *Server
+	c := startServer(t, func(s *Server) { srv = s })
+	initializeServer(t, c, []string{"utf-16"}, root, map[string]any{
+		"showFormatDiagnostics": true, "fixScope": "file", "formatGroupThreshold": 2,
+	})
+	resolve := func() config.LSPConfig {
+		t.Helper()
+		loaded, err := srv.ResolveConfig(doc)
+		if err != nil || loaded.localErr != nil || loaded.LSP != loaded.Config.LSP {
+			t.Fatalf("ResolveConfig = %+v, %v", loaded, err)
+		}
+		return loaded.LSP
+	}
+	defaults := config.DefaultLSP()
+	got := resolve()
+	if got.ShowFormatDiagnostics != defaults.ShowFormatDiagnostics || got.HideGetInlayHints != defaults.HideGetInlayHints ||
+		got.FixScope != defaults.EffectiveFixScope() || got.FormatOnType == nil || *got.FormatOnType != defaults.EffectiveFormatOnType() ||
+		got.FormatGroupThreshold == nil || *got.FormatGroupThreshold != defaults.EffectiveFormatGroupThreshold() {
+		t.Fatalf("template must explicitly restore all defaults, got %+v", got)
+	}
+
+	// Omitted fields inherit client and project values. Zero remains explicit.
+	writeTestFile(t, local, `{"lsp":{"formatGroupThreshold":0}}`)
+	got = resolve()
+	if !got.ShowFormatDiagnostics || !got.HideGetInlayHints || got.FixScope != "file" ||
+		got.EffectiveFormatOnType() || got.EffectiveFormatGroupThreshold() != 0 {
+		t.Fatalf("partial local override = %+v", got)
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolve().EffectiveFormatGroupThreshold(); got != 2 {
+		t.Fatalf("threshold after deleting local config = %d, want client value 2", got)
+	}
+	c.shutdown(2)
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
 	}
 }
 

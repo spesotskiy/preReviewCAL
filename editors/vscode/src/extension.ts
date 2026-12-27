@@ -46,6 +46,7 @@ import {
 } from "./onTypeCursor";
 import { createStartupSaveHandler } from "./startupSave";
 import { configName, loadNaming } from "./projectNaming";
+import { createLocalConfig, localConfigName, localConfigState } from "./localConfig";
 import { prepareServerOptions } from "./serverOptions";
 import { resolveWindowsServerCommand } from "./windowsServer";
 
@@ -301,8 +302,48 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: navSyncTreeDataProvider,
     showCollapseAll: true,
   });
+  const navWorkspacePath = () => currentNavSyncWorkspace
+    ? vscode.Uri.parse(currentNavSyncWorkspace).fsPath : undefined;
+  let localWatcher: vscode.FileSystemWatcher | undefined;
+  let watchedLocalFile: string | undefined;
+  let configCheck = 0;
+  const updateCreateButton = async () => {
+    const check = ++configCheck;
+    const state = await localConfigState(navWorkspacePath()).catch(() => undefined);
+    if (check !== configCheck || deactivating) return;
+    // The project can be above the open workspace, outside its glob watchers.
+    if (watchedLocalFile !== state?.target) {
+      localWatcher?.dispose();
+      watchedLocalFile = state?.target;
+      if (watchedLocalFile) {
+        localWatcher = vscode.workspace.createFileSystemWatcher(
+          new vscode.RelativePattern(path.dirname(watchedLocalFile), localConfigName),
+        );
+        const refresh = () => navSyncViewProvider.refresh();
+        localWatcher.onDidCreate(refresh);
+        localWatcher.onDidChange(refresh);
+        localWatcher.onDidDelete(refresh);
+      }
+    }
+    await vscode.commands.executeCommand("setContext", "prereviewcal.navSync.localConfigMissing", !!state?.missing);
+  };
+  void updateCreateButton();
   context.subscriptions.push(
     navSyncTreeView,
+    new vscode.Disposable(() => localWatcher?.dispose()),
+    navSyncViewProvider.onDidChangeTreeData(updateCreateButton),
+    navSyncTreeView.onDidChangeVisibility(({ visible }) => {
+      if (visible) void updateCreateButton();
+    }),
+    vscode.commands.registerCommand("prereviewcal.navSync.createLocalConfig", async () => {
+      try {
+        const target = await createLocalConfig(navWorkspacePath());
+        navSyncViewProvider.refresh();
+        if (target) await vscode.window.showTextDocument(vscode.Uri.file(target), { preview: false });
+      } catch (error) {
+        void vscode.window.showErrorMessage(`PreReviewCAL: ${localConfigName}: ${errorMessage(error)}`);
+      }
+    }),
     new vscode.Disposable(() => navSyncViewProvider.dispose()),
     vscode.commands.registerCommand("prereviewcal.navSync.importBranch", () =>
       navSyncController.importBranch()),
@@ -337,8 +378,10 @@ export function activate(context: vscode.ExtensionContext): void {
 
 function registerServer(context: vscode.ExtensionContext): void {
   const configs = vscode.workspace.createFileSystemWatcher("**/" + configName);
+  const refreshNavSync = () => navSyncView?.refresh();
   fileWatchers = [
     configs,
+    vscode.workspace.createFileSystemWatcher("**/" + localConfigName),
     vscode.workspace.createFileSystemWatcher("**/.prereviewcal/compile/*.json"),
   ];
 
@@ -352,6 +395,8 @@ function registerServer(context: vscode.ExtensionContext): void {
   };
   context.subscriptions.push(
     ...fileWatchers,
+    configs.onDidCreate(refreshNavSync),
+    configs.onDidDelete(refreshNavSync),
     configs.onDidCreate(refreshSources),
     configs.onDidChange(refreshSources),
     configs.onDidDelete(refreshSources),

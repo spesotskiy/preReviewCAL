@@ -147,23 +147,24 @@ func (s *Server) handleDidClose(_ context.Context, params json.RawMessage) error
 	return nil
 }
 
-// ResolveConfig loads the effective configuration for docPath, applying any
-// initializationOptions.showFormatDiagnostics override from initialize. Each
+// ResolveConfig applies project, client and local settings in that order. Each
 // document is resolved against its own (longest matching) workspace folder so
 // one root's config never leaks into another folder.
 func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	s.mu.Lock()
 	loader := s.configLoader
 	root := s.workspaceRoot
-	override := s.initShowFormat
-	fixScope := s.initFixScope
-	formatGroupThreshold := s.initFormatGroupThreshold
+	opts := s.clientSettings
 	s.mu.Unlock()
-	if loader == nil {
-		loader = LoadConfigFile
-	}
 	if docPath != "" {
 		root = s.workspaceFolderForPath(docPath)
+	}
+	if loader == nil {
+		loaded, err := opts.loadConfigFile(root, docPath)
+		if loaded.localErr != nil {
+			s.log.Debug("lsp local settings ignored", "err", loaded.localErr)
+		}
+		return loaded, err
 	}
 	loaded, err := loader(root, docPath)
 	if err != nil {
@@ -172,16 +173,7 @@ func (s *Server) ResolveConfig(docPath string) (LoadedConfig, error) {
 	if loaded.Config == nil {
 		loaded.Config = config.Default()
 	}
-	if override != nil {
-		loaded.LSP.ShowFormatDiagnostics = *override
-	}
-	if fixScope != nil {
-		loaded.LSP.FixScope = *fixScope
-	}
-	if formatGroupThreshold != nil {
-		v := *formatGroupThreshold
-		loaded.LSP.FormatGroupThreshold = &v
-	}
+	opts.apply(&loaded.LSP)
 	return loaded, nil
 }
 

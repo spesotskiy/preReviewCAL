@@ -1,0 +1,19 @@
+{
+  "finsql": {
+    "path": "",
+    "servername": "",
+    "database": "",
+    "ntauthentication": true,
+    "compileOnSave": false
+  },
+  "navSync": {
+    "databaseAlias": ""
+  },
+  "lsp": {
+    "showFormatDiagnostics": false,
+    "hideGetInlayHints": false,
+    "fixScope": "diff",
+    "formatOnType": true,
+    "formatGroupThreshold": 5
+  }
+}

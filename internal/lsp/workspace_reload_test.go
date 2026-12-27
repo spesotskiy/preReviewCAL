@@ -343,6 +343,14 @@ func TestConfigWatchRecomputesTier1ForAllOpenDocumentsOncePerBatch(t *testing.T)
 		}
 	}
 
+	localPath := filepath.Join(root, ".prereviewcal.local.json")
+	writeTestFile(t, localPath, `{"lsp":{"showFormatDiagnostics":true},"rules":{"CAL012":{"enabled":true}}}`)
+	notifyWatchedFile(t, c, localPath, FileChangeTypeCreated)
+	local := requestCollecting(t, c, 130, "workspace/symbol", WorkspaceSymbolParams{Query: "no-such-symbol"})
+	if len(local.publishes) != 2 || hasCode(local.latest[keyA].Diagnostics, "CAL012") {
+		t.Fatalf("local settings must trigger a reload and retain project rules: %+v", local.publishes)
+	}
+
 	// Irrelevant JSON files (not config and not finsql results) must be ignored.
 	notesPath := filepath.Join(root, "notes.json")
 	settingsPath := filepath.Join(root, ".vscode", "settings.json")

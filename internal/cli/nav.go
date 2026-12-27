@@ -206,7 +206,7 @@ func loadNavConfig(workspace, explicit string) (*config.Config, error) {
 	if path == "" {
 		return config.Default(), nil
 	}
-	return config.Load(path)
+	return config.LoadWithLocal(path)
 }
 
 func runNavCommand(args []string, stdout, stderr io.Writer) int {

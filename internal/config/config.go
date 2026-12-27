@@ -522,7 +522,7 @@ type Config struct {
 	Diff          DiffConfig            `json:"diff"`
 	Uniqueness    UniquenessConfig      `json:"uniqueness"`
 	Review        ReviewConfig          `json:"review"`
-	Finsql        FinsqlConfig          `json:"finsql"`
+	Finsql        FinsqlConfig          `json:"-"` // Local only.
 	LSP           LSPConfig             `json:"lsp"`
 	NavSync       NavSyncConfig         `json:"navSync"`
 	Rules         map[string]RuleConfig `json:"rules"`
@@ -612,7 +612,7 @@ func AllDisabled() *Config {
 	return cfg
 }
 
-// Load reads a JSON config file and merges it on top of Default().
+// Load reads only project settings. Analysis and GitLab review use this path.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -662,9 +662,8 @@ func Parse(data []byte) (*Config, error) {
 			FailOn               string `json:"failOn"`
 			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
-		Finsql  json.RawMessage          `json:"finsql"`
 		LSP     json.RawMessage          `json:"lsp"`
-		NavSync json.RawMessage          `json:"navSync"`
+		NavSync *NavSyncConfig           `json:"navSync"`
 		Rules   map[string]rawRuleConfig `json:"rules"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -806,13 +805,6 @@ func Parse(data []byte) (*Config, error) {
 			cfg.Review.WarnExitCode = *raw.Review.WarnExitCode
 		}
 	}
-	if trimmed := strings.TrimSpace(string(raw.Finsql)); trimmed != "" && trimmed != "null" {
-		fin, err := MergeFinsql(cfg.Finsql, raw.Finsql)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Finsql = fin
-	}
 	if trimmed := strings.TrimSpace(string(raw.LSP)); trimmed != "" && trimmed != "null" {
 		lspCfg, err := MergeLSP(cfg.LSP, raw.LSP)
 		if err != nil {
@@ -820,8 +812,8 @@ func Parse(data []byte) (*Config, error) {
 		}
 		cfg.LSP = lspCfg
 	}
-	if trimmed := strings.TrimSpace(string(raw.NavSync)); trimmed != "" && trimmed != "null" {
-		navSyncCfg, err := MergeNavSync(cfg.NavSync, raw.NavSync)
+	if raw.NavSync != nil {
+		navSyncCfg, err := raw.NavSync.normalized()
 		if err != nil {
 			return nil, err
 		}

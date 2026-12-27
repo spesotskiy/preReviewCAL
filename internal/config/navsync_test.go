@@ -88,7 +88,7 @@ func TestNavSyncParseRoundTripAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := NavSyncConfig{BaseRef: "origin/master", ExportDir: "src/objects", DatabaseAlias: "shared-dev_1"}
+	want := NavSyncConfig{BaseRef: "origin/master", ExportDir: "src/objects"}
 	if cfg.NavSync != want {
 		t.Fatalf("Parse NavSync = %+v, want %+v", cfg.NavSync, want)
 	}
@@ -163,8 +163,7 @@ func TestNavSyncPartialSectionsMergeOnDefaults(t *testing.T) {
 	}{
 		{"only baseRef", `{"navSync":{"baseRef":"develop"}}`,
 			NavSyncConfig{BaseRef: "develop", ExportDir: ".", DatabaseAlias: ""}},
-		{"only alias", `{"navSync":{"databaseAlias":"prod"}}`,
-			NavSyncConfig{BaseRef: "", ExportDir: ".", DatabaseAlias: "prod"}},
+		{"project alias ignored", `{"navSync":{"databaseAlias":"prod"}}`, DefaultNavSync()},
 		{"windows separators normalized", `{"navSync":{"exportDir":"src\\objects"}}`,
 			NavSyncConfig{BaseRef: "", ExportDir: "src/objects", DatabaseAlias: ""}},
 		{"dot segments cleaned", `{"navSync":{"exportDir":"./a/./b/"}}`,
@@ -225,12 +224,16 @@ func TestNavSyncInvalidValuesRejected(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Parse(navSyncJSON(t, tc.nav))
-			if err == nil {
-				t.Fatalf("Parse(%v) succeeded with cfg %+v, want error", tc.nav, cfg)
+			raw := navSyncJSON(t, tc.nav)
+			if _, localOnly := tc.nav["databaseAlias"]; !localOnly {
+				if cfg, err := Parse(raw); cfg != nil || err == nil || !strings.Contains(err.Error(), tc.errHas) {
+					t.Fatalf("expected project validation error for %s, got %v", tc.errHas, err)
+				}
 			}
-			if cfg != nil {
-				t.Errorf("Parse returned non-nil cfg %+v alongside error", cfg)
+			cfg := Default()
+			err := cfg.applyLocal(raw)
+			if err == nil {
+				t.Fatalf("applyLocal(%v) succeeded with cfg %+v, want error", tc.nav, cfg)
 			}
 			if !strings.Contains(err.Error(), tc.errHas) {
 				t.Errorf("error %q does not mention %q", err, tc.errHas)

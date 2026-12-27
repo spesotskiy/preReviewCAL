@@ -827,6 +827,7 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "prereviewcal.navSync.exportModified": "PreReviewCAL: NAV: Export Modified Objects…",
     "prereviewcal.navSync.exportById": "PreReviewCAL: NAV: Export Object by Type + ID…",
     "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
+    "prereviewcal.navSync.createLocalConfig": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
     "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
     "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
     "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
@@ -875,6 +876,12 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
   assert.ok(pkg.activationEvents.includes("onView:prereviewcal.navSync"));
 
   const titleMenu = pkg.contributes.menus["view/title"];
+  const createConfig = "prereviewcal.navSync.createLocalConfig";
+  assert.equal(navSyncCommands.find(c => c.command === createConfig).icon, "$(new-file)");
+  const createButton = titleMenu.find(item => item.command === createConfig);
+  assert.equal(createButton.when, "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing");
+  assert.match(createButton.group, /^navigation/);
+  assert.equal(pkg.contributes.menus.commandPalette.find(item => item.command === createConfig).when, "false");
   for (const command of ["prereviewcal.navSync.selectBase", "prereviewcal.navSync.refresh"]) {
     const entry = titleMenu.find(item => item.command === command);
     assert.ok(entry, `missing view/title entry for ${command}`);

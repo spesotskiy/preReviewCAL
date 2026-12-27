@@ -23,6 +23,9 @@
 
 ## 2. Клиент, настройки, сборка и документация (`editors/zed/`)
 
+- [ ] (`t3/separate-personal-config`) Проверить приоритет каждого поля `lsp` из личного файла над `initializationOptions` и проектом. При удалении поля должно восстанавливаться наследование. Описать все пять значений шаблона.
+- [ ] (`t3/separate-personal-config`) Проверить возможность создания `.prereviewcal.local.json` из встроенного шаблона по аналогии с кнопкой в NAV Sync. Показывать действие только при отсутствии файла, существующий файл не перезаписывать.
+- [ ] (`t3/separate-personal-config`) Проверить уведомления об изменении `.prereviewcal.local.json` и обновление настроек LSP и подключения NAV. В README перенести пример `finsql` и `navSync.databaseAlias` в личный файл и указать правило для `.gitignore`.
 - [ ] (`e827018`, PR #87) Синхронизировать версию в `editors/zed/extension.toml` и `editors/zed/README.md` (сейчас `0.2.2` против `0.3.0` в VS Code) и перепроверить актуальность `editors/zed/README.md` относительно `editors/vscode/README.md`.
 - [ ] (`a656177`, PR #87) Проверить запуск `prereviewcal.exe` из `PATH` на Windows при устаревшем окружении (в VS Code добавлен `editors/vscode/src/windowsServer.ts`); при необходимости уточнить поведение `editors/zed/src/lib.rs` или инструкцию в `editors/zed/README.md`.
 - [ ] Отразить в `editors/zed/README.md` описание on-type форматирования (`textDocument/onTypeFormatting`, `lsp.formatOnType`) и проверить настройку `format_on_type` в Zed.

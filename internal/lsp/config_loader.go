@@ -59,6 +59,7 @@ type LoadedConfig struct {
 	Config    *config.Config
 	ConfigDir string
 	LSP       config.LSPConfig
+	localErr  error
 }
 
 // ConfigLoader loads the PreReviewCAL configuration for a document. workspaceRoot
@@ -66,20 +67,40 @@ type LoadedConfig struct {
 // docPath is the filesystem path of the document being analyzed.
 type ConfigLoader func(workspaceRoot, docPath string) (LoadedConfig, error)
 
-// LoadConfigFile is the default ConfigLoader. It searches for
-// .prereviewcal.json upward from workspaceRoot first and then upward from the
-// document's directory. Relative symbolsDir is resolved against the config
-// directory, matching the CLI.
+// Only explicitly supplied initialization options override project settings.
+type clientSettings struct {
+	showFormat           *bool
+	fixScope             *string
+	formatGroupThreshold *int
+}
+
+func (opts clientSettings) apply(cfg *config.LSPConfig) {
+	if opts.showFormat != nil {
+		cfg.ShowFormatDiagnostics = *opts.showFormat
+	}
+	if opts.fixScope != nil {
+		cfg.FixScope = *opts.fixScope
+	}
+	if opts.formatGroupThreshold != nil {
+		v := *opts.formatGroupThreshold
+		cfg.FormatGroupThreshold = &v
+	}
+}
+
+// LoadConfigFile resolves the project's settings and its optional local file.
+// Relative symbolsDir is resolved against the project directory, matching the CLI.
 func LoadConfigFile(workspaceRoot, docPath string) (LoadedConfig, error) {
+	return clientSettings{}.loadConfigFile(workspaceRoot, docPath)
+}
+
+func (opts clientSettings) loadConfigFile(workspaceRoot, docPath string) (LoadedConfig, error) {
 	configPath := findConfigFile(workspaceRoot, docPath)
 	if configPath == "" {
-		return LoadedConfig{Config: config.Default(), LSP: config.DefaultLSP()}, nil
+		cfg := config.Default()
+		opts.apply(&cfg.LSP)
+		return LoadedConfig{Config: cfg, LSP: cfg.LSP}, nil
 	}
-	data, err := os.ReadFile(configPath)
-	if err != nil {
-		return LoadedConfig{}, err
-	}
-	cfg, err := config.Parse(data)
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		return LoadedConfig{}, err
 	}
@@ -88,7 +109,18 @@ func LoadConfigFile(workspaceRoot, docPath string) (LoadedConfig, error) {
 		dir = abs
 	}
 	resolveSymbolsDir(cfg, dir)
-	return LoadedConfig{Config: cfg, ConfigDir: dir, LSP: cfg.LSP}, nil
+	opts.apply(&cfg.LSP)
+	cfg, err = cfg.WithLocal(dir)
+	return LoadedConfig{Config: cfg, ConfigDir: dir, LSP: cfg.LSP, localErr: err}, nil
+}
+
+// NAV operations require a valid local file even when analysis can continue.
+func (s *Server) resolveNavConfig(path string) (LoadedConfig, error) {
+	loaded, err := s.ResolveConfig(path)
+	if err != nil {
+		return LoadedConfig{}, err
+	}
+	return loaded, loaded.localErr
 }
 
 func findConfigFile(workspaceRoot, docPath string) string {

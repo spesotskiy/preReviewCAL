@@ -48,6 +48,22 @@ func TestProfileTrimsDatabaseAlias(t *testing.T) {
 	}
 }
 
+func TestDatabaseAliasCoordinatesTwoNamesForOneServer(t *testing.T) {
+	a := testConfig("SQL01", "NAV_DEV")
+	b := testConfig("sql01.corp.local", "NAV_DEV")
+	if DatabaseID(a) == DatabaseID(b) {
+		t.Fatal("different server names should produce separate locks by default")
+	}
+	shared := config.NavSyncConfig{DatabaseAlias: "nav-dev"}
+	if DatabaseID(Profile(a, shared)) != DatabaseID(Profile(b, shared)) {
+		t.Fatal("the same alias and database should share a lock")
+	}
+	b.Database = "NAV_TEST"
+	if DatabaseID(Profile(a, shared)) == DatabaseID(Profile(b, shared)) {
+		t.Fatal("different databases should keep separate locks")
+	}
+}
+
 func TestNavlockHelperProcess(t *testing.T) {
 	if os.Getenv("NAVLOCK_HELPER") != "1" {
 		return

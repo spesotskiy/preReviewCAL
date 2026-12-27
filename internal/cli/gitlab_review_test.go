@@ -405,6 +405,9 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 	runGitCmd(t, repo, "commit", "-m", "mr change")
 	headSHA := strings.TrimSpace(runGitCmd(t, repo, "rev-parse", "HEAD"))
 
+	// Even a malformed personal file must not affect GitLab review.
+	writeFile(t, filepath.Join(repo, config.LocalFileName), "{")
+
 	// Mock GitLab server with diff matching the commit change.
 	diffOut := runGitCmd(t, repo, "diff", "-U3", baseSHA, headSHA, "--", "c50920 - Live Review.txt")
 	var createdInline []struct {
