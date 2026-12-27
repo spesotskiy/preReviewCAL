@@ -115,6 +115,7 @@ export interface NavSyncRequestParams {
   key?: NavObjectKey;
   planId?: string;
   baseRef?: string;
+  autoBase?: boolean;
   limit?: number;
   dirtyUris?: string[];
 }
@@ -141,6 +142,7 @@ export const navSyncMethods = {
   apply: "prereviewcal/navSync/apply",
   operation: "prereviewcal/navSync/operation",
   history: "prereviewcal/navSync/history",
+  baseRefs: "prereviewcal/navSync/baseRefs",
 } as const;
 
 export const navSyncCommands = {
@@ -158,5 +160,6 @@ export const navSyncCommands = {
   copyFilter: "prereviewcal.navSync.copyFilter",
   refresh: "prereviewcal.navSync.refresh",
   diff: "prereviewcal.navSync.diff",
+  selectBase: "prereviewcal.navSync.selectBase",
   menu: "prereviewcal.navSync.menu",
 } as const;

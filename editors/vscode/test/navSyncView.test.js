@@ -61,6 +61,7 @@ function harness(overrides = {}) {
     getWorkspaceUri: () =>
       "workspaceUri" in overrides ? overrides.workspaceUri : "file:///C:/work/orders",
     getDirtyUris: () => overrides.dirtyUris ?? ["file:///dirty"],
+    getBaseParams: overrides.getBaseParams,
     onStatusChange: (value, header) => calls.statusChanges.push({ value, header }),
   });
   return { provider, calls };
@@ -162,10 +163,28 @@ test("conflicts group shows the last comparison/plan result and never calls the 
   assert.equal(calls.requests.length, 0);
 });
 
-test("header shows database and DBBranch unknown/mixed; status refresh not called by group loads", async () => {
+test("header shows database, DBBranch and active Base; status refresh not called by group loads", async () => {
   assert.equal(formatNavSyncHeader(undefined), "NAV Sync");
-  assert.equal(formatNavSyncHeader(status({ dbBranch: "unknown" })), "DB: DEV_NAV · DB branch: unknown");
-  assert.equal(formatNavSyncHeader(status({ dbBranch: "mixed" })), "DB: DEV_NAV · DB branch: mixed");
+  assert.equal(
+    formatNavSyncHeader(status({ dbBranch: "unknown" })),
+    "DB: DEV_NAV · DB branch: unknown · Base: master",
+  );
+  assert.equal(
+    formatNavSyncHeader(status({ dbBranch: "mixed" })),
+    "DB: DEV_NAV · DB branch: mixed · Base: master",
+  );
+  assert.equal(
+    formatNavSyncHeader(status({ dbBranch: "mixed", baseRef: "refs/heads/A" })),
+    "DB: DEV_NAV · DB branch: mixed · Base: A",
+  );
+  assert.equal(
+    formatNavSyncHeader(status({ baseRef: "refs/remotes/origin/main" })),
+    "DB: DEV_NAV · DB branch: mixed · Base: origin/main",
+  );
+  assert.equal(
+    formatNavSyncHeader(status({ baseRef: "" })),
+    "DB: DEV_NAV · DB branch: mixed · Base: unknown",
+  );
 
   const { provider, calls } = harness({
     responses: {
@@ -176,14 +195,14 @@ test("header shows database and DBBranch unknown/mixed; status refresh not calle
   assert.equal(provider.getHeader(), "NAV Sync");
   const loaded = await provider.refreshStatus();
   assert.equal(loaded.dbBranch, "unknown");
-  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: unknown");
-  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: unknown");
+  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: unknown · Base: master");
+  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: unknown · Base: master");
   assert.deepEqual(calls.requests, [
     { method: navSyncMethods.status, params: { workspaceUri: "file:///C:/work/orders" } },
   ]);
   provider.setStatus(status({ dbBranch: "mixed" }));
-  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed");
-  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: mixed");
+  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed · Base: master");
+  assert.equal(calls.statusChanges.at(-1).header, "DB: DEV_NAV · DB branch: mixed · Base: master");
 });
 
 test("errors become placeholders, are cached until refresh, and missing workspace does not request", async () => {
@@ -489,6 +508,146 @@ test("view workspace switch clears status immediately and late status is ignored
     completeA(status({ database: "A_DB" }));
     assert.equal(await pending, undefined);
     assert.equal(provider.getStatus(), undefined);
+    assert.equal(calls.statusChanges.at(-1).header, "NAV Sync");
+  }
+});
+
+test("view list and status requests honor the selected base override", async () => {
+  let baseParams = { baseRef: "refs/heads/A" };
+  const { provider, calls } = harness({
+    getBaseParams: () => baseParams,
+    responses: {
+      [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+      [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+    },
+  });
+  provider.setWorkspaceUri("file:///C:/work/orders");
+  const groups = await provider.getChildren();
+  await provider.getChildren(groups[0]);
+  assert.deepEqual(calls.requests[0], {
+    method: navSyncMethods.list,
+    params: {
+      workspaceUri: "file:///C:/work/orders",
+      request: { mode: "importBranch" },
+      dirtyUris: ["file:///dirty"],
+      baseRef: "refs/heads/A",
+    },
+  });
+  await provider.refreshStatus();
+  assert.deepEqual(calls.requests[1], {
+    method: navSyncMethods.status,
+    params: {
+      workspaceUri: "file:///C:/work/orders",
+      baseRef: "refs/heads/A",
+    },
+  });
+  assert.equal(provider.getHeader(), "DB: DEV_NAV · DB branch: mixed · Base: A");
+
+  provider.invalidateForBaseChange();
+  baseParams = { autoBase: true };
+  await provider.getChildren(groups[0]);
+  assert.deepEqual(calls.requests[2].params, {
+    workspaceUri: "file:///C:/work/orders",
+    request: { mode: "importBranch" },
+    dirtyUris: ["file:///dirty"],
+    autoBase: true,
+  });
+  await provider.refreshStatus();
+  assert.deepEqual(calls.requests[3].params, {
+    workspaceUri: "file:///C:/work/orders",
+    autoBase: true,
+  });
+});
+
+test("invalidateForBaseChange clears SCM cache, selection, conflicts and status; late results are ignored", async () => {
+  // Cached content and selections are cleared immediately.
+  {
+    let baseParams = { baseRef: "refs/heads/A" };
+    const { provider, calls } = harness({
+      getBaseParams: () => baseParams,
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+    });
+    provider.setWorkspaceUri("file:///C:/work/orders");
+    const groups = await provider.getChildren();
+    const branch = await provider.getChildren(groups[0]);
+    provider.handleSelectionChange([branch[0]]);
+    provider.setLastPlan(
+      plan({
+        actions: [action("Page", 2, { selected: false, resolvable: true, code: "CONFLICT" })],
+      }),
+      "file:///C:/work/orders",
+    );
+    assert.deepEqual(provider.getSelectionKeys(), [key("Codeunit", 1)]);
+    assert.equal(provider.getTreeItem(groups[2]).description, "1");
+    await provider.refreshStatus();
+    assert.equal(provider.getStatus().baseRef, "refs/heads/A");
+
+    const events = [];
+    const sub = provider.onDidChangeTreeData((node) => events.push(node));
+    provider.invalidateForBaseChange();
+    assert.deepEqual(events, [undefined]);
+    assert.deepEqual(provider.getSelectionKeys(), []);
+    assert.equal(provider.getStatus(), undefined);
+    assert.equal(provider.getHeader(), "NAV Sync");
+    assert.equal(calls.statusChanges.at(-1).header, "NAV Sync");
+    const conflicts = await provider.getChildren(groups[2]);
+    assert.match(conflicts[0].label, /Run Compare Branch with DB or a plan/);
+    assert.equal(calls.requests.length, 2);
+
+    baseParams = { baseRef: "refs/heads/main" };
+    await provider.getChildren(groups[0]);
+    assert.equal(calls.requests[2].method, navSyncMethods.list);
+    assert.equal(calls.requests[2].params.baseRef, "refs/heads/main");
+    sub.dispose();
+  }
+  // A late list from the previous base cannot repopulate the cache.
+  {
+    let baseParams = { baseRef: "refs/heads/A" };
+    let completeOld;
+    const oldList = new Promise((resolve) => {
+      completeOld = resolve;
+    });
+    const { provider } = harness({
+      getBaseParams: () => baseParams,
+      responses: {
+        [navSyncMethods.list]: (params) =>
+          params.baseRef === "refs/heads/A"
+            ? oldList
+            : plan({ actions: [action("Table", 2)] }),
+      },
+    });
+    provider.setWorkspaceUri("file:///C:/work/orders");
+    const groups = await provider.getChildren();
+    const oldRequest = provider.getChildren(groups[0]);
+    baseParams = { baseRef: "refs/heads/main" };
+    provider.invalidateForBaseChange();
+    const fresh = await provider.getChildren(groups[0]);
+    completeOld(plan({ actions: [action("Table", 1)] }));
+    await oldRequest;
+    assert.equal(fresh[0].action.key.id, 2);
+    assert.deepEqual(await provider.getChildren(groups[0]), fresh);
+  }
+  // A late status from the previous base is ignored.
+  {
+    let completeOld;
+    const oldStatus = new Promise((resolve) => {
+      completeOld = resolve;
+    });
+    const { provider, calls } = harness({
+      responses: {
+        [navSyncMethods.status]: () => oldStatus,
+      },
+    });
+    provider.setWorkspaceUri("file:///C:/work/orders");
+    const pending = provider.refreshStatus();
+    provider.invalidateForBaseChange();
+    completeOld(status({ baseRef: "refs/heads/A" }));
+    assert.equal(await pending, undefined);
+    assert.equal(provider.getStatus(), undefined);
+    assert.equal(provider.getHeader(), "NAV Sync");
     assert.equal(calls.statusChanges.at(-1).header, "NAV Sync");
   }
 });

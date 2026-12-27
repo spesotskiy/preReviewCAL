@@ -4,6 +4,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const {
   applyParams,
+  baseRefsParams,
   buildActionQuickPickItems,
   buildListRequest,
   buildPlanConfirmation,
@@ -32,6 +33,11 @@ const {
   navSyncCommands,
   navSyncMethods,
 } = require("../out/navSyncTypes.js");
+const {
+  createMemoryBaseStore,
+  createWorkspaceStateBaseStore,
+  navSyncBaseStorageKey,
+} = require("../out/navSyncBase.js");
 
 const key = (type, id) => ({ type, id });
 const status = (over = {}) => ({
@@ -212,11 +218,14 @@ function harness(options = {}) {
     }
     return queue.length > 1 ? queue.shift() : queue[0];
   };
-  const hooks = { plan: [], refresh: 0, workspace: [], status: [] };
+  const hooks = { plan: [], refresh: 0, workspace: [], status: [], baseChange: [] };
+  const baseStore = options.baseStore ?? createMemoryBaseStore();
+  // The store is exposed so tests can share workspaceState across reloads.
   const controller = createNavSyncController({
     ui,
     sendRequest,
     initialWorkspaceUri: options.initialWorkspaceUri ?? "file:///C:/work/orders",
+    baseStore,
     onPlan: (value) => hooks.plan.push(value),
     onRefresh: (refreshOptions) => {
       hooks.refresh += 1;
@@ -227,9 +236,10 @@ function harness(options = {}) {
     },
     onWorkspaceChange: (uri) => hooks.workspace.push(uri),
     onStatus: (value) => hooks.status.push(value),
+    onBaseChange: (uri) => hooks.baseChange.push(uri),
     getSelectionKeys: options.getSelectionKeys,
   });
-  return { controller, ui, calls, queues, hooks, documents, folders };
+  return { controller, ui, calls, queues, hooks, documents, folders, baseStore };
 }
 
 test("request contract: methods, params builders, selection exclusivity and flag separation", () => {
@@ -241,6 +251,7 @@ test("request contract: methods, params builders, selection exclusivity and flag
     apply: "prereviewcal/navSync/apply",
     operation: "prereviewcal/navSync/operation",
     history: "prereviewcal/navSync/history",
+    baseRefs: "prereviewcal/navSync/baseRefs",
   });
   assert.equal(modeLabel(NavSyncModes.Import), "Import Branch Changes");
   assert.equal(modeLabel(NavSyncModes.ExportByID), "Export Object by Type + ID");
@@ -306,6 +317,50 @@ test("request contract: methods, params builders, selection exclusivity and flag
   });
   assert.deepEqual(historyParams("file:///w"), { workspaceUri: "file:///w" });
   assert.deepEqual(historyParams("file:///w", 20), { workspaceUri: "file:///w", limit: 20 });
+
+  // Base overrides are top-level only for the read-only/planning methods.
+  assert.deepEqual(baseRefsParams("file:///w"), { workspaceUri: "file:///w" });
+  assert.deepEqual(statusParams("file:///w", { baseRef: "refs/heads/A" }), {
+    workspaceUri: "file:///w",
+    baseRef: "refs/heads/A",
+  });
+  assert.deepEqual(statusParams("file:///w", { autoBase: true }), {
+    workspaceUri: "file:///w",
+    autoBase: true,
+  });
+  assert.deepEqual(statusParams("file:///w", {}), { workspaceUri: "file:///w" });
+  assert.deepEqual(listParams("file:///w", { mode: "importBranch" }, [], { baseRef: "refs/heads/A" }), {
+    workspaceUri: "file:///w",
+    request: { mode: "importBranch" },
+    dirtyUris: [],
+    baseRef: "refs/heads/A",
+  });
+  assert.deepEqual(planParams("file:///w", { mode: "importBranch" }, [], { autoBase: true }), {
+    workspaceUri: "file:///w",
+    request: { mode: "importBranch" },
+    dirtyUris: [],
+    autoBase: true,
+  });
+  assert.deepEqual(diffParams("file:///w", k1, { baseRef: "refs/heads/A" }), {
+    workspaceUri: "file:///w",
+    key: k1,
+    baseRef: "refs/heads/A",
+  });
+  assert.deepEqual(diffParams("file:///w", k1, { autoBase: true }), {
+    workspaceUri: "file:///w",
+    key: k1,
+    autoBase: true,
+  });
+  assert.deepEqual(applyParams("file:///w", "plan-1", []), {
+    workspaceUri: "file:///w",
+    planId: "plan-1",
+    dirtyUris: [],
+  });
+  assert.deepEqual(operationParams("file:///w", "plan-1"), {
+    workspaceUri: "file:///w",
+    planId: "plan-1",
+  });
+  assert.deepEqual(historyParams("file:///w"), { workspaceUri: "file:///w" });
 });
 
 test("data formatting and confirmation data", () => {
@@ -1025,10 +1080,30 @@ test("manifest keeps old commands and declares NAV Sync commands, SCM view and m
     (entry) => entry.command === navSyncCommands.diff,
   );
   assert.equal(diffCommand.icon, "$(diff)");
+  const selectBaseCommand = pkg.contributes.commands.find(
+    (entry) => entry.command === navSyncCommands.selectBase,
+  );
+  assert.equal(selectBaseCommand.title, "PreReviewCAL: NAV: Select Base Branch…");
+  assert.equal(selectBaseCommand.icon, "$(git-branch)");
+  const titleMenu = pkg.contributes.menus["view/title"];
   assert.ok(
-    pkg.contributes.menus["view/title"].some(
+    titleMenu.some(
       (entry) => entry.command === navSyncCommands.refresh && entry.when.includes("prereviewcal.navSync"),
     ),
+  );
+  assert.ok(
+    titleMenu.some(
+      (entry) =>
+        entry.command === navSyncCommands.selectBase &&
+        entry.when === "view == prereviewcal.navSync" &&
+        entry.group === "navigation",
+    ),
+  );
+  assert.equal(
+    pkg.contributes.menus.commandPalette.some(
+      (entry) => entry.command === navSyncCommands.selectBase && entry.when === "false",
+    ),
+    false,
   );
   const itemMenu = pkg.contributes.menus["view/item/context"];
   assert.ok(
@@ -1420,4 +1495,574 @@ test("formatOperationReport tolerates missing steps", () => {
     formatOperationReport(result({ steps: null, succeeded: 0, failed: 0, status: "succeeded" })),
     "PreReviewCAL: NAV Sync succeeded: 0 succeeded, 0 failed.",
   );
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function waitFor(predicate) {
+  for (let i = 0; i < 100; i += 1) {
+    if (predicate()) {
+      return;
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("condition was not reached");
+}
+
+const baseRefsValue = (over = {}) => ({
+  configuredRef: "",
+  autoRef: "main",
+  branches: [
+    { ref: "refs/heads/main", name: "main", remote: false },
+    { ref: "refs/heads/A", name: "A", remote: false },
+    { ref: "refs/heads/feature/slash", name: "feature/slash", remote: false },
+    { ref: "refs/remotes/origin/main", name: "origin/main", remote: true },
+  ],
+  ...over,
+});
+
+test("selectBase sends full ref overrides for status/list/plan/diff and never for apply/operation/history", async () => {
+  const ctx = harness({
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: (params) => {
+        assert.equal(params.baseRef, "refs/heads/A");
+        return status({ baseRef: "refs/heads/A" });
+      },
+      [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+      [navSyncMethods.plan]: plan({ baseRef: "refs/heads/A" }),
+      [navSyncMethods.apply]: result(),
+      [navSyncMethods.diff]: {
+        key: key("Codeunit", 1),
+        path: "src/c1.txt",
+        file: "FILE",
+        db: "DB",
+        base: "BASE",
+      },
+      [navSyncMethods.operation]: result(),
+      [navSyncMethods.history]: () => [],
+    },
+    quickPick: [
+      (items) => items.find((item) => item.label === "A"),
+      (items) => items,
+    ],
+    warning: ["Apply"],
+  });
+
+  await ctx.controller.selectBase("file:///C:/work/orders");
+  assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/A" });
+  assert.deepEqual(ctx.controller.getBaseOverride(), { baseRef: "refs/heads/A" });
+  assert.deepEqual(ctx.calls.requests[0], {
+    method: navSyncMethods.baseRefs,
+    params: { workspaceUri: "file:///C:/work/orders" },
+    token: ctx.calls.requests[0].token,
+  });
+  assert.deepEqual(ctx.calls.requests[1].params, {
+    workspaceUri: "file:///C:/work/orders",
+    baseRef: "refs/heads/A",
+  });
+  assert.equal(ctx.calls.quickPick[0].options.matchOnDescription, true);
+  assert.equal(ctx.calls.quickPick[0].options.matchOnDetail, true);
+  assert.ok(ctx.calls.quickPick[0].items.some((item) => item.label === "feature/slash"));
+  assert.deepEqual(ctx.hooks.baseChange, ["file:///C:/work/orders"]);
+
+  await ctx.controller.runCommand(NavSyncModes.Import);
+  const list = ctx.calls.requests.find((request) => request.method === navSyncMethods.list);
+  const planRequest = ctx.calls.requests.find((request) => request.method === navSyncMethods.plan);
+  const apply = ctx.calls.requests.find((request) => request.method === navSyncMethods.apply);
+  assert.deepEqual(list.params, {
+    workspaceUri: "file:///C:/work/orders",
+    request: { mode: "importBranch" },
+    dirtyUris: [],
+    baseRef: "refs/heads/A",
+  });
+  assert.deepEqual(planRequest.params, {
+    workspaceUri: "file:///C:/work/orders",
+    request: { mode: "importBranch", allEligible: true, modified: true },
+    dirtyUris: [],
+    baseRef: "refs/heads/A",
+  });
+  assert.deepEqual(apply.params, {
+    workspaceUri: "file:///C:/work/orders",
+    planId: "plan-1",
+    dirtyUris: [],
+  });
+  assert.equal("baseRef" in apply.params, false);
+  assert.equal("autoBase" in apply.params, false);
+
+  const diffOk = await ctx.controller.showDiff(
+    "file:///C:/work/orders",
+    key("Codeunit", 1),
+    { action: "restore" },
+  );
+  assert.equal(diffOk, true);
+  const diff = ctx.calls.requests.find((request) => request.method === navSyncMethods.diff);
+  assert.deepEqual(diff.params, {
+    workspaceUri: "file:///C:/work/orders",
+    key: key("Codeunit", 1),
+    baseRef: "refs/heads/A",
+  });
+
+  await ctx.controller.history();
+  const history = ctx.calls.requests.find((request) => request.method === navSyncMethods.history);
+  assert.deepEqual(history.params, { workspaceUri: "file:///C:/work/orders", limit: 50 });
+  assert.equal("baseRef" in history.params, false);
+  assert.equal("autoBase" in history.params, false);
+  await ctx.controller.getOperation("file:///C:/work/orders", "plan-1");
+  const operation = ctx.calls.requests.find((request) => request.method === navSyncMethods.operation);
+  assert.deepEqual(operation.params, {
+    workspaceUri: "file:///C:/work/orders",
+    planId: "plan-1",
+  });
+  assert.equal("baseRef" in operation.params, false);
+  assert.equal("autoBase" in operation.params, false);
+});
+
+test("Auto uses autoBase, project setting restores configured base, empty config Auto resets, unchanged is a no-op", async () => {
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.baseRefs]: baseRefsValue({ configuredRef: "refs/heads/main" }),
+        [navSyncMethods.status]: status({ baseRef: "main" }),
+      },
+      quickPick: [
+        (items) => items.find((item) => item.baseSelection.kind === "auto"),
+        (items) => items.find((item) => item.baseSelection.kind === "project"),
+        (items) => items.find((item) => item.label === "A"),
+        (items) => items.find((item) => item.label === "A"),
+      ],
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "auto" });
+    let statusRequest = ctx.calls.requests.filter((request) => request.method === navSyncMethods.status).at(-1);
+    assert.deepEqual(statusRequest.params, {
+      workspaceUri: "file:///C:/work/orders",
+      autoBase: true,
+    });
+    assert.equal("baseRef" in statusRequest.params, false);
+
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "project" });
+    statusRequest = ctx.calls.requests.filter((request) => request.method === navSyncMethods.status).at(-1);
+    assert.deepEqual(statusRequest.params, { workspaceUri: "file:///C:/work/orders" });
+    assert.equal("autoBase" in statusRequest.params, false);
+
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    statusRequest = ctx.calls.requests.filter((request) => request.method === navSyncMethods.status).at(-1);
+    assert.deepEqual(statusRequest.params, {
+      workspaceUri: "file:///C:/work/orders",
+      baseRef: "refs/heads/A",
+    });
+    const baseChanges = ctx.hooks.baseChange.length;
+    const statusCalls = ctx.calls.requests.filter((request) => request.method === navSyncMethods.status).length;
+    const requestCount = ctx.calls.requests.length;
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.equal(ctx.calls.requests.length, requestCount + 1);
+    assert.equal(ctx.calls.requests.at(-1).method, navSyncMethods.baseRefs);
+    assert.equal(ctx.hooks.baseChange.length, baseChanges);
+    assert.equal(
+      ctx.calls.requests.filter((request) => request.method === navSyncMethods.status).length,
+      statusCalls,
+    );
+  }
+  {
+    const ctx = harness({
+      baseStore: createMemoryBaseStore({
+        "file:///C:/work/orders": JSON.stringify({ kind: "ref", ref: "refs/heads/A" }),
+      }),
+      responses: {
+        [navSyncMethods.baseRefs]: baseRefsValue({ configuredRef: "" }),
+        [navSyncMethods.status]: status({ baseRef: "main" }),
+      },
+      quickPick: [(items) => items.find((item) => item.label.startsWith("Auto"))],
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "project" });
+    const statusRequest = ctx.calls.requests.find((request) => request.method === navSyncMethods.status);
+    assert.deepEqual(statusRequest.params, { workspaceUri: "file:///C:/work/orders" });
+    assert.equal(ctx.calls.quickPick[0].items.some((item) => item.label.startsWith("Project setting")), false);
+  }
+});
+
+test("base selection persists across reload and stays isolated per worktree URI", async () => {
+  const values = new Map();
+  const workspaceState = {
+    get: (key) => values.get(key),
+    update: (key, value) => {
+      if (value === undefined) {
+        values.delete(key);
+      } else {
+        values.set(key, value);
+      }
+    },
+  };
+  const worktreeA = "file:///C:/work/tree-a";
+  const worktreeB = "file:///C:/work/tree-b";
+
+  const first = harness({
+    initialWorkspaceUri: worktreeA,
+    baseStore: createWorkspaceStateBaseStore(workspaceState),
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: status({ workspace: "C:\\work\\tree-a", baseRef: "refs/heads/A" }),
+    },
+    quickPick: [(items) => items.find((item) => item.label === "A")],
+  });
+  await first.controller.selectBase(worktreeA);
+  assert.equal(values.has(navSyncBaseStorageKey(worktreeA)), true);
+  assert.equal(values.has(navSyncBaseStorageKey(worktreeB)), false);
+
+  // A fresh controller/store over the same workspaceState mimics an extension reload.
+  const reloaded = harness({
+    initialWorkspaceUri: worktreeA,
+    baseStore: createWorkspaceStateBaseStore(workspaceState),
+    responses: {
+      [navSyncMethods.status]: status({ workspace: "C:\\work\\tree-a", baseRef: "refs/heads/A" }),
+    },
+  });
+  assert.deepEqual(reloaded.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/A" });
+  await reloaded.controller.refreshStatus(worktreeA, true);
+  assert.deepEqual(reloaded.calls.requests[0].params, {
+    workspaceUri: worktreeA,
+    baseRef: "refs/heads/A",
+  });
+
+  const second = harness({
+    initialWorkspaceUri: worktreeB,
+    baseStore: createWorkspaceStateBaseStore(workspaceState),
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: status({ workspace: "C:\\work\\tree-b", baseRef: "refs/heads/main" }),
+    },
+    quickPick: [(items) => items.find((item) => item.label === "main")],
+  });
+  assert.deepEqual(second.controller.getBaseSelection(), { kind: "project" });
+  await second.controller.selectBase(worktreeB);
+  assert.deepEqual(second.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/main" });
+  assert.deepEqual(
+    createWorkspaceStateBaseStore(workspaceState).get(worktreeA),
+    { kind: "ref", ref: "refs/heads/A" },
+  );
+  assert.deepEqual(
+    createWorkspaceStateBaseStore(workspaceState).get(worktreeB),
+    { kind: "ref", ref: "refs/heads/main" },
+  );
+});
+
+test("negative: cancel, baseRefs error, unchanged ref and storage failure leave base state intact", async () => {
+  // Cancel the picker.
+  {
+    const ctx = harness({
+      responses: { [navSyncMethods.baseRefs]: baseRefsValue() },
+      quickPick: [undefined],
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.equal(ctx.calls.requests.length, 1);
+    assert.equal(ctx.calls.requests[0].method, navSyncMethods.baseRefs);
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "project" });
+    assert.deepEqual(ctx.hooks.baseChange, []);
+    assert.equal(ctx.hooks.status.length, 0);
+    assert.equal(ctx.calls.info.length, 0);
+    assert.equal(ctx.calls.error.length, 0);
+  }
+  // baseRefs failure shows an error and does not change state or refresh status.
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.baseRefs]: () => {
+          throw new Error("not a git repository");
+        },
+      },
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.deepEqual(ctx.calls.requests.map((request) => request.method), [navSyncMethods.baseRefs]);
+    assert.match(ctx.calls.error[0].message, /base branches failed: not a git repository/);
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "project" });
+    assert.deepEqual(ctx.hooks.baseChange, []);
+  }
+  // Choosing the current ref again does not invalidate anything.
+  {
+    const ctx = harness({
+      baseStore: createMemoryBaseStore({
+        "file:///C:/work/orders": JSON.stringify({ kind: "ref", ref: "refs/heads/A" }),
+      }),
+      responses: { [navSyncMethods.baseRefs]: baseRefsValue() },
+      quickPick: [(items) => items.find((item) => item.label === "A")],
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.deepEqual(ctx.calls.requests.map((request) => request.method), [navSyncMethods.baseRefs]);
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/A" });
+    assert.deepEqual(ctx.hooks.baseChange, []);
+  }
+  // Failure while persisting the selection does not switch the active base.
+  {
+    const ctx = harness({
+      baseStore: {
+        get: () => ({ kind: "project" }),
+        set: async () => {
+          throw new Error("state is read-only");
+        },
+      },
+      responses: { [navSyncMethods.baseRefs]: baseRefsValue() },
+      quickPick: [(items) => items.find((item) => item.label === "A")],
+    });
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.match(ctx.calls.error[0].message, /Failed to save NAV Sync base branch: state is read-only/);
+    assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "project" });
+    assert.deepEqual(ctx.hooks.baseChange, []);
+  }
+});
+
+test("negative: a deleted base branch is never silently replaced and the selector still works", async () => {
+  const refGone = JSON.stringify({ kind: "ref", ref: "refs/heads/gone" });
+  const ctx = harness({
+    baseStore: createMemoryBaseStore({ "file:///C:/work/orders": refGone }),
+    responses: {
+      [navSyncMethods.baseRefs]: baseRefsValue(),
+      [navSyncMethods.status]: (params) => {
+        if (params.baseRef === "refs/heads/gone") {
+          throw Object.assign(new Error("base ref is unavailable"), {
+            code: -32602,
+            data: { code: "BASE_REF_UNAVAILABLE" },
+          });
+        }
+        return status({ baseRef: params.baseRef });
+      },
+    },
+    quickPick: [
+      (items) => {
+        const missing = items.find((item) => item.label === "gone");
+        assert.ok(missing);
+        assert.match(missing.description, /Current/);
+        assert.match(missing.description, /unavailable/);
+        return undefined;
+      },
+      (items) => items.find((item) => item.label === "main"),
+    ],
+  });
+  const failed = await ctx.controller.refreshStatus("file:///C:/work/orders", true);
+  assert.equal(failed, undefined);
+  assert.deepEqual(ctx.calls.requests[0].params, {
+    workspaceUri: "file:///C:/work/orders",
+    baseRef: "refs/heads/gone",
+  });
+  assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/gone" });
+
+  await ctx.controller.selectBase("file:///C:/work/orders");
+  assert.equal(ctx.calls.requests[1].method, navSyncMethods.baseRefs);
+  assert.deepEqual(ctx.calls.requests[1].params, { workspaceUri: "file:///C:/work/orders" });
+  assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/gone" });
+  assert.deepEqual(ctx.hooks.baseChange, []);
+
+  await ctx.controller.selectBase("file:///C:/work/orders");
+  assert.deepEqual(ctx.controller.getBaseSelection(), { kind: "ref", ref: "refs/heads/main" });
+  assert.deepEqual(ctx.calls.requests.at(-1).params, {
+    workspaceUri: "file:///C:/work/orders",
+    baseRef: "refs/heads/main",
+  });
+});
+
+test("stale baseRefs and status responses cannot change another workspace or a newer base", async () => {
+  {
+    const pendingRefs = deferred();
+    const ctx = harness({
+      initialWorkspaceUri: "file:///C:/work/a",
+      responses: {
+        [navSyncMethods.baseRefs]: pendingRefs.promise,
+      },
+    });
+    const selecting = ctx.controller.selectBase("file:///C:/work/a");
+    await waitFor(() => ctx.calls.requests.length === 1);
+    ctx.controller.setWorkspaceUri("file:///C:/work/b");
+    pendingRefs.resolve(baseRefsValue());
+    await selecting;
+    assert.equal(ctx.calls.quickPick.length, 0);
+    assert.deepEqual(ctx.controller.getBaseSelection("file:///C:/work/a"), { kind: "project" });
+    assert.deepEqual(ctx.hooks.baseChange, []);
+  }
+  {
+    const oldStatus = deferred();
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.status]: (params) => {
+          if (params.baseRef === "refs/heads/A") {
+            return status({ baseRef: "refs/heads/A", revision: 2 });
+          }
+          return oldStatus.promise;
+        },
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+      },
+      quickPick: [(items) => items.find((item) => item.label === "A")],
+    });
+    const pendingOld = ctx.controller.refreshStatus("file:///C:/work/orders", true);
+    await waitFor(() => ctx.calls.requests.length === 1);
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.equal(ctx.controller.getStatus().baseRef, "refs/heads/A");
+    oldStatus.resolve(status({ baseRef: "main", revision: 99 }));
+    assert.equal(await pendingOld, undefined);
+    assert.equal(ctx.controller.getStatus().baseRef, "refs/heads/A");
+    assert.equal(ctx.hooks.status.at(-1).baseRef, "refs/heads/A");
+  }
+});
+
+test("switching base during plan or confirmation discards the stale plan instead of applying it", async () => {
+  // Plan response arrives after the base switch.
+  {
+    const pendingPlan = deferred();
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.plan]: pendingPlan.promise,
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+      quickPick: [
+        (items) => items,
+        (items) => items.find((item) => item.label === "A"),
+      ],
+    });
+    const importRun = ctx.controller.runCommand(NavSyncModes.Import);
+    await waitFor(() =>
+      ctx.calls.requests.some((request) => request.method === navSyncMethods.plan),
+    );
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    pendingPlan.resolve(plan());
+    await importRun;
+    assert.equal(ctx.calls.warning.length, 0);
+    assert.equal(ctx.calls.requests.some((request) => request.method === navSyncMethods.apply), false);
+    assert.equal(ctx.hooks.plan.length, 0);
+    assert.equal(ctx.hooks.baseChange.length, 1);
+  }
+  // Confirmation returns Apply after the base switch.
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.plan]: plan(),
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+      quickPick: [
+        (items) => items,
+        (items) => items.find((item) => item.label === "A"),
+      ],
+      warning: [
+        async () => {
+          await ctx.controller.selectBase("file:///C:/work/orders");
+          return "Apply";
+        },
+      ],
+    });
+    await ctx.controller.runCommand(NavSyncModes.Import);
+    assert.equal(ctx.calls.warning.length, 1);
+    assert.equal(ctx.calls.requests.some((request) => request.method === navSyncMethods.apply), false);
+  }
+});
+
+test("an executing apply is not canceled by a base switch; retry and replan stay on the original context", async () => {
+  // Base switch while apply is in flight: the write finishes and is reported.
+  {
+    const pendingApply = deferred();
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.plan]: plan(),
+        [navSyncMethods.apply]: () => pendingApply.promise,
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+      quickPick: [
+        (items) => items,
+        (items) => items.find((item) => item.label === "A"),
+      ],
+      warning: ["Apply"],
+    });
+    const run = ctx.controller.runCommand(NavSyncModes.Import);
+    await waitFor(() =>
+      ctx.calls.requests.some((request) => request.method === navSyncMethods.apply),
+    );
+    const applyRequest = ctx.calls.requests.find((request) => request.method === navSyncMethods.apply);
+    await ctx.controller.selectBase("file:///C:/work/orders");
+    assert.equal(applyRequest.token.isCancellationRequested, false);
+    pendingApply.resolve(result());
+    await run;
+    assert.equal(ctx.calls.requests.filter((request) => request.method === navSyncMethods.apply).length, 1);
+    assert.ok(ctx.calls.info.some((entry) => /NAV Sync succeeded/.test(entry.message)));
+    assert.equal(ctx.calls.info.some((entry) => /cancelled/i.test(entry.message)), false);
+  }
+  // Apply failure offers Retry after the base changed: no stale replan is issued.
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.plan]: plan(),
+        [navSyncMethods.apply]: () => {
+          throw new Error("write failed");
+        },
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+      quickPick: [
+        (items) => items,
+        (items) => items.find((item) => item.label === "A"),
+      ],
+      warning: ["Apply"],
+    });
+    ctx.queues.error.push(async () => {
+      await ctx.controller.selectBase("file:///C:/work/orders");
+      return "Retry";
+    });
+    await ctx.controller.runCommand(NavSyncModes.Import);
+    assert.equal(
+      ctx.calls.requests.filter((request) => request.method === navSyncMethods.plan).length,
+      1,
+    );
+    assert.equal(ctx.calls.requests.filter((request) => request.method === navSyncMethods.apply).length, 1);
+  }
+  // Replan choice after the base changed is ignored.
+  {
+    const ctx = harness({
+      responses: {
+        [navSyncMethods.list]: plan({ actions: [action("Codeunit", 1)] }),
+        [navSyncMethods.plan]: plan({ canApply: false, planId: "" }),
+        [navSyncMethods.baseRefs]: baseRefsValue(),
+        [navSyncMethods.status]: status({ baseRef: "refs/heads/A" }),
+      },
+      quickPick: [
+        (items) => items,
+        (items) => items.find((item) => item.label === "A"),
+      ],
+      warning: [
+        async () => {
+          await ctx.controller.selectBase("file:///C:/work/orders");
+          return "Replan";
+        },
+      ],
+    });
+    await ctx.controller.runCommand(NavSyncModes.Import);
+    assert.equal(
+      ctx.calls.requests.filter((request) => request.method === navSyncMethods.plan).length,
+      1,
+    );
+  }
+});
+
+test("NAV Sync status menu exposes Select Base Branch", async () => {
+  const ctx = harness({
+    quickPick: [(items) => items.find((item) => item.action === navSyncCommands.selectBase)],
+  });
+  await ctx.controller.openMenu();
+  assert.ok(ctx.calls.quickPick[0].items.some((item) => /Select Base Branch/.test(item.label)));
+  assert.deepEqual(ctx.calls.commands[0], {
+    command: navSyncCommands.selectBase,
+    args: [],
+  });
 });

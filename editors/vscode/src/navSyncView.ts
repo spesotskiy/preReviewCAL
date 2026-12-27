@@ -3,8 +3,14 @@ import {
   formatActionLabel,
   formatError,
   isConflictAction,
+  listParams,
+  statusParams,
   type NavSyncCancellationToken,
 } from "./navSync";
+import {
+  formatNavSyncBaseName,
+  type NavSyncBaseOverride,
+} from "./navSyncBase";
 import {
   NavSyncModes,
   navSyncCommands,
@@ -65,6 +71,7 @@ export interface NavSyncViewDeps {
   ): Promise<T>;
   getWorkspaceUri(): string | undefined;
   getDirtyUris(): string[];
+  getBaseParams?(workspaceUri: string): NavSyncBaseOverride;
   onStatusChange?(status: NavSyncStatus | undefined, header: string): void;
 }
 
@@ -79,6 +86,7 @@ export interface NavSyncViewProvider {
   getChildren(element?: NavSyncTreeNode): Promise<NavSyncTreeNode[]>;
   getTreeItem(node: NavSyncTreeNode): NavSyncTreeItem;
   refresh(): void;
+  invalidateForBaseChange(): void;
   refreshStatus(): Promise<NavSyncStatus | undefined>;
   setStatus(status: NavSyncStatus | undefined): void;
   setWorkspaceUri(uri: string | undefined): void;
@@ -101,7 +109,8 @@ export function formatNavSyncHeader(status?: NavSyncStatus): string {
   }
   const database = status.database || "unknown";
   const loaded = status.dbBranch || "unknown";
-  return `DB: ${database} · DB branch: ${loaded}`;
+  const base = formatNavSyncBaseName(status.baseRef) || "unknown";
+  return `DB: ${database} · DB branch: ${loaded} · Base: ${base}`;
 }
 
 export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewProvider {
@@ -196,11 +205,15 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     const promise = (async (): Promise<LoadResult> => {
       let result: LoadResult;
       try {
-        const plan = await deps.sendRequest<NavSyncPlan>(navSyncMethods.list, {
-          workspaceUri: sourceWorkspace,
-          request: { mode },
-          dirtyUris: deps.getDirtyUris(),
-        });
+        const plan = await deps.sendRequest<NavSyncPlan>(
+          navSyncMethods.list,
+          listParams(
+            sourceWorkspace,
+            { mode },
+            deps.getDirtyUris(),
+            deps.getBaseParams?.(sourceWorkspace),
+          ),
+        );
         result = { actions: plan.actions };
       } catch (error) {
         result = { error: formatError(error) };
@@ -335,6 +348,19 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       fire(undefined);
     },
 
+    invalidateForBaseChange() {
+      generation++;
+      statusEpoch++;
+      cache.clear();
+      inflight.clear();
+      status = undefined;
+      lastPlan = undefined;
+      lastPlanWorkspaceUri = undefined;
+      selectionKeys = [];
+      deps.onStatusChange?.(undefined, formatNavSyncHeader(undefined));
+      fire(undefined);
+    },
+
     async refreshStatus() {
       const target = resolveWorkspace();
       if (!target) {
@@ -342,9 +368,10 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       }
       const epoch = ++statusEpoch;
       try {
-        const next = await deps.sendRequest<NavSyncStatus>(navSyncMethods.status, {
-          workspaceUri: target,
-        });
+        const next = await deps.sendRequest<NavSyncStatus>(
+          navSyncMethods.status,
+          statusParams(target, deps.getBaseParams?.(target)),
+        );
         if (epoch !== statusEpoch || target !== resolveWorkspace()) {
           return undefined;
         }
