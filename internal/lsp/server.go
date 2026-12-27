@@ -66,6 +66,8 @@ type Server struct {
 	finsql *FinsqlController
 	// navStatus tracks read-only NAV DB object status and diff cache.
 	navStatus *NavStatusController
+	// navSyncFactory builds the NAV Sync service of a request; nil uses navsync.New.
+	navSyncFactory navSyncServiceFactory
 
 	// docCache is the single per-document cache (parsed layer, semantic bind
 	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
@@ -140,6 +142,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.HandleRequest("textDocument/codeAction", s.handleCodeAction)
 	s.HandleNotification(NotificationNavFocus, s.handleNavFocus)
 	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
+	s.registerNavSync()
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }
