@@ -39,8 +39,8 @@ func DeploymentBranch(workspace string, cfg *config.Config) (branch, dbBranch st
 	// symbolic-ref exits 1 on a detached HEAD, which is reported as "" rather
 	// than as the literal name "HEAD".
 	name := ""
-	if out, err := gitCommand(ctx, workspace, "symbolic-ref", "--quiet", "--short", "HEAD").Output(); err == nil {
-		name = strings.TrimSpace(string(out))
+	if out, err := gitCommand(ctx, workspace, "symbolic-ref", "--quiet", "HEAD").Output(); err == nil {
+		name = strings.TrimPrefix(strings.TrimSpace(string(out)), "refs/heads/")
 	}
 	return name, branchLabel(common, st), nil
 }

@@ -130,15 +130,15 @@ func TestNavBaseFullRefResolvesLikeGit(t *testing.T) {
 		{"", "refs/remotes/origin/main"},
 	}
 	for _, tc := range cases {
-		got, err := NavBaseFullRef(ctx, repo, tc.ref)
+		_, got, err := resolveNavBase(ctx, repo, tc.ref)
 		if err != nil || got != tc.want {
-			t.Fatalf("NavBaseFullRef(%q) = %q, %v; want %q", tc.ref, got, err, tc.want)
+			t.Fatalf("resolveNavBase(%q) = %q, %v; want %q", tc.ref, got, err, tc.want)
 		}
 	}
-	if _, err := NavBaseFullRef(ctx, repo, "no-such-branch"); !errors.Is(err, ErrNavBaseRef) {
+	if _, _, err := resolveNavBase(ctx, repo, "no-such-branch"); !errors.Is(err, ErrNavBaseRef) {
 		t.Fatalf("missing explicit ref: %v, want ErrNavBaseRef", err)
 	}
-	if _, err := NavBaseFullRef(ctx, repo, "-A"); err == nil || errors.Is(err, ErrNavBaseRef) {
+	if _, _, err := resolveNavBase(ctx, repo, "-A"); err == nil || errors.Is(err, ErrNavBaseRef) {
 		t.Fatalf("option-like ref: %v, want a validation error", err)
 	}
 }
@@ -169,10 +169,10 @@ func TestListNavBaseRefsIsReadOnly(t *testing.T) {
 	if _, err := ListNavBaseRefs(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NavBaseFullRef(ctx, repo, "A"); err != nil {
+	if _, _, err := resolveNavBase(ctx, repo, "A"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NavBaseFullRef(ctx, repo, ""); err != nil {
+	if _, _, err := resolveNavBase(ctx, repo, ""); err != nil {
 		t.Fatal(err)
 	}
 	if after := snapshot(); after != before {

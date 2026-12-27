@@ -30,6 +30,7 @@ type NavGitSnapshot struct {
 	Branch       string
 	HeadSHA      string
 	BaseRef      string
+	BaseFullRef  string
 	BaseTipSHA   string
 	MergeBaseSHA string
 	Current      []NavGitFile
@@ -50,6 +51,7 @@ type NavGitIdentity struct {
 	Branch       string
 	HeadSHA      string
 	BaseRef      string
+	BaseFullRef  string
 	BaseTipSHA   string
 	MergeBaseSHA string
 }
@@ -64,12 +66,6 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if workspace == "" {
 		return NavGitIdentity{}, fmt.Errorf("nav git: workspace is required")
 	}
-	if baseRef != "" {
-		if err := validateNavBaseRef(baseRef); err != nil {
-			return NavGitIdentity{}, err
-		}
-	}
-
 	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("nav git root: %w", err)
@@ -107,12 +103,15 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("resolve HEAD: %w", err)
 	}
-	lookup := baseRef
-	if baseRef == "" {
-		baseRef, lookup, err = detectNavBaseRef(ctx, root)
-		if err != nil {
-			return NavGitIdentity{}, err
-		}
+	// Keep the full ref and its commit together. Never re-detect the base
+	// after reading the worktree, as the remote HEAD could have changed.
+	baseRef, full, err := resolveNavBase(ctx, root, baseRef)
+	if err != nil {
+		return NavGitIdentity{}, err
+	}
+	lookup := full
+	if lookup == "" {
+		lookup = baseRef // Bare commit.
 	}
 	baseTipSHA, err := resolveNavCommit(ctx, root, lookup)
 	if err != nil {
@@ -128,6 +127,7 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 		Branch:       branch,
 		HeadSHA:      headSHA,
 		BaseRef:      baseRef,
+		BaseFullRef:  full,
 		BaseTipSHA:   baseTipSHA,
 		MergeBaseSHA: mergeBaseSHA,
 	}, nil
@@ -156,6 +156,7 @@ func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.Fi
 		Branch:       meta.Branch,
 		HeadSHA:      meta.HeadSHA,
 		BaseRef:      meta.BaseRef,
+		BaseFullRef:  meta.BaseFullRef,
 		BaseTipSHA:   meta.BaseTipSHA,
 		MergeBaseSHA: meta.MergeBaseSHA,
 		Current:      current,
@@ -218,13 +219,13 @@ func runNavGit(ctx context.Context, dir string, args ...string) ([]byte, error) 
 }
 
 func readNavBranch(ctx context.Context, root string) (string, error) {
-	cmd := navGitCommand(ctx, root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	cmd := navGitCommand(ctx, root, "symbolic-ref", "--quiet", "HEAD")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
-		return strings.TrimRight(stdout.String(), "\r\n"), nil
+		return strings.TrimPrefix(strings.TrimRight(stdout.String(), "\r\n"), "refs/heads/"), nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", ctxErr

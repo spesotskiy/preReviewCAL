@@ -127,22 +127,16 @@ func (s *Service) baseSettings(b Base) (config.NavSyncConfig, error) {
 	return settings, nil
 }
 
-// snapshot reads the Git state for base b and returns the full name of the
-// base ref it resolved to.
-func (s *Service) snapshot(ctx context.Context, b Base, extra []key) (GitSnapshot, string, error) {
+func (s *Service) snapshot(ctx context.Context, b Base, extra []key) (GitSnapshot, error) {
 	settings, err := s.baseSettings(b)
 	if err != nil {
-		return GitSnapshot{}, "", err
+		return GitSnapshot{}, err
 	}
 	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
 	if err != nil {
-		return GitSnapshot{}, "", s.gitError(err)
+		return GitSnapshot{}, s.gitError(err)
 	}
-	full, err := gitdiff.NavBaseFullRef(ctx, g.Root, settings.EffectiveBaseRef())
-	if err != nil {
-		return GitSnapshot{}, "", s.gitError(err)
-	}
-	return g, full, nil
+	return g, nil
 }
 
 func (s *Service) gitError(err error) error {
@@ -277,7 +271,7 @@ func (s *Service) DiffObjectWith(ctx context.Context, k finsql.ObjectKey, b Base
 		return Diff{}, err
 	}
 	defer unlock()
-	g, _, err := s.snapshot(ctx, b, []key{k})
+	g, err := s.snapshot(ctx, b, []key{k})
 	if err != nil {
 		return Diff{}, err
 	}

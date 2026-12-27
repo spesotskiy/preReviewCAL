@@ -183,11 +183,11 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 			}
 		}
 	}
-	g, full, err := s.snapshot(ctx, r.base(), extra)
+	g, err := s.snapshot(ctx, r.base(), extra)
 	if err != nil {
 		return p, err
 	}
-	p = prepared{Plan: Plan{Status: s.status(g, st), BaseFullRef: full, Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
+	p = prepared{Plan: Plan{Status: s.status(g, st), BaseFullRef: g.BaseFullRef, Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
 	switch r.Mode {
 	case Import, Compare, Restore, Switch:
 		if r.Mode == Switch {

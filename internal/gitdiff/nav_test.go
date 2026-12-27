@@ -106,7 +106,7 @@ func TestReadNavGitRawSnapshot(t *testing.T) {
 		run("update-ref", ref, common)
 		run("tag", ref, head)
 		got, err := readNavMeta(context.Background(), repo, ref)
-		if err != nil || got.BaseTipSHA != common {
+		if err != nil || got.BaseTipSHA != common || got.BaseFullRef != ref {
 			t.Fatalf("selected %q: %+v, %v", ref, got, err)
 		}
 		run("update-ref", "-d", ref)

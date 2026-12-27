@@ -286,6 +286,12 @@ func TestRestoreFromLocalBaseGuardsCompileOnSave(t *testing.T) {
 		t.Fatalf("on feature after local restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)
 	}
 	navsyncGit(t, repo, "switch", "master")
+	// A tag must not change the local branch label to "heads/master".
+	navsyncGit(t, repo, "tag", "master")
+	identity, err := ReadIdentity(ctx, repo, "")
+	if err != nil || identity.Branch != "master" || identity.BaseFullRef != "refs/heads/master" {
+		t.Fatal(identity, err)
+	}
 	branch, dbBranch, err = DeploymentBranch(repo, s.opts.Config)
 	if err != nil || branch != "master" || dbBranch != "master" {
 		t.Fatalf("on master after local restore: branch %q, dbBranch %q, %v", branch, dbBranch, err)

@@ -137,24 +137,27 @@ func ListNavBaseRefs(ctx context.Context, root string) (NavBaseRefs, error) {
 	return out, nil
 }
 
-// NavBaseFullRef returns the full name of the ref that NAV Sync resolves for
-// baseRef: the auto-detected branch when baseRef is empty, otherwise the
-// explicit name as git resolves it. It returns "" for a bare commit.
-func NavBaseFullRef(ctx context.Context, root, baseRef string) (string, error) {
+// resolveNavBase returns the display name and the exact ref to read. A bare
+// commit has no full ref. The picker supplies a full name, bypassing Git's
+// shorthand resolution and any matching tag.
+func resolveNavBase(ctx context.Context, root, baseRef string) (string, string, error) {
 	if baseRef == "" {
-		_, lookup, err := detectNavBaseRef(ctx, root)
-		return lookup, err
+		return detectNavBaseRef(ctx, root)
 	}
 	if err := validateNavBaseRef(baseRef); err != nil {
-		return "", err
+		return "", "", err
+	}
+	if strings.HasPrefix(baseRef, "refs/") {
+		// resolveNavCommit verifies the branch by exact name.
+		return baseRef, baseRef, nil
 	}
 	out, err := runNavGit(ctx, root, "rev-parse", "--verify", "--symbolic-full-name", "--end-of-options", baseRef)
 	if err != nil {
-		return "", fmt.Errorf("%w %q: %w", ErrNavBaseRef, baseRef, err)
+		return "", "", fmt.Errorf("%w %q: %w", ErrNavBaseRef, baseRef, err)
 	}
 	full := strings.TrimRight(string(out), "\r\n")
 	if !strings.HasPrefix(full, "refs/") {
-		return "", nil
+		return baseRef, "", nil
 	}
-	return full, nil
+	return baseRef, full, nil
 }
