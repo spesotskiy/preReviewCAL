@@ -25,6 +25,22 @@ import {
 } from "./navStatusBar";
 import { buildInitializationOptions, inspectExplicitSetting } from "./initOptions";
 import {
+  collectNavSyncKeys,
+  createNavSyncController,
+  type NavSyncQuickPickItem,
+  type NavSyncQuickPickOptions,
+  type NavSyncUi,
+} from "./navSync";
+import {
+  baseSelectionToParams,
+  createWorkspaceStateBaseStore,
+} from "./navSyncBase";
+import {
+  createNavSyncViewProvider,
+  type NavSyncTreeNode,
+  type NavSyncViewProvider,
+} from "./navSyncView";
+import {
   createOnTypeCursorMiddleware,
   type OnTypeCursorMiddleware,
 } from "./onTypeCursor";
@@ -45,6 +61,7 @@ let watchedExtensions: string[] = [];
 let navStatus: NavStatusController | undefined;
 let navDbProvider: NavDbContentProvider<vscode.Uri> | undefined;
 let onTypeCursor: OnTypeCursorMiddleware | undefined;
+let navSyncView: NavSyncViewProvider | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -196,6 +213,125 @@ export function activate(context: vscode.ExtensionContext): void {
       createStartupSaveHandler(vscode, () => client?.isRunning() === true),
     ),
   );
+  const sendNavSyncRequest = async <T>(method: string, params: unknown): Promise<T> => {
+    await ensureStarted();
+    const active = client;
+    if (!active?.isRunning()) {
+      throw new Error("PreReviewCAL language server is not running.");
+    }
+    return active.sendRequest<T>(method, params);
+  };
+  const selectNavSyncWorkspace = (preferred?: string): string | undefined => {
+    const folders = (vscode.workspace.workspaceFolders ?? []).filter(
+      (folder) => folder.uri.scheme === "file",
+    );
+    const kept = preferred
+      ? folders.find((folder) => folder.uri.toString() === preferred)
+      : undefined;
+    return (kept ?? folders[0])?.uri.toString();
+  };
+  let currentNavSyncWorkspace = selectNavSyncWorkspace();
+  const baseStore = createWorkspaceStateBaseStore(context.workspaceState);
+  const navSyncViewProvider = createNavSyncViewProvider({
+    sendRequest: sendNavSyncRequest,
+    getWorkspaceUri: () => currentNavSyncWorkspace,
+    getBaseParams: (workspaceUri) => baseSelectionToParams(baseStore.get(workspaceUri)),
+  });
+  navSyncView = navSyncViewProvider;
+  const navSyncUi: NavSyncUi = {
+    showQuickPick: <T extends NavSyncQuickPickItem>(
+      items: readonly T[],
+      options: NavSyncQuickPickOptions,
+    ) =>
+      vscode.window.showQuickPick(
+        items as (T & vscode.QuickPickItem)[],
+        options as vscode.QuickPickOptions,
+      ) as unknown as Thenable<T | T[] | undefined>,
+    showInputBox: (options) => vscode.window.showInputBox(options),
+    showInformationMessage: (message, ...items) =>
+      vscode.window.showInformationMessage(message, ...items),
+    showWarningMessage: (message, options, ...items) =>
+      options?.modal
+        ? vscode.window.showWarningMessage(message, { modal: true }, ...items)
+        : vscode.window.showWarningMessage(message, ...items),
+    showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+    withProgress: <T>(title: string, task: () => Promise<T>) =>
+      vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+        () => task(),
+      ),
+    writeClipboard: (text) => Promise.resolve(vscode.env.clipboard.writeText(text)),
+    executeCommand: (command, ...args) =>
+      Promise.resolve(vscode.commands.executeCommand(command, ...args)),
+    createFileUri: (workspaceUri, relativePath) =>
+      vscode.Uri.joinPath(
+        vscode.Uri.parse(workspaceUri),
+        ...relativePath.split("/").filter(Boolean),
+      ),
+    setContent: (uri, text) => dbContentProvider.setContent(uri as vscode.Uri, text),
+    uriBuilder: (components) => vscode.Uri.from(components),
+  };
+  const navSyncController = createNavSyncController({
+    sendRequest: sendNavSyncRequest,
+    getWorkspaceUri: () => currentNavSyncWorkspace,
+    baseStore,
+    ui: navSyncUi,
+    onDidChange: () => navSyncViewProvider.refresh(),
+  });
+  const navSyncTreeDataProvider: vscode.TreeDataProvider<NavSyncTreeNode> = {
+    onDidChangeTreeData: navSyncViewProvider.onDidChangeTreeData as vscode.Event<NavSyncTreeNode | undefined>,
+    getChildren: (element) => navSyncViewProvider.getChildren(element),
+    getTreeItem: (node) => {
+      const item = navSyncViewProvider.getTreeItem(node);
+      const treeItem = new vscode.TreeItem(
+        item.label,
+        item.collapsibleState as vscode.TreeItemCollapsibleState,
+      );
+      treeItem.id = item.id;
+      treeItem.description = item.description;
+      treeItem.tooltip = item.tooltip;
+      treeItem.contextValue = item.contextValue;
+      if (item.command) {
+        treeItem.command = item.command as vscode.Command;
+      }
+      return treeItem;
+    },
+  };
+  const navSyncTreeView = vscode.window.createTreeView("prereviewcal.navSync", {
+    treeDataProvider: navSyncTreeDataProvider,
+    showCollapseAll: true,
+  });
+  context.subscriptions.push(
+    navSyncTreeView,
+    new vscode.Disposable(() => navSyncViewProvider.dispose()),
+    vscode.commands.registerCommand("prereviewcal.navSync.importBranch", () =>
+      navSyncController.importBranch()),
+    vscode.commands.registerCommand("prereviewcal.navSync.restoreBase", () =>
+      navSyncController.restoreBase()),
+    vscode.commands.registerCommand("prereviewcal.navSync.exportModified", () =>
+      navSyncController.exportModified()),
+    vscode.commands.registerCommand("prereviewcal.navSync.exportById", () =>
+      navSyncController.exportById()),
+    vscode.commands.registerCommand("prereviewcal.navSync.compileExisting", () =>
+      navSyncController.compileExisting()),
+    vscode.commands.registerCommand("prereviewcal.navSync.selectBase", () =>
+      navSyncController.selectBase()),
+    vscode.commands.registerCommand("prereviewcal.navSync.refresh", () =>
+      navSyncController.refresh()),
+    vscode.commands.registerCommand("prereviewcal.navSync.diff", (arg?: unknown) =>
+      navSyncController.showDiff(arg)),
+    vscode.commands.registerCommand("prereviewcal.navSync.copyFilter", (arg?: unknown) =>
+      navSyncController.copyFilter(collectNavSyncKeys(arg))),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      currentNavSyncWorkspace = selectNavSyncWorkspace(currentNavSyncWorkspace);
+      navSyncViewProvider.refresh();
+    }),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration(configSection)) {
+        navSyncViewProvider.refresh();
+      }
+    }),
+  );
   vscode.workspace.textDocuments.forEach(onOpen);
 }
 
@@ -249,6 +385,8 @@ export async function deactivate(): Promise<void> {
   deactivating = true;
   navStatus?.reset();
   navDbProvider?.clear();
+  navSyncView?.dispose();
+  navSyncView = undefined;
   onTypeCursor?.dispose();
   onTypeCursor = undefined;
   await clientQueue;
@@ -292,9 +430,11 @@ async function startClient(): Promise<void> {
     );
     await nextClient.start();
     navStatus?.notifyCurrentFocus();
+    navSyncView?.refresh();
   } catch (error) {
     client = undefined;
     navStatus?.reset();
+    navSyncView?.refresh();
     void vscode.window.showErrorMessage(
       `PreReviewCAL: failed to start the language server: ${errorMessage(error)}`,
     );

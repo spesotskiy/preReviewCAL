@@ -1,0 +1,927 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+const {
+  collectNavSyncKeys,
+  createNavSyncController,
+  formatNavSyncFilter,
+  formatNavSyncRunSummary,
+  navSyncErrorCode,
+  navSyncMethods,
+  parseNavSyncObjectKeys,
+} = require("../out/navSync.js");
+const { createMemoryBaseStore } = require("../out/navSyncBase.js");
+const { navDbScheme } = require("../out/navDbContentProvider.js");
+
+const WORKSPACE = "file:///C:/work";
+
+function makeUri(scheme, uriPath, query, value) {
+  return { scheme, path: uriPath, query, toString: () => value };
+}
+
+function createFakeUi(handlers = {}) {
+  const calls = {
+    quickPicks: [],
+    inputs: [],
+    infos: [],
+    warnings: [],
+    errors: [],
+    progress: [],
+    clipboard: [],
+    executed: [],
+    contents: new Map(),
+  };
+  const ui = {
+    calls,
+    showQuickPick(items, options) {
+      calls.quickPicks.push({ items, options });
+      return typeof handlers.pick === "function" ? handlers.pick(items, options) : handlers.pick;
+    },
+    showInputBox(options) {
+      calls.inputs.push(options);
+      return typeof handlers.input === "function" ? handlers.input(options) : handlers.input;
+    },
+    showInformationMessage(message, ...items) {
+      calls.infos.push({ message, items });
+      return undefined;
+    },
+    showWarningMessage(message, options, ...items) {
+      calls.warnings.push({ message, options, items });
+      return typeof handlers.warning === "function"
+        ? handlers.warning(message, options, items)
+        : undefined;
+    },
+    showErrorMessage(message) {
+      calls.errors.push(message);
+      return undefined;
+    },
+    async withProgress(title, task) {
+      calls.progress.push(title);
+      return task();
+    },
+    async writeClipboard(text) {
+      if (typeof handlers.clipboard === "function") handlers.clipboard(text);
+      calls.clipboard.push(text);
+    },
+    async executeCommand(command, ...args) {
+      calls.executed.push({ command, args });
+      return undefined;
+    },
+    createFileUri(workspaceUri, relativePath) {
+      const query = `workspace=${encodeURIComponent(workspaceUri)}`;
+      return makeUri("file", `/${relativePath}`, query, `file:///${relativePath}?${query}`);
+    },
+    setContent(uri, text) {
+      calls.contents.set(uri.toString(), text);
+    },
+    uriBuilder(components) {
+      const value = `${components.scheme}:${components.path}?${components.query}`;
+      return makeUri(components.scheme, components.path, components.query, value);
+    },
+  };
+  return ui;
+}
+
+function createHarness(responses, options = {}) {
+  const requests = [];
+  const refreshes = 0;
+  const refreshLog = [];
+  const baseStore = options.baseStore ?? createMemoryBaseStore();
+  const ui = createFakeUi(options.ui);
+  const deps = {
+    sendRequest: async (method, params) => {
+      requests.push({ method, params });
+      const entry = responses[method];
+      if (typeof entry === "function") return entry(params, requests.length);
+      if (entry instanceof Error) throw entry;
+      if (entry && Object.prototype.hasOwnProperty.call(entry, "error")) throw entry.error;
+      return entry;
+    },
+    getWorkspaceUri: () =>
+      options.workspaceUri === undefined ? WORKSPACE : options.workspaceUri,
+    baseStore,
+    ui,
+    onDidChange: () => refreshLog.push(refreshes + refreshLog.length + 1),
+  };
+  const controller = createNavSyncController(deps);
+  return { controller, requests, refreshes: refreshLog, baseStore, ui, deps };
+}
+
+function makeItem(type, id, over = {}) {
+  return {
+    key: { type, id },
+    name: "",
+    path: `src/${type.toLowerCase()}${id}.txt`,
+    action: "import",
+    existsInDB: true,
+    compiled: true,
+    dbModified: false,
+    locked: false,
+    lockedBy: "",
+    warning: "",
+    message: "",
+    selectable: true,
+    ...over,
+  };
+}
+
+const STATUS = {
+  workspace: "C:/work",
+  server: "NAV2017",
+  database: "CRONUS",
+  branch: "feature/x",
+  baseRef: "refs/heads/main",
+  baseTipSHA: "abc",
+  headSHA: "def",
+};
+
+function runResult(mode, succeeded, failed = 0, steps = []) {
+  return {
+    status: failed > 0 ? "partial" : "succeeded",
+    mode,
+    branch: "feature/x",
+    succeeded,
+    failed,
+    steps,
+  };
+}
+
+test("importBranch preselects clean items, leaves DB_MODIFIED unpicked and excludes non-selectable items", async () => {
+  const table1 = makeItem("Table", 1, { name: "Customer" });
+  const codeunit = makeItem("Codeunit", 50000, {
+    name: "Helper",
+    warning: "NEW_OBJECT",
+    existsInDB: false,
+    compiled: false,
+  });
+  const pageDb = makeItem("Page", 18, {
+    name: "Sales Order",
+    warning: "DB_MODIFIED",
+    dbModified: true,
+    message: "Modified in NAV",
+  });
+  const locked = makeItem("Codeunit", 50100, {
+    warning: "OBJECT_LOCKED",
+    locked: true,
+    lockedBy: "ADMIN",
+    selectable: false,
+  });
+  const deleted = makeItem("Report", 2, { warning: "DELETED", selectable: false });
+
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: {
+        status: STATUS,
+        mode: "importBranch",
+        items: [table1, codeunit, pageDb, locked, deleted],
+      },
+      [navSyncMethods.run]: runResult("importBranch", 2, 0, [
+        { key: table1.key, action: "import", ok: true },
+        { key: codeunit.key, action: "import", ok: true },
+      ]),
+    },
+    { ui: { pick: (items) => items.filter(item => item.picked) } },
+  );
+
+  await harness.controller.importBranch();
+
+  assert.equal(harness.requests.length, 2);
+  assert.equal(harness.requests[0].method, navSyncMethods.list);
+  assert.deepEqual(harness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "importBranch",
+  });
+  const pick = harness.ui.calls.quickPicks[0];
+  assert.equal(pick.options.canPickMany, true);
+  assert.deepEqual(pick.items.map(item => item.label), [
+    "Table 1 Customer",
+    "Codeunit 50000 Helper",
+    "Page 18 Sales Order",
+  ]);
+  assert.deepEqual(pick.items.map(item => item.picked), [true, true, false]);
+  assert.equal(pick.items.some(item => item.key.type === "Codeunit" && item.key.id === 50100), false);
+  assert.equal(pick.items.some(item => item.key.type === "Report" && item.key.id === 2), false);
+  assert.match(pick.options.placeHolder, /2 preselected, 2 excluded/);
+  assert.equal(pick.items[1].description, "New");
+  assert.equal(pick.items[2].description, "Modified in DB");
+
+  const run = harness.requests[1];
+  assert.equal(run.method, navSyncMethods.run);
+  assert.deepEqual(run.params, {
+    workspaceUri: WORKSPACE,
+    mode: "importBranch",
+    keys: [{ type: "Table", id: 1 }, { type: "Codeunit", id: 50000 }],
+    modified: true,
+  });
+  assert.equal(harness.ui.calls.warnings.length, 0);
+  assert.equal(harness.ui.calls.errors.length, 0);
+  assert.equal(harness.ui.calls.progress.length, 1);
+  assert.match(harness.ui.calls.infos[0].message, /Imported 2\/2 objects/);
+  assert.equal(harness.refreshes.length, 1);
+});
+
+test("importBranch requires explicit confirmation for DB_MODIFIED and never runs non-selectable keys", async () => {
+  const table1 = makeItem("Table", 1, { name: "Customer" });
+  const clean = makeItem("Codeunit", 50000, { name: "Helper", warning: "NEW_OBJECT" });
+  const dbModified = makeItem("Page", 18, {
+    name: "Sales Order",
+    warning: "DB_MODIFIED",
+    dbModified: true,
+  });
+  const locked = makeItem("Codeunit", 50100, {
+    warning: "OBJECT_LOCKED",
+    locked: true,
+    lockedBy: "ADMIN",
+    selectable: false,
+  });
+  const deleted = makeItem("Report", 2, { warning: "DELETED", selectable: false });
+  const responses = {
+    [navSyncMethods.list]: {
+      status: STATUS,
+      mode: "importBranch",
+      items: [table1, clean, dbModified, locked, deleted],
+    },
+    [navSyncMethods.run]: runResult("importBranch", 3, 0, []),
+  };
+
+  let warningChoice;
+  const cancelled = createHarness(responses, {
+    ui: {
+      pick: (items) => items,
+      warning: () => warningChoice,
+    },
+  });
+  await cancelled.controller.importBranch();
+  assert.equal(cancelled.requests.some(request => request.method === navSyncMethods.run), false);
+  assert.equal(cancelled.ui.calls.warnings.length, 1);
+  assert.equal(
+    cancelled.ui.calls.warnings[0].message,
+    "1 selected object(s) are Modified in NAV DB. Overwrite?",
+  );
+  assert.equal(cancelled.ui.calls.warnings[0].options.modal, true);
+  assert.deepEqual(cancelled.ui.calls.warnings[0].items, ["Overwrite"]);
+  assert.equal(cancelled.refreshes.length, 0);
+  assert.equal(cancelled.ui.calls.errors.length, 0);
+
+  warningChoice = "Overwrite";
+  const confirmed = createHarness(responses, {
+    ui: {
+      // Simulate a buggy picker returning even excluded items; they must be filtered out.
+      pick: (items) => [...items, locked, deleted],
+      warning: () => warningChoice,
+    },
+  });
+  await confirmed.controller.importBranch();
+  assert.equal(confirmed.ui.calls.warnings.length, 1);
+  const run = confirmed.requests.find(request => request.method === navSyncMethods.run);
+  assert.ok(run);
+  assert.deepEqual(run.params.keys, [
+    { type: "Table", id: 1 },
+    { type: "Codeunit", id: 50000 },
+    { type: "Page", id: 18 },
+  ]);
+  assert.equal(run.params.keys.some(key => key.type === "Codeunit" && key.id === 50100), false);
+  assert.equal(run.params.keys.some(key => key.type === "Report" && key.id === 2), false);
+  assert.equal(run.params.modified, true);
+  assert.match(confirmed.ui.calls.infos[0].message, /Imported 3\/3 objects/);
+  assert.equal(confirmed.refreshes.length, 1);
+});
+
+test("importBranch handles empty lists, all-blocked lists and list errors", async () => {
+  const empty = createHarness({
+    [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [] },
+  });
+  await empty.controller.importBranch();
+  assert.equal(empty.requests.length, 1);
+  assert.equal(empty.ui.calls.quickPicks.length, 0);
+  assert.match(empty.ui.calls.infos[0].message, /No branch changes to import/);
+
+  const locked = makeItem("Codeunit", 50100, {
+    warning: "OBJECT_LOCKED",
+    locked: true,
+    lockedBy: "ADMIN",
+    selectable: false,
+  });
+  const blocked = createHarness({
+    [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [locked] },
+  });
+  await blocked.controller.importBranch();
+  assert.equal(blocked.ui.calls.quickPicks.length, 0);
+  assert.match(blocked.ui.calls.infos[0].message, /No selectable objects \(1 excluded\)/);
+
+  const failed = createHarness({
+    [navSyncMethods.list]: {
+      error: Object.assign(new Error("git broken"), { data: { code: "INVALID_GIT" } }),
+    },
+  });
+  await failed.controller.importBranch();
+  assert.equal(failed.ui.calls.errors.length, 1);
+  assert.match(failed.ui.calls.errors[0], /INVALID_GIT/);
+  assert.match(failed.ui.calls.errors[0], /git broken/);
+});
+
+test("restoreBase sends mode restoreBase with base override, modified=false and refreshes tree", async () => {
+  const baseStore = createMemoryBaseStore({
+    [WORKSPACE]: JSON.stringify({ kind: "ref", ref: "refs/heads/develop" }),
+  });
+  const table1 = makeItem("Table", 1, { name: "Customer", action: "restore" });
+  const dbModified = makeItem("Page", 18, {
+    name: "Sales Order",
+    action: "restore",
+    warning: "DB_MODIFIED",
+    dbModified: true,
+  });
+  const noBase = makeItem("Report", 2, {
+    action: "restore",
+    warning: "NO_BASE_OBJECT",
+    existsInDB: false,
+    selectable: false,
+  });
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: {
+        status: STATUS,
+        mode: "restoreBase",
+        items: [table1, dbModified, noBase],
+      },
+      [navSyncMethods.run]: runResult("restoreBase", 1, 0, [
+        { key: table1.key, action: "restore", ok: true },
+      ]),
+    },
+    { baseStore, ui: { pick: (items) => items.filter(item => item.picked) } },
+  );
+  await harness.controller.restoreBase();
+
+  assert.deepEqual(harness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    baseRef: "refs/heads/develop",
+    mode: "restoreBase",
+  });
+  const pick = harness.ui.calls.quickPicks[0];
+  assert.equal(pick.items.length, 2);
+  assert.deepEqual(pick.items.map(item => item.picked), [true, false]);
+  assert.equal(pick.items[1].description, "Modified in DB");
+
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    baseRef: "refs/heads/develop",
+    mode: "restoreBase",
+    keys: [{ type: "Table", id: 1 }],
+    modified: false,
+  });
+  assert.match(harness.ui.calls.infos[0].message, /Restored 1\/1 objects/);
+  assert.equal(harness.refreshes.length, 1);
+  assert.equal(harness.ui.calls.errors.length, 0);
+});
+
+test("exportModified sends selected keys and reports partial failures accurately", async () => {
+  const codeunit = makeItem("Codeunit", 50000, {
+    name: "Helper",
+    action: "export",
+    warning: "NEW_OBJECT",
+  });
+  const table = makeItem("Table", 1, { name: "Customer", action: "export" });
+  const unsaved = makeItem("Codeunit", 50001, {
+    action: "export",
+    warning: "UNSAVED_DOCUMENT",
+    selectable: false,
+  });
+  const denied = makeItem("Page", 18, {
+    action: "export",
+    warning: "ACCESS_DENIED",
+    selectable: false,
+  });
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: {
+        status: STATUS,
+        mode: "exportModified",
+        items: [codeunit, table, unsaved, denied],
+      },
+      [navSyncMethods.run]: runResult("exportModified", 1, 1, [
+        { key: codeunit.key, action: "export", ok: true },
+        {
+          key: table.key,
+          action: "export",
+          ok: false,
+          code: "EXPORT_FAILED",
+          message: "Object locked in C/SIDE",
+        },
+      ]),
+    },
+    { ui: { pick: (items) => items } },
+  );
+  await harness.controller.exportModified();
+
+  assert.deepEqual(harness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportModified",
+  });
+  const pick = harness.ui.calls.quickPicks[0];
+  assert.deepEqual(pick.items.map(item => item.label), [
+    "Codeunit 50000 Helper",
+    "Table 1 Customer",
+  ]);
+  assert.deepEqual(pick.items.map(item => item.picked), [true, true]);
+  assert.match(pick.options.placeHolder, /2 preselected, 2 excluded/);
+
+  const run = harness.requests[1];
+  assert.equal(run.method, navSyncMethods.run);
+  assert.deepEqual(run.params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportModified",
+    keys: [{ type: "Codeunit", id: 50000 }, { type: "Table", id: 1 }],
+  });
+  assert.equal("modified" in run.params, false);
+  assert.equal(harness.ui.calls.infos.length, 0);
+  assert.equal(harness.ui.calls.warnings.length, 1);
+  const message = harness.ui.calls.warnings[0].message;
+  assert.match(message, /Exported 1\/2 objects/);
+  assert.match(message, /1 failed/);
+  assert.match(message, /Table 1 \[EXPORT_FAILED\]: Object locked in C\/SIDE/);
+  assert.equal(harness.refreshes.length, 1);
+});
+
+test("exportById parses canonical keys and rejects invalid input with zero LSP calls", async () => {
+  assert.deepEqual(parseNavSyncObjectKeys("Codeunit 50000, page:18").keys, [
+    { type: "Codeunit", id: 50000 },
+    { type: "Page", id: 18 },
+  ]);
+  assert.deepEqual(parseNavSyncObjectKeys("Table 50001").keys, [
+    { type: "Table", id: 50001 },
+  ]);
+  assert.deepEqual(
+    parseNavSyncObjectKeys(
+      "table 1, FORM 2, report:3, dataport 4, xmlport 6, menusuite 7, query 9",
+    ).keys.map(key => key.type),
+    ["Table", "Form", "Report", "Dataport", "XMLport", "MenuSuite", "Query"],
+  );
+  assert.equal(parseNavSyncObjectKeys("Table 1, table:1").keys.length, 1);
+
+  for (const invalid of [
+    "Bogus 1",
+    "Codeunit 0",
+    "",
+    "   ",
+    "Codeunit -5",
+    "Codeunit abc",
+    "Table 1, Bogus 2",
+  ]) {
+    const parsed = parseNavSyncObjectKeys(invalid);
+    assert.ok(parsed.error, `expected error for ${JSON.stringify(invalid)}`);
+    assert.deepEqual(parsed.keys, []);
+  }
+
+  for (const input of ["Bogus 1", "Codeunit 0", ""]) {
+    const harness = createHarness({}, { ui: { input: () => input } });
+    await harness.controller.exportById();
+    assert.equal(harness.requests.length, 0);
+    assert.equal(harness.ui.calls.inputs.length, 1);
+    assert.equal(harness.ui.calls.errors.length, 1);
+    assert.equal(harness.refreshes.length, 0);
+    assert.equal(typeof harness.ui.calls.inputs[0].validateInput, "function");
+    assert.ok(harness.ui.calls.inputs[0].validateInput(input));
+  }
+
+  const cancel = createHarness({}, { ui: { input: () => undefined } });
+  await cancel.controller.exportById();
+  assert.equal(cancel.requests.length, 0);
+  assert.equal(cancel.ui.calls.errors.length, 0);
+
+  const valid = createHarness(
+    {
+      [navSyncMethods.run]: runResult("exportById", 2, 0, [
+        { key: { type: "Codeunit", id: 50000 }, action: "export", ok: true },
+        { key: { type: "Page", id: 18 }, action: "export", ok: true },
+      ]),
+    },
+    { ui: { input: () => "Codeunit 50000, page:18" } },
+  );
+  await valid.controller.exportById();
+  assert.equal(valid.requests.length, 1);
+  assert.equal(valid.requests[0].method, navSyncMethods.run);
+  assert.deepEqual(valid.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportById",
+    keys: [{ type: "Codeunit", id: 50000 }, { type: "Page", id: 18 }],
+  });
+  assert.equal(valid.ui.calls.inputs[0].validateInput("Codeunit 50000, page:18"), undefined);
+  assert.ok(valid.ui.calls.inputs[0].validateInput("Bogus 1"));
+  assert.match(valid.ui.calls.infos[0].message, /Exported 2\/2 objects/);
+  assert.equal(valid.refreshes.length, 1);
+});
+
+test("compileExisting runs uncompiled keys and reports succeeded and failed counts", async () => {
+  const first = makeItem("Codeunit", 50000, {
+    action: "compile",
+    warning: "UNCOMPILED",
+    compiled: false,
+  });
+  const second = makeItem("Codeunit", 50100, {
+    action: "compile",
+    warning: "UNCOMPILED",
+    compiled: false,
+  });
+  const locked = makeItem("Page", 18, {
+    action: "compile",
+    warning: "OBJECT_LOCKED",
+    locked: true,
+    lockedBy: "ADMIN",
+    selectable: false,
+  });
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: {
+        status: STATUS,
+        mode: "compileExisting",
+        items: [first, second, locked],
+      },
+      [navSyncMethods.run]: runResult("compileExisting", 1, 1, [
+        { key: first.key, action: "compile", ok: true },
+        {
+          key: second.key,
+          action: "compile",
+          ok: false,
+          code: "COMPILE_FAILED",
+          message: "syntax error",
+        },
+      ]),
+    },
+    { ui: { pick: (items) => items } },
+  );
+  await harness.controller.compileExisting();
+
+  assert.deepEqual(harness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "compileExisting",
+  });
+  const pick = harness.ui.calls.quickPicks[0];
+  assert.deepEqual(pick.items.map(item => item.label), ["Codeunit 50000", "Codeunit 50100"]);
+  assert.deepEqual(pick.items.map(item => item.picked), [true, true]);
+  assert.match(pick.options.placeHolder, /1 excluded/);
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    mode: "compileExisting",
+    keys: [{ type: "Codeunit", id: 50000 }, { type: "Codeunit", id: 50100 }],
+  });
+  assert.equal(harness.ui.calls.warnings.length, 1);
+  const message = harness.ui.calls.warnings[0].message;
+  assert.match(message, /Compiled 1\/2 objects/);
+  assert.match(message, /Codeunit 50100 \[COMPILE_FAILED\]: syntax error/);
+  assert.equal(harness.refreshes.length, 1);
+  assert.match(
+    formatNavSyncRunSummary("compileExisting", runResult("compileExisting", 2, 0)),
+    /^Compiled 2\/2 objects$/,
+  );
+});
+
+test("failed run reports error without refreshing and does not throw", async () => {
+  const table = makeItem("Table", 1);
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "exportModified", items: [table] },
+      [navSyncMethods.run]: {
+        error: Object.assign(new Error("nav lock busy"), { data: { code: "DB_BUSY" } }),
+      },
+    },
+    { ui: { pick: (items) => items } },
+  );
+  await harness.controller.exportModified();
+  assert.equal(harness.ui.calls.errors.length, 1);
+  assert.match(harness.ui.calls.errors[0], /NAV Sync failed: DB_BUSY: nav lock busy/);
+  assert.equal(harness.refreshes.length, 0);
+  assert.equal(navSyncErrorCode(harness.ui.calls.errors[0]), "NAV");
+});
+
+test("diff uses navSyncDiff and opens DB vs worktree, base vs DB and single sides", async () => {
+  const item = makeItem("Codeunit", 50000, { name: "Sales Helper" });
+  const baseStore = createMemoryBaseStore({
+    [WORKSPACE]: JSON.stringify({ kind: "auto" }),
+  });
+
+  const dbVsFile = createHarness(
+    {
+      [navSyncMethods.diff]: {
+        key: item.key,
+        path: "src/codeunit50000.txt",
+        file: "FILE TEXT",
+        db: "DB TEXT",
+        base: "BASE TEXT",
+      },
+    },
+    { baseStore },
+  );
+  assert.equal(await dbVsFile.controller.showDiff(item), true);
+  assert.equal(dbVsFile.requests.length, 1);
+  assert.equal(dbVsFile.requests[0].method, navSyncMethods.diff);
+  assert.deepEqual(dbVsFile.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    autoBase: true,
+    key: item.key,
+  });
+  const diffCall = dbVsFile.ui.calls.executed[0];
+  assert.equal(diffCall.command, "vscode.diff");
+  const [left, right, title] = diffCall.args;
+  assert.equal(left.scheme, navDbScheme);
+  assert.match(left.toString(), /NAV DB/);
+  assert.equal(dbVsFile.ui.calls.contents.get(left.toString()), "DB TEXT");
+  assert.equal(right.scheme, "file");
+  assert.match(right.toString(), /src\/codeunit50000\.txt/);
+  assert.equal(title, "Codeunit 50000 (NAV DB) ↔ src/codeunit50000.txt");
+
+  const baseVsDb = createHarness({
+    [navSyncMethods.diff]: {
+      key: item.key,
+      path: "",
+      file: "",
+      db: "DB ONLY",
+      base: "BASE ONLY",
+    },
+  });
+  assert.equal(await baseVsDb.controller.showDiff(item), true);
+  const baseDiff = baseVsDb.ui.calls.executed[0];
+  assert.equal(baseDiff.command, "vscode.diff");
+  assert.match(baseDiff.args[0].toString(), /\(Base\)/);
+  assert.equal(baseVsDb.ui.calls.contents.get(baseDiff.args[0].toString()), "BASE ONLY");
+  assert.match(baseDiff.args[1].toString(), /\(NAV DB\)/);
+  assert.equal(baseVsDb.ui.calls.contents.get(baseDiff.args[1].toString()), "DB ONLY");
+  assert.equal(baseDiff.args[2], "Codeunit 50000 (Base) ↔ (NAV DB)");
+
+  const dbOnly = createHarness({
+    [navSyncMethods.diff]: {
+      key: item.key,
+      path: "",
+      file: "",
+      db: "SINGLE DB",
+      base: "",
+    },
+  });
+  assert.equal(await dbOnly.controller.showDiff(item), true);
+  assert.equal(dbOnly.ui.calls.executed[0].command, "vscode.open");
+  const opened = dbOnly.ui.calls.executed[0].args[0];
+  assert.equal(opened.scheme, navDbScheme);
+  assert.match(opened.toString(), /NAV DB/);
+  assert.equal(dbOnly.ui.calls.contents.get(opened.toString()), "SINGLE DB");
+
+  const baseOnly = createHarness({
+    [navSyncMethods.diff]: {
+      key: item.key,
+      path: "",
+      file: "",
+      db: "",
+      base: "SINGLE BASE",
+    },
+  });
+  assert.equal(await baseOnly.controller.showDiff(item), true);
+  assert.equal(baseOnly.ui.calls.executed[0].command, "vscode.open");
+  assert.match(baseOnly.ui.calls.executed[0].args[0].toString(), /Base/);
+
+  const failed = createHarness({
+    [navSyncMethods.diff]: {
+      error: Object.assign(new Error("DB offline"), { data: { code: "DB_UNAVAILABLE" } }),
+    },
+  });
+  assert.equal(await failed.controller.showDiff(item), false);
+  assert.equal(failed.ui.calls.errors.length, 1);
+  assert.match(failed.ui.calls.errors[0], /DB_UNAVAILABLE/);
+  assert.equal(failed.ui.calls.executed.length, 0);
+
+  const missing = createHarness({});
+  assert.equal(await missing.controller.showDiff(undefined), false);
+  assert.equal(missing.requests.length, 0);
+  assert.equal(missing.ui.calls.infos.length, 1);
+
+  // Inline tree context menu passes the tree node wrapping the item.
+  const treeNode = createHarness({
+    [navSyncMethods.diff]: { key: item.key, path: "", file: "", db: "DB", base: "" },
+  });
+  assert.equal(await treeNode.controller.showDiff({ kind: "item", item }), true);
+  assert.equal(treeNode.ui.calls.executed[0].command, "vscode.open");
+});
+
+test("copyFilter formats deterministic C/SIDE filter and collects keys from tree nodes", async () => {
+  const keys = [
+    { type: "Codeunit", id: 50001 },
+    { type: "Table", id: 1 },
+    { type: "Codeunit", id: 50000 },
+    { type: "Codeunit", id: 50001 },
+    { type: "Table", id: 1 },
+  ];
+  const expected = "Type=Codeunit;ID=50000|50001\nType=Table;ID=1";
+  assert.equal(formatNavSyncFilter(keys), expected);
+  assert.equal(formatNavSyncFilter([...keys].reverse()), expected);
+
+  const harness = createHarness({});
+  await harness.controller.copyFilter(keys);
+  assert.equal(harness.ui.calls.clipboard.length, 1);
+  assert.equal(harness.ui.calls.clipboard[0], expected);
+  assert.match(harness.ui.calls.infos[0].message, /Copied NAV ID filter for 3 object\(s\)/);
+  assert.equal(harness.requests.length, 0);
+
+  const itemA = makeItem("Codeunit", 50000);
+  const itemB = makeItem("Table", 1);
+  assert.deepEqual(collectNavSyncKeys({ kind: "group", items: [itemA, itemB] }), [itemA.key, itemB.key]);
+  assert.deepEqual(collectNavSyncKeys({ kind: "item", item: itemA }), [itemA.key]);
+  assert.deepEqual(collectNavSyncKeys(itemA), [itemA.key]);
+  assert.deepEqual(collectNavSyncKeys(itemA.key), [itemA.key]);
+  assert.deepEqual(
+    collectNavSyncKeys([
+      { kind: "item", item: itemA },
+      { kind: "item", item: itemA },
+      { kind: "item", item: itemB },
+    ]),
+    [itemA.key, itemB.key],
+  );
+  assert.deepEqual(collectNavSyncKeys(undefined), []);
+
+  const empty = createHarness({});
+  await empty.controller.copyFilter([]);
+  assert.equal(empty.ui.calls.clipboard.length, 0);
+  assert.match(empty.ui.calls.infos[0].message, /Select a NAV Sync group or object/);
+});
+
+test("selectBase loads base refs, persists selection and refreshes tree", async () => {
+  const refs = {
+    configuredRef: "refs/heads/main",
+    autoRef: "main",
+    branches: [
+      { ref: "refs/heads/main", name: "main", remote: false },
+      { ref: "refs/heads/develop", name: "develop", remote: false },
+      { ref: "refs/remotes/origin/main", name: "origin/main", remote: true },
+    ],
+  };
+  let pickItem;
+  const harness = createHarness(
+    { [navSyncMethods.baseRefs]: refs },
+    {
+      ui: {
+        pick: (items, options) => {
+          assert.equal(options.canPickMany, undefined);
+          assert.match(options.placeHolder, /base branch/i);
+          return items.find(item => item.label === pickItem);
+        },
+      },
+    },
+  );
+
+  pickItem = "develop";
+  await harness.controller.selectBase();
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.requests[0].method, navSyncMethods.baseRefs);
+  assert.deepEqual(harness.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.match(harness.ui.calls.quickPicks[0].items[0].label, /^Auto \(main\)/);
+  assert.deepEqual(harness.baseStore.get(WORKSPACE), { kind: "ref", ref: "refs/heads/develop" });
+  assert.equal(harness.refreshes.length, 1);
+  assert.equal(harness.ui.calls.errors.length, 0);
+
+  pickItem = "Auto (main)";
+  await harness.controller.selectBase();
+  assert.equal(harness.requests.length, 2);
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    baseRef: "refs/heads/develop",
+  });
+  assert.deepEqual(harness.baseStore.get(WORKSPACE), { kind: "auto" });
+  assert.equal(harness.refreshes.length, 2);
+
+  const cancelled = createHarness(
+    { [navSyncMethods.baseRefs]: refs },
+    { ui: { pick: () => undefined } },
+  );
+  await cancelled.controller.selectBase();
+  assert.deepEqual(cancelled.baseStore.get(WORKSPACE), { kind: "project" });
+  assert.equal(cancelled.refreshes.length, 0);
+
+  const failed = createHarness({
+    [navSyncMethods.baseRefs]: {
+      error: Object.assign(new Error("no git"), { data: { code: "INVALID_GIT" } }),
+    },
+  });
+  await failed.controller.selectBase();
+  assert.equal(failed.ui.calls.errors.length, 1);
+  assert.match(failed.ui.calls.errors[0], /INVALID_GIT/);
+  assert.equal(failed.refreshes.length, 0);
+});
+
+test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires them", () => {
+  const pkgPath = path.join(__dirname, "..", "package.json");
+  const raw = fs.readFileSync(pkgPath, "utf8");
+  const pkg = JSON.parse(raw);
+  const extensionSource = fs.readFileSync(
+    path.join(__dirname, "..", "src", "extension.ts"),
+    "utf8",
+  );
+
+  assert.deepEqual(navSyncMethods, {
+    status: "prereviewcal/navSyncStatus",
+    baseRefs: "prereviewcal/navSyncBaseRefs",
+    summary: "prereviewcal/navSyncSummary",
+    list: "prereviewcal/navSyncList",
+    run: "prereviewcal/navSyncRun",
+    diff: "prereviewcal/navSyncDiff",
+  });
+
+  const expectedTitles = {
+    "prereviewcal.navSync.importBranch": "PreReviewCAL: NAV: Import Branch Changes…",
+    "prereviewcal.navSync.restoreBase": "PreReviewCAL: NAV: Restore from Base Branch…",
+    "prereviewcal.navSync.exportModified": "PreReviewCAL: NAV: Export Modified Objects…",
+    "prereviewcal.navSync.exportById": "PreReviewCAL: NAV: Export Object by Type + ID…",
+    "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
+    "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
+    "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
+    "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
+    "prereviewcal.navSync.copyFilter": "PreReviewCAL: NAV: Copy ID Filter",
+  };
+  const navSyncCommands = (pkg.contributes.commands ?? [])
+    .filter(command => command.command.startsWith("prereviewcal.navSync."));
+  assert.deepEqual(
+    navSyncCommands.map(command => command.command).sort(),
+    Object.keys(expectedTitles).sort(),
+  );
+  for (const command of navSyncCommands) {
+    assert.equal(command.title, expectedTitles[command.command]);
+  }
+  assert.equal(
+    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.selectBase").icon,
+    "$(git-branch)",
+  );
+  assert.equal(
+    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.refresh").icon,
+    "$(refresh)",
+  );
+  assert.equal(
+    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.diff").icon,
+    "$(diff)",
+  );
+
+  for (const removed of [
+    "clearModified",
+    "switchBranch",
+    "compareBranch",
+    "exportChanged",
+    "restoreBackup",
+    "navSync.history",
+    "navSync.menu",
+  ]) {
+    assert.equal(raw.includes(removed), false, `removed v1 command still present: ${removed}`);
+    assert.equal(extensionSource.includes(removed), false);
+  }
+
+  assert.deepEqual(pkg.contributes.views.scm, [{
+    id: "prereviewcal.navSync",
+    name: "NAV Sync",
+    contextualTitle: "PreReviewCAL NAV Sync",
+  }]);
+  assert.ok(pkg.activationEvents.includes("onView:prereviewcal.navSync"));
+
+  const titleMenu = pkg.contributes.menus["view/title"];
+  for (const command of ["prereviewcal.navSync.selectBase", "prereviewcal.navSync.refresh"]) {
+    const entry = titleMenu.find(item => item.command === command);
+    assert.ok(entry, `missing view/title entry for ${command}`);
+    assert.match(entry.when, /view == prereviewcal\.navSync/);
+  }
+
+  const itemMenu = pkg.contributes.menus["view/item/context"];
+  const diffMenu = itemMenu.find(item => item.command === "prereviewcal.navSync.diff");
+  assert.ok(diffMenu);
+  assert.equal(diffMenu.group, "inline");
+  for (const group of ["branchChanges", "modified", "uncompiled"]) {
+    assert.ok(diffMenu.when.includes(`viewItem == navSyncItem.${group}`));
+  }
+  for (const action of [
+    "importBranch",
+    "restoreBase",
+    "exportModified",
+    "compileExisting",
+    "copyFilter",
+  ]) {
+    const command = `prereviewcal.navSync.${action}`;
+    const entry = itemMenu.find(item => item.command === command);
+    assert.ok(entry, `missing view/item/context entry for ${command}`);
+    assert.match(entry.when, /view == prereviewcal\.navSync/);
+    assert.match(entry.when, /viewItem == navSyncGroup\./);
+    assert.match(entry.when, /viewItem == navSyncItem\./);
+  }
+
+  const palette = pkg.contributes.menus.commandPalette ?? [];
+  const hiddenDiff = palette.find(item => item.command === "prereviewcal.navSync.diff");
+  assert.ok(hiddenDiff);
+  assert.equal(hiddenDiff.when, "false");
+
+  for (const command of Object.keys(expectedTitles)) {
+    assert.ok(
+      extensionSource.includes(`registerCommand("${command}"`),
+      `extension.ts does not register ${command}`,
+    );
+  }
+  for (const symbol of [
+    "createNavSyncController",
+    "createNavSyncViewProvider",
+    "createWorkspaceStateBaseStore",
+    "collectNavSyncKeys",
+    "baseSelectionToParams",
+  ]) {
+    assert.ok(extensionSource.includes(symbol), `extension.ts missing ${symbol}`);
+  }
+});
