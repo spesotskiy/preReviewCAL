@@ -195,11 +195,30 @@ func (r *Runner) importFile(ctx context.Context, filePath string, doCompile bool
 		return res, fmt.Errorf("encode import file: %w", encErr)
 	}
 
-	importOut, err := r.runImportObjects(opCtx, encoded)
+	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
+	if err != nil {
+		return res, fmt.Errorf("create finsql temp directory: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	tempImport := filepath.Join(tmpDir, "import.txt")
+	if err := os.WriteFile(tempImport, encoded, 0o600); err != nil {
+		return res, fmt.Errorf("write temporary import file: %w", err)
+	}
+
+	importLog := filepath.Join(tmpDir, "import.log")
+	importOut, err := r.executeFinsql(opCtx, "importobjects", tempImport, "", importLog)
 	if err != nil {
 		return res, err
 	}
-	applyOutcome(&res, importOut, obj, "Import failed")
+	res.ExitCode = importOut.ExitCode
+	res.CommandResult = importOut.CommandResult.Raw
+	res.OK = importOut.OK
+	importDiags := BindDiagnostics(obj, importOut.Issues)
+	if !importOut.OK {
+		importDiags = ensureFailureDiagnostic(importOut, importDiags, "Import failed")
+	}
+	res.Diagnostics = importDiags
 
 	if !importOut.OK || !doCompile {
 		if _, werr := WriteResult(r.resultDir, res); werr != nil {
@@ -208,68 +227,25 @@ func (r *Runner) importFile(ctx context.Context, filePath string, doCompile bool
 		return res, nil
 	}
 
-	compileOut, err := r.runCompileObject(opCtx, ObjectKey{Type: obj.ObjectType, ID: obj.ObjectID})
+	compileLog := filepath.Join(tmpDir, "compile.log")
+	filter := fmt.Sprintf("Type=%s;ID=%d", obj.ObjectType, obj.ObjectID)
+	compileOut, err := r.executeFinsql(opCtx, "compileobjects", "", filter, compileLog)
 	if err != nil {
 		return res, err
 	}
-	applyOutcome(&res, compileOut, obj, "Compilation failed")
+	res.ExitCode = compileOut.ExitCode
+	res.CommandResult = compileOut.CommandResult.Raw
+	res.OK = compileOut.OK
+	compileDiags := BindDiagnostics(obj, compileOut.Issues)
+	if !compileOut.OK {
+		compileDiags = ensureFailureDiagnostic(compileOut, compileDiags, "Compilation failed")
+	}
+	res.Diagnostics = compileDiags
 
 	if _, werr := WriteResult(r.resultDir, res); werr != nil {
 		return res, werr
 	}
 	return res, nil
-}
-
-// newScratchDir creates a temporary directory for one finsql invocation. The
-// returned cleanup removes it together with every file finsql wrote there.
-func newScratchDir() (string, func(), error) {
-	dir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("create finsql temp directory: %w", err)
-	}
-	return dir, func() { _ = os.RemoveAll(dir) }, nil
-}
-
-// runImportObjects writes encoded NAV text to a temporary file and runs
-// importobjects on it. The working file and the result directory are untouched.
-func (r *Runner) runImportObjects(ctx context.Context, encoded []byte) (processOutcome, error) {
-	dir, cleanup, err := newScratchDir()
-	if err != nil {
-		return processOutcome{}, err
-	}
-	defer cleanup()
-
-	tempImport := filepath.Join(dir, "import.txt")
-	if err := os.WriteFile(tempImport, encoded, 0o600); err != nil {
-		return processOutcome{}, fmt.Errorf("write temporary import file: %w", err)
-	}
-	return r.executeFinsql(ctx, "importobjects", tempImport, "", filepath.Join(dir, "import.log"))
-}
-
-// runCompileObject runs compileobjects for an object that is already loaded
-// into the NAV database. It never imports text.
-func (r *Runner) runCompileObject(ctx context.Context, key ObjectKey) (processOutcome, error) {
-	dir, cleanup, err := newScratchDir()
-	if err != nil {
-		return processOutcome{}, err
-	}
-	defer cleanup()
-
-	filter := fmt.Sprintf("Type=%s;ID=%d", key.Type, key.ID)
-	return r.executeFinsql(ctx, "compileobjects", "", filter, filepath.Join(dir, "compile.log"))
-}
-
-// applyOutcome copies a finsql outcome into res. Diagnostics are bound to obj
-// when the object text is known and are otherwise kept without byte ranges.
-func applyOutcome(res *Result, out processOutcome, obj *objectfile.ObjectFile, failureMessage string) {
-	res.ExitCode = out.ExitCode
-	res.CommandResult = out.CommandResult.Raw
-	res.OK = out.OK
-	diags := BindDiagnostics(obj, out.Issues)
-	if !out.OK {
-		diags = ensureFailureDiagnostic(out, diags, failureMessage)
-	}
-	res.Diagnostics = diags
 }
 
 func unrepresentableDiagnostics(text, encoding string) []Diagnostic {
@@ -365,11 +341,14 @@ func ensureFailureDiagnostic(out processOutcome, diags []Diagnostic, defaultMess
 // decodes it from the configured finsql OEM encoding to UTF-8, and cleans
 // volatile OBJECT-PROPERTIES via CleanForExport.
 func (r *Runner) ExportObject(ctx context.Context, objType string, objID int) (string, error) {
-	key, err := canonicalObjectKey(ObjectKey{Type: objType, ID: objID})
-	if err != nil {
-		return "", err
+	typeID, ok := NAVIntFromObjectType(objType)
+	if !ok {
+		return "", fmt.Errorf("finsql: invalid NAV object type %q", objType)
 	}
-	canonType := key.Type
+	canonType, _ := ObjectTypeFromNAVInt(typeID)
+	if objID <= 0 {
+		return "", fmt.Errorf("finsql: invalid NAV object ID %d (must be > 0)", objID)
+	}
 	if err := r.cfg.Validate(); err != nil {
 		return "", err
 	}

@@ -15,9 +15,6 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navlock"
-	"prereviewcal/internal/navsync"
 	"prereviewcal/internal/textpos"
 )
 
@@ -260,57 +257,9 @@ func (c *FinsqlController) OnDidSave(snap DocumentSnapshot) {
 		c.srv.log.Debug("lsp finsql compile on save skipped for auto-export echo", "uri", snap.URI)
 		return
 	}
-	// The NAV Sync branch check runs git and must not block the LSP read
-	// loop; runCompile performs it asynchronously before taking navlock.
 	if _, err := c.startCompile(snap, true); err != nil {
 		c.srv.log.Debug("lsp finsql compile on save skipped", "uri", snap.URI, "err", err)
 	}
-}
-
-var errNavSyncCompileBlocked = errors.New("compileOnSave suppressed by NAV Sync deployment state")
-
-// navSyncSaveBlocked checks the last confirmed deployment branch without
-// reading the full Git snapshot. No history preserves the old compileOnSave
-// behavior; a mixed database or another branch suppresses automatic writes.
-func (c *FinsqlController) navSyncSaveBlocked(snap DocumentSnapshot, cfg *config.Config, warn bool) bool {
-	if c.srv == nil || cfg == nil {
-		return false
-	}
-	// Resolve the repository from the document itself first: a file from an
-	// external worktree or a nested repository must be checked against its
-	// own branch, never against an unrelated workspace folder.
-	workspace := ""
-	if snap.Path != "" {
-		workspace = filepath.Dir(snap.Path)
-	}
-	if strings.TrimSpace(workspace) == "" {
-		workspace = c.srv.workspaceFolderForPath(snap.Path)
-	}
-	if strings.TrimSpace(workspace) == "" {
-		return false
-	}
-	branch, dbBranch, err := navsync.DeploymentBranch(workspace, cfg)
-	if err != nil {
-		c.srv.log.Warn("lsp navsync deployment check failed", "uri", snap.URI, "err", err)
-		dbBranch = "mixed"
-	}
-	if dbBranch == "" || dbBranch == "unknown" {
-		return false
-	}
-	if dbBranch != "mixed" && branch != "" && dbBranch == branch {
-		return false
-	}
-	c.srv.log.Warn("lsp navsync compile on save suppressed", "uri", snap.URI, "branch", branch, "dbBranch", dbBranch)
-	if warn {
-		msg := i18n.Format(cfg.LanguageValue(), i18n.MsgNavSyncSaveBlocked)
-		if err := c.srv.Notify("window/showMessage", map[string]any{
-			"type":    DiagnosticSeverityWarning,
-			"message": msg,
-		}); err != nil {
-			c.srv.log.Error("lsp navsync warning failed", "uri", snap.URI, "err", err)
-		}
-	}
-	return true
 }
 
 // CompileURI starts an asynchronous compilation of the open NAV object at uri.
@@ -404,14 +353,6 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 			return
 		}
 	}
-	if fromSave {
-		// Pre-lock branch check, moved off the LSP read loop. The same check
-		// runs again under navlock inside compileDocument.
-		if loaded, err := c.srv.ResolveConfig(snap.Path); err == nil && loaded.Config != nil &&
-			c.navSyncSaveBlocked(snap, loaded.Config, true) {
-			return
-		}
-	}
 	select {
 	case c.opSem <- struct{}{}:
 	case <-ctx.Done():
@@ -421,14 +362,7 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 
 	progress := c.srv.BeginProgress(c.nextProgressToken(), finsqlCompileTitle, fmt.Sprintf("%s %d", objType, objID))
 	progress.Report("running finsql", nil)
-	res, env, release, err := c.compileDocument(ctx, snap, objType, objID, fromSave)
-	if release != nil {
-		defer release()
-	}
-	if errors.Is(err, errNavSyncCompileBlocked) {
-		progress.End("cancelled")
-		return
-	}
+	res, env, err := c.compileDocument(ctx, snap, objType, objID)
 	if ctx.Err() != nil {
 		progress.End("cancelled")
 		return
@@ -464,13 +398,10 @@ func (c *FinsqlController) runCompile(ctx context.Context, prev *finsqlRun, snap
 	}
 }
 
-// compileDocument runs one compilation and returns the NAV lock release
-// function for the caller, which keeps the lock through the compileOnSave
-// auto-export as part of the same operation.
-func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int, fromSave bool) (finsql.Result, finsqlCompileEnv, func(), error) {
+func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSnapshot, objType string, objID int) (finsql.Result, finsqlCompileEnv, error) {
 	loaded, err := c.srv.ResolveConfig(snap.Path)
 	if err != nil {
-		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("load configuration: %w", err)
+		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("load configuration: %w", err)
 	}
 	cfg := loaded.Config
 	if cfg == nil {
@@ -478,25 +409,16 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 	}
 	baseDir := finsqlBaseDir(loaded.ConfigDir, c.srv.workspaceFolderForPathOrDefault(snap.Path), snap.Path)
 	if baseDir == "" {
-		return finsql.Result{}, finsqlCompileEnv{}, nil, errors.New("cannot determine the directory for finsql results")
+		return finsql.Result{}, finsqlCompileEnv{}, errors.New("cannot determine the directory for finsql results")
 	}
 	if snap.Path != "" && !cfg.FileNaming.IsObjectFile(snap.Path) {
-		return finsql.Result{}, finsqlCompileEnv{}, nil, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
+		return finsql.Result{}, finsqlCompileEnv{}, fmt.Errorf("%s: expected %s from fileNaming.template", snap.Path, cfg.FileNaming.Extension())
 	}
 	source, cleanup, err := finsqlSourceFile(snap, objType, objID, cfg.FileNaming.Extension())
 	if err != nil {
-		return finsql.Result{}, finsqlCompileEnv{}, nil, err
+		return finsql.Result{}, finsqlCompileEnv{}, err
 	}
 	defer cleanup()
-
-	release, err := navlock.Acquire(ctx, navlock.Profile(cfg.Finsql, cfg.NavSync), navLockWorktree(baseDir, snap.Path))
-	if err != nil {
-		return finsql.Result{}, finsqlCompileEnv{}, nil, err
-	}
-	if fromSave && c.navSyncSaveBlocked(snap, cfg, true) {
-		release()
-		return finsql.Result{}, finsqlCompileEnv{}, nil, errNavSyncCompileBlocked
-	}
 
 	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
 	runner := finsql.NewRunner(cfg.Finsql,
@@ -505,43 +427,11 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 		finsql.WithWorkingDir(baseDir),
 	)
 	res, err := runner.CompileFile(ctx, source)
-	if !finsqlNeverRan(res, err) {
-		if e := navsync.Invalidate(cfg, finsql.ObjectKey{Type: objType, ID: objID}); e != nil {
-			c.srv.log.Warn("lsp navsync invalidation failed", "err", e)
-		}
-	}
 	if err == nil {
 		c.recordResultFile(finsql.ResultPath(resultDir, objType, objID))
 	}
 	env := finsqlCompileEnv{cfg: cfg.Finsql, lang: cfg.LanguageValue(), baseDir: baseDir}
-	return res, env, release, err
-}
-
-// finsqlNeverRan reports whether finsql.exe clearly never ran, so NAV Sync
-// tracking state must not be invalidated: an unrepresentable-encoding result
-// (runErr == nil, not OK, no exit code or command result) or a pre-launch
-// error such as a missing binary or password (runErr != nil with no exit
-// code or command result, and not a cancellation).
-func finsqlNeverRan(res finsql.Result, runErr error) bool {
-	if res.ExitCode != 0 || res.CommandResult != "" {
-		return false
-	}
-	if runErr == nil {
-		return !res.OK
-	}
-	return !errors.Is(runErr, context.Canceled) && !errors.Is(runErr, context.DeadlineExceeded)
-}
-
-// navLockWorktree returns the path passed to navlock for an operation on the
-// workspace baseDir and, when the workspace is unknown, the document folder.
-func navLockWorktree(baseDir, docPath string) string {
-	if strings.TrimSpace(baseDir) != "" {
-		return baseDir
-	}
-	if strings.TrimSpace(docPath) != "" {
-		return filepath.Dir(docPath)
-	}
-	return ""
+	return res, env, err
 }
 
 func finsqlBaseDir(configDir, workspaceRoot, docPath string) string {
@@ -603,14 +493,6 @@ func (c *FinsqlController) applyResult(ctx context.Context, snap DocumentSnapsho
 	}
 	c.publishDiagnostics(snap.URI, convertFinsqlDiagnostics(snap, c.srv.PositionEncoding(), res.Diagnostics))
 	return true
-}
-
-// PublishDiagnostics stores and publishes diagnostics under pubMu, so external
-// callers (NAV Sync apply) cannot race compile result application.
-func (c *FinsqlController) PublishDiagnostics(uri string, diags []LSPDiagnostic) {
-	c.pubMu.Lock()
-	defer c.pubMu.Unlock()
-	c.publishDiagnostics(uri, diags)
 }
 
 func (c *FinsqlController) publishDiagnostics(uri string, diags []LSPDiagnostic) {

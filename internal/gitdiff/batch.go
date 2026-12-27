@@ -2,7 +2,6 @@ package gitdiff
 
 import (
 	"bufio"
-	"context"
 	"fmt"
 	"io"
 	"os/exec"
@@ -14,7 +13,6 @@ import (
 // BlobReader serializes requests to a persistent git cat-file --batch process.
 type BlobReader struct {
 	dir    string
-	ctx    context.Context
 	mu     sync.Mutex
 	cmd    *exec.Cmd
 	in     io.WriteCloser
@@ -35,12 +33,7 @@ func (r *BlobReader) Read(spec string) ([]byte, error) {
 		return nil, fmt.Errorf("invalid git object spec")
 	}
 	if r.cmd == nil {
-		var cmd *exec.Cmd
-		if r.ctx != nil {
-			cmd = navGitCommand(r.ctx, r.dir, "cat-file", "--batch")
-		} else {
-			cmd = exec.Command("git", "cat-file", "--batch")
-		}
+		cmd := exec.Command("git", "cat-file", "--batch")
 		cmd.Dir = r.dir
 		in, err := cmd.StdinPipe()
 		if err != nil {

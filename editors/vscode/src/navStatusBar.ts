@@ -71,17 +71,7 @@ export interface NavStatusBarItem {
 
 export interface NavQuickPickItem {
   label: string;
-  action: string;
-}
-
-export interface NavSyncMenuEntry {
-  label: string;
-  command: string;
-}
-
-export interface NavSyncMenuCallbacks {
-  entries: readonly NavSyncMenuEntry[];
-  run(command: string): void | Promise<unknown>;
+  action: "compile" | "diff" | "export" | "refresh";
 }
 
 export interface NavStatusVscodeApi {
@@ -104,7 +94,6 @@ export interface NavStatusCallbacks {
   diffWithNav(uri: string): void | Promise<unknown>;
   exportFromNav(uri: string): void | Promise<unknown>;
   refreshStatus(uri?: string): void | Promise<unknown>;
-  navSync?: NavSyncMenuCallbacks;
   platform?: NodeJS.Platform;
 }
 
@@ -346,15 +335,6 @@ export function createNavStatusController(
           { label: "$(refresh) Refresh NAV DB Status", action: "refresh" },
         ];
       }
-      if (callbacks.navSync) {
-        items = [
-          ...items,
-          ...callbacks.navSync.entries.map((entry) => ({
-            label: entry.label,
-            action: entry.command,
-          })),
-        ];
-      }
       const selected = await vscodeApi.window.showQuickPick(items, {
         placeHolder: "NAV Object Actions",
       });
@@ -369,8 +349,6 @@ export function createNavStatusController(
         await callbacks.exportFromNav(uri);
       } else if (selected.action === "refresh") {
         await callbacks.refreshStatus(uri);
-      } else if (callbacks.navSync) {
-        await callbacks.navSync.run(selected.action);
       }
     },
 
