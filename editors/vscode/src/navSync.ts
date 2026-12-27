@@ -321,7 +321,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     let refs: NavSyncBaseRefs;
     try {
       refs = await deps.sendRequest<NavSyncBaseRefs>(navSyncMethods.baseRefs, {
-        workspaceUri, ...baseSelectionToParams(current),
+        workspaceUri,
       });
     } catch (error) {
       await ui.showErrorMessage(`PreReviewCAL: NAV Sync base branches failed: ${formatNavSyncError(error)}`);

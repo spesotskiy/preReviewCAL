@@ -780,7 +780,6 @@ test("selectBase loads base refs, persists selection and refreshes tree", async 
   assert.equal(harness.requests.length, 2);
   assert.deepEqual(harness.requests[1].params, {
     workspaceUri: WORKSPACE,
-    baseRef: "refs/heads/develop",
   });
   assert.deepEqual(harness.baseStore.get(WORKSPACE), { kind: "auto" });
   assert.equal(harness.refreshes.length, 2);
