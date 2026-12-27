@@ -266,8 +266,8 @@ func init() {
 			RUS: "Произошла неизвестная ошибка NAV Sync.",
 		},
 		MsgNavSyncBaseRef: {
-			ENU: "Cannot resolve the Git base branch. Set navSync.baseRef in .prereviewcal.json to an available ref.",
-			RUS: "Не удалось определить базовую ветку Git. Укажите доступную ветку в navSync.baseRef в файле .prereviewcal.json.",
+			ENU: "Cannot resolve the Git base branch. Use Select Base Branch in VS Code or check navSync.baseRef in .prereviewcal.json.",
+			RUS: "Не удалось определить базовую ветку Git. Выберите ветку через Select Base Branch в VS Code или проверьте navSync.baseRef в .prereviewcal.json.",
 		},
 		MsgNavSyncNeedsReview: {
 			ENU: "The result needs manual review before continuing.",
