@@ -1090,10 +1090,11 @@ func TestGuardBlocksImportAndExport(t *testing.T) {
 	if got := readFile(t, filepath.Join(repo, path)); got != worktreeText {
 		t.Fatalf("guarded file overwritten: %q", got)
 	}
-	wantAbs, err := filepath.Abs(filepath.Join(repo, filepath.FromSlash(path)))
+	wantAbs, err := filepath.EvalSymlinks(filepath.Join(repo, filepath.FromSlash(path)))
 	if err != nil {
 		t.Fatal(err)
 	}
+	wantAbs = filepath.Clean(wantAbs)
 	found := false
 	for _, p := range guardedPaths {
 		if p == wantAbs {
