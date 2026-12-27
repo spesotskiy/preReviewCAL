@@ -118,22 +118,26 @@ func (s *Service) snapshot(ctx context.Context, ref string, extra []key) (GitSna
 	}
 	g, err := ReadSelection(ctx, s.opts.Workspace, settings.EffectiveBaseRef(), s.opts.Config.FileNaming, extra)
 	if err != nil {
-		return GitSnapshot{}, s.fail("INVALID_GIT")
+		return GitSnapshot{}, s.gitError(err)
 	}
 	return g, nil
 }
 
-func (s *Service) status(g GitSnapshot, st state, ref string) Status {
-	if ref == "" {
-		ref = s.opts.Config.NavSync.EffectiveBaseRef()
+func (s *Service) gitError(err error) error {
+	if errors.Is(err, gitdiff.ErrNavBaseRef) {
+		return s.fail(i18n.NavSyncCodeBaseRef)
 	}
-	branch := branchLabel(g.CommonDir, st, ref)
-	f := s.opts.Config.Finsql
-	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: ref, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+	return s.fail("INVALID_GIT")
 }
 
-func branchLabel(common string, st state, ref string) string {
-	branch := ""
+func (s *Service) status(g GitSnapshot, st state) Status {
+	branch := branchLabel(g.CommonDir, st)
+	f := s.opts.Config.Finsql
+	return Status{SchemaVersion: format, Workspace: g.Root, Server: f.ServerName, Database: f.Database, Branch: g.Branch, DBBranch: branch, BaseRef: g.BaseRef, BaseTipSHA: g.BaseTipSHA, HeadSHA: g.HeadSHA, Revision: st.Revision}
+}
+
+func branchLabel(common string, st state) string {
+	branch, restored := "", ""
 	if st.Active != "" || st.Partial {
 		branch = "mixed"
 	}
@@ -143,6 +147,12 @@ func branchLabel(common string, st state, ref string) string {
 			break
 		}
 		if r.Source == "restore" {
+			// A later change of remote HEAD must not relabel an earlier Restore.
+			if restored != "" && restored != r.Branch {
+				restored = "mixed"
+			} else {
+				restored = r.Branch
+			}
 			continue
 		}
 		if branch == "" {
@@ -157,7 +167,7 @@ func branchLabel(common string, st state, ref string) string {
 		if len(st.Objects) == 0 {
 			branch = "unknown"
 		} else {
-			branch = ref
+			branch = restored
 		}
 	}
 	return branch
@@ -166,13 +176,13 @@ func branchLabel(common string, st state, ref string) string {
 func (s *Service) Status(ctx context.Context) (Status, error) {
 	g, err := ReadIdentity(ctx, s.opts.Workspace, s.opts.Config.NavSync.EffectiveBaseRef())
 	if err != nil {
-		return Status{}, s.fail("INVALID_GIT")
+		return Status{}, s.gitError(err)
 	}
 	st, err := s.store.load()
 	if err != nil {
 		return Status{}, s.fail("STORAGE_ERROR")
 	}
-	return s.status(g, st, ""), nil
+	return s.status(g, st), nil
 }
 
 func (s *Service) Operation(token string) (Result, error) {

@@ -182,7 +182,7 @@ export function activate(context: vscode.ExtensionContext): void {
     navSync: {
       entries: [
         { label: "$(cloud-download) NAV: Import Branch Changes…", command: navSyncCommands.importBranch },
-        { label: "$(history) NAV: Restore from Master…", command: navSyncCommands.restoreBase },
+        { label: "$(history) NAV: Restore from Base Branch…", command: navSyncCommands.restoreBase },
         { label: "$(cloud-upload) NAV: Export Modified Objects…", command: navSyncCommands.exportModified },
         { label: "$(check) NAV: Clear Modified for Matching Objects…", command: navSyncCommands.clearModified },
         { label: "$(diff) NAV: Compare Branch with DB", command: navSyncCommands.compareBranch },

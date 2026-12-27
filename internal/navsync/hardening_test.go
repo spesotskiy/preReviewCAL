@@ -753,11 +753,11 @@ func TestLockErrorsAreClassified(t *testing.T) {
 func TestBranchLabelTreatsExternalAsMixed(t *testing.T) {
 	common := "/repo/.git"
 	st := state{Objects: map[string]record{"Codeunit-1": {Repository: common, Branch: "feature", Source: "external"}}}
-	if got := branchLabel(common, st, "master"); got != "mixed" {
+	if got := branchLabel(common, st); got != "mixed" {
 		t.Fatalf("external record label = %q, want mixed", got)
 	}
 	st.Objects["Codeunit-1"] = record{Repository: common, Branch: "feature", Source: "import"}
-	if got := branchLabel(common, st, "master"); got != "feature" {
+	if got := branchLabel(common, st); got != "feature" {
 		t.Fatalf("import record label = %q, want feature", got)
 	}
 }

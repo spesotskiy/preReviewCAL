@@ -55,15 +55,15 @@ func TestEffectiveFieldsAreDecoupled(t *testing.T) {
 }
 
 func TestNavSyncDefaults(t *testing.T) {
-	want := NavSyncConfig{BaseRef: "master", ExportDir: ".", DatabaseAlias: ""}
+	want := NavSyncConfig{BaseRef: "", ExportDir: ".", DatabaseAlias: ""}
 	if got := DefaultNavSync(); got != want {
 		t.Errorf("DefaultNavSync() = %+v, want %+v", got, want)
 	}
 	if got := Default().NavSync; got != want {
 		t.Errorf("Default().NavSync = %+v, want %+v", got, want)
 	}
-	if got := (NavSyncConfig{}).EffectiveBaseRef(); got != "master" {
-		t.Errorf("zero EffectiveBaseRef() = %q, want %q", got, "master")
+	if got := (NavSyncConfig{}).EffectiveBaseRef(); got != "" {
+		t.Errorf("zero EffectiveBaseRef() = %q, want %q", got, "")
 	}
 	if got := (NavSyncConfig{}).EffectiveExportDir(); got != "." {
 		t.Errorf("zero EffectiveExportDir() = %q, want %q", got, ".")
@@ -73,7 +73,7 @@ func TestNavSyncDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"navSync":{"baseRef":"master","exportDir":"."}`) {
+	if !strings.Contains(string(data), `"navSync":{"baseRef":"","exportDir":"."}`) {
 		t.Errorf("marshaled Default() missing navSync defaults: %s", data)
 	}
 }
@@ -164,11 +164,11 @@ func TestNavSyncPartialSectionsMergeOnDefaults(t *testing.T) {
 		{"only baseRef", `{"navSync":{"baseRef":"develop"}}`,
 			NavSyncConfig{BaseRef: "develop", ExportDir: ".", DatabaseAlias: ""}},
 		{"only alias", `{"navSync":{"databaseAlias":"prod"}}`,
-			NavSyncConfig{BaseRef: "master", ExportDir: ".", DatabaseAlias: "prod"}},
+			NavSyncConfig{BaseRef: "", ExportDir: ".", DatabaseAlias: "prod"}},
 		{"windows separators normalized", `{"navSync":{"exportDir":"src\\objects"}}`,
-			NavSyncConfig{BaseRef: "master", ExportDir: "src/objects", DatabaseAlias: ""}},
+			NavSyncConfig{BaseRef: "", ExportDir: "src/objects", DatabaseAlias: ""}},
 		{"dot segments cleaned", `{"navSync":{"exportDir":"./a/./b/"}}`,
-			NavSyncConfig{BaseRef: "master", ExportDir: "a/b", DatabaseAlias: ""}},
+			NavSyncConfig{BaseRef: "", ExportDir: "a/b", DatabaseAlias: ""}},
 		{"full ref and trimmed values", `{"navSync":{"baseRef":" refs/heads/release-1 ","exportDir":" objects "}}`,
 			NavSyncConfig{BaseRef: "refs/heads/release-1", ExportDir: "objects", DatabaseAlias: ""}},
 	}

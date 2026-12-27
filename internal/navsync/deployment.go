@@ -42,7 +42,7 @@ func DeploymentBranch(workspace string, cfg *config.Config) (branch, dbBranch st
 	if out, err := gitCommand(ctx, workspace, "symbolic-ref", "--quiet", "--short", "HEAD").Output(); err == nil {
 		name = strings.TrimSpace(string(out))
 	}
-	return name, branchLabel(common, st, cfg.NavSync.EffectiveBaseRef()), nil
+	return name, branchLabel(common, st), nil
 }
 
 func deploymentStore(cfg *config.Config) (store, error) {

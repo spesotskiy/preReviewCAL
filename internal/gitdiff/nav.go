@@ -29,6 +29,7 @@ type NavGitSnapshot struct {
 	CommonDir    string
 	Branch       string
 	HeadSHA      string
+	BaseRef      string
 	BaseTipSHA   string
 	MergeBaseSHA string
 	Current      []NavGitFile
@@ -48,6 +49,7 @@ type NavGitIdentity struct {
 	CommonDir    string
 	Branch       string
 	HeadSHA      string
+	BaseRef      string
 	BaseTipSHA   string
 	MergeBaseSHA string
 }
@@ -62,10 +64,10 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if workspace == "" {
 		return NavGitIdentity{}, fmt.Errorf("nav git: workspace is required")
 	}
-	if baseRef == "" {
-		baseRef = "master"
-	} else if err := validateNavBaseRef(baseRef); err != nil {
-		return NavGitIdentity{}, err
+	if baseRef != "" {
+		if err := validateNavBaseRef(baseRef); err != nil {
+			return NavGitIdentity{}, err
+		}
 	}
 
 	rootRaw, err := runNavGit(ctx, workspace, "rev-parse", "--show-toplevel")
@@ -105,9 +107,16 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 	if err != nil {
 		return NavGitIdentity{}, fmt.Errorf("resolve HEAD: %w", err)
 	}
-	baseTipSHA, err := resolveNavCommit(ctx, root, baseRef)
+	lookup := baseRef
+	if baseRef == "" {
+		baseRef, lookup, err = detectNavBaseRef(ctx, root)
+		if err != nil {
+			return NavGitIdentity{}, err
+		}
+	}
+	baseTipSHA, err := resolveNavCommit(ctx, root, lookup)
 	if err != nil {
-		return NavGitIdentity{}, fmt.Errorf("resolve base ref %q: %w", baseRef, err)
+		return NavGitIdentity{}, fmt.Errorf("%w %q: %w", ErrNavBaseRef, baseRef, err)
 	}
 	mergeBaseSHA, err := resolveNavMergeBase(ctx, root, headSHA, baseTipSHA)
 	if err != nil {
@@ -118,6 +127,7 @@ func readNavMeta(ctx context.Context, workspace, baseRef string) (NavGitIdentity
 		CommonDir:    commonDir,
 		Branch:       branch,
 		HeadSHA:      headSHA,
+		BaseRef:      baseRef,
 		BaseTipSHA:   baseTipSHA,
 		MergeBaseSHA: mergeBaseSHA,
 	}, nil
@@ -145,6 +155,7 @@ func ReadNavGit(ctx context.Context, workspace, baseRef string, naming config.Fi
 		CommonDir:    meta.CommonDir,
 		Branch:       meta.Branch,
 		HeadSHA:      meta.HeadSHA,
+		BaseRef:      meta.BaseRef,
 		BaseTipSHA:   meta.BaseTipSHA,
 		MergeBaseSHA: meta.MergeBaseSHA,
 		Current:      current,

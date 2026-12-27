@@ -41,6 +41,7 @@ var wantNavSyncCodes = []struct {
 	{"STORAGE_ERROR", NavSyncCodeStorageError},
 	{"UNKNOWN", NavSyncCodeUnknown},
 	{"NEEDS_REVIEW", NavSyncCodeNeedsReview},
+	{"BASE_REF_UNAVAILABLE", NavSyncCodeBaseRef},
 }
 
 func TestNavSyncCodesContract(t *testing.T) {

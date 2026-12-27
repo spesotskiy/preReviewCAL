@@ -690,7 +690,7 @@ func navExitForCode(code string) int {
 		return 4
 	case "ACCESS_DENIED", "APPROVAL_REQUIRED":
 		return 3
-	case "INVALID_REQUEST", "INVALID_CONFIG", "INVALID_GIT", "NOT_FOUND":
+	case "INVALID_REQUEST", "INVALID_CONFIG", "INVALID_GIT", "BASE_REF_UNAVAILABLE", "NOT_FOUND":
 		return 2
 	default:
 		return 1

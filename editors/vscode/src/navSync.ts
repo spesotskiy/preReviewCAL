@@ -33,7 +33,7 @@ export const navSyncObjectTypes = [
 
 const modeLabels: Record<string, string> = {
   [NavSyncModes.Import]: "Import Branch Changes",
-  [NavSyncModes.Restore]: "Restore from Master",
+  [NavSyncModes.Restore]: "Restore from Base Branch",
   [NavSyncModes.Export]: "Export Modified Objects",
   [NavSyncModes.ClearModified]: "Clear Modified for Matching Objects",
   [NavSyncModes.Compare]: "Compare Branch with DB",
@@ -1527,7 +1527,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const openMenu = async (): Promise<void> => {
     const entries: { label: string; command: string }[] = [
       { label: "$(cloud-download) Import Branch Changes…", command: navSyncCommands.importBranch },
-      { label: "$(history) Restore from Master…", command: navSyncCommands.restoreBase },
+      { label: "$(history) Restore from Base Branch…", command: navSyncCommands.restoreBase },
       { label: "$(cloud-upload) Export Modified Objects…", command: navSyncCommands.exportModified },
       { label: "$(check) Clear Modified for Matching Objects…", command: navSyncCommands.clearModified },
       { label: "$(diff) Compare Branch with DB", command: navSyncCommands.compareBranch },

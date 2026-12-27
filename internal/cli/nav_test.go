@@ -77,6 +77,21 @@ func navTestRun(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
+func TestNavStatusAutoBaseRef(t *testing.T) {
+	repo, _, _, _ := navTestRepo(t)
+	navTestGit(t, repo, "branch", "-m", "main")
+	code, stdout, stderr := navTestRun("status", "--workspace", repo, "--json")
+	if code != 0 || !strings.Contains(stdout, `"baseRef":"main"`) {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+	navTestGit(t, repo, "branch", "-m", "topic")
+	code, stdout, stderr = navTestRun("status", "--workspace", repo, "--json")
+	env := navTestDecode(t, stdout)
+	if code != 2 || env.Error == nil || env.Error.Code != "BASE_REF_UNAVAILABLE" || !strings.Contains(env.Error.Message, "navSync.baseRef") {
+		t.Fatalf("exit=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+}
+
 // navTestDecode asserts stdout holds exactly one JSON value and no extra lines.
 func navTestDecode(t *testing.T, stdout string) navTestEnvelope {
 	t.Helper()

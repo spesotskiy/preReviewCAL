@@ -156,7 +156,7 @@
       },
       {
         "command": "prereviewcal.navSync.restoreBase",
-        "title": "PreReviewCAL: NAV: Restore from Master…"
+        "title": "PreReviewCAL: NAV: Restore from Base Branch…"
       },
       {
         "command": "prereviewcal.navSync.exportModified",

@@ -187,7 +187,7 @@ func (s *Service) prepare(ctx context.Context, r Request, list bool) (prepared, 
 	if err != nil {
 		return p, err
 	}
-	p = prepared{Plan: Plan{Status: s.status(g, st, r.BaseRef), Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
+	p = prepared{Plan: Plan{Status: s.status(g, st), Request: r, Actions: []Action{}}, git: g, state: st, source: map[key]string{}, dbText: map[key]string{}}
 	switch r.Mode {
 	case Import, Compare, Restore, Switch:
 		if r.Mode == Switch {
