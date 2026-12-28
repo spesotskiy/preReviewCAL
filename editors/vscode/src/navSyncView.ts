@@ -21,10 +21,10 @@ interface NavSyncTreeNodeBase {
 export interface NavSyncHeaderNode extends NavSyncTreeNodeBase { kind: "header"; status?: NavSyncStatus; errorCode?: string; }
 export interface NavSyncInfoNode extends NavSyncTreeNodeBase { kind: "info"; errorCode?: string; }
 export interface NavSyncGroupNode extends NavSyncTreeNodeBase {
-  kind: "group"; group: NavSyncGroupId; items: NavSyncItem[];
+  kind: "group"; group: NavSyncGroupId; items: NavSyncItem[]; workspaceUri: string;
 }
 export interface NavSyncItemNode extends NavSyncTreeNodeBase {
-  kind: "item"; group: NavSyncGroupId; item: NavSyncItem;
+  kind: "item"; group: NavSyncGroupId; item: NavSyncItem; workspaceUri: string;
 }
 export type NavSyncTreeNode = NavSyncHeaderNode | NavSyncInfoNode | NavSyncGroupNode | NavSyncItemNode;
 export interface NavSyncTreeItem {
@@ -158,7 +158,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
         return {
           kind: "group", id: `group:${group.id}`, label: group.label,
           description: String(items.length), tooltip: `${group.label}: ${items.length}`,
-          contextValue: group.contextValue, group: group.id, items,
+          contextValue: group.contextValue, group: group.id, items, workspaceUri,
         };
       });
       return [headerNode(summary.status), ...groups];
@@ -171,8 +171,11 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       kind: "item", id: `item:${group.group}:${item.key.type}:${item.key.id}`,
       label: formatNavSyncItemLabel(item), description: formatNavSyncItemDescription(item),
       tooltip: formatNavSyncItemTooltip(item), contextValue: `navSyncItem.${group.group}`,
-      group: group.group, item,
-      command: { command: "prereviewcal.navSync.diff", title: "Show Diff", arguments: [item] },
+      group: group.group, item, workspaceUri: group.workspaceUri,
+      command: {
+        command: "prereviewcal.navSync.diff", title: "Show Diff",
+        arguments: [{ ...item, workspaceUri: group.workspaceUri }],
+      },
     }));
   return {
     onDidChangeTreeData(listener, thisArgs, disposables) {
@@ -190,9 +193,16 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
             return [infoNode("info:unexpected", describeNavSyncError(error))];
           });
         }
-        return rootPromise;
+        // A refresh may have replaced the request while the previous folder was loading.
+        while (rootPromise) {
+          const pending: Promise<NavSyncTreeNode[]> = rootPromise;
+          const nodes = await pending;
+          if (pending === rootPromise) return nodes;
+        }
+        return [];
       }
-      return element.kind === "group" ? itemNodes(element) : [];
+      return element.kind === "group" && element.workspaceUri === deps.getWorkspaceUri()
+        ? itemNodes(element) : [];
     },
     getTreeItem(node) {
       return {

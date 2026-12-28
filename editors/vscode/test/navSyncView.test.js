@@ -129,7 +129,7 @@ test("renders workspace header and exactly three groups with count badges", asyn
   assert.equal(branchChildren[0].kind, "item");
   assert.equal(branchChildren[0].contextValue, "navSyncItem.branchChanges");
   assert.equal(branchChildren[0].command.command, "prereviewcal.navSync.diff");
-  assert.equal(branchChildren[0].command.arguments[0], branchItem);
+  assert.deepEqual(branchChildren[0].command.arguments, [{ ...branchItem, workspaceUri: WORKSPACE }]);
   const itemTreeItem = provider.getTreeItem(branchChildren[0]);
   assert.equal(itemTreeItem.label, "Codeunit 50000 Sales Helper");
   assert.equal(itemTreeItem.collapsibleState, 0);
@@ -245,6 +245,43 @@ test("handles offline, unconfigured, invalid git and unexpected errors without t
   assert.equal(missingRoot[0].description, "No workspace folder");
   assert.equal(missingRoot[1].kind, "info");
   assert.match(missingRoot[1].label, /Open a workspace folder/);
+});
+
+test("switching folders isolates groups, base refs and out-of-order summaries", async () => {
+  const dev = "file:///dev", test = "file:///test";
+  const options = {
+    workspaceUri: dev,
+    getBaseParams: uri => uri === dev ? { baseRef: "refs/heads/main" } : { autoBase: true },
+  };
+  let release;
+  const { provider, calls } = createView((method, params, count) => {
+    if (count === 2) return new Promise(resolve => { release = resolve; });
+    return summary({
+      status: { database: params.workspaceUri === dev ? "DEV" : "TEST" },
+      branchChanges: [makeItem("Page", count)],
+    });
+  }, options);
+  const oldGroup = (await provider.getChildren())[1];
+  assert.equal(oldGroup.workspaceUri, dev);
+  provider.refresh();
+  const delayed = provider.getChildren();
+  options.workspaceUri = test;
+  provider.refresh();
+  assert.deepEqual(await provider.getChildren(oldGroup), []);
+  const current = await provider.getChildren();
+  assert.equal(current[0].description, "DB: TEST");
+  const [row] = await provider.getChildren(current[1]);
+  assert.equal(row.workspaceUri, test);
+  assert.equal(row.label, "Page 3");
+  assert.equal(row.command.arguments[0].workspaceUri, test);
+  release(summary({ status: { database: "DEV" } }));
+  assert.equal(await delayed, current);
+  assert.equal(await provider.getChildren(), current);
+  assert.deepEqual(calls.map(c => c.params), [
+    { workspaceUri: dev, baseRef: "refs/heads/main" },
+    { workspaceUri: dev, baseRef: "refs/heads/main" },
+    { workspaceUri: test, autoBase: true },
+  ]);
 });
 
 test("refresh drops the unconfigured state after the first local setup", async () => {
