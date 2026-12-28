@@ -176,6 +176,12 @@
         "icon": "$(new-file)"
       },
       {
+        "command": "prereviewcal.navSync.selectWorkspace",
+        "title": "Выбрать рабочую папку",
+        "category": "NAV Sync",
+        "icon": "$(folder-opened)"
+      },
+      {
         "command": "prereviewcal.navSync.selectBase",
         "title": "PreReviewCAL: NAV: Select Base Branch…",
         "icon": "$(git-branch)"
@@ -211,6 +217,11 @@
     },
     "menus": {
       "view/title": [
+        {
+          "command": "prereviewcal.navSync.selectWorkspace",
+          "when": "view == prereviewcal.navSync && workspaceFolderCount > 1",
+          "group": "navigation@-1"
+        },
         {
           "command": "prereviewcal.navSync.createLocalConfig",
           "when": "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing",

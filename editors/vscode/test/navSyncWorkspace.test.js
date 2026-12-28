@@ -10,7 +10,7 @@ const OTHER = { uri: "file:///C:/DEV/other", name: "other", path: "C:\\DEV\\othe
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function setup({ folders = [DEV, TEST], stored, picker = () => undefined, onError, deferWrites = false } = {}) {
+function setup({ folders = [DEV, TEST], stored, picker = () => undefined, onError, deferWrites = false, beforeWrite } = {}) {
   const store = new Map();
   if (stored !== undefined) {
     store.set(KEY, stored);
@@ -21,13 +21,13 @@ function setup({ folders = [DEV, TEST], stored, picker = () => undefined, onErro
     events: 0,
     writes: [],
     picks: [],
-    errors: [],
     pendingWrites: [],
   };
   const state = {
     get: key => store.get(key),
     update(key, value) {
       env.writes.push([key, value]);
+      if (beforeWrite) return beforeWrite();
       const apply = () => {
         if (value === undefined) {
           store.delete(key);
@@ -144,7 +144,7 @@ test("empty folder list: no current folder, select does nothing, sync selects th
 });
 
 test("a single folder is still offered in the picker and can be re-selected without changes", async () => {
-  const { selector, env } = setup({ folders: [DEV] });
+  const { selector, env } = setup({ folders: [DEV], picker: items => items[0] });
   await selector.select();
   assert.equal(env.picks.length, 1);
   assert.deepEqual(env.picks[0], [
@@ -335,128 +335,49 @@ test("saves are applied in order, so the last change wins in the state", async (
   assert.equal(selector.current().uri, DEV.uri);
 });
 
-test("a failed save is reported through onError without an unhandled rejection", async () => {
-  const unhandled = [];
-  const onUnhandled = reason => unhandled.push(reason);
-  process.on("unhandledRejection", onUnhandled);
-  try {
+for (const handler of ["report", "absent", "throw"]) {
+  test(`rejected save keeps the selection and handles errors with handler "${handler}"`, async () => {
     const errors = [];
     const failure = new Error("disk full");
-    const writes = [];
-    let events = 0;
-    const selector = createNavSyncWorkspaceSelector({
-      getFolders: () => [DEV, TEST],
-      state: {
-        get: () => undefined,
-        update(key, value) {
-          writes.push([key, value]);
-          return Promise.reject(failure);
-        },
+    const { selector, env } = setup({
+      picker: items => items[1],
+      beforeWrite: () => Promise.reject(failure),
+      onError: handler === "absent" ? undefined : error => {
+        errors.push(error);
+        if (handler === "throw") throw new Error("handler failed");
       },
-      pick: async items => items.find(item => item.uri === TEST.uri),
-      onChange: () => {
-        events += 1;
-      },
-      onError: error => errors.push(error),
     });
     await selector.select();
+    // Node's test runner fails the test on any unhandled rejection.
     await flush();
-    assert.deepEqual(errors, [failure]);
+    assert.deepEqual(errors, handler === "absent" ? [] : [failure]);
     assert.equal(selector.current().uri, TEST.uri);
     assert.equal(selector.generation(), 1);
-    assert.equal(events, 1);
-    assert.deepEqual(writes, [[KEY, TEST.uri]]);
-    assert.deepEqual(unhandled, []);
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-  }
-});
+    assert.equal(env.events, 1);
+    assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+  });
+}
 
 test("a synchronous throw from state.update is reported and later saves still run", async () => {
   const errors = [];
-  const env = { folders: [DEV, TEST], writes: [], events: 0 };
-  let fail = true;
   const failure = new Error("store locked");
-  const selector = createNavSyncWorkspaceSelector({
-    getFolders: () => env.folders,
-    state: {
-      get: () => undefined,
-      update(key, value) {
-        env.writes.push([key, value]);
-        if (fail) {
-          throw failure;
-        }
-        return Promise.resolve();
-      },
-    },
-    pick: async items => items.find(item => item.uri === TEST.uri),
-    onChange: () => {
-      env.events += 1;
+  const { selector, env } = setup({
+    picker: items => items[1],
+    beforeWrite: () => {
+      if (env.writes.length === 1) throw failure;
+      return Promise.resolve();
     },
     onError: error => errors.push(error),
   });
   await selector.select();
   await flush();
   assert.deepEqual(errors, [failure]);
-  fail = false;
   env.folders = [DEV];
   selector.sync();
   await flush();
   assert.deepEqual(env.writes, [[KEY, TEST.uri], [KEY, DEV.uri]]);
   assert.equal(env.events, 2);
   assert.equal(selector.generation(), 2);
-});
-
-test("a failed save without onError is ignored without an unhandled rejection", async () => {
-  const unhandled = [];
-  const onUnhandled = reason => unhandled.push(reason);
-  process.on("unhandledRejection", onUnhandled);
-  try {
-    const env = { folders: [DEV, TEST] };
-    const selector = createNavSyncWorkspaceSelector({
-      getFolders: () => env.folders,
-      state: {
-        get: () => undefined,
-        update: () => Promise.reject(new Error("nope")),
-      },
-      pick: async items => items.find(item => item.uri === TEST.uri),
-      onChange: () => {},
-    });
-    await selector.select();
-    await flush();
-    assert.equal(selector.current().uri, TEST.uri);
-    assert.equal(selector.generation(), 1);
-    assert.deepEqual(unhandled, []);
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-  }
-});
-
-test("a throwing onError does not cause an unhandled rejection", async () => {
-  const unhandled = [];
-  const onUnhandled = reason => unhandled.push(reason);
-  process.on("unhandledRejection", onUnhandled);
-  try {
-    const env = { folders: [DEV, TEST] };
-    const selector = createNavSyncWorkspaceSelector({
-      getFolders: () => env.folders,
-      state: {
-        get: () => undefined,
-        update: () => Promise.reject(new Error("nope")),
-      },
-      pick: async items => items.find(item => item.uri === TEST.uri),
-      onChange: () => {},
-      onError: () => {
-        throw new Error("handler failed");
-      },
-    });
-    await selector.select();
-    await flush();
-    assert.equal(selector.current().uri, TEST.uri);
-    assert.deepEqual(unhandled, []);
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-  }
 });
 
 test("the exported state key matches the documented workspaceState key", () => {

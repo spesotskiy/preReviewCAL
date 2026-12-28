@@ -225,13 +225,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const isWorkspaceCurrent = (snapshot: WorkspaceSnapshot): boolean =>
     deps.getWorkspaceUri() === snapshot.workspaceUri &&
     deps.getWorkspaceGeneration?.() === snapshot.generation;
-  const requireWorkspace = async (): Promise<string | undefined> => {
-    const workspaceUri = deps.getWorkspaceUri();
+  const requireWorkspace = () => {
+    const { workspaceUri, generation } = snapshotWorkspace();
     if (!workspaceUri) {
-      await ui.showInformationMessage("PreReviewCAL: Open a workspace folder to use NAV Sync.");
+      void ui.showInformationMessage("PreReviewCAL: Open a workspace folder to use NAV Sync.");
       return undefined;
     }
-    return workspaceUri;
+    return { workspaceUri, generation };
   };
   const executeRun = async (
     mode: string, params: Record<string, unknown>, progressTitle: string, snapshot: WorkspaceSnapshot,
@@ -259,9 +259,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const runListMode = async (options: {
     mode: string; label: string; emptyMessage: string; warningUnpicked?: boolean; modified?: boolean;
   }): Promise<void> => {
-    const snapshot = snapshotWorkspace();
-    const workspaceUri = await requireWorkspace();
-    if (!workspaceUri || !isWorkspaceCurrent(snapshot)) return;
+    const snapshot = requireWorkspace();
+    if (!snapshot) return;
+    const { workspaceUri } = snapshot;
     const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
     let listed: NavSyncListResult;
     try {
@@ -316,9 +316,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     await executeRun(options.mode, params, `${options.label}...`, snapshot);
   };
   const exportById = async (): Promise<void> => {
-    const snapshot = snapshotWorkspace();
-    const workspaceUri = await requireWorkspace();
-    if (!workspaceUri || !isWorkspaceCurrent(snapshot)) return;
+    const snapshot = requireWorkspace();
+    if (!snapshot) return;
+    const { workspaceUri } = snapshot;
     const raw = await ui.showInputBox({
       prompt: "NAV object(s): Type ID or Type:ID, comma-separated",
       placeHolder: "e.g. Codeunit 50000, Table 50001",
@@ -336,9 +336,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     );
   };
   const selectBase = async (): Promise<void> => {
-    const snapshot = snapshotWorkspace();
-    const workspaceUri = await requireWorkspace();
-    if (!workspaceUri || !isWorkspaceCurrent(snapshot)) return;
+    const snapshot = requireWorkspace();
+    if (!snapshot) return;
+    const { workspaceUri } = snapshot;
     const current = deps.baseStore.get(workspaceUri);
     let refs: NavSyncBaseRefs;
     try {
@@ -441,20 +441,19 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
     await ui.showInformationMessage(`PreReviewCAL: Copied NAV ID filter for ${normalized.length} object(s).`);
   };
-  let checkRunning = false;
+  const runningChecks = new Set<string>();
   const checkChanges = async (): Promise<void> => {
-    if (checkRunning) return;
-    checkRunning = true;
-    const snapshot = snapshotWorkspace();
+    const snapshot = requireWorkspace();
+    if (!snapshot || runningChecks.has(snapshot.workspaceUri)) return;
+    const { workspaceUri } = snapshot;
+    runningChecks.add(workspaceUri);
     try {
-      const workspaceUri = await requireWorkspace();
-      if (!workspaceUri || !isWorkspaceCurrent(snapshot)) return;
       const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
       const result = await ui.withProgress<NavSyncCheckResult | null>("Проверка изменений…", () => {
         if (!isWorkspaceCurrent(snapshot)) return Promise.resolve(null);
         return deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base });
       });
-      if (result === null || !isWorkspaceCurrent(snapshot)) return;
+      if (!isWorkspaceCurrent(snapshot)) return;
       if (typeof result?.message !== "string") {
         void ui.showErrorMessage("PreReviewCAL: Некорректный ответ сервера при проверке изменений.");
         return;
@@ -470,7 +469,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       if (!isWorkspaceCurrent(snapshot)) return;
       void ui.showErrorMessage(`PreReviewCAL: ${formatNavSyncError(error)}`);
     } finally {
-      checkRunning = false;
+      runningChecks.delete(workspaceUri);
     }
   };
   return {

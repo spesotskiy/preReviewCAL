@@ -40,6 +40,7 @@ import {
   type NavSyncTreeNode,
   type NavSyncViewProvider,
 } from "./navSyncView";
+import { createNavSyncWorkspaceSelector } from "./navSyncWorkspace";
 import {
   createOnTypeCursorMiddleware,
   type OnTypeCursorMiddleware,
@@ -214,28 +215,42 @@ export function activate(context: vscode.ExtensionContext): void {
       createStartupSaveHandler(vscode, () => client?.isRunning() === true),
     ),
   );
+  const navFolders = () => (vscode.workspace.workspaceFolders ?? [])
+    .filter(folder => folder.uri.scheme === "file")
+    .map(folder => ({ name: folder.name, uri: folder.uri.toString(), path: folder.uri.fsPath }));
+  const navWorkspace = createNavSyncWorkspaceSelector({
+    state: context.workspaceState,
+    getFolders: navFolders,
+    pick: items => vscode.window.showQuickPick(items, {
+      title: "NAV Sync · Выбрать рабочую папку",
+      placeHolder: "Выберите папку для проверки и синхронизации с NAV",
+      matchOnDescription: true, matchOnDetail: true,
+    }),
+    onChange: () => {
+      updateNavTitle();
+      navSyncViewProvider.refresh();
+    },
+    onError: (error: unknown) => {
+      void vscode.window.showErrorMessage(`NAV Sync: не удалось сохранить выбор папки. ${errorMessage(error)}`);
+    },
+  });
+  const getWorkspaceUri = () => navWorkspace.current()?.uri;
   const sendNavSyncRequest = async <T>(method: string, params: unknown): Promise<T> => {
+    const generation = navWorkspace.generation();
     await ensureStarted();
+    if (generation !== navWorkspace.generation()) {
+      throw new Error("Рабочая папка NAV Sync изменилась. Повторите команду.");
+    }
     const active = client;
     if (!active?.isRunning()) {
       throw new Error("PreReviewCAL language server is not running.");
     }
     return active.sendRequest<T>(method, params);
   };
-  const selectNavSyncWorkspace = (preferred?: string): string | undefined => {
-    const folders = (vscode.workspace.workspaceFolders ?? []).filter(
-      (folder) => folder.uri.scheme === "file",
-    );
-    const kept = preferred
-      ? folders.find((folder) => folder.uri.toString() === preferred)
-      : undefined;
-    return (kept ?? folders[0])?.uri.toString();
-  };
-  let currentNavSyncWorkspace = selectNavSyncWorkspace();
   const baseStore = createWorkspaceStateBaseStore(context.workspaceState);
   const navSyncViewProvider = createNavSyncViewProvider({
     sendRequest: sendNavSyncRequest,
-    getWorkspaceUri: () => currentNavSyncWorkspace,
+    getWorkspaceUri,
     getBaseParams: (workspaceUri) => baseSelectionToParams(baseStore.get(workspaceUri)),
   });
   navSyncView = navSyncViewProvider;
@@ -274,7 +289,8 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   const navSyncController = createNavSyncController({
     sendRequest: sendNavSyncRequest,
-    getWorkspaceUri: () => currentNavSyncWorkspace,
+    getWorkspaceUri,
+    getWorkspaceGeneration: () => navWorkspace.generation(),
     baseStore,
     ui: navSyncUi,
     onDidChange: () => navSyncViewProvider.refresh(),
@@ -302,8 +318,21 @@ export function activate(context: vscode.ExtensionContext): void {
     treeDataProvider: navSyncTreeDataProvider,
     showCollapseAll: true,
   });
-  const navWorkspacePath = () => currentNavSyncWorkspace
-    ? vscode.Uri.parse(currentNavSyncWorkspace).fsPath : undefined;
+  function updateNavTitle(): void {
+    const folder = navWorkspace.current();
+    navSyncTreeView.title = folder ? `NAV Sync · ${folder.name}` : "NAV Sync";
+    navSyncTreeView.description = folder && navFolders().some(f => f.name === folder.name && f.uri !== folder.uri)
+      ? folder.path : undefined;
+  }
+  updateNavTitle();
+  const navWorkspacePath = () => navWorkspace.current()?.path;
+  // VS Code can still deliver a click on an old row while refreshing the tree.
+  const forCurrentFolder = (action: (arg?: unknown) => Promise<unknown>) => (arg?: unknown) => {
+    if (arg && typeof arg === "object" && "workspaceUri" in arg && arg.workspaceUri !== getWorkspaceUri()) {
+      return;
+    }
+    return action(arg);
+  };
   let localWatcher: vscode.FileSystemWatcher | undefined;
   let watchedLocalFile: string | undefined;
   let configCheck = 0;
@@ -345,29 +374,31 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }),
     new vscode.Disposable(() => navSyncViewProvider.dispose()),
-    vscode.commands.registerCommand("prereviewcal.navSync.importBranch", () =>
-      navSyncController.importBranch()),
-    vscode.commands.registerCommand("prereviewcal.navSync.restoreBase", () =>
-      navSyncController.restoreBase()),
-    vscode.commands.registerCommand("prereviewcal.navSync.exportModified", () =>
-      navSyncController.exportModified()),
+    vscode.commands.registerCommand("prereviewcal.navSync.selectWorkspace", async () => {
+      if (!navWorkspace.current()) {
+        void vscode.window.showInformationMessage("Откройте локальную папку для работы с NAV Sync.");
+        return;
+      }
+      await navWorkspace.select();
+    }),
+    vscode.commands.registerCommand("prereviewcal.navSync.importBranch", forCurrentFolder(navSyncController.importBranch)),
+    vscode.commands.registerCommand("prereviewcal.navSync.restoreBase", forCurrentFolder(navSyncController.restoreBase)),
+    vscode.commands.registerCommand("prereviewcal.navSync.exportModified", forCurrentFolder(navSyncController.exportModified)),
     vscode.commands.registerCommand("prereviewcal.navSync.exportById", () =>
       navSyncController.exportById()),
-    vscode.commands.registerCommand("prereviewcal.navSync.compileExisting", () =>
-      navSyncController.compileExisting()),
+    vscode.commands.registerCommand("prereviewcal.navSync.compileExisting", forCurrentFolder(navSyncController.compileExisting)),
     vscode.commands.registerCommand("prereviewcal.navSync.selectBase", () =>
       navSyncController.selectBase()),
     vscode.commands.registerCommand("prereviewcal.navSync.checkChanges", () =>
       navSyncController.checkChanges()),
     vscode.commands.registerCommand("prereviewcal.navSync.refresh", () =>
       navSyncController.refresh()),
-    vscode.commands.registerCommand("prereviewcal.navSync.diff", (arg?: unknown) =>
-      navSyncController.showDiff(arg)),
-    vscode.commands.registerCommand("prereviewcal.navSync.copyFilter", (arg?: unknown) =>
-      navSyncController.copyFilter(collectNavSyncKeys(arg))),
+    vscode.commands.registerCommand("prereviewcal.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
+    vscode.commands.registerCommand("prereviewcal.navSync.copyFilter", forCurrentFolder(arg =>
+      navSyncController.copyFilter(collectNavSyncKeys(arg)))),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      currentNavSyncWorkspace = selectNavSyncWorkspace(currentNavSyncWorkspace);
-      navSyncViewProvider.refresh();
+      navWorkspace.sync();
+      updateNavTitle();
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(configSection)) {

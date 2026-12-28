@@ -942,204 +942,116 @@ test("checkChanges ignores a second click while a check is running", async () =>
   assert.equal(harness.requests.length, 2);
 });
 
-test("stale list results after workspace changes, including A->B->A, open no picker and send no run", async () => {
-  const item = makeItem("Table", 1);
-  for (const roundTrip of [false, true]) {
-    let harness;
-    harness = createHarness(
-      {
-        [navSyncMethods.list]: () => {
-          switchWorkspace(harness, OTHER_WORKSPACE);
-          if (roundTrip) switchWorkspace(harness, WORKSPACE);
-          return { status: STATUS, mode: "importBranch", items: [item] };
-        },
-        [navSyncMethods.run]: runResult("importBranch", 1),
-      },
-      { ui: { pick: (items) => items } },
-    );
-    await harness.controller.importBranch();
-    assert.equal(harness.requests.length, 1);
-    assert.equal(harness.requests[0].method, navSyncMethods.list);
-    assert.deepEqual(harness.requests[0].params, {
-      workspaceUri: WORKSPACE,
-      mode: "importBranch",
-    });
-    assert.equal(harness.ui.calls.quickPicks.length, 0);
-    assert.equal(harness.ui.calls.progress.length, 0);
-    assert.equal(harness.ui.calls.infos.length, 0);
-    assert.equal(harness.ui.calls.warnings.length, 0);
-    assert.equal(harness.ui.calls.errors.length, 0);
-    assert.equal(harness.refreshes.length, 0);
-  }
-
-  let failed;
-  failed = createHarness({
-    [navSyncMethods.list]: () => {
-      switchWorkspace(failed, OTHER_WORKSPACE);
-      throw Object.assign(new Error("stale git failure"), { data: { code: "INVALID_GIT" } });
-    },
+test("a pending DEV check does not block a TEST check or open Problems after the switch", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const harness = createHarness({
+    [navSyncMethods.check]: () => harness.workspace.uri === WORKSPACE
+      ? pending : { checked: 1, diagnostics: 0, errors: 0, message: "TEST" },
   });
-  await failed.controller.importBranch();
-  assert.equal(failed.requests.length, 1);
-  assert.equal(failed.ui.calls.quickPicks.length, 0);
-  assert.equal(failed.ui.calls.infos.length, 0);
-  assert.equal(failed.ui.calls.errors.length, 0);
-  assert.equal(failed.refreshes.length, 0);
+  const dev = harness.controller.checkChanges();
+  switchWorkspace(harness, OTHER_WORKSPACE);
+  await harness.controller.checkChanges();
+  assert.deepEqual(harness.requests.map(r => r.params.workspaceUri), [WORKSPACE, OTHER_WORKSPACE]);
+  release({ checked: 2, diagnostics: 1, errors: 1, message: "DEV" });
+  await dev;
+  assert.deepEqual(harness.ui.calls.infos.map(info => info.message), ["TEST"]);
+  assert.deepEqual(harness.ui.calls.warnings, []);
+  assert.deepEqual(harness.ui.calls.executed, []);
+});
+
+function assertNoCompletion(harness, warnings = 0) {
+  const { infos, errors, executed, contents } = harness.ui.calls;
+  assert.deepEqual(infos, []);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(executed, []);
+  assert.equal(contents.size, 0);
+  assert.equal(harness.ui.calls.warnings.length, warnings);
+  assert.deepEqual(harness.refreshes, []);
+}
+
+test("stale list responses, including A->B->A, open no picker and send no run", async () => {
+  for (const stage of ["switch", "roundTrip", "error"]) {
+    const harness = createHarness({
+      [navSyncMethods.list]: () => {
+        switchWorkspace(harness, OTHER_WORKSPACE);
+        if (stage === "roundTrip") switchWorkspace(harness, WORKSPACE);
+        if (stage === "error") throw new Error("stale git failure");
+        return { status: STATUS, mode: "importBranch", items: [makeItem("Table", 1)] };
+      },
+    }, { ui: { pick: items => items } });
+    await harness.controller.importBranch();
+    assert.deepEqual(harness.requests, [{
+      method: navSyncMethods.list, params: { workspaceUri: WORKSPACE, mode: "importBranch" },
+    }]);
+    assert.deepEqual(harness.ui.calls.quickPicks, []);
+    assert.deepEqual(harness.ui.calls.progress, []);
+    assertNoCompletion(harness);
+  }
 });
 
 test("folder change during picker or modal confirmation never sends run", async () => {
-  const dbModified = makeItem("Page", 18, {
-    warning: "DB_MODIFIED",
-    dbModified: true,
-  });
-  let picked;
-  picked = createHarness(
-    {
-      [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [dbModified] },
-      [navSyncMethods.run]: runResult("importBranch", 1),
-    },
-    {
-      ui: {
-        pick: (items) => {
-          switchWorkspace(picked, OTHER_WORKSPACE);
-          return items;
-        },
-        warning: () => "Overwrite",
+  const item = makeItem("Page", 18, { warning: "DB_MODIFIED", dbModified: true });
+  for (const stage of ["picker", "confirmation"]) {
+    const harness = createHarness({
+      [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [item] },
+    }, { ui: {
+      pick: items => {
+        if (stage === "picker") switchWorkspace(harness, OTHER_WORKSPACE);
+        return items;
       },
-    },
-  );
-  await picked.controller.importBranch();
-  assert.equal(picked.requests.length, 1);
-  assert.equal(picked.requests[0].method, navSyncMethods.list);
-  assert.deepEqual(picked.requests[0].params, {
-    workspaceUri: WORKSPACE,
-    mode: "importBranch",
-  });
-  assert.equal(picked.ui.calls.quickPicks.length, 1);
-  assert.equal(picked.ui.calls.warnings.length, 0);
-  assert.equal(picked.ui.calls.progress.length, 0);
-  assert.equal(picked.ui.calls.infos.length, 0);
-  assert.equal(picked.ui.calls.errors.length, 0);
-  assert.equal(picked.refreshes.length, 0);
-
-  let confirmed;
-  confirmed = createHarness(
-    {
-      [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [dbModified] },
-      [navSyncMethods.run]: runResult("importBranch", 1),
-    },
-    {
-      ui: {
-        pick: (items) => items,
-        warning: () => {
-          switchWorkspace(confirmed, OTHER_WORKSPACE);
-          switchWorkspace(confirmed, WORKSPACE);
-          return "Overwrite";
-        },
+      warning: () => {
+        switchWorkspace(harness, OTHER_WORKSPACE);
+        switchWorkspace(harness, WORKSPACE);
+        return "Overwrite";
       },
-    },
-  );
-  await confirmed.controller.importBranch();
-  assert.equal(confirmed.requests.length, 1);
-  assert.equal(confirmed.requests[0].method, navSyncMethods.list);
-  assert.deepEqual(confirmed.requests[0].params, {
-    workspaceUri: WORKSPACE,
-    mode: "importBranch",
-  });
-  assert.equal(confirmed.ui.calls.quickPicks.length, 1);
-  assert.equal(confirmed.ui.calls.warnings.length, 1);
-  assert.equal(
-    confirmed.ui.calls.warnings[0].message,
-    "1 selected object(s) are Modified in NAV DB. Overwrite?",
-  );
-  assert.equal(confirmed.ui.calls.progress.length, 0);
-  assert.equal(confirmed.ui.calls.infos.length, 0);
-  assert.equal(confirmed.ui.calls.errors.length, 0);
-  assert.equal(confirmed.refreshes.length, 0);
+    } });
+    await harness.controller.importBranch();
+    assert.deepEqual(harness.requests, [{
+      method: navSyncMethods.list, params: { workspaceUri: WORKSPACE, mode: "importBranch" },
+    }]);
+    assert.equal(harness.ui.calls.quickPicks.length, 1);
+    assert.deepEqual(harness.ui.calls.progress, []);
+    assertNoCompletion(harness, stage === "picker" ? 0 : 1);
+    if (stage === "confirmation") {
+      assert.equal(harness.ui.calls.warnings[0].message, "1 selected object(s) are Modified in NAV DB. Overwrite?");
+    }
+  }
 });
 
 test("folder change during exportById input sends no run and shows no stale error", async () => {
-  let harness;
-  harness = createHarness(
-    { [navSyncMethods.run]: runResult("exportById", 1) },
-    {
-      ui: {
-        input: () => {
-          switchWorkspace(harness, OTHER_WORKSPACE);
-          return "Table 1";
-        },
-      },
+  const harness = createHarness({}, { ui: {
+    input: () => {
+      switchWorkspace(harness, OTHER_WORKSPACE);
+      return "Table 1";
     },
-  );
+  } });
   await harness.controller.exportById();
-  assert.equal(harness.requests.length, 0);
+  assert.deepEqual(harness.requests, []);
   assert.equal(harness.ui.calls.inputs.length, 1);
-  assert.equal(harness.ui.calls.progress.length, 0);
-  assert.equal(harness.ui.calls.infos.length, 0);
-  assert.equal(harness.ui.calls.warnings.length, 0);
-  assert.equal(harness.ui.calls.errors.length, 0);
-  assert.equal(harness.refreshes.length, 0);
+  assert.deepEqual(harness.ui.calls.progress, []);
+  assertNoCompletion(harness);
 });
 
 test("folder change before withProgress callback aborts run and check requests", async () => {
-  const table = makeItem("Table", 1);
-  let runHarness;
-  runHarness = createHarness(
-    {
-      [navSyncMethods.list]: { status: STATUS, mode: "exportModified", items: [table] },
-      [navSyncMethods.run]: runResult("exportModified", 1),
-    },
-    {
-      ui: {
-        pick: (items) => items,
-        withProgress: async (title, task) => {
-          assert.equal(title, "Export Modified Objects...");
-          switchWorkspace(runHarness, OTHER_WORKSPACE);
-          return task();
-        },
+  for (const action of ["exportModified", "checkChanges"]) {
+    const harness = createHarness({
+      [navSyncMethods.list]: { status: STATUS, mode: action, items: [makeItem("Table", 1)] },
+    }, { ui: {
+      pick: items => items,
+      withProgress: async (title, task) => {
+        switchWorkspace(harness, OTHER_WORKSPACE);
+        return task();
       },
-    },
-  );
-  await runHarness.controller.exportModified();
-  assert.equal(runHarness.requests.length, 1);
-  assert.equal(runHarness.requests[0].method, navSyncMethods.list);
-  assert.deepEqual(runHarness.requests[0].params, {
-    workspaceUri: WORKSPACE,
-    mode: "exportModified",
-  });
-  assert.deepEqual(runHarness.ui.calls.progress, ["Export Modified Objects..."]);
-  assert.equal(runHarness.ui.calls.infos.length, 0);
-  assert.equal(runHarness.ui.calls.warnings.length, 0);
-  assert.equal(runHarness.ui.calls.errors.length, 0);
-  assert.equal(runHarness.refreshes.length, 0);
-
-  let checkHarness;
-  checkHarness = createHarness(
-    {
-      [navSyncMethods.check]: {
-        checked: 1,
-        diagnostics: 1,
-        errors: 0,
-        message: "Must not run.",
-      },
-    },
-    {
-      ui: {
-        withProgress: async (title, task) => {
-          assert.equal(title, "Проверка изменений…");
-          switchWorkspace(checkHarness, OTHER_WORKSPACE);
-          return task();
-        },
-      },
-    },
-  );
-  await checkHarness.controller.checkChanges();
-  assert.equal(checkHarness.requests.length, 0);
-  assert.deepEqual(checkHarness.ui.calls.progress, ["Проверка изменений…"]);
-  assert.deepEqual(checkHarness.ui.calls.executed, []);
-  assert.equal(checkHarness.ui.calls.infos.length, 0);
-  assert.equal(checkHarness.ui.calls.warnings.length, 0);
-  assert.equal(checkHarness.ui.calls.errors.length, 0);
+    } });
+    await harness.controller[action]();
+    const check = action === "checkChanges";
+    assert.deepEqual(harness.requests, check ? [] : [{
+      method: navSyncMethods.list, params: { workspaceUri: WORKSPACE, mode: action },
+    }]);
+    assert.deepEqual(harness.ui.calls.progress, [check ? "Проверка изменений…" : "Export Modified Objects..."]);
+    assertNoCompletion(harness);
+  }
 });
 
 test("a run result is still reported after a folder change once the request was sent", async () => {
@@ -1178,97 +1090,44 @@ test("selectBase ignores stale refs, errors or choices after folder changes", as
       { ref: "refs/heads/develop", name: "develop", remote: false },
     ],
   };
-  let refsHarness;
-  refsHarness = createHarness(
-    {
+  for (const stage of ["refs", "error", "picker"]) {
+    const harness = createHarness({
       [navSyncMethods.baseRefs]: () => {
-        switchWorkspace(refsHarness, OTHER_WORKSPACE);
+        if (stage !== "picker") switchWorkspace(harness, OTHER_WORKSPACE);
+        if (stage === "error") throw new Error("stale git failure");
         return refs;
       },
-    },
-    { ui: { pick: (items) => items.find(item => item.label === "develop") } },
-  );
-  await refsHarness.controller.selectBase();
-  assert.equal(refsHarness.requests.length, 1);
-  assert.equal(refsHarness.requests[0].method, navSyncMethods.baseRefs);
-  assert.deepEqual(refsHarness.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.equal(refsHarness.ui.calls.quickPicks.length, 0);
-  assert.deepEqual(refsHarness.baseStore.get(WORKSPACE), { kind: "project" });
-  assert.deepEqual(refsHarness.baseStore.get(OTHER_WORKSPACE), { kind: "project" });
-  assert.equal(refsHarness.refreshes.length, 0);
-  assert.equal(refsHarness.ui.calls.errors.length, 0);
-
-  let pickHarness;
-  pickHarness = createHarness(
-    { [navSyncMethods.baseRefs]: refs },
-    {
-      ui: {
-        pick: (items) => {
-          switchWorkspace(pickHarness, OTHER_WORKSPACE);
-          switchWorkspace(pickHarness, WORKSPACE);
-          return items.find(item => item.label === "develop");
-        },
-      },
-    },
-  );
-  await pickHarness.controller.selectBase();
-  assert.equal(pickHarness.requests.length, 1);
-  assert.equal(pickHarness.requests[0].method, navSyncMethods.baseRefs);
-  assert.deepEqual(pickHarness.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.equal(pickHarness.ui.calls.quickPicks.length, 1);
-  assert.deepEqual(pickHarness.baseStore.get(WORKSPACE), { kind: "project" });
-  assert.deepEqual(pickHarness.baseStore.get(OTHER_WORKSPACE), { kind: "project" });
-  assert.equal(pickHarness.refreshes.length, 0);
-  assert.equal(pickHarness.ui.calls.errors.length, 0);
-
-  let failed;
-  failed = createHarness({
-    [navSyncMethods.baseRefs]: () => {
-      switchWorkspace(failed, OTHER_WORKSPACE);
-      throw Object.assign(new Error("stale git failure"), { data: { code: "INVALID_GIT" } });
-    },
-  });
-  await failed.controller.selectBase();
-  assert.equal(failed.requests.length, 1);
-  assert.equal(failed.ui.calls.quickPicks.length, 0);
-  assert.equal(failed.ui.calls.errors.length, 0);
-  assert.equal(failed.refreshes.length, 0);
+    }, { ui: { pick: items => {
+      switchWorkspace(harness, OTHER_WORKSPACE);
+      switchWorkspace(harness, WORKSPACE);
+      const picked = items.find(item => item.label === "develop");
+      assert.deepEqual(picked.baseSelection, { kind: "ref", ref: "refs/heads/develop" });
+      return picked;
+    } } });
+    await harness.controller.selectBase();
+    assert.deepEqual(harness.requests, [{ method: navSyncMethods.baseRefs, params: { workspaceUri: WORKSPACE } }]);
+    assert.equal(harness.ui.calls.quickPicks.length, stage === "picker" ? 1 : 0);
+    assert.deepEqual(harness.baseStore.get(WORKSPACE), { kind: "project" });
+    assert.deepEqual(harness.baseStore.get(OTHER_WORKSPACE), { kind: "project" });
+    assertNoCompletion(harness);
+  }
 });
 
 test("showDiff suppresses stale diffs after folder changes and preserves explicit workspaceUri", async () => {
   const item = makeItem("Codeunit", 50000);
-  let stale;
-  stale = createHarness({
-    [navSyncMethods.diff]: () => {
-      switchWorkspace(stale, OTHER_WORKSPACE);
-      return { key: item.key, path: "src/codeunit50000.txt", file: "FILE", db: "DB", base: "BASE" };
-    },
-  });
-  assert.equal(await stale.controller.showDiff(item), false);
-  assert.equal(stale.requests.length, 1);
-  assert.equal(stale.requests[0].method, navSyncMethods.diff);
-  assert.deepEqual(stale.requests[0].params, {
-    workspaceUri: WORKSPACE,
-    key: item.key,
-  });
-  assert.equal(stale.ui.calls.contents.size, 0);
-  assert.equal(stale.ui.calls.executed.length, 0);
-  assert.equal(stale.ui.calls.infos.length, 0);
-  assert.equal(stale.ui.calls.errors.length, 0);
-
-  let roundTrip;
-  roundTrip = createHarness({
-    [navSyncMethods.diff]: () => {
-      switchWorkspace(roundTrip, OTHER_WORKSPACE);
-      switchWorkspace(roundTrip, WORKSPACE);
-      return { key: item.key, path: "", file: "", db: "DB", base: "" };
-    },
-  });
-  assert.equal(await roundTrip.controller.showDiff(item), false);
-  assert.equal(roundTrip.requests.length, 1);
-  assert.equal(roundTrip.ui.calls.contents.size, 0);
-  assert.equal(roundTrip.ui.calls.executed.length, 0);
-  assert.equal(roundTrip.ui.calls.errors.length, 0);
+  for (const roundTrip of [false, true]) {
+    const stale = createHarness({
+      [navSyncMethods.diff]: () => {
+        switchWorkspace(stale, OTHER_WORKSPACE);
+        if (roundTrip) switchWorkspace(stale, WORKSPACE);
+        return roundTrip ? { key: item.key, path: "", file: "", db: "DB", base: "" }
+          : { key: item.key, path: "src/codeunit50000.txt", file: "FILE", db: "DB", base: "BASE" };
+      },
+    });
+    assert.equal(await stale.controller.showDiff(item), false);
+    assert.deepEqual(stale.requests, [{ method: navSyncMethods.diff, params: { workspaceUri: WORKSPACE, key: item.key } }]);
+    assertNoCompletion(stale);
+  }
 
   const explicitWorkspace = "file:///D:/project";
   const explicitBaseStore = createMemoryBaseStore({
@@ -1306,41 +1165,19 @@ test("showDiff suppresses stale diffs after folder changes and preserves explici
 });
 
 test("checkChanges suppresses stale Problems and messages after folder changes", async () => {
-  let stale;
-  stale = createHarness({
-    [navSyncMethods.check]: () => {
-      switchWorkspace(stale, OTHER_WORKSPACE);
-      return {
-        checked: 2,
-        diagnostics: 3,
-        errors: 0,
-        message: "Checked 2 objects: 3 diagnostics.",
-      };
-    },
-  });
-  await stale.controller.checkChanges();
-  assert.equal(stale.requests.length, 1);
-  assert.equal(stale.requests[0].method, navSyncMethods.check);
-  assert.deepEqual(stale.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.deepEqual(stale.ui.calls.progress, ["Проверка изменений…"]);
-  assert.deepEqual(stale.ui.calls.executed, []);
-  assert.equal(stale.ui.calls.infos.length, 0);
-  assert.equal(stale.ui.calls.warnings.length, 0);
-  assert.equal(stale.ui.calls.errors.length, 0);
-
-  let failed;
-  failed = createHarness({
-    [navSyncMethods.check]: () => {
-      switchWorkspace(failed, OTHER_WORKSPACE);
-      throw Object.assign(new Error("stale failure"), { data: { code: "INVALID_GIT" } });
-    },
-  });
-  await failed.controller.checkChanges();
-  assert.equal(failed.requests.length, 1);
-  assert.deepEqual(failed.ui.calls.executed, []);
-  assert.equal(failed.ui.calls.infos.length, 0);
-  assert.equal(failed.ui.calls.warnings.length, 0);
-  assert.equal(failed.ui.calls.errors.length, 0);
+  for (const fail of [false, true]) {
+    const stale = createHarness({
+      [navSyncMethods.check]: () => {
+        switchWorkspace(stale, OTHER_WORKSPACE);
+        if (fail) throw new Error("stale failure");
+        return { checked: 2, diagnostics: 3, errors: 0, message: "Checked 2 objects: 3 diagnostics." };
+      },
+    });
+    await stale.controller.checkChanges();
+    assert.deepEqual(stale.requests, [{ method: navSyncMethods.check, params: { workspaceUri: WORKSPACE } }]);
+    assert.deepEqual(stale.ui.calls.progress, ["Проверка изменений…"]);
+    assertNoCompletion(stale);
+  }
 });
 
 test("controller remains compatible without optional getWorkspaceGeneration", async () => {
@@ -1393,6 +1230,7 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
     "prereviewcal.navSync.createLocalConfig": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
     "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
+    "prereviewcal.navSync.selectWorkspace": "Выбрать рабочую папку",
     "prereviewcal.navSync.checkChanges": "Проверить изменения",
     "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
     "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
@@ -1441,6 +1279,13 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
   assert.ok(pkg.activationEvents.includes("onView:prereviewcal.navSync"));
 
   const titleMenu = pkg.contributes.menus["view/title"];
+  const selectFolder = "prereviewcal.navSync.selectWorkspace";
+  assert.equal(navSyncCommands.find(c => c.command === selectFolder).icon, "$(folder-opened)");
+  assert.deepEqual(titleMenu.filter(item => item.command === selectFolder), [{
+    command: selectFolder, when: "view == prereviewcal.navSync && workspaceFolderCount > 1",
+    group: "navigation@-1",
+  }]);
+  assert.equal(pkg.contributes.menus.commandPalette.some(item => item.command === selectFolder), false);
   const createConfig = "prereviewcal.navSync.createLocalConfig";
   assert.equal(navSyncCommands.find(c => c.command === createConfig).icon, "$(new-file)");
   const createButton = titleMenu.find(item => item.command === createConfig);
