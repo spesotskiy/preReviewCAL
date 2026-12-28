@@ -230,26 +230,12 @@ type documentAnalysis struct {
 	showFormat bool
 }
 
-// analyzeSnapshot runs Tier-1 (ScopeUnit + ScopeObject rules) in ModeAnalyze
-// on snap. The effective config disables workspace-scoped rules (Tier-2, E8.1)
-// and, unless showFormatDiagnostics is enabled, formatting rules.
-func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc PositionEncoding) documentAnalysis {
-	cfg := loaded.Config
-	if cfg == nil {
-		cfg = config.Default()
-	}
-	showFormat := loaded.LSP.ShowFormatDiagnostics
-	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
-	effective := EffectiveConfig(cfg, matchPath)
+// configureDiagnosticRules adjusts a private rule map for the editor.
+func configureDiagnosticRules(effective *config.Config, showFormat bool) {
 	// LSP already publishes incremental SYNTAX diagnostics from the lossless
 	// CST (incSyntaxDiagnostics below), so disable CAL085 in LSP analysis to
 	// avoid duplicate syntax diagnostics.
 	effective.SetRuleEnabled(config.RuleSyntaxErrors, false)
-	// WITH and implicit Rec can depend on another open table. Run CAL013 in Tier-2
-	// for these documents so a schema edit refreshes the fix without duplicates.
-	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.workspaceStoreForPath(snap.Path) != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {
-		effective.SetRuleEnabled(config.RuleTempPrefix, false)
-	}
 	if !showFormat {
 		for _, meta := range config.AllRuleMeta() {
 			if meta.Category != config.CategoryFormat {
@@ -263,6 +249,25 @@ func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc
 			rc.Enabled = &disabled
 			effective.Rules[meta.ID] = rc
 		}
+	}
+}
+
+// analyzeSnapshot runs Tier-1 (ScopeUnit + ScopeObject rules) in ModeAnalyze
+// on snap. The effective config disables workspace-scoped rules (Tier-2, E8.1)
+// and, unless showFormatDiagnostics is enabled, formatting rules.
+func (s *Server) analyzeSnapshot(snap DocumentSnapshot, loaded LoadedConfig, enc PositionEncoding) documentAnalysis {
+	cfg := loaded.Config
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	showFormat := loaded.LSP.ShowFormatDiagnostics
+	matchPath := MatchPathForFile(snap.Path, loaded.ConfigDir)
+	effective := EffectiveConfig(cfg, matchPath)
+	configureDiagnosticRules(effective, showFormat)
+	// WITH and implicit Rec can depend on another open table. Run CAL013 in Tier-2
+	// for these documents so a schema edit refreshes the fix without duplicates.
+	if effective.IsRuleEnabled(config.RuleTempPrefix) && s.workspaceStoreForPath(snap.Path) != nil && rules.TempPrefixMayNeedWorkspace(snap.Text) {
+		effective.SetRuleEnabled(config.RuleTempPrefix, false)
 	}
 	entry := incCacheFor(s, CanonicalURI(snap.URI))
 	entry.mu.Lock()

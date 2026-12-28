@@ -24,6 +24,7 @@ var navSyncMethods = []string{
 	RequestNavSyncStatus,
 	RequestNavSyncBaseRefs,
 	RequestNavSyncSummary,
+	RequestNavSyncCheck,
 	RequestNavSyncList,
 	RequestNavSyncRun,
 	RequestNavSyncDiff,

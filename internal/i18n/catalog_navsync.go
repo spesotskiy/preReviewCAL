@@ -40,6 +40,22 @@ func NavSyncMessage(lang, code string) string {
 
 func init() {
 	registerCatalog(map[string]Entry{
+		"navsync.check.summary": {
+			ENU: "Objects checked: %d. Diagnostics: %d. Errors: %d.",
+			RUS: "Проверено объектов: %d. Сообщений: %d. Ошибок: %d.",
+		},
+		"navsync.check.empty": {
+			ENU: "No changed objects to check.",
+			RUS: "Нет изменённых объектов для проверки.",
+		},
+		"navsync.check.failed": {
+			ENU: "Could not read or analyze %s.",
+			RUS: "Не удалось прочитать или проверить объект %s.",
+		},
+		"navsync.check.stale": {
+			ENU: "The workspace changed during analysis. Check changes again.",
+			RUS: "Во время проверки изменились файлы проекта. Запустите проверку ещё раз.",
+		},
 		"finsql.connectionRequired": {
 			ENU: "Set finsql.servername and finsql.database in .prereviewcal.local.json before running finsql.",
 			RUS: "Перед запуском finsql укажите finsql.servername и finsql.database в .prereviewcal.local.json.",

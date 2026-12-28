@@ -181,6 +181,11 @@
         "icon": "$(git-branch)"
       },
       {
+        "command": "prereviewcal.navSync.checkChanges",
+        "title": "Проверить изменения",
+        "icon": "$(checklist)"
+      },
+      {
         "command": "prereviewcal.navSync.refresh",
         "title": "PreReviewCAL: NAV Sync: Refresh",
         "icon": "$(refresh)"
@@ -210,6 +215,11 @@
           "command": "prereviewcal.navSync.createLocalConfig",
           "when": "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing",
           "group": "navigation@1"
+        },
+        {
+          "command": "prereviewcal.navSync.checkChanges",
+          "when": "view == prereviewcal.navSync",
+          "group": "navigation"
         },
         {
           "command": "prereviewcal.navSync.selectBase",

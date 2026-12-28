@@ -357,6 +357,8 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncController.compileExisting()),
     vscode.commands.registerCommand("prereviewcal.navSync.selectBase", () =>
       navSyncController.selectBase()),
+    vscode.commands.registerCommand("prereviewcal.navSync.checkChanges", () =>
+      navSyncController.checkChanges()),
     vscode.commands.registerCommand("prereviewcal.navSync.refresh", () =>
       navSyncController.refresh()),
     vscode.commands.registerCommand("prereviewcal.navSync.diff", (arg?: unknown) =>

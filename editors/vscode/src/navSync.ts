@@ -12,6 +12,7 @@ export const navSyncMethods = {
   list: "prereviewcal/navSyncList",
   run: "prereviewcal/navSyncRun",
   diff: "prereviewcal/navSyncDiff",
+  check: "prereviewcal/navSyncCheck",
 } as const;
 export interface NavSyncObjectKey { type: string; id: number; }
 export interface NavSyncStatus {
@@ -30,6 +31,7 @@ export interface NavSyncSummaryResult {
 export interface NavSyncStep { key: NavSyncObjectKey; path?: string; action: string; ok: boolean; code?: string; message?: string; }
 export interface NavSyncRunResult { status: string; mode: string; branch: string; succeeded: number; failed: number; steps: NavSyncStep[]; }
 export interface NavSyncDiff { key: NavSyncObjectKey; path?: string; file: string; db: string; base: string; }
+export interface NavSyncCheckResult { checked: number; diagnostics: number; errors: number; message: string; }
 export interface NavSyncQuickPickItem {
   label: string; description?: string; detail?: string; picked?: boolean;
   baseSelection?: NavSyncBaseSelection; key?: NavSyncObjectKey; item?: NavSyncItem;
@@ -59,6 +61,7 @@ export interface NavSyncController {
   exportById(): Promise<void>; compileExisting(): Promise<void>; selectBase(): Promise<void>;
   refresh(): Promise<void>; showDiff(target?: unknown): Promise<boolean>;
   copyFilter(keys?: readonly NavSyncObjectKey[]): Promise<void>;
+  checkChanges(): Promise<void>;
 }
 const canonicalTypes = new Map<string, string>([
   ["table", "Table"], ["form", "Form"], ["report", "Report"], ["dataport", "Dataport"],
@@ -411,6 +414,32 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
     await ui.showInformationMessage(`PreReviewCAL: Copied NAV ID filter for ${normalized.length} object(s).`);
   };
+  let checkRunning = false;
+  const checkChanges = async (): Promise<void> => {
+    if (checkRunning) return;
+    checkRunning = true;
+    try {
+      const workspaceUri = await requireWorkspace();
+      if (!workspaceUri) return;
+      const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
+      const result = await ui.withProgress("Проверка изменений…", () =>
+        deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base }));
+      if (typeof result?.message !== "string") {
+        void ui.showErrorMessage("PreReviewCAL: Некорректный ответ сервера при проверке изменений.");
+        return;
+      }
+      if (result.diagnostics > 0) await ui.executeCommand("workbench.actions.view.problems");
+      if (result.errors > 0) {
+        void ui.showWarningMessage(result.message);
+      } else {
+        void ui.showInformationMessage(result.message);
+      }
+    } catch (error) {
+      void ui.showErrorMessage(`PreReviewCAL: ${formatNavSyncError(error)}`);
+    } finally {
+      checkRunning = false;
+    }
+  };
   return {
     importBranch: () => runListMode({
       mode: "importBranch", label: "Import Branch Changes",
@@ -433,5 +462,6 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     refresh: async () => { deps.onDidChange?.(); },
     showDiff,
     copyFilter,
+    checkChanges,
   };
 }

@@ -85,6 +85,35 @@ func normalizeContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+func resolveWorkspaceRoot(workspace, lang string) (string, error) {
+	root, err := gitdiff.RepoRoot(workspace)
+	if err != nil {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	rootCanon, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	wdAbs, err := filepath.Abs(workspace)
+	if err != nil {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	wdCanon, err := filepath.EvalSymlinks(wdAbs)
+	if err != nil {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	rootCanon = filepath.Clean(rootCanon)
+	wdCanon = filepath.Clean(wdCanon)
+	if wdCanon != rootCanon {
+		return "", codedError(lang, i18n.NavSyncCodeInvalidGit)
+	}
+	return rootCanon, nil
+}
+
 // New validates opts and resolves the workspace repository root.
 func New(opts Options) (*Service, error) {
 	if opts.Config == nil || opts.Workspace == "" {
@@ -97,32 +126,10 @@ func New(opts Options) (*Service, error) {
 		strings.TrimSpace(f.ServerName) == "" || strings.TrimSpace(f.Database) == "" {
 		return nil, s.fail(i18n.NavSyncCodeInvalidConfig)
 	}
-	root, err := gitdiff.RepoRoot(opts.Workspace)
+	root, err := resolveWorkspaceRoot(opts.Workspace, s.lang)
 	if err != nil {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
+		return nil, err
 	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
-	}
-	rootCanon, err := filepath.EvalSymlinks(rootAbs)
-	if err != nil {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
-	}
-	wdAbs, err := filepath.Abs(opts.Workspace)
-	if err != nil {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
-	}
-	wdCanon, err := filepath.EvalSymlinks(wdAbs)
-	if err != nil {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
-	}
-	rootCanon = filepath.Clean(rootCanon)
-	wdCanon = filepath.Clean(wdCanon)
-	if wdCanon != rootCanon {
-		return nil, s.fail(i18n.NavSyncCodeInvalidGit)
-	}
-	root = rootCanon
 
 	dataDir, err := navlock.DataDir()
 	if err != nil {

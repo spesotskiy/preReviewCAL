@@ -803,6 +803,131 @@ test("selectBase loads base refs, persists selection and refreshes tree", async 
   assert.equal(failed.refreshes.length, 0);
 });
 
+test("checkChanges sends one check request with the stored base selection and workspace root", async () => {
+  const response = { checked: 2, diagnostics: 0, errors: 0, message: "Checked 2 objects: no diagnostics." };
+
+  const project = createHarness({ [navSyncMethods.check]: response });
+  await project.controller.checkChanges();
+  assert.equal(project.requests.length, 1);
+  assert.equal(project.requests[0].method, navSyncMethods.check);
+  assert.deepEqual(project.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.deepEqual(project.ui.calls.progress, ["Проверка изменений…"]);
+
+  const auto = createHarness({ [navSyncMethods.check]: response });
+  await auto.baseStore.set(WORKSPACE, { kind: "auto" });
+  await auto.controller.checkChanges();
+  assert.equal(auto.requests.length, 1);
+  assert.deepEqual(auto.requests[0].params, { workspaceUri: WORKSPACE, autoBase: true });
+
+  const explicit = createHarness({ [navSyncMethods.check]: response });
+  await explicit.baseStore.set(WORKSPACE, { kind: "ref", ref: "refs/heads/develop" });
+  await explicit.controller.checkChanges();
+  assert.equal(explicit.requests.length, 1);
+  assert.deepEqual(explicit.requests[0].params, { workspaceUri: WORKSPACE, baseRef: "refs/heads/develop" });
+  assert.equal(explicit.refreshes.length, 0);
+});
+
+test("checkChanges shows the server message and opens Problems only when diagnostics exist", async () => {
+  const clean = createHarness({
+    [navSyncMethods.check]: { checked: 2, diagnostics: 0, errors: 0, message: "Checked 2 objects: no diagnostics." },
+  });
+  await clean.controller.checkChanges();
+  assert.deepEqual(clean.ui.calls.infos.map(info => info.message), ["Checked 2 objects: no diagnostics."]);
+  assert.deepEqual(clean.ui.calls.executed, []);
+  assert.equal(clean.ui.calls.warnings.length, 0);
+  assert.equal(clean.ui.calls.errors.length, 0);
+
+  const found = createHarness({
+    [navSyncMethods.check]: { checked: 2, diagnostics: 4, errors: 0, message: "Checked 2 objects: 4 diagnostics." },
+  });
+  await found.controller.checkChanges();
+  assert.deepEqual(found.ui.calls.infos.map(info => info.message), ["Checked 2 objects: 4 diagnostics."]);
+  assert.deepEqual(found.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
+  assert.equal(found.ui.calls.warnings.length, 0);
+  assert.equal(found.ui.calls.errors.length, 0);
+  assert.equal(found.refreshes.length, 0);
+});
+
+test("checkChanges treats check errors as a warning, never as success", async () => {
+  const warned = createHarness({
+    [navSyncMethods.check]: { checked: 3, diagnostics: 2, errors: 2, message: "Checked 3 objects: 2 errors." },
+  });
+  await warned.controller.checkChanges();
+  assert.equal(warned.ui.calls.infos.length, 0);
+  assert.deepEqual(warned.ui.calls.warnings.map(warning => warning.message), ["Checked 3 objects: 2 errors."]);
+  assert.deepEqual(warned.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
+});
+
+test("checkChanges reports an empty selection as a clean result without opening Problems", async () => {
+  const empty = createHarness({
+    [navSyncMethods.check]: { checked: 0, diagnostics: 0, errors: 0, message: "No changes to check." },
+  });
+  await empty.controller.checkChanges();
+  assert.deepEqual(empty.ui.calls.infos.map(info => info.message), ["No changes to check."]);
+  assert.deepEqual(empty.ui.calls.executed, []);
+  assert.equal(empty.ui.calls.warnings.length, 0);
+  assert.equal(empty.ui.calls.errors.length, 0);
+});
+
+test("checkChanges reports request failures and invalid responses without a success message", async () => {
+  const failed = createHarness({
+    [navSyncMethods.check]: {
+      error: Object.assign(new Error("boom"), { data: { code: "INVALID_GIT" } }),
+    },
+  });
+  await failed.controller.checkChanges();
+  assert.equal(failed.ui.calls.errors.length, 1);
+  assert.match(failed.ui.calls.errors[0], /INVALID_GIT: boom/);
+  assert.equal(failed.ui.calls.infos.length, 0);
+  assert.equal(failed.ui.calls.warnings.length, 0);
+  assert.deepEqual(failed.ui.calls.executed, []);
+
+  await failed.controller.checkChanges();
+  assert.equal(failed.requests.length, 2);
+
+  const invalid = createHarness({ [navSyncMethods.check]: { checked: 1, diagnostics: 0, errors: 0 } });
+  await invalid.controller.checkChanges();
+  assert.equal(invalid.ui.calls.errors.length, 1);
+  assert.match(invalid.ui.calls.errors[0], /Некорректный ответ сервера/);
+  assert.equal(invalid.ui.calls.infos.length, 0);
+});
+
+test("checkChanges without a workspace folder sends no request", async () => {
+  const harness = createHarness({}, { workspaceUri: null });
+  await harness.controller.checkChanges();
+  assert.equal(harness.requests.length, 0);
+  assert.equal(harness.ui.calls.progress.length, 0);
+  assert.equal(harness.ui.calls.infos.length, 1);
+  assert.match(harness.ui.calls.infos[0].message, /Open a workspace folder/);
+  assert.deepEqual(harness.ui.calls.executed, []);
+});
+
+test("checkChanges ignores a second click while a check is running", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const harness = createHarness({
+    [navSyncMethods.check]: async () => {
+      await gate;
+      return { checked: 1, diagnostics: 0, errors: 0, message: "Checked 1 object: no diagnostics." };
+    },
+  });
+  const first = harness.controller.checkChanges();
+  const second = harness.controller.checkChanges();
+  await second;
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.ui.calls.progress.length, 1);
+  assert.equal(harness.ui.calls.infos.length, 0);
+
+  release();
+  await first;
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.ui.calls.infos.length, 1);
+  assert.deepEqual(harness.ui.calls.executed, []);
+
+  await harness.controller.checkChanges();
+  assert.equal(harness.requests.length, 2);
+});
+
 test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires them", () => {
   const pkgPath = path.join(__dirname, "..", "package.json");
   const raw = fs.readFileSync(pkgPath, "utf8");
@@ -819,6 +944,7 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     list: "prereviewcal/navSyncList",
     run: "prereviewcal/navSyncRun",
     diff: "prereviewcal/navSyncDiff",
+    check: "prereviewcal/navSyncCheck",
   });
 
   const expectedTitles = {
@@ -829,6 +955,7 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
     "prereviewcal.navSync.createLocalConfig": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
     "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
+    "prereviewcal.navSync.checkChanges": "Проверить изменения",
     "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
     "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
     "prereviewcal.navSync.copyFilter": "PreReviewCAL: NAV: Copy ID Filter",
