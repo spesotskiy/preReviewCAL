@@ -1,14 +1,15 @@
 # Архитектура PreReviewCAL
 
-PreReviewCAL анализирует и исправляет текстовые экспорты объектов Microsoft Dynamics NAV 2017 на C/AL. Один исполняемый файл обслуживает CLI, ревью в GitLab и языковой сервер. Для статического анализа достаточно исходников и схем объектов. Импорт и компиляцию в базе NAV выполняет отдельный процесс `finsql.exe`.
+PreReviewCAL анализирует и исправляет текстовые экспорты объектов Microsoft Dynamics NAV 2017 на C/AL. Один исполняемый файл обслуживает CLI, ревью в GitLab, языковой сервер и синхронизацию объектов с базой NAV. Для статического анализа достаточно исходников и схем объектов. Импорт и компиляцию в базе NAV выполняет отдельный процесс `finsql.exe`.
 
-Документ описывает код на ревизии `ba910f2` (после мержа Волн 0–3 плана архитектурных улучшений, PR #133–#136; см. [ARCHITECTURE_ACTION_PLAN.md](ARCHITECTURE_ACTION_PLAN.md)). В [Go-модуле](../go.mod) `prereviewcal` (Go 1.24) одна команда и 20 пакетов в `internal/`. В таблицах короткое имя Go-пакета означает `internal/<имя>`, кроме явно указанного `cmd/prereviewcal`. Пути в ссылках отсчитываются от этого документа.
+В [Go-модуле](../go.mod) `prereviewcal` (Go 1.24) одна команда и 22 пакета в `internal/`. В таблицах короткое имя Go-пакета означает `internal/<имя>`, кроме явно указанного `cmd/prereviewcal`. Пути в ссылках отсчитываются от этого документа.
 
 ## С чего начать ревью
 
-- **Изменение правила.** Найдите идентификатор в [реестре](../internal/config/registry.go), затем проверьте ветви `processFile` и `processAnalyzeParsed` в [движке](../internal/rules/engine.go) и реализацию правила в `internal/rules/`. Сверьте поведение CLI и LSP. [Каталог правил](../RULES_EXAMPLES.md) содержит примеры входа и ожидаемого результата.
+- **Изменение правила.** Найдите идентификатор в [реестре](../internal/config/registry.go), затем проверьте [порядок проходов](../internal/rules/passes.go), [режимы движка](../internal/rules/engine.go) и реализацию правила в `internal/rules/`. Сверьте поведение CLI и LSP. [Каталог правил](../RULES_EXAMPLES.md) содержит примеры входа и ожидаемого результата.
 - **Расхождение между CLI и редактором.** Сравните исходный текст, настройки для пути, источник схем и режим движка. CLI собирает `objectfile.WorkspaceIndex` для одного запуска из выбранных файлов и источников схем. LSP получает такой же индекс из снимка рабочей области с учётом несохранённых буферов.
 - **Неверная строка в ревью.** Проследите путь от `Diagnostic.SourceLine()` через `report.Builder.AddFile` до `gitlab.DiffMap.Lookup`. Для ошибки в редакторе проверьте байтовый диапазон, преобразование в позицию LSP и версию документа.
+- **Расхождение версий объекта NAV.** Сравните ключ объекта (тип и ID), рабочий файл, выбранную ветку и базу данных. [NAV Sync](#синхронизация-объектов-nav) использует разные версии Git для отбора изменений и восстановления объекта.
 
 ## 1. Модули и ключевые элементы
 
@@ -22,6 +23,7 @@ PreReviewCAL анализирует и исправляет текстовые �
 | [`cli`](../internal/cli/fix_write.go) · запись и вывод | `writeFileSafely`, `applyGitFix`, [diff.go](../internal/cli/diff.go) → `UnifiedDiff`, [check_output.go](../internal/cli/check_output.go) → `checkOutput` | Разделяет запись исправлений, вывод патча и сохранение отчёта. Проверяет рабочий файл перед записью в Git-режиме и защищает входные пути от перезаписи отчётом. |
 | [`cli`](../internal/cli/gitlab_review.go) · интеграции | `runGitLabReview`, [lsp.go](../internal/cli/lsp.go) → `runLSPCommand`, [finsql.go](../internal/cli/finsql.go) → `runFinsqlCommand`, [zed.go](../internal/cli/zed.go) → `runZedCommand` | Запускает синхронизацию MR, сервер или операции NAV. Команда `zed` формирует ассоциации файлов C/AL, с `--write` обновляет `.zed/settings.json`. |
 | [`config`](../internal/config/config.go) | `Default`, `Load`, `Parse`, `Config.ForFile`, `ApplyRuleFilter`, `FileNamingConfig`, [lsp.go](../internal/config/lsp.go), [finsql.go](../internal/config/finsql.go) | Задаёт значения по умолчанию, разбирает [`.prereviewcal.json`](../.prereviewcal.json), определяет расширение и шаблон имени файла, учитывает исключения правил для конкретного пути. |
+| [`config`](../internal/config/local.go) · личные настройки | `LoadWithLocal`, `Config.WithLocal`, [navsync.go](../internal/config/navsync.go) | Загружает `.prereviewcal.local.json` из каталога выбранного проекта. Накладывает только `finsql`, `navSync` и `lsp`. При ошибке возвращает исходную конфигурацию и ошибку. |
 | [`config`](../internal/config/registry.go) · реестр | `RuleMeta`, `AllRuleMeta`, `LookupRuleMeta`, [rules/registry.go](../internal/rules/registry.go) | Хранит категорию, область анализа, фазу, исправимость, важность и место публикации правила. Пакет `rules` переэкспортирует метаданные. `RuleMeta.Phase` — 0-based индекс первого прохода правила в декларативной таблице `pipelinePasses` ([passes.go](../internal/rules/passes.go)); согласованность проверяет тест `TestPhaseOrderMatchesEngine` в [registry_test.go](../internal/rules/registry_test.go). |
 | [`cal`](../internal/cal/) | [lexer.go](../internal/cal/lexer.go) → `Lex`, [parser.go](../internal/cal/parser.go) → `ParseCodeSection`, `ParseTrigger`, `ProcDecl`, `VarDecl`, `builtins.go`, `system_types.go` | Разбирает код процедур и триггеров, объявления и атрибуты. Определяет встроенные функции, методы типов и системные имена C/AL. |
 | [`objectfile`](../internal/objectfile/parser.go) · объект NAV | `Parse`, `ObjectFile`, `CodeSection`, `ParseTrigger`, `SplitRawLayoutTail`, `ApplyEdits` | Разбирает заголовок `OBJECT`, секции, поля и встроенные триггеры. Хранит исходный текст и диапазоны правок. Отделяет хвост отчёта с `RDLDATA` и `WORDLAYOUT`. Все ленивые кэши потокобезопасны для конкурентных читателей: `sync.Once` для `CodeSection`/`LineOfOffset`/`SchemaFromObject`/`AllElementIDs`, `sync.RWMutex` с double-checked locking для `ParseTrigger`, `atomic.Pointer` для `CachedSymbols` (см. раздел 4). |
@@ -37,7 +39,7 @@ PreReviewCAL анализирует и исправляет текстовые �
 | [`diffscope`](../internal/diffscope/diffscope.go) | `Build`, `FileScope`, `UnitScope`, `ProcScope`, `TriggerScope`, `ChangedLineNumbers` | Сравнивает два текста. Для процедуры или триггера выбирает полную обработку, пропуск или обработку изменённых частей с учётом `diff.maxOldFunctionLines`. |
 | [`gitdiff`](../internal/gitdiff/gitdiff.go) | `CollectTargets`, `TargetFile`, `ValidateStagedWorktree`, [snapshot.go](../internal/gitdiff/snapshot.go) → `Snapshot`, `batch.go` → `BlobReader`, `symbols.go` | Читает рабочее дерево, индекс Git или диапазон коммитов. Подготавливает пары `Base` / `Current` и источники схем. Для диапазона фиксирует SHA общего предка и конечного коммита. |
 | [`uniqueness`](../internal/uniqueness/uniqueness.go) | `BaselineFromGitRef`, `BaselineFromWorktree`, `BuildPlan`, `Plan.ActionFor`, `Conflict` | Сопоставляет входящие объекты с занятыми ID, рассчитывает межфайловые решения CAL040 и сообщает о конфликтах. Текст объекта меняет движок, имя файла меняет CLI. |
-| [`report`](../internal/report/report.go) | `Builder.AddFile`, `AddConflict`, `SetSnapshot`, `Finding`, `ComputeFingerprint`, `WriteJSON`, `ParseJSON`, `ToCodeQuality`, статистика MR в [mr_stats.go](../internal/report/mr_stats.go) (`AggregateMRStats`, `FormatMRStatsMarkdown`, `WriteMRStatsJSON`) | Превращает диагностики и конфликты в отчёт, вычисляет идентификаторы замечаний, хранит исходные позиции и SHA. Поддерживает собственный JSON и экспорт GitLab Code Quality. `mr_stats.go` по истории JSON-отчётов одного MR отделяет реальные исправления от сдвига строки, переименования файла и выхода за diff (без автоматического отключения правил) — вход команды `rule-stats`. |
+| [`report`](../internal/report/report.go) | `Builder.AddFile`, `AddConflict`, `SetSnapshot`, `Finding`, `ComputeFingerprint`, `WriteJSON`, `ParseJSON`, `ToCodeQuality`, статистика MR в [mr_stats.go](../internal/report/mr_stats.go) (`AggregateMRStats`, `FormatMRStatsMarkdown`, `WriteMRStatsJSON`) | Превращает диагностики и конфликты в отчёт, вычисляет идентификаторы замечаний, хранит исходные позиции и SHA. Поддерживает собственный JSON и экспорт GitLab Code Quality. `mr_stats.go` по истории JSON-отчётов одного MR классифицирует исчезновение замечаний с учётом сдвигов строк, переименований файлов и выхода за diff (без автоматического отключения правил) — вход команды `rule-stats`. |
 | [`gitlab`](../internal/gitlab/sync.go) | `SyncMR`, [client.go](../internal/gitlab/client.go) → `Client`, `diffmap.go` → `BuildDiffMap`, `pipeline_summary.go` → `ReviewExitCode` | Сверяет отчёт с merge request (MR), привязывает замечания к строкам diff, синхронизирует обсуждения и сводку. Рассчитывает код завершения с учётом политики ревью. |
 | [`workspace`](../internal/workspace/store.go) | `Store`, `SetOverlay`, `RemoveOverlay`, [snapshot.go](../internal/workspace/snapshot.go) → `Snapshot.WorkspaceIndex`, `cache.go` → `LoadDirsCached`, `deps.go` → `DependentOpenURIs`, `search.go` | Хранит тексты с диска и версии из открытых буферов. Публикует неизменяемые снимки, строит индекс по требованию, находит символы и зависимые открытые документы. |
 | [`lsp`](../internal/lsp/server.go) · протокол | `NewServer`, `Server.Serve`, `initialize`, `dispatch`, [transport.go](../internal/lsp/transport.go), `protocol.go`, `uri.go`, `position.go` | Обслуживает JSON-RPC поверх стандартных потоков, регистрирует обработчики, согласует кодировку позиций и обрабатывает отмену запросов. |
@@ -48,18 +50,20 @@ PreReviewCAL анализирует и исправляет текстовые �
 | [`lsp`](../internal/lsp/finsql.go) · NAV | `FinsqlController`, `CompileURI`, `OnDidSave`, `exportAfterSave`, `LoadResultFile`, [nav_status.go](../internal/lsp/nav_status.go) → `NavStatusController`, `ExportObjectForURI` | Координирует компиляцию, публикацию ошибок, проверку состояния объекта в БД и экспорт. При автоматическом экспорте проверяет, не изменились ли документ и файл после сохранения. |
 | [`finsql`](../internal/finsql/runner.go) | `Runner.ImportFile`, `CompileFile`, `ExportObject`, `ExportObjects`, [commands.go](../internal/finsql/commands.go) → `BuildCommandLine`, `properties.go`, `logparse.go` → `BindDiagnostics`, `result.go` → `WriteResult` | Подготавливает временный импорт, запускает NAV с тайм-аутом, разбирает журнал и записывает результат. `CompileFile` сначала импортирует объект в БД. При экспорте очищает служебные свойства. |
 | [`finsql`](../internal/finsql/dbstatus.go) · состояние БД | `QueryObjectStatuses`, `NormalizedObjectHash`, [dbstatus_windows.go](../internal/finsql/dbstatus_windows.go) | Читает признаки компиляции, блокировки и версию строки объекта. Нормализует текст перед сравнением содержимого репозитория и экспорта. |
+| [`navsync`](../internal/navsync/service.go) | `New`, `ListBaseRefs`, `Status`, `Summary`, `List`, `DiffObject`, [`Run`](../internal/navsync/run.go), [files.go](../internal/navsync/files.go) | Сопоставляет объекты Git и базы по типу и ID, проверяет пути, выполняет операции и возвращает результат по каждому объекту. Общий сервис для [CLI](../internal/cli/nav.go) и [LSP](../internal/lsp/nav_sync.go). |
+| [`navlock`](../internal/navlock/lock.go) | `Profile`, `DatabaseID`, `Acquire` | Координирует процессы PreReviewCAL, работающие с одной базой или рабочей копией. |
 | [`codec`](../internal/codec/codec.go) | `NormalizeEncoding`, `Encode`, `Decode`, `Unrepresentable`, `tables.go` | Преобразует UTF-8, CP866 и CP1251 на границе с NAV. Возвращает позиции символов, которые нельзя представить в целевой кодировке. |
 | [`textpos`](../internal/textpos/lineindex.go) | `LineIndex`, `Line1Based`, `OffsetToBytePos`, `OffsetToRunePos`, `OffsetToUTF16Pos`, `UTF16PosToOffset` | Преобразует смещения в байтах в номера строк и столбцы, измеренные в байтах, символах Unicode или единицах UTF-16. |
 | [`i18n`](../internal/i18n/i18n.go) | `Entry`, `Format`, `Message`, `ProblemMessage`, `catalog_*.go` | Хранит шаблоны `rus` / `enu`. Различает описание проблемы до исправления и сообщение о выполненной правке. |
 | [`version`](../internal/version/version.go) | `Version`, `Commit`, `Date`, `Info`, `String` | Предоставляет сведения о сборке для CLI и версию сервера для LSP. |
-| [`editors/vscode`](../editors/vscode/) · TypeScript | [src/extension.ts](../editors/vscode/src/extension.ts) → `activate`, `registerServer`, `serverOptions.ts`, `initOptions.ts`, `documents.ts`, `startupSave.ts`, `navStatusBar.ts`, `navDbContentProvider.ts`, `syntaxes/cal.tmLanguage.json` | Запускает языковой клиент, отслеживает файлы, передаёт настройки. Показывает статус NAV и сравнение с выгруженным объектом. Базовую подсветку задаёт грамматика TextMate. |
+| [`editors/vscode`](../editors/vscode/) · TypeScript | [src/extension.ts](../editors/vscode/src/extension.ts) → `activate`, `registerServer`, `serverOptions.ts`, `initOptions.ts`, `documents.ts`, `startupSave.ts`, `navStatusBar.ts`, `navDbContentProvider.ts`, [navSync.ts](../editors/vscode/src/navSync.ts), `navSyncView.ts`, `navSyncBase.ts`, `syntaxes/cal.tmLanguage.json` | Запускает языковой клиент, отслеживает файлы, передаёт настройки. Показывает статус NAV, сравнение версий и панель NAV Sync с выбором базовой ветки. Базовую подсветку задаёт грамматика TextMate. |
 | [`editors/zed`](../editors/zed/) · Rust | [src/lib.rs](../editors/zed/src/lib.rs) → `language_server_command`, `language_server_initialization_options`, `extension.toml`, `languages/cal/` | Находит или загружает сервер, передаёт параметры запуска и подключает грамматику. Доработки Zed отложены, отличия отслеживаются в [ZED_SYNC.md](ZED_SYNC.md). |
 | [`editors/tree-sitter-cal`](../editors/tree-sitter-cal/) | [grammar.js](../editors/tree-sitter-cal/grammar.js), `src/scanner.c`, `src/parser.c`, `queries/`, `test/corpus/` | Отдельная грамматика C/AL для Tree-sitter. Используется в Zed. Go-сервер разбирает исходники своими пакетами. |
 | [Тестовые данные](../testdata/) и [CI](../.github/workflows/go.yml) | [rules_test.go](../internal/rules/rules_test.go) → `TestGoldenCases`, `testdata/cases/*/input`, `expected`, `testdata/symbols`, `editors/vscode/test/` | Эталонные примеры фиксируют результат преобразований. CI проверяет Go, клиенты и грамматику, собирает исполняемые файлы и расширения. |
 
 ## 2. Связи между модулями
 
-Каждая строка читается слева направо. В строках **Go** слева указан импортирующий пакет, справа перечислены его прямые зависимости внутри репозитория. Группировка по задачам покрывает все 68 таких импортов для Windows amd64 с `CGO_ENABLED=0`, без стандартной библиотеки и тестов. Остальные строки описывают обмен между процессами, через файлы или интерфейс редактора.
+Каждая строка читается слева направо. В строках **Go** слева указан импортирующий пакет, справа перечислены его прямые зависимости внутри репозитория. Группировка по задачам покрывает все 80 таких импортов для Windows amd64 с `CGO_ENABLED=0`, без стандартной библиотеки и тестов. Остальные строки описывают обмен между процессами, через файлы или интерфейс редактора.
 
 | Источник | Получатель или зависимость | Связь | Что передаётся или вызывается |
 |---|---|---|---|
@@ -68,6 +72,7 @@ PreReviewCAL анализирует и исправляет текстовые �
 | `cli` | `gitdiff`, `objectfile`, `uniqueness` | Go | Из версий файлов, схем и занятых ID формирует вход анализа и план CAL040. |
 | `cli` | `rules`, `linediff`, `report` | Go | Передаёт текст и параметры проверки, получает `Result`, строит патч или отчёт. |
 | `cli` | `gitlab`, `lsp`, `finsql` | Go | Вызывает `SyncMR`, `NewServer(...).Serve(...)` или операции `Runner` в зависимости от подкоманды. |
+| `cli`, `lsp` | `navsync`, `navlock` | Go | Передают запросы NAV Sync общему сервису. Для отдельных операций `finsql` берут блокировки напрямую. |
 | `config` | `codec` | Go | Проверяет имя кодировки в настройках `finsql`. |
 | `objectfile` | `cal`, `config`, `textpos` | Go | Разбирает код секций и триггеров, выбирает файлы по шаблону и определяет строки по смещениям. |
 | `syntax` | `cal`, `objectfile`, `textpos` | Go | Предоставляет представления дерева в виде объекта или секции кода, вычисляет позиции синтаксических ошибок. |
@@ -86,9 +91,13 @@ PreReviewCAL анализирует и исправляет текстовые �
 | `lsp` | `workspace`, `objectfile`, `cal`, `semantic`, `syntax` | Go | Обновляет снимки, получает схемы, разбирает буфер, строит контекст запросов и синтаксическую диагностику. |
 | `lsp` | `rules`, `textpos`, `linediff` | Go | Запрашивает диагностики и исправления, строит построчные правки форматирования и переводит смещения в позиции клиента. |
 | `lsp` | `finsql` | Go | Запускает компиляцию и экспорт, запрашивает статус объектов, получает результаты и сравнивает нормализованные тексты. |
-| `finsql` | `config`, `codec`, `objectfile`, `textpos` | Go | Читает параметры NAV, перекодирует файлы и связывает сообщения журнала с позициями в исходнике. |
+| `finsql` | `config`, `codec`, `objectfile`, `textpos`, `i18n` | Go | Читает параметры NAV, перекодирует файлы и связывает сообщения журнала с позициями в исходнике. |
+| `navsync` | `gitdiff`, `objectfile`, `finsql` | Go | Читает версии объектов из Git, разбирает заголовки, запрашивает метаданные SQL и запускает операции NAV. |
+| `navsync` | `config`, `navlock`, `i18n` | Go | Применяет настройки проекта и подключения, блокирует ресурсы и локализует сообщения. |
+| `navlock` | `config` | Go | Получает параметры подключения, псевдоним сервера и тайм-аут. |
 | `editors/vscode`, `editors/zed` | `prereviewcal lsp` | JSON-RPC / stdio | Инициализация, синхронизация текста, запросы функций редактора. Сервер возвращает результаты, правки и уведомления `textDocument/publishDiagnostics`. |
 | `editors/vscode` | `lsp` | Расширения протокола | `prereviewcal/navFocus` сообщает о фокусе, `prereviewcal/navExportObject` запрашивает текст из БД для сравнения. Компиляция и экспорт в файл идут через `workspace/executeCommand`. |
+| `editors/vscode` | `lsp` | Запросы NAV Sync | [`prereviewcal/navSync…`](../internal/lsp/nav_sync.go) с окончаниями `Status`, `BaseRefs`, `Summary`, `List`, `Diff`, `Check` и `Run`. Сервер определяет подключение по рабочей области. |
 | `lsp` | `editors/vscode` | Уведомление | `prereviewcal/navObjectStatus` обновляет статус объекта в строке состояния. |
 | `editors/zed` | `editors/tree-sitter-cal` | Грамматика | [extension.toml](../editors/zed/extension.toml) фиксирует источник и ревизию грамматики. Запросы Zed лежат в `languages/cal/`. |
 | `gitdiff` | Git | Подпроцесс | Запускает `git` для получения версий, путей и содержимого объектов. `BlobReader` переиспользует `git cat-file --batch`. |
@@ -112,12 +121,29 @@ PreReviewCAL анализирует и исправляет текстовые �
 - **Конфликты ID.** Базовый набор для CAL040 выбирает `cli.buildUniquenessPlan`. Приоритет имеет `--priority-ref` или `uniqueness.prioritySource`. Без них CLI исключает изменённые пути из конечного коммита для сравнения двух коммитов, а в остальных Git-режимах — из рабочего дерева. В частности, при `--staged` источник занятых ID может отличаться от источника схем. См. [проверки CAL040 в CLI](../internal/cli/cal040_test.go).
 - **Актуальность отчёта.** `gitlab-review` запускает `analyzeGit` либо получает через `--report` собственный JSON команды `check --format json`. Для публикации `SyncMR` сверяет `BaseSHA` и `HeadSHA` с версией diff в GitLab. При проверке дублей и неверных позиций учитывайте и идентификатор замечания, и доступность строки в diff. См. [проверки снимка MR](../internal/gitlab/snapshot_test.go) и [позиционирования](../internal/gitlab/diagnostic_position_test.go).
 
+### Границы конфигурации
+
+`check`, `fix` и `gitlab-review` читают проектный файл. При его разборе `finsql` и `navSync.databaseAlias` игнорируются. Команды `finsql` и `nav` дополнительно читают соседний личный файл. В LSP его значения имеют приоритет над явными настройками клиента, затем идут проектные и встроенные значения. Ошибка личного файла отключает операции NAV в редакторе, но сохраняет анализ проекта. См. [пример настройки](../README.md#настройки-проекта-и-разработчика) и [загрузчик LSP](../internal/lsp/config_loader.go).
+
 ### Языковой сервер и NAV
 
 - **Два уровня диагностики.** Tier-1 анализирует текущий документ без индекса. Вместо CAL085 сервер выдаёт `SYNTAX` по CST, в том числе при неполном объекте. Tier-2 запускает правила `ScopeWorkspace` на снимке с открытыми буферами. CAL013 переносится во второй уровень, когда для него нужны внешние схемы и доступно рабочее пространство. См. [планировщик](../internal/lsp/scheduler_test.go) и [межфайловые проверки](../internal/lsp/workspace_tier2_test.go).
 - **Актуальность диагностики.** `onWorkspaceOverlayChanged` обновляет текст в `Store` и планирует Tier-2 для самого документа и зависимых открытых файлов. `DependentOpenURIs` учитывает свой ключ объекта, `SourceTable` и `ReferencedTables`. Перед публикацией сервер проверяет поколение задачи и версию документа. См. [проверки снимков](../internal/workspace/snapshot_test.go).
 - **Правки при сохранении.** По умолчанию `lsp.fixScope = "diff"` сравнивает буфер с текстом при открытии или последнем сохранении. При отсутствии сопоставимой базы Fix All и форматирование документа пропускают правки. Fix All отбирает целые предложения из `ModeAnalyze`, пропуская `ManualOnly`, CAL002, `CategoryFormat` и `CategoryRefactor`. Форматирование запускает `ModeFix` только для `CategoryFormat`. См. [область правок](../internal/lsp/save_scope_test.go) и [действия редактора](../internal/lsp/codeaction_test.go).
 - **Побочные эффекты NAV.** При успешной компиляции по сохранению сервер может записать экспорт из БД поверх файла. Перед записью сервер сверяет снимок с буфером и содержимым файла. После записи он обновляет базу сравнения и подавляет повторный запуск от собственной правки. См. [операции NAV](../internal/finsql/pipeline_test.go) и [интеграцию с LSP](../internal/lsp/finsql_test.go). Полный протокол защиты и остаточное окно гонки описаны в разделе 4.
+
+### Синхронизация объектов NAV
+
+**Проверка изменений без подключения к NAV.** Запрос [`prereviewcal/navSyncCheck`](../internal/lsp/nav_check.go) получает от [`CheckPaths`](../internal/navsync/check.go) пути изменённых объектов Git. Проверка пропускает удалённые файлы и сохраняет оба пути при совпадении ID. LSP анализирует каждый объект целиком, для открытого файла берёт текст буфера. Перед публикацией сервер сверяет снимки рабочей области и версии документов. Следующая успешная проверка очищает устаревшие сообщения закрытых файлов в той же папке. Операции `finsql` и блокировки NAV для этого не нужны.
+
+**Обмен объектами с базой NAV**
+
+1. **Выбор версий.** [`ReadNavIdentity`](../internal/gitdiff/nav.go) определяет `HEAD`, вершину базовой ветки и общего предка. Для `importBranch` сервис отбирает изменения от общего предка до рабочей копии, включая индекс и новые неигнорируемые файлы. `restoreBase` берёт текст с вершины базовой ветки и загружает его в БД. Рабочий файл при этом сохраняется.
+2. **Предпросмотр.** `nav … --dry-run` вызывает `List`. При запуске `Run` заново читает состояние Git и БД под блокировками. Сервис не хранит план между запросами. LSP передаёт [проверку несохранённых буферов](../internal/lsp/nav_sync.go), у CLI доступа к ним нет.
+3. **Выполнение.** Для импорта и восстановления [адаптер NAV](../internal/finsql/sync.go) проверяет заголовок, ключ и кодировку текста. После импорта сервис по умолчанию компилирует загруженные объекты. `compileExisting` компилирует уже имеющиеся в БД объекты без импорта. `exportModified` и `exportById` записывают объекты из БД в рабочую копию.
+4. **Результат.** Операция может завершиться частично. [`RunResult`](../internal/navsync/types.go) содержит статус и шаги по объектам. Автоматического отката нет. LSP обновляет диагностики `finsql` для открытых файлов и после успешных шагов запрашивает статус NAV заново.
+
+См. [тесты сервиса](../internal/navsync/navsync_test.go) и [запросов LSP](../internal/lsp/nav_sync_test.go).
 
 ## 4. Модель конкурентности
 
@@ -145,34 +171,21 @@ PreReviewCAL анализирует и исправляет текстовые �
 - `docMu` — строго листовой мьютекс: никогда не удерживается при `documents.Get`, `analysisMu.Lock`, `objectfile.Parse`, `semantic.Bind`, `rules.ProcessWithOptions` и не берётся под `semMu`;
 - `incDocEntry.mu` и `tier2DocEntry.mu` сериализуют анализ одного URI и не держатся при захвате `analysisMu`.
 
-**Отмена устаревших задач и инвалидация.** Планировщики Tier-1/Tier-2 используют поколения (`gen`): задача с устаревшим поколением отменяется, а перед публикацией результат сверяется по паре `(version, text)`. Защита `epoch` в `docCache` закрывает гонку `parse ↔ didClose`/`clearIncrementalCaches`: запись, начатая до сброса эпохи, не публикуется после него. Tier-2 инвалидируется раздельно по `(wsSnap, wsVersion, schemaVersion)`, поэтому правка зависимого файла обновляет межфайловые диагностики открытых документов. При `didClose`, `config_reload` и выходе из `Serve` кэши очищаются полностью.
+**Отмена устаревших задач и инвалидация.** Планировщики Tier-1/Tier-2 используют поколения (`gen`): задача с устаревшим поколением отменяется, а перед публикацией результат сверяется по паре `(version, text)`. Защита `epoch` в `docCache` закрывает гонку `parse ↔ didClose`/`clearIncrementalCaches`: запись, начатая до сброса эпохи, не публикуется после него. Tier-2 инвалидируется раздельно по `(wsSnap, wsVersion, schemaVersion)`, поэтому правка зависимого файла обновляет межфайловые диагностики открытых документов. При `didClose` сервер удаляет данные закрытого документа, при перезагрузке настроек сбрасывает кэши открытых документов, а при выходе из `Serve` очищает весь кэш.
 
 **Побочные эффекты NAV.** Протокол защиты в `exportAfterSave` ([finsql.go](../internal/lsp/finsql.go)): снимок документа сверяется с буфером до и после экспорта, содержимое файла на диске сверяется с сохранённым текстом непосредственно перед записью, совпадение нормализованных хэшей репозитория и экспорта пропускает запись, защита от осцилляций подавляет цикл повторного сохранения от собственной правки, а сама замена файла атомарна (`writeFileAtomic`). Остаточное узкое окно гонки честно фиксируется: между последней проверкой файла на диске и атомарной заменой внешний процесс может изменить файл, и эта последняя проверка не может быть сделана атомарно вместе с записью средствами файловой системы.
 
-## 5. Размеры пакетов, профиль производительности и технический долг
+### Межпроцессные блокировки NAV
 
-### Размеры Go-пакетов
+[`navlock.Acquire`](../internal/navlock/lock.go) сначала блокирует базу, затем, если передан путь, рабочую копию. Освобождение идёт в обратном порядке. Ожидание ограничено тайм-аутом и отменой контекста. Ключ базы учитывает нормализованные имена сервера и БД. `navSync.databaseAlias` заменяет имя сервера только в ключе блокировки. Файлы блокировок по умолчанию находятся в профиле пользователя на этом компьютере. Другие компьютеры и сторонние программы эти блокировки не учитывают.
 
-Непустые строки без `*_test.go`, ревизия `ba910f2`:
-
-| Пакет | Строк | Пакет | Строк |
-|---|---:|---|---:|
-| `rules` | 29 253 | `config` | 1 882 |
-| `lsp` | 19 969 | `workspace` | 1 601 |
-| `objectfile` | 4 220 | `report` | 1 001 |
-| `syntax` | 3 995 | `gitdiff` | 739 |
-| `semantic` | 3 934 | `diffscope` | 401 |
-| `cli` | 2 567 | `textpos` | 278 |
-| `finsql` | 2 313 | `uniqueness` | 268 |
-| `cal` | 2 270 | `codec` | 202 |
-| `gitlab` | 1 937 | `linediff` | 145 |
-| `i18n` | 1 899 | `version` | 72 |
+## 5. Производительность и технический долг
 
 ### Воспроизводимые контрольные замеры
 
 Условия: Windows amd64, AMD Ryzen 9 5950X, Go 1.24, `CGO_ENABLED=0`, ревизия `ba910f2`. Команды: `go test -run=^$ -bench="BenchmarkPipeline(Codeunit400|IncrementalSingleProc)" -benchtime=5x ./internal/rules` и `go test -run=^$ -bench="BenchmarkCAL040" -benchtime=3x ./internal/uniqueness`.
 
-| Бенчмарк | После (Волна 3, `ba910f2`) | База Волны 0 (`29b8485`) | Изменение |
+| Бенчмарк | `ba910f2` | База `29b8485` | Изменение |
 |---|---|---|---|
 | `BenchmarkPipelineCodeunit400Fix` (387 612 байт, 400 процедур) | 171,2 мс/op · 237,5 MB/op · 1 056 317 allocs/op | 202,6 мс · 278,7 MB · 1 132 276 allocs | −15,5% время, −14,8% память, −6,7% аллокаций |
 | `BenchmarkPipelineCodeunit400Analyze` (холодный путь) | 137,0 мс/op · 197,4 MB/op · 966 042 allocs/op | 197,9 мс · 253,0 MB · 1 075 370 allocs | −30,8% время, −22,0% память, −10,2% аллокаций |
@@ -181,13 +194,18 @@ PreReviewCAL анализирует и исправляет текстовые �
 
 ### Осознанный технический долг: двойной парсер и две модели токенов
 
-Оценка `8/8`. В рабочем коде сосуществуют две модели разбора с пересекающейся ответственностью:
+В рабочем коде сосуществуют две модели разбора с пересекающейся ответственностью:
 
 - `objectfile.Parse` + `cal.Lex` / `cal.ParseCodeSection` обслуживают правила конвейера и семантику (`rules`, `semantic.Bind`);
 - `syntax.Parse` строит CST с сохранением исходных байтов и обслуживает диагностику `SYNTAX` в LSP и проверку `CAL085` в CLI.
 
 При этом `syntax/views.go` сейчас делегирует в старый парсер (`objectfile.Parse` / `cal.ParseCodeSection`), а мост `semantic.BindTree` и маппинг токенов `syntax.Token` → `cal.Token` в `semantic/lexer.go` (270 строк, за вычетом однострочной обёртки `TokenizeCode` над `cal.Lex`) в рабочем коде не вызываются (только тесты). Цена — двойная поддержка лексики, синтаксиса, координат и восстановления после ошибок в двух моделях.
 
-Миграция на единый CST (пункт `2.4` плана) и CST-форматтер (пункт `2.5`) в цикле Волн 0–4 осознанно отложены: риски `ModePartial`, якорного отступа Variant A, legacy-кода и недописанного синтаксиса on-type слишком высоки относительно выигрыша, а необходимо сохранить BOM, байтовые координаты, хвост `RDLDATA`/`WORDLAYOUT` и метаданные NAV. К объединению целесообразно возвращаться, когда единый CST научится парсить все эталонные примеры `testdata/cases` без потери координат и когда форматтер на CST пройдёт паритетные тесты с текущим `format_core.go` на неполном коде.
+Для перехода на единый CST и форматтер на его основе нужен паритет с текущим разбором [эталонных примеров](../testdata/cases/) и с `format_core.go` на недописанном коде. Особого внимания требуют `ModePartial`, якорный отступ, BOM, байтовые координаты, метаданные и хвосты `RDLDATA`/`WORDLAYOUT`. Регрессии разбора NAV 2017 покрыты тестами [кода](../internal/syntax/parser_code_debt_test.go) и [метаданных](../internal/syntax/parser_meta_debt_test.go).
 
-Прочий осознанно отложенный технический долг: выделение пакета `internal/diag`, группировка правок в `ModeFix` (повторный разбор между зависимыми проходами) и разбиение пакета `lsp` на подпакеты.
+### Другие открытые вопросы
+
+- Определить по `--profile`, окупится ли группировка независимых правок `ModeFix`. Для зависимых проходов, например CAL004 и CAL014, сохранить видимость результатов предыдущего прохода.
+- [Ошибки привязки строк](../TASKS.md) после удалений внутри прохода проверять отдельно от пересчёта позиций между проходами. Полную карту смещений для `fix` рассматривать, если потребуются точные байтовые диапазоны после цепочки правок.
+- При дальнейшем разделении пакетов оценить вынос общих типов диагностик в `internal/diag` и отделение обработчиков NAV от остального `lsp`.
+- Оценить полезность правил на истории реальных MR с помощью [`rule-stats`](../README.md#профиль-проверки-и-статистика-правил). Отдельно учитывать сдвиги строк, переименования и выход файла за пределы diff.

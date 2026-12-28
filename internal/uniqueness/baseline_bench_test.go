@@ -13,8 +13,7 @@ import (
 )
 
 // This file provides permanent, reproducible offline benchmarks for the
-// CAL040 baseline cost (Wave 0 / A2 part 1 in
-// docs/ARCHITECTURE_ACTION_PLAN.md):
+// CAL040 baseline cost (see docs/ARCHITECTURE.md):
 //
 //	BenchmarkCAL040BaselineWorktree  (50objs / 200objs)
 //	BenchmarkCAL040BaselineGitRef    (50objs / 200objs)
