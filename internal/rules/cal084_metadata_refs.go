@@ -228,6 +228,7 @@ type cal084TargetRef struct {
 	fieldName  string
 	fieldStart int
 	fieldEnd   int
+	where      string // target-side filters, used only for dependency selection
 	hasField   bool
 }
 
@@ -376,6 +377,7 @@ func cal084ParseRelationBranch(s string, base int, pos int) (cal084TargetRef, in
 		after := cal084SkipSpace(s, pos+len("WHERE"))
 		if after < len(s) && s[after] == '(' {
 			if end := cal084SkipBalanced(s, after); end >= 0 {
+				ref.where = s[after+1 : end-1]
 				pos = end
 			} else {
 				return cal084TargetRef{}, pos, isCond, false
@@ -428,7 +430,7 @@ type cal084CalcRef struct {
 
 func cal084CheckCalcFormulas(obj *objectfile.ObjectFile, resolver *cal084Resolver, fscope *diffscope.FileScope) []Diagnostic {
 	var diags []Diagnostic
-	for _, calc := range cal084ExtractCalcFormulas(obj) {
+	for _, calc := range cal084ExtractCalcFormulas(obj, false) {
 		ref := calc.ref
 		if !ref.hasField || strings.TrimSpace(ref.fieldName) == "" {
 			continue
@@ -454,9 +456,8 @@ func cal084CheckCalcFormulas(obj *objectfile.ObjectFile, resolver *cal084Resolve
 
 // cal084ExtractCalcFormulas scans the FIELDS section for CalcFormula
 // properties (TableField does not retain them) and parses each target field
-// reference. Count/Exist formulas and formulas without an explicit field dot
-// produce no reference.
-func cal084ExtractCalcFormulas(obj *objectfile.ObjectFile) []cal084CalcRef {
+// reference. Dependency selection also needs WHERE clauses on Count/Exist.
+func cal084ExtractCalcFormulas(obj *objectfile.ObjectFile, dependencies bool) []cal084CalcRef {
 	var out []cal084CalcRef
 	for _, sec := range obj.Sections {
 		if !strings.EqualFold(sec.Name, "FIELDS") {
@@ -468,8 +469,16 @@ func cal084ExtractCalcFormulas(obj *objectfile.ObjectFile) []cal084CalcRef {
 		body := obj.Raw[sec.BodyStart:sec.BodyEnd]
 		for _, entry := range cal084BraceEntries(body) {
 			sourceField := cal084FieldEntryName(entry.body)
+			start := sec.BodyStart + entry.bodyStart
+			if dependencies && (sourceField == "" || metadataInLineComment(obj.Raw, start)) {
+				continue
+			}
 			for _, prop := range cal084FindProperties(entry.body, "calcformula") {
-				ref, ok := cal084ParseCalcFormula(prop.value, sec.BodyStart+entry.bodyStart+prop.valueStart)
+				base := start + prop.valueStart
+				if dependencies && metadataInLineComment(obj.Raw, base) {
+					continue
+				}
+				ref, ok := cal084ParseCalcFormula(prop.value, base, dependencies)
 				if !ok {
 					continue
 				}
@@ -784,10 +793,9 @@ func cal084CalcValueEnd(s string, pos int) int {
 //	[-]Lookup|Sum|Min|Max|Average(Table.Field [WHERE (...)]...)
 //	[-]Count|Exist(Table [WHERE (...)]...)
 //
-// Only the first group carries a target field; Count/Exist (and any formula
-// without a '.' after the table) yield no reference. base is the absolute
-// offset of value[0] in ObjectFile.Raw.
-func cal084ParseCalcFormula(value string, base int) (cal084TargetRef, bool) {
+// Only the first group carries an explicit target field checked by CAL084.
+// base is the absolute offset of value[0] in ObjectFile.Raw.
+func cal084ParseCalcFormula(value string, base int, dependencies bool) (cal084TargetRef, bool) {
 	ref := cal084TargetRef{fieldStart: -1, fieldEnd: -1}
 	pos := cal084SkipSpace(value, 0)
 	if pos < len(value) && value[pos] == '-' {
@@ -806,7 +814,9 @@ func cal084ParseCalcFormula(value string, base int) (cal084TargetRef, bool) {
 	case "lookup", "sum", "min", "max", "average":
 		// carries a target field
 	case "count", "exist":
-		return ref, false // table only, no target field to check
+		if !dependencies {
+			return ref, false
+		} // Only WHERE may refer to a field.
 	default:
 		return ref, false
 	}
@@ -815,32 +825,19 @@ func cal084ParseCalcFormula(value string, base int) (cal084TargetRef, bool) {
 		return ref, false
 	}
 	pos = cal084SkipSpace(value, pos+1)
-	table, tableEnd, tableQuoted, ok := cal084ReadToken(value, pos)
-	if !ok || strings.TrimSpace(table) == "" {
+	ref, next, ok := cal084ParseTargetRef(value, base, pos)
+	if !ok || (!ref.hasField && fn != "count" && fn != "exist") {
 		return ref, false
 	}
-	if !tableQuoted {
-		if id, err := strconv.Atoi(strings.TrimSpace(table)); err == nil && id > 0 {
-			ref.tableID = id
-		} else {
-			ref.tableName = table
+	pos = cal084SkipSpace(value, next)
+	if dependencies && cal084StartsKeyword(value[pos:], "WHERE") {
+		after := cal084SkipSpace(value, pos+len("WHERE"))
+		if after < len(value) && value[after] == '(' {
+			if end := cal084SkipBalanced(value, after); end >= 0 {
+				ref.where = value[after+1 : end-1]
+			}
 		}
-	} else {
-		ref.tableName = table
 	}
-	pos = cal084SkipSpace(value, tableEnd)
-	if pos >= len(value) || value[pos] != '.' {
-		return ref, false // no explicit target field
-	}
-	fieldPos := cal084SkipSpace(value, pos+1)
-	field, fieldEnd, _, ok := cal084ReadFieldToken(value, fieldPos)
-	if !ok || strings.TrimSpace(field) == "" {
-		return ref, false
-	}
-	ref.fieldName = field
-	ref.fieldStart = base + fieldPos
-	ref.fieldEnd = base + fieldEnd
-	ref.hasField = true
 	return ref, true
 }
 

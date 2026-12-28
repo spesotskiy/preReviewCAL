@@ -69,7 +69,7 @@ func TestNavCheckClosedFilesMultiRootAndBaseChange(t *testing.T) {
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		requireNavSyncResult(t, raw, navCheckResult{1, 4, 4, "Проверено объектов: 1. Сообщений: 4. Ошибок: 4."})
+		requireNavSyncResult(t, raw, navCheckResult{Changed: 1, Elements: 2, Checked: 1, Diagnostics: 4, Errors: 4, Message: "Изменено объектов: 1. Изменено элементов: 2. Зависимых объектов: 0. Проверено объектов: 1. Сообщений: 4. Ошибок: 4."})
 		pubs := navSyncPublishes(t, side, uri)
 		if len(pubs) != 1 || pubs[0].Version != nil || len(pubs[0].Diagnostics) != 4 || len(navSyncPublishes(t, side, PathToFileURI(devPath))) != 0 {
 			t.Fatalf("unexpected publications: %+v", pubs)
@@ -138,7 +138,7 @@ func TestNavCheckUnsavedBufferPreservesCompilerDiagnostics(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{Checked: 1, Message: "Проверено объектов: 1. Сообщений: 0. Ошибок: 0."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 1, Elements: 2, Checked: 1, Message: "Изменено объектов: 1. Изменено элементов: 2. Зависимых объектов: 0. Проверено объектов: 1. Сообщений: 0. Ошибок: 0."})
 	pubs := navSyncPublishes(t, side, uri)
 	if len(pubs) != 1 || pubs[0].Version == nil || *pubs[0].Version != 2 || len(pubs[0].Diagnostics) != 1 || pubs[0].Diagnostics[0].Source != finsqlSource {
 		t.Fatalf("unexpected published diagnostics: %+v", pubs)
@@ -162,12 +162,12 @@ func TestNavCheckRejectsStaleAndCancelledBatches(t *testing.T) {
 		ctx   context.Context
 		batch *navCheckState
 	}{{ctx, run}, {context.Background(), &navCheckState{}}} {
-		if _, err := s.publishNavCheck(tc.ctx, "root", tc.batch, "enu", files, nil); err == nil {
+		if _, err := s.publishNavCheck(tc.ctx, "root", tc.batch, "enu", files, nil, navCheckResult{}); err == nil {
 			t.Fatal("expected cancelled check")
 		}
 	}
 	s.documents.Open(uri, "cal", 1, navCheckSample)
-	if _, err := s.publishNavCheck(context.Background(), "root", run, "enu", files, nil); err == nil || !strings.Contains(err.Error(), "workspace changed") {
+	if _, err := s.publishNavCheck(context.Background(), "root", run, "enu", files, nil, navCheckResult{}); err == nil || !strings.Contains(err.Error(), "workspace changed") {
 		t.Fatalf("stale result: %v", err)
 	}
 	if buf.Len() != 0 || !run.closed[uri] {
@@ -253,7 +253,7 @@ func TestNavCheckClosedCallerUsesWorkspaceAndClearsFixedFile(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{2, 2, 1, "Objects checked: 2. Diagnostics: 2. Errors: 1."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 2, Elements: 2, Checked: 2, Diagnostics: 2, Errors: 1, Message: "Changed objects: 2. Changed members: 2. Dependents: 0. Objects checked: 2. Diagnostics: 2. Errors: 1."})
 	pubs := navSyncPublishes(t, side, PathToFileURI(path))
 	if len(pubs) != 1 || len(pubs[0].Diagnostics) != 2 {
 		t.Fatalf("unexpected publications: %+v", pubs)
@@ -275,7 +275,7 @@ func TestNavCheckClosedCallerUsesWorkspaceAndClearsFixedFile(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{Checked: 2, Message: "Objects checked: 2. Diagnostics: 0. Errors: 0."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 2, Elements: 2, Checked: 2, Message: "Changed objects: 2. Changed members: 2. Dependents: 0. Objects checked: 2. Diagnostics: 0. Errors: 0."})
 	pubs = navSyncPublishes(t, side, PathToFileURI(path))
 	if len(pubs) != 1 || len(pubs[0].Diagnostics) != 0 {
 		t.Fatalf("fixed file retained diagnostics: %+v", pubs)
