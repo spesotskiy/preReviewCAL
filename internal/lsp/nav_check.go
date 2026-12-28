@@ -7,15 +7,22 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"prereviewcal/internal/config"
 	"prereviewcal/internal/i18n"
+	"prereviewcal/internal/impact"
 	"prereviewcal/internal/navsync"
+	"prereviewcal/internal/objectfile"
 	"prereviewcal/internal/rules"
 	"prereviewcal/internal/workspace"
 )
 
 type navCheckResult struct {
+	Changed     int    `json:"changed"`
+	Elements    int    `json:"elements"`
+	Dependents  int    `json:"dependents"`
 	Checked     int    `json:"checked"`
 	Diagnostics int    `json:"diagnostics"`
 	Errors      int    `json:"errors"`
@@ -53,7 +60,7 @@ func (s *Server) handleNavSyncCheck(ctx context.Context, params json.RawMessage)
 	s.navChecks[key] = run
 	s.analysisMu.Unlock()
 
-	paths, err := navsync.CheckPaths(ctx, root, cfg, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
+	selection, err := navsync.SelectForCheck(ctx, root, cfg, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
 	if err != nil {
 		return nil, navSyncResponseError(err)
 	}
@@ -62,12 +69,56 @@ func (s *Server) handleNavSyncCheck(ctx context.Context, params json.RawMessage)
 		return nil, navSyncFail(lang, i18n.NavSyncCodeAccessDenied)
 	}
 	defer dir.Close()
+	projects, err := s.navCheckProjects(ctx, dir, lang, selection)
+	if err != nil {
+		return nil, err
+	}
+	var files []navCheckFile
+	var counts navCheckResult
 	enc := s.PositionEncoding()
-	files := make([]navCheckFile, 0, len(paths))
-	indices := make(map[*workspace.Store]*workspace.Snapshot)
-	for _, rel := range paths {
-		if ctx.Err() != nil {
-			return nil, navSyncResponseError(ctx.Err())
+	for store, project := range projects {
+		common := project.snapshot.Entries()
+		common = slices.DeleteFunc(common, func(e *workspace.Entry) bool { return project.touched[normalizedPathKey(e.Path)] })
+		plan, err := project.versions.Select(ctx, project.naming, common)
+		if err != nil {
+			return nil, navSyncResponseError(err)
+		}
+		counts.Changed += len(project.inputs)
+		counts.Elements += plan.Elements
+		if err := s.addNavDependents(ctx, dir, lang, project, store, plan.Dependents); err != nil {
+			return nil, err
+		}
+		for _, input := range project.inputs {
+			if err := ctx.Err(); err != nil {
+				return nil, navSyncResponseError(err)
+			}
+			file, err := input.analyze(plan.Index, enc)
+			if err != nil {
+				s.log.Debug("navSync check failed", "path", input.snap.Path, "err", err)
+				return nil, &ResponseError{Code: CodeInternalError, Message: i18n.Format(lang, "navsync.check.failed", input.rel)}
+			}
+			files = append(files, file)
+		}
+	}
+	counts.Dependents = len(files) - counts.Changed
+	return s.publishNavCheck(ctx, key, run, lang, files, projects, counts)
+}
+
+func (s *Server) navCheckProjects(ctx context.Context, dir *os.Root, lang string, selection navsync.CheckSelection) (map[*workspace.Store]*navCheckProject, error) {
+	root := dir.Name()
+	key := normalizedPathKey(root)
+	// Group both sides by project, including paths that exist only in Git.
+	projects := make(map[*workspace.Store]*navCheckProject)
+	paths := make(map[string]bool)
+	for rel := range selection.Before {
+		paths[rel] = false
+	}
+	for _, rel := range selection.Paths {
+		paths[rel] = true
+	}
+	for _, rel := range slices.Sorted(maps.Keys(paths)) {
+		if err := ctx.Err(); err != nil {
+			return nil, navSyncResponseError(err)
 		}
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if owner := s.workspaceFolderForPath(path); owner != "" && normalizedPathKey(owner) != key {
@@ -81,22 +132,98 @@ func (s *Server) handleNavSyncCheck(ctx context.Context, params json.RawMessage)
 		if store == nil {
 			return nil, navSyncFail(lang, i18n.NavSyncCodeInvalidConfig)
 		}
-		if indices[store] == nil {
-			indices[store] = store.Snapshot()
+		project := projects[store]
+		if project == nil {
+			project = &navCheckProject{
+				snapshot: store.Snapshot(),
+				naming:   loaded.Config.FileNaming,
+				touched:  make(map[string]bool),
+				versions: impact.Versions{Before: map[string][]byte{}, After: map[string][]byte{}},
+			}
+			projects[store] = project
 		}
-		file, err := s.checkNavFile(dir, rel, path, loaded, indices[store], enc)
-		if err != nil {
-			s.log.Debug("navSync check failed", "path", path, "err", err)
-			return nil, &ResponseError{Code: CodeInternalError, Message: i18n.Format(lang, "navsync.check.failed", rel)}
+		project.touched[normalizedPathKey(path)] = true
+		if data, ok := selection.Before[rel]; ok {
+			project.versions.Before[path] = data
 		}
-		files = append(files, file)
+		if paths[rel] {
+			input, err := s.readNavCheckInput(dir, rel, path, loaded, lang)
+			if err != nil {
+				return nil, err
+			}
+			project.inputs = append(project.inputs, input)
+			project.versions.After[path] = []byte(input.snap.Text)
+		}
 	}
+	return projects, nil
+}
 
-	return s.publishNavCheck(ctx, key, run, lang, files, indices)
+func (s *Server) addNavDependents(ctx context.Context, dir *os.Root, lang string, project *navCheckProject, store *workspace.Store, paths []string) error {
+	root := dir.Name()
+	key := normalizedPathKey(root)
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return navSyncResponseError(err)
+		}
+		// External symbol directories and nested workspace roots are lookup-only.
+		if !pathWithinDir(root, path) {
+			continue
+		}
+		if owner := s.workspaceFolderForPath(path); owner != "" && normalizedPathKey(owner) != key {
+			continue
+		}
+		loaded, err := s.ResolveConfig(path)
+		if err != nil {
+			return navSyncFail(lang, i18n.NavSyncCodeInvalidConfig)
+		}
+		if s.workspaceStoreForPathWithConfig(path, &loaded) != store {
+			continue
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return navSyncFail(lang, i18n.NavSyncCodeAccessDenied)
+		}
+		input, err := s.readNavCheckInput(dir, filepath.ToSlash(rel), path, loaded, lang)
+		if err != nil {
+			return err
+		}
+		project.inputs = append(project.inputs, input)
+	}
+	return nil
+}
+
+type navCheckProject struct {
+	snapshot *workspace.Snapshot
+	naming   config.FileNamingConfig
+	touched  map[string]bool
+	versions impact.Versions
+	inputs   []navCheckInput
+}
+
+type navCheckInput struct {
+	snap   DocumentSnapshot
+	open   bool
+	rel    string
+	loaded LoadedConfig
+}
+
+// Pin the same revision for the interface comparison and the diagnostic pass.
+func (s *Server) readNavCheckInput(dir *os.Root, rel, path string, loaded LoadedConfig, lang string) (navCheckInput, error) {
+	uri := PathToFileURI(path)
+	snap, open := s.documents.Get(uri)
+	if !open {
+		data, err := fs.ReadFile(dir.FS(), rel)
+		if err != nil {
+			s.log.Debug("navSync read failed", "path", path, "err", err)
+			return navCheckInput{}, &ResponseError{Code: CodeInternalError, Message: i18n.Format(lang, "navsync.check.failed", rel)}
+		}
+		snap = DocumentSnapshot{URI: uri, Path: path, Text: strings.TrimPrefix(string(data), "\uFEFF")}
+	}
+	return navCheckInput{snap: snap, open: open, rel: rel, loaded: loaded}, nil
 }
 
 func (s *Server) publishNavCheck(ctx context.Context, key string, run *navCheckState, lang string,
-	files []navCheckFile, indices map[*workspace.Store]*workspace.Snapshot,
+	files []navCheckFile, projects map[*workspace.Store]*navCheckProject, result navCheckResult,
 ) (navCheckResult, error) {
 	// Validate before publishing anything. A cancelled or superseded check
 	// must not clear results from another run or overwrite newer edits.
@@ -105,8 +232,8 @@ func (s *Server) publishNavCheck(ctx context.Context, key string, run *navCheckS
 	if ctx.Err() != nil || s.navChecks[key] != run {
 		return navCheckResult{}, navSyncResponseError(context.Canceled)
 	}
-	for store, snapshot := range indices {
-		if store.Snapshot() != snapshot {
+	for store, project := range projects {
+		if store.Snapshot() != project.snapshot {
 			return navCheckResult{}, &ResponseError{Code: CodeInternalError, Message: i18n.Format(lang, "navsync.check.stale")}
 		}
 	}
@@ -117,7 +244,7 @@ func (s *Server) publishNavCheck(ctx context.Context, key string, run *navCheckS
 		}
 	}
 
-	result := navCheckResult{Checked: len(files)}
+	result.Checked = len(files)
 	next := make(map[string]bool)
 	for _, f := range files {
 		result.Diagnostics += len(f.diags)
@@ -139,8 +266,8 @@ func (s *Server) publishNavCheck(ctx context.Context, key string, run *navCheckS
 		}
 	}
 	run.closed = next
-	result.Message = i18n.Format(lang, "navsync.check.summary", result.Checked, result.Diagnostics, result.Errors)
-	if result.Checked == 0 {
+	result.Message = i18n.Format(lang, "navsync.check.summary", result.Changed, result.Elements, result.Dependents, result.Checked, result.Diagnostics, result.Errors)
+	if result.Checked == 0 && result.Elements == 0 {
 		result.Message = i18n.Format(lang, "navsync.check.empty")
 	}
 	return result, nil
@@ -177,25 +304,18 @@ func (s *Server) forgetNavChecks(removed map[string]bool, changes []FileEvent) {
 
 // Run all enabled rules in one read-only pass. Never insert disk documents
 // into the editor's incremental caches or trigger save/compile handlers.
-func (s *Server) checkNavFile(dir *os.Root, rel, path string, loaded LoadedConfig, ws *workspace.Snapshot, enc PositionEncoding) (navCheckFile, error) {
-	uri := PathToFileURI(path)
-	f := navCheckFile{uri: uri}
-	snap, open := s.documents.Get(uri)
-	if open {
-		f.uri, f.open = snap.URI, &snap
-	} else {
-		data, err := fs.ReadFile(dir.FS(), rel)
-		if err != nil {
-			return f, err
-		}
-		snap = DocumentSnapshot{URI: uri, Path: path, Text: strings.TrimPrefix(string(data), "\uFEFF")}
+func (input navCheckInput) analyze(ws *objectfile.WorkspaceIndex, enc PositionEncoding) (navCheckFile, error) {
+	snap, loaded := input.snap, input.loaded
+	f := navCheckFile{uri: snap.URI}
+	if input.open {
+		f.open = &snap
 	}
 	f.diags = syntaxDiagnosticsForSnapshot(snap, enc)
 	cfg := *loaded.Config
 	cfg.Rules = maps.Clone(cfg.Rules)
 	configureDiagnosticRules(&cfg, loaded.LSP.ShowFormatDiagnostics)
-	res, err := rules.ProcessWithOptions([]byte(snap.Text), &cfg, ws.WorkspaceIndex(), rules.ProcessOptions{
-		Mode: rules.ModeAnalyze, FilePath: MatchPathForFile(path, loaded.ConfigDir),
+	res, err := rules.ProcessWithOptions([]byte(snap.Text), &cfg, ws, rules.ProcessOptions{
+		Mode: rules.ModeAnalyze, FilePath: MatchPathForFile(snap.Path, loaded.ConfigDir),
 	})
 	if err != nil {
 		if len(f.diags) > 0 {

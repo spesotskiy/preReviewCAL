@@ -41,8 +41,8 @@ func NavSyncMessage(lang, code string) string {
 func init() {
 	registerCatalog(map[string]Entry{
 		"navsync.check.summary": {
-			ENU: "Objects checked: %d. Diagnostics: %d. Errors: %d.",
-			RUS: "Проверено объектов: %d. Сообщений: %d. Ошибок: %d.",
+			ENU: "Changed objects: %d. Changed members: %d. Dependents: %d. Objects checked: %d. Diagnostics: %d. Errors: %d.",
+			RUS: "Изменено объектов: %d. Изменено элементов: %d. Зависимых объектов: %d. Проверено объектов: %d. Сообщений: %d. Ошибок: %d.",
 		},
 		"navsync.check.empty": {
 			ENU: "No changed objects to check.",
