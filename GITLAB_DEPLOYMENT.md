@@ -16,12 +16,14 @@
 
 | Способ | Кому подходит | Плюсы | Минусы |
 | :--- | :--- | :--- | :--- |
-| **1. Docker-образ в корпоративном Registry** *(рекомендуется)* | Есть GitLab Runner с `docker`-экзекьютором | Полная изоляция, версионирование по тегам (`v0.1.7`), старт джобы за ~1–3 сек | Нужен доступ к Container Registry (встроенному в GitLab или внешнему Harbor/Nexus) |
+| **1. Docker-образ в корпоративном Registry** *(рекомендуется)* | Есть GitLab Runner с `docker`-экзекьютором | Можно закрепить версию образа в CI | Нужен доступ к Container Registry (встроенному в GitLab или внешнему Harbor/Nexus) |
 | **2. Бинарник на машине раннера** (`shell` / `powershell` executor) | Нет Docker на раннере или используется Windows-раннер | Нулевой оверхед, просто скопировать один файл `prereviewcal` / `prereviewcal.exe` | Обновлять бинарник нужно вручную на каждом хосте раннера |
-| **3. Generic Package Registry в GitLab / корпоративный артефакторий** | Нельзя хранить Docker-образы, но есть файловое хранилище | Версионирование через URL, простая замена версии одной переменной | Скачивание ~10–12 МБ при запуске джобы (можно кешировать) |
+| **3. Generic Package Registry в GitLab / корпоративный артефакторий** | Нельзя хранить Docker-образы, но есть файловое хранилище | Версионирование через URL, простая замена версии одной переменной | Бинарник скачивается при запуске джобы (можно кешировать) |
 | **4. Зеркало репозитория + сборка внутри контура** | Требование ИБ: все бинарники должны собираться из исходников внутри периметра | Полная прозрачность для ИБ | Нужен Go-тулчейн в отдельном служебном проекте сборки |
 
-#### Вариант 1: Сборка минимального Docker-образа (~25 МБ)
+#### Вариант 1: Сборка минимального Docker-образа
+
+В примерах используется тег `v0.3.0`. Для другой сборки укажите её версию при публикации и в настройках раннера.
 
 Собрать бинарник под Linux можно на любой машине (включая Windows):
 
@@ -45,12 +47,12 @@ ENTRYPOINT []
 Сборка и загрузка в корпоративный registry (или перенос tar-архивом в закрытый контур):
 
 ```bash
-docker build -t registry.corp.local/tools/prereviewcal:v0.1.7 .
-docker push registry.corp.local/tools/prereviewcal:v0.1.7
+docker build -t registry.corp.local/tools/prereviewcal:v0.3.0 .
+docker push registry.corp.local/tools/prereviewcal:v0.3.0
 
 # Если нет registry — перенос файлом на хост раннера:
-# docker save -o prereviewcal-v0.1.7.tar prereviewcal:v0.1.7
-# (на хосте раннера) docker load -i prereviewcal-v0.1.7.tar
+# docker save -o prereviewcal-v0.3.0.tar registry.corp.local/tools/prereviewcal:v0.3.0
+# (на хосте раннера) docker load -i prereviewcal-v0.3.0.tar
 ```
 
 #### Вариант 2: Размещение бинарника на Shell / Windows Runner
@@ -65,16 +67,17 @@ docker push registry.corp.local/tools/prereviewcal:v0.1.7
 ```bash
 curl --header "PRIVATE-TOKEN: <ADMIN_OR_MAINTAINER_TOKEN>" \
      --upload-file prereviewcal \
-     "https://gitlab.corp.local/api/v4/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.1.7/prereviewcal"
+     "https://gitlab.corp.local/api/v4/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.3.0/prereviewcal"
 ```
 
 И скачивать в `before_script` джобы (подходит стандартный `$CI_JOB_TOKEN`, если проект доступен в allowlist):
 
 ```yaml
 before_script:
-  - curl -fSL --header "JOB-TOKEN: $CI_JOB_TOKEN" \
-      "$CI_API_V4_URL/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.1.7/prereviewcal" \
-      -o /usr/local/bin/prereviewcal
+  - >-
+    curl -fSL --header "JOB-TOKEN: $CI_JOB_TOKEN"
+    "$CI_API_V4_URL/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.3.0/prereviewcal"
+    -o /usr/local/bin/prereviewcal
   - chmod +x /usr/local/bin/prereviewcal
 ```
 
@@ -98,13 +101,10 @@ before_script:
    `Settings → CI/CD → Variables → Add variable`
    - **Key:** `PREREVIEWCAL_GITLAB_TOKEN`
    - **Value:** `<выпущенный токен>`
-   - **Flags:**
-     - `Mask variable` — **включить** (токен не попадёт в логи джобы).
-     - `Protect variable` — **ВЫКЛЮЧИТЬ**! *(Критично: MR-пайплайны запускаются на незащищённых feature-ветках; с включённым `Protected` переменная будет пустой.)*
+   - Включите маскирование. Оно помогает скрыть токен в журнале, но код джобы по-прежнему может прочитать переменную. См. [рекомендации GitLab](https://docs.gitlab.com/ci/variables/#cicd-variable-security).
+   - Ограничьте доступ к токену доверенными пайплайнами. Проверьте [условия доступа к защищённым переменным](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners). Для MR из незащищённой ветки или форка оставьте в недоверенной джобе `check --format json` без токена и выполняйте публикацию из доверенной конфигурации.
 
-3. **Корпоративные TLS-сертификаты (если GitLab работает по HTTPS с внутренним УЦ):**
-   - **Правильный способ:** добавить корневой сертификат компании в Docker-образ (`update-ca-certificates`) или передать путь к `.crt` через переменную `SSL_CERT_FILE` (Go подхватывает её автоматически).
-   - **Временный способ для теста:** передать флаг `--insecure` в `prereviewcal gitlab-review`.
+3. **Корпоративные TLS-сертификаты.** Если GitLab использует внутренний УЦ, добавьте его корневой сертификат в Docker-образ (`update-ca-certificates`) или передайте путь к файлу через `SSL_CERT_FILE` на Linux.
 
 ---
 
@@ -124,7 +124,7 @@ before_script:
      - `"warnExitCode": 10` — отдельный код возврата (`3..125`, `0` = выключено) при наличии неподавленных замечаний без срабатывания `failOn` (для жёлтого статуса пайплайна в GitLab через `allow_failure: { exit_codes: [10] }`; если разработчик выборочно поправил часть через `fix --only`/`--skip`, а оставшиеся не-error предупреждения закрыл кнопкой **Resolve thread** на inline-тредах и сводке, джоба вернёт `exit 0`);
    - `"rules"`:
      - `"placement"`: `"inline"` | `"summary"` | `"ignore"` — куда отправлять замечания правила;
-     - `"severity"`: `"error"` | `"warning"` | `"info"` — опциональное переопределение уровня важности правила (по умолчанию только конфликты `CAL040` и `CAL041` имеют уровень `error`, см. раздел 5).
+     - `"severity"`: `"error"` | `"warning"` | `"info"` — опциональное переопределение уровня важности правила (см. раздел 5).
 
 2. **`.gitlab-ci.yml`** — описание пайплайна (примеры ниже).
 
@@ -153,7 +153,7 @@ before_script:
 ```yaml
 prereviewcal-mr-review:
   stage: review
-  image: registry.corp.local/tools/prereviewcal:v0.1.7
+  image: registry.corp.local/tools/prereviewcal:v0.3.0
   variables:
     GIT_DEPTH: 0
   rules:
@@ -274,11 +274,13 @@ prereviewcal-mr-review:
 
 ### Какие правила сейчас дают уровень `error` и как это настроить
 
-По умолчанию (`severity` не задан в `.prereviewcal.json`) уровень `error` жёстко зашит только в двух правилах конфликтов git-мерджа:
-- **`CAL040`** — конфликт числовых ID объектов (два объекта одного типа с одинаковым ID при `uniqueness.onConflict = "error"`);
-- **`CAL041`** — конфликтные (неидентичные) дубликаты имён переменных, параметров или процедур в одной области видимости после git-мерджа.
+В [реестре правил](internal/config/registry.go) уровень `error` задан для следующих групп.
 
-Все остальные правила (`CAL001`–`CAL035`, `CAL050`–`CAL063`) по умолчанию выдают `warning` или `info`.
+- **CAL040 и CAL041** — конфликты числовых ID объектов и неразрешимые конфликты имён.
+- **CAL072** — нарушения контракта подписчика и издателя события.
+- **CAL080–CAL085** — ошибки разрешения имён, вызовов, типов, объявлений, ссылок в метаданных и синтаксиса.
+
+[Конфигурация этого репозитория](.prereviewcal.json) дополнительно задаёт `error` для CAL051, CAL054, CAL061 и CAL063. Если вы скопировали её в проект NAV, эти правила тоже могут остановить пайплайн при `failOn: "error"`. Замечания с `placement: "ignore"` при расчёте статуса пропускаются.
 
 Чтобы повысить **любое** правило до красного стопа (`error`), добавьте ему `"severity": "error"` в `.prereviewcal.json`:
 
@@ -300,7 +302,9 @@ prereviewcal-mr-review:
 
 ## 6. Готовые шаблоны `.gitlab-ci.yml` для стороннего GitLab CE 19.5+
 
-### Вариант 1: Docker-раннер (тег `:latest`, светофор 🟢 / 🟡 / 🔴)
+Шаблоны со встроенной публикацией рассчитаны на доверенный запуск с доступом к токену. Для проверки без токена используйте [команды `check` в режиме CI](README.md#режимы-работы). Режим `gitlab-review --dry-run` тоже обращается к API GitLab.
+
+### Вариант 1: Docker-раннер (тег `:v0.3.0`, светофор 🟢 / 🟡 / 🔴)
 
 ```yaml
 stages:
@@ -311,7 +315,7 @@ stages:
 prereviewcal-baseline:
   stage: review
   image:
-    name: registry.corp.local/tools/prereviewcal:latest
+    name: registry.corp.local/tools/prereviewcal:v0.3.0
     pull_policy: always
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -324,7 +328,7 @@ prereviewcal-baseline:
 prereviewcal-mr-review:
   stage: review
   image:
-    name: registry.corp.local/tools/prereviewcal:latest
+    name: registry.corp.local/tools/prereviewcal:v0.3.0
     pull_policy: always
   variables:
     GIT_DEPTH: 0 # полная история нужна для корректного git merge-base / diff
@@ -456,7 +460,7 @@ workflow:
 
 1. **Этап 0 — Инфраструктура:**
    - Доставить бинарник (Docker-образ или файл на раннере).
-   - Выпустить `Project Access Token` (`PreReviewCAL Bot`, scope `api`) и положить в `PREREVIEWCAL_GITLAB_TOKEN` (*Masked = true*, *Protected = false*).
+   - Выпустить `Project Access Token` (`PreReviewCAL Bot`, scope `api`) и положить в `PREREVIEWCAL_GITLAB_TOKEN` с ограничениями доступа из раздела 2.
    - Для пилота задать переменную `PREREVIEW_PILOT_USERS = /^(ваш_логин)$/` и применить фильтр из раздела 4, способ А.
 2. **Этап 1 — «Тихий» прогон (`--dry-run`):**
    - Добавить `.prereviewcal.json` и `.gitlab-ci.yml` с флагом `--dry-run`.

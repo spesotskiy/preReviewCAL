@@ -15,7 +15,7 @@
 | [CAL004](#cal004) | Переносит локальные `TextConst` в глобальный `VAR` | [rules_test.go](internal/rules/rules_test.go#L24), [textconst_rule_test.go](internal/rules/textconst_rule_test.go) |
 | [CAL005](#cal005) | Удаляет `WITH ... DO`, квалифицирует ссылки по схеме из `--symbols-dir` | [rules_test.go](internal/rules/rules_test.go#L24), [with_strict_test.go](internal/rules/with_strict_test.go) |
 | [CAL006](#cal006) | Выносит текстовые литералы выражений в глобальные `TextConst<N>Err/Qst/Msg` | [textconst_rule_test.go](internal/rules/textconst_rule_test.go), [hardcoded_textconst](testdata/cases/hardcoded_textconst/input/c50041%20-%20Hardcoded%20TextConst.txt) |
-| [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; защита от конфликта с builtin; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L168), [builtin_conflict_test.go](internal/rules/builtin_conflict_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
+| [CAL010](#cal010) | Суффикс `L` у локальных переменных; >30 символов — только warning; защита от конфликта с builtin; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L159), [builtin_conflict_test.go](internal/rules/builtin_conflict_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL011](#cal011) | Суффикс `P` у параметров; `[EventSubscriber]` — только warning; издатели событий исключены; `excludePattern` (`TEST/`) | [rules_test.go](internal/rules/rules_test.go#L143), [events_rules_test.go](internal/rules/events_rules_test.go), [suffix_exclude_test.go](internal/rules/suffix_exclude_test.go) |
 | [CAL012](#cal012) | Приводит регистр идентификаторов к объявлению | [rules_test.go](internal/rules/rules_test.go#L24), [cal012_identifier_casing](testdata/cases/cal012_identifier_casing/input/c50012%20-%20Identifier%20Casing.txt) |
 | [CAL013](#cal013) | Добавляет префикс Temp временным локальным Record | [cal013_temp_test.go](internal/rules/cal013_temp_test.go) |
@@ -37,7 +37,7 @@
 | [CAL041](#cal041) | Уникальность имён в области видимости после git-слияний (только diff-режим; опция `renameSuffix`) | [cal041_test.go](internal/rules/cal041_test.go) |
 | [CAL050](#cal050) | Только warning (AL AA0131): несовпадение числа плейсхолдеров `%1..%99` (и `#1###` в `STRSUBSTNO`) и аргументов в `STRSUBSTNO`/`ERROR`/`MESSAGE`/`CONFIRM` | [cal050_placeholders_test.go](internal/rules/cal050_placeholders_test.go) |
 | [CAL051](#cal051) | Проверяет скобки в `CALCDATE`, опционально исправляет подтверждённые формулы ENU | [cal051_calcdate_test.go](internal/rules/cal051_calcdate_test.go) |
-| [CAL052](#cal052) | Опциональный автофикс для `COUNT` (AL AA0181, AA0233, LC0081) — `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, `COUNT()=0` и неиспользуемый `FINDFIRST` вместо `ISEMPTY()` | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
+| [CAL052](#cal052) | Диагностика (AL AA0181, AA0233, LC0081) — `FINDSET`/`FIND` без `NEXT`, `GET`/`FINDFIRST`/`FINDLAST` с `NEXT`, сравнения `COUNT()` с нулём и неиспользуемый `FINDFIRST` вместо `ISEMPTY()`; опциональный автофикс — только для сравнений `COUNT()` с нулём | [cal052_record_access_test.go](internal/rules/cal052_record_access_test.go) |
 | [CAL053](#cal053) | Только warning (AL LC0008): фильтр-операторы (`..`, `*`, `\|`, `&`, `<`/`>`, ведущий `@`) в `SETRANGE` вместо `SETFILTER` | [cal053_setrange_test.go](internal/rules/cal053_setrange_test.go) |
 | [CAL054](#cal054) | Только warning (AL AA0224): число опций в `OptionCaptionML` не совпадает с `OptionString` | [cal054_option_caption_test.go](internal/rules/cal054_option_caption_test.go) |
 | [CAL055](#cal055) | AA0207: `[EventSubscriber]` без `LOCAL` автоисправляется (вставка `LOCAL`); LC0073: `Handled`/`IsHandled` издателя — по `VAR`, только warning | [cal055_events_test.go](internal/rules/cal055_events_test.go) |
@@ -746,7 +746,7 @@ CustomerL.MODIFYALL(Blocked, TRUE, FALSE); // после
         (Rec."Document SubType" = Rec."Document SubType"::External);
 ```
 
-**Тесты:** [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [line_wrap_test.go](internal/rules/line_wrap_test.go), [config_test.go](internal/config/config_test.go#L81)
+**Тесты:** [indentation_rules_test.go](internal/rules/indentation_rules_test.go), [line_wrap_test.go](internal/rules/line_wrap_test.go), [config_test.go](internal/config/config_test.go#L136)
 
 ---
 
@@ -1073,7 +1073,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 ## 5. Проверки кода и схемы (CAL050–CAL074, CAL080–CAL085)
 
-Все правила этого раздела **не изменяют код** и выдают только предупреждения с точными номерами строк итогового файла. В diff-режиме нетронутые процедуры и триггеры пропускаются, а в частично изменённых проверяются только изменённые строки (если ниже не указано иное).
+По [реестру](internal/config/registry.go) CAL072 и CAL080–CAL085 имеют уровень `error`. Большинство проверок этого раздела оставляют код без изменений. CAL051 и CAL052 применяют правки при включённом `autoFix`. Для CAL051 также нужны `sourceLocale=ENU` и непустой список `verifiedFormulas`. CAL055 добавляет `LOCAL` подписчикам событий. В diff-режиме нетронутые процедуры и триггеры пропускаются, а в частично изменённых проверяются только изменённые строки (если ниже не указано иное).
 
 <a id="cal050"></a>
 ### CAL050 — плейсхолдеры формата против аргументов (AL AA0131)
@@ -1156,7 +1156,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 <a id="cal052"></a>
 ### CAL052 — паттерны доступа к Record (AL AA0181, AA0233, LC0081)
 
-При `"autoFix": true` отдельные сравнения с явным получателем преобразуются в `ISEMPTY()` или `NOT ISEMPTY()`. Например, `IF ItemL.COUNT() > 0 THEN` становится `IF NOT ItemL.ISEMPTY() THEN`. Сравнения с комментариями внутри, многострочные выражения и вызовы позиционирования не исправляются. См. [тесты автофикса](internal/rules/cal052_fix_test.go).
+По умолчанию автоисправление CAL052 выключено. В [конфигурации репозитория](.prereviewcal.json) оно включено. При `"autoFix": true` правило преобразует отдельные сравнения `COUNT()` с нулём для явно указанной записи в `ISEMPTY()` или `NOT ISEMPTY()`. Например, `IF ItemL.COUNT() > 0 THEN` становится `IF NOT ItemL.ISEMPTY() THEN`. Сравнения с комментариями внутри, многострочные выражения и вызовы позиционирования не исправляются. См. [тесты автофикса](internal/rules/cal052_fix_test.go).
 
 Проверяет только `Record`-получателей (включая DataItems, неявный `Rec` и запись из [`WITH`](#with-record-checks)):
 
@@ -1640,7 +1640,7 @@ after:  t50050 - Incoming Alpha.txt (без изменений)
 
 | Аспект | Что проверяется | Тесты |
 |---|---|---|
-| Лексер | Lossless round-trip CRLF, комментарии, строки с `''`, quoted-ident, `0D` | [parser_test.go](internal/cal/parser_test.go#L5) |
-| Парсер секций | `VAR`, `PROCEDURE`, `[EventSubscriber]` | [parser_test.go](internal/cal/parser_test.go#L20), [events_test.go](internal/cal/events_test.go#L8) |
-| CLI | Режимы `fix` / `check` / `diff` | [cli_test.go](internal/cli/cli_test.go#L11) |
+| Лексер | Lossless round-trip CRLF, комментарии, строки с `''`, quoted-ident, `0D` | [parser_test.go](internal/cal/parser_test.go#L14) |
+| Парсер секций | `VAR`, `PROCEDURE`, `[EventSubscriber]` | [parser_test.go](internal/cal/parser_test.go#L29), [events_test.go](internal/cal/events_test.go#L8) |
+| CLI | Режимы `fix` / `check` / `diff` | [cli_test.go](internal/cli/cli_test.go#L20) |
 | Git-режимы | Сценарии staged / branch / CI diff | [git_workflow_test.go](internal/cli/git_workflow_test.go#L39) |
