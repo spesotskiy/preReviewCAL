@@ -22,6 +22,7 @@ const (
 	RequestNavSyncStatus   = "prereviewcal/navSyncStatus"
 	RequestNavSyncBaseRefs = "prereviewcal/navSyncBaseRefs"
 	RequestNavSyncSummary  = "prereviewcal/navSyncSummary"
+	RequestNavSyncCheck    = "prereviewcal/navSyncCheck"
 	RequestNavSyncList     = "prereviewcal/navSyncList"
 	RequestNavSyncRun      = "prereviewcal/navSyncRun"
 	RequestNavSyncDiff     = "prereviewcal/navSyncDiff"
@@ -87,6 +88,7 @@ func (s *Server) registerNavSync() {
 	s.HandleRequest(RequestNavSyncStatus, s.handleNavSyncStatus)
 	s.HandleRequest(RequestNavSyncBaseRefs, s.handleNavSyncBaseRefs)
 	s.HandleRequest(RequestNavSyncSummary, s.handleNavSyncSummary)
+	s.HandleRequest(RequestNavSyncCheck, s.handleNavSyncCheck)
 	s.HandleRequest(RequestNavSyncList, s.handleNavSyncList)
 	s.HandleRequest(RequestNavSyncRun, s.handleNavSyncRun)
 	s.HandleRequest(RequestNavSyncDiff, s.handleNavSyncDiff)

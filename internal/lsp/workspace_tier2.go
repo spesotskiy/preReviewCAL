@@ -550,6 +550,7 @@ func (s *Server) handleDidChangeWorkspaceFolders(_ context.Context, params json.
 	explicit := s.explicitStore
 	s.mu.Unlock()
 
+	s.forgetNavChecks(removedKeys, nil)
 	if !explicit {
 		for _, folder := range added {
 			s.initWorkspaceFolder(folder)
@@ -628,6 +629,7 @@ func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.Ra
 	if err := json.Unmarshal(params, &p); err != nil {
 		return fmt.Errorf("invalid didChangeWatchedFiles params: %w", err)
 	}
+	s.forgetNavChecks(nil, p.Changes)
 	stores := s.allWorkspaceStores()
 	explicit := s.isExplicitStore()
 	type storeChanges struct {

@@ -68,6 +68,8 @@ type Server struct {
 	navStatus *NavStatusController
 	// navSyncFactory builds the NAV Sync service of a request; nil uses navsync.New.
 	navSyncFactory navSyncServiceFactory
+	// navChecks tracks closed-document diagnostics per root under analysisMu.
+	navChecks map[string]*navCheckState
 
 	// docCache is the single per-document cache (parsed layer, semantic bind
 	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
@@ -112,6 +114,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
 		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
 		docCache:       newDocCache(),
+		navChecks:      make(map[string]*navCheckState),
 		encoding:       PositionEncodingUTF16,
 		pending:        make(map[string]*inflight),
 		workspaces:     make(map[string]*workspaceEntry),

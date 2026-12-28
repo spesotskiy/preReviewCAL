@@ -472,13 +472,11 @@ func (ic *itemContext) loadBranch() error {
 		if !ok {
 			continue
 		}
-		info, statErr := os.Stat(filepath.Join(ic.root, filepath.FromSlash(rel)))
-		exists := statErr == nil && info.Mode().IsRegular()
-		// Prefer the current existing path when a renamed object leaves the
-		// old path deleted under the same object key.
-		if prev, dup := m[k]; dup && (prev.fileExists || !exists) {
+		if _, dup := m[k]; dup {
 			continue
 		}
+		info, statErr := os.Stat(filepath.Join(ic.root, filepath.FromSlash(rel)))
+		exists := statErr == nil && info.Mode().IsRegular()
 		m[k] = &resolvedItem{Item: Item{Key: k, Name: name, Path: rel}, fileExists: exists}
 	}
 	ic.branch = m

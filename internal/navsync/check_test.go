@@ -62,6 +62,9 @@ func TestCheckPathsChangedAndNewObjectsNoDB(t *testing.T) {
 	writeRepoFile(t, repo, "README.md", "changed unrelated\n")
 	commitAll(t, repo, "feature changes")
 	writeRepoFile(t, repo, newPath, objectText("Table", 61003, "NewTable", "untracked"))
+	// A second changed file with the same object ID needs its own diagnostics.
+	otherPath := "other/" + naming.FormatFilename("Codeunit", 61000, "Other")
+	writeRepoFile(t, repo, otherPath, objectText("Codeunit", 61000, "Other", "independent"))
 
 	dataDir := filepath.Join(t.TempDir(), "navdata")
 	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", dataDir)
@@ -70,7 +73,7 @@ func TestCheckPathsChangedAndNewObjectsNoDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckPaths: %v", err)
 	}
-	want := []string{newPath, modPath}
+	want := []string{newPath, modPath, otherPath}
 	sort.Strings(want)
 	if !reflect.DeepEqual(paths, want) {
 		t.Fatalf("paths = %v, want %v", paths, want)

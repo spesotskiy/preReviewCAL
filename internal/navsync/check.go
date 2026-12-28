@@ -2,10 +2,11 @@ package navsync
 
 import (
 	"context"
+	"os"
 	"path/filepath"
-	"sort"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/gitdiff"
 	"prereviewcal/internal/i18n"
 )
 
@@ -40,29 +41,34 @@ func CheckPaths(ctx context.Context, workspace string, cfg *config.Config, base 
 	if err != nil {
 		return nil, err
 	}
-	ic := s.newItemContext(ctx, id, nil)
-	if err := ic.loadBranch(); err != nil {
-		return nil, err
+	// Check files before grouping by object ID: both sides of a duplicate ID
+	// can contain errors, and a deleted path must not mask a renamed file.
+	files, err := gitdiff.ListNavBranchFiles(ctx, root, id.MergeBaseSHA, s.naming)
+	if err != nil {
+		return nil, s.gitFailure(ctx, err)
 	}
-	if ctx.Err() != nil {
-		return nil, s.fail(i18n.NavSyncCodeCancelled)
-	}
-	paths := make([]string, 0, len(ic.branch))
-	seen := make(map[string]bool, len(ic.branch))
-	for _, it := range ic.branch {
+	paths := make([]string, 0, len(files))
+	for _, rel := range files {
 		if ctx.Err() != nil {
 			return nil, s.fail(i18n.NavSyncCodeCancelled)
 		}
-		if !it.fileExists {
+		if !s.paths.safePath(rel) {
 			continue
 		}
-		rel := filepath.ToSlash(it.Item.Path)
-		if !s.paths.safePath(rel) || seen[rel] {
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+		if os.IsNotExist(err) {
 			continue
 		}
-		seen[rel] = true
-		paths = append(paths, rel)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, s.fail(i18n.NavSyncCodeAccessDenied)
+		}
+		_, _, ok, err := identifyBranchFile(ctx, root, id, rel, s.naming)
+		if err != nil {
+			return nil, s.gitFailure(ctx, err)
+		}
+		if ok {
+			paths = append(paths, rel)
+		}
 	}
-	sort.Strings(paths)
 	return paths, nil
 }

@@ -63,10 +63,6 @@ export interface NavSyncController {
   copyFilter(keys?: readonly NavSyncObjectKey[]): Promise<void>;
   checkChanges(): Promise<void>;
 }
-type NavSyncCheckOutcome =
-  | { kind: "noWorkspace" }
-  | { kind: "failed"; error: unknown }
-  | { kind: "done"; result: NavSyncCheckResult };
 const canonicalTypes = new Map<string, string>([
   ["table", "Table"], ["form", "Form"], ["report", "Report"], ["dataport", "Dataport"],
   ["codeunit", "Codeunit"], ["xmlport", "XMLport"], ["menusuite", "MenuSuite"],
@@ -418,51 +414,30 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
     await ui.showInformationMessage(`PreReviewCAL: Copied NAV ID filter for ${normalized.length} object(s).`);
   };
-  const problemsViewCommand = "workbench.actions.view.problems";
   let checkRunning = false;
-  const requestChangesCheck = async (): Promise<NavSyncCheckOutcome> => {
-    const workspaceUri = deps.getWorkspaceUri();
-    if (!workspaceUri) return { kind: "noWorkspace" };
-    const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
-    try {
-      const result = await ui.withProgress("Check Changes...", () =>
-        deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base }));
-      return { kind: "done", result };
-    } catch (error) {
-      return { kind: "failed", error };
-    }
-  };
   const checkChanges = async (): Promise<void> => {
-    // Set synchronously so a second click cannot start another LSP request.
     if (checkRunning) return;
     checkRunning = true;
-    let outcome: NavSyncCheckOutcome;
     try {
-      outcome = await requestChangesCheck();
+      const workspaceUri = await requireWorkspace();
+      if (!workspaceUri) return;
+      const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
+      const result = await ui.withProgress("Проверка изменений…", () =>
+        deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base }));
+      if (typeof result?.message !== "string") {
+        void ui.showErrorMessage("PreReviewCAL: Некорректный ответ сервера при проверке изменений.");
+        return;
+      }
+      if (result.diagnostics > 0) await ui.executeCommand("workbench.actions.view.problems");
+      if (result.errors > 0) {
+        void ui.showWarningMessage(result.message);
+      } else {
+        void ui.showInformationMessage(result.message);
+      }
+    } catch (error) {
+      void ui.showErrorMessage(`PreReviewCAL: ${formatNavSyncError(error)}`);
     } finally {
       checkRunning = false;
-    }
-    // Messages are shown only after the guard is released: a notification stays open until dismissed.
-    if (outcome.kind === "noWorkspace") {
-      await ui.showInformationMessage("PreReviewCAL: Open a workspace folder to use NAV Sync.");
-      return;
-    }
-    if (outcome.kind === "failed") {
-      await ui.showErrorMessage(`PreReviewCAL: NAV Sync check failed: ${formatNavSyncError(outcome.error)}`);
-      return;
-    }
-    const { result } = outcome;
-    if (typeof result?.message !== "string") {
-      await ui.showErrorMessage("PreReviewCAL: NAV Sync check failed: invalid response.");
-      return;
-    }
-    if ((result.diagnostics ?? 0) > 0) {
-      await ui.executeCommand(problemsViewCommand);
-    }
-    if ((result.errors ?? 0) > 0) {
-      await ui.showWarningMessage(result.message);
-    } else {
-      await ui.showInformationMessage(result.message);
     }
   };
   return {

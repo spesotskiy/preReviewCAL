@@ -811,7 +811,7 @@ test("checkChanges sends one check request with the stored base selection and wo
   assert.equal(project.requests.length, 1);
   assert.equal(project.requests[0].method, navSyncMethods.check);
   assert.deepEqual(project.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.deepEqual(project.ui.calls.progress, ["Check Changes..."]);
+  assert.deepEqual(project.ui.calls.progress, ["Проверка изменений…"]);
 
   const auto = createHarness({ [navSyncMethods.check]: response });
   await auto.baseStore.set(WORKSPACE, { kind: "auto" });
@@ -850,7 +850,7 @@ test("checkChanges shows the server message and opens Problems only when diagnos
 
 test("checkChanges treats check errors as a warning, never as success", async () => {
   const warned = createHarness({
-    [navSyncMethods.check]: { checked: 3, diagnostics: 1, errors: 2, message: "Checked 3 objects: 2 errors." },
+    [navSyncMethods.check]: { checked: 3, diagnostics: 2, errors: 2, message: "Checked 3 objects: 2 errors." },
   });
   await warned.controller.checkChanges();
   assert.equal(warned.ui.calls.infos.length, 0);
@@ -877,7 +877,7 @@ test("checkChanges reports request failures and invalid responses without a succ
   });
   await failed.controller.checkChanges();
   assert.equal(failed.ui.calls.errors.length, 1);
-  assert.match(failed.ui.calls.errors[0], /NAV Sync check failed: INVALID_GIT: boom/);
+  assert.match(failed.ui.calls.errors[0], /INVALID_GIT: boom/);
   assert.equal(failed.ui.calls.infos.length, 0);
   assert.equal(failed.ui.calls.warnings.length, 0);
   assert.deepEqual(failed.ui.calls.executed, []);
@@ -888,7 +888,7 @@ test("checkChanges reports request failures and invalid responses without a succ
   const invalid = createHarness({ [navSyncMethods.check]: { checked: 1, diagnostics: 0, errors: 0 } });
   await invalid.controller.checkChanges();
   assert.equal(invalid.ui.calls.errors.length, 1);
-  assert.match(invalid.ui.calls.errors[0], /invalid response/);
+  assert.match(invalid.ui.calls.errors[0], /Некорректный ответ сервера/);
   assert.equal(invalid.ui.calls.infos.length, 0);
 });
 
