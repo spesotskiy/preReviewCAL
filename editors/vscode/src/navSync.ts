@@ -12,6 +12,7 @@ export const navSyncMethods = {
   list: "prereviewcal/navSyncList",
   run: "prereviewcal/navSyncRun",
   diff: "prereviewcal/navSyncDiff",
+  check: "prereviewcal/navSyncCheck",
 } as const;
 export interface NavSyncObjectKey { type: string; id: number; }
 export interface NavSyncStatus {
@@ -30,6 +31,7 @@ export interface NavSyncSummaryResult {
 export interface NavSyncStep { key: NavSyncObjectKey; path?: string; action: string; ok: boolean; code?: string; message?: string; }
 export interface NavSyncRunResult { status: string; mode: string; branch: string; succeeded: number; failed: number; steps: NavSyncStep[]; }
 export interface NavSyncDiff { key: NavSyncObjectKey; path?: string; file: string; db: string; base: string; }
+export interface NavSyncCheckResult { checked: number; diagnostics: number; errors: number; message: string; }
 export interface NavSyncQuickPickItem {
   label: string; description?: string; detail?: string; picked?: boolean;
   baseSelection?: NavSyncBaseSelection; key?: NavSyncObjectKey; item?: NavSyncItem;
@@ -59,7 +61,12 @@ export interface NavSyncController {
   exportById(): Promise<void>; compileExisting(): Promise<void>; selectBase(): Promise<void>;
   refresh(): Promise<void>; showDiff(target?: unknown): Promise<boolean>;
   copyFilter(keys?: readonly NavSyncObjectKey[]): Promise<void>;
+  checkChanges(): Promise<void>;
 }
+type NavSyncCheckOutcome =
+  | { kind: "noWorkspace" }
+  | { kind: "failed"; error: unknown }
+  | { kind: "done"; result: NavSyncCheckResult };
 const canonicalTypes = new Map<string, string>([
   ["table", "Table"], ["form", "Form"], ["report", "Report"], ["dataport", "Dataport"],
   ["codeunit", "Codeunit"], ["xmlport", "XMLport"], ["menusuite", "MenuSuite"],
@@ -411,6 +418,53 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
     await ui.showInformationMessage(`PreReviewCAL: Copied NAV ID filter for ${normalized.length} object(s).`);
   };
+  const problemsViewCommand = "workbench.actions.view.problems";
+  let checkRunning = false;
+  const requestChangesCheck = async (): Promise<NavSyncCheckOutcome> => {
+    const workspaceUri = deps.getWorkspaceUri();
+    if (!workspaceUri) return { kind: "noWorkspace" };
+    const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
+    try {
+      const result = await ui.withProgress("Check Changes...", () =>
+        deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base }));
+      return { kind: "done", result };
+    } catch (error) {
+      return { kind: "failed", error };
+    }
+  };
+  const checkChanges = async (): Promise<void> => {
+    // Set synchronously so a second click cannot start another LSP request.
+    if (checkRunning) return;
+    checkRunning = true;
+    let outcome: NavSyncCheckOutcome;
+    try {
+      outcome = await requestChangesCheck();
+    } finally {
+      checkRunning = false;
+    }
+    // Messages are shown only after the guard is released: a notification stays open until dismissed.
+    if (outcome.kind === "noWorkspace") {
+      await ui.showInformationMessage("PreReviewCAL: Open a workspace folder to use NAV Sync.");
+      return;
+    }
+    if (outcome.kind === "failed") {
+      await ui.showErrorMessage(`PreReviewCAL: NAV Sync check failed: ${formatNavSyncError(outcome.error)}`);
+      return;
+    }
+    const { result } = outcome;
+    if (typeof result?.message !== "string") {
+      await ui.showErrorMessage("PreReviewCAL: NAV Sync check failed: invalid response.");
+      return;
+    }
+    if ((result.diagnostics ?? 0) > 0) {
+      await ui.executeCommand(problemsViewCommand);
+    }
+    if ((result.errors ?? 0) > 0) {
+      await ui.showWarningMessage(result.message);
+    } else {
+      await ui.showInformationMessage(result.message);
+    }
+  };
   return {
     importBranch: () => runListMode({
       mode: "importBranch", label: "Import Branch Changes",
@@ -433,5 +487,6 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     refresh: async () => { deps.onDidChange?.(); },
     showDiff,
     copyFilter,
+    checkChanges,
   };
 }

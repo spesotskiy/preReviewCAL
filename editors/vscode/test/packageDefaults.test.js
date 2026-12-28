@@ -46,3 +46,31 @@ describe('package.json configurationDefaults', () => {
     );
   });
 });
+
+describe('NAV Sync check changes command', () => {
+  const commandId = 'prereviewcal.navSync.checkChanges';
+
+  it('contributes the command with the Russian title and a checklist icon', () => {
+    const pkg = loadPackageJson();
+    const command = pkg.contributes.commands.find(item => item.command === commandId);
+    assert.ok(command, 'missing prereviewcal.navSync.checkChanges');
+    assert.equal(command.title, 'Проверить изменения');
+    assert.equal(command.icon, '$(checklist)');
+  });
+
+  it('shows a visible button in the NAV Sync view title and is not hidden from the command palette', () => {
+    const pkg = loadPackageJson();
+    const entries = pkg.contributes.menus['view/title'].filter(item => item.command === commandId);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].when, 'view == prereviewcal.navSync');
+    assert.equal(entries[0].group, 'navigation');
+    const palette = pkg.contributes.menus.commandPalette || [];
+    assert.equal(palette.some(item => item.command === commandId), false);
+  });
+
+  it('keeps the command inside the NAV Sync view that activates the extension', () => {
+    const pkg = loadPackageJson();
+    assert.ok(pkg.contributes.views.scm.some(view => view.id === 'prereviewcal.navSync'));
+    assert.ok(pkg.activationEvents.includes('onView:prereviewcal.navSync'));
+  });
+});
