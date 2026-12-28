@@ -1,0 +1,464 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { createNavSyncWorkspaceSelector, NAV_SYNC_WORKSPACE_URI_KEY } = require("../out/navSyncWorkspace.js");
+
+const KEY = "prereviewcal.navSync.workspaceUri";
+const CURRENT_DETAIL = "Текущая папка NAV Sync";
+const DEV = { uri: "file:///C:/DEV/nav", name: "nav", path: "C:\\DEV\\nav" };
+const TEST = { uri: "file:///C:/TEST/nav", name: "nav", path: "C:\\TEST\\nav" };
+const OTHER = { uri: "file:///C:/DEV/other", name: "other", path: "C:\\DEV\\other" };
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function setup({ folders = [DEV, TEST], stored, picker = () => undefined, onError, deferWrites = false } = {}) {
+  const store = new Map();
+  if (stored !== undefined) {
+    store.set(KEY, stored);
+  }
+  const env = {
+    folders: [...folders],
+    store,
+    events: 0,
+    writes: [],
+    picks: [],
+    errors: [],
+    pendingWrites: [],
+  };
+  const state = {
+    get: key => store.get(key),
+    update(key, value) {
+      env.writes.push([key, value]);
+      const apply = () => {
+        if (value === undefined) {
+          store.delete(key);
+        } else {
+          store.set(key, value);
+        }
+      };
+      if (!deferWrites) {
+        apply();
+        return Promise.resolve();
+      }
+      return new Promise(resolve => env.pendingWrites.push(() => {
+        apply();
+        resolve();
+      }));
+    },
+  };
+  const deps = {
+    getFolders: () => env.folders,
+    state,
+    pick: async items => {
+      env.picks.push(items);
+      return picker(items);
+    },
+    onChange: () => {
+      env.events += 1;
+    },
+  };
+  if (onError !== undefined) {
+    deps.onError = onError;
+  }
+  const selector = createNavSyncWorkspaceSelector(deps);
+  return { selector, env };
+}
+
+test("restores the saved URI on creation without events or state writes", async () => {
+  const { selector, env } = setup({ stored: TEST.uri });
+  await flush();
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.current().path, TEST.path);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("selection is saved and restored by a new selector with the same state", async () => {
+  const { selector, env } = setup({ picker: items => items.find(item => item.uri === TEST.uri) });
+  await selector.select();
+  await flush();
+  assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+  assert.equal(env.store.get(KEY), TEST.uri);
+
+  const restored = createNavSyncWorkspaceSelector({
+    getFolders: () => env.folders,
+    state: { get: key => env.store.get(key), update: () => Promise.resolve() },
+    pick: async () => undefined,
+    onChange: () => {
+      throw new Error("restore must not emit events");
+    },
+  });
+  assert.equal(restored.current().uri, TEST.uri);
+  assert.equal(restored.generation(), 0);
+});
+
+test("folders with the same name are told apart by URI and path", async () => {
+  const { selector, env } = setup({ stored: TEST.uri, picker: () => undefined });
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.current().path, TEST.path);
+  await selector.select();
+  assert.deepEqual(env.picks[0], [
+    { label: "nav", description: DEV.path, uri: DEV.uri },
+    { label: "$(check) nav", description: TEST.path, uri: TEST.uri, detail: CURRENT_DETAIL },
+  ]);
+});
+
+test("invalid stored values fall back to the first folder without events or writes", async () => {
+  const invalid = [
+    "file:///c:/DEV/nav",
+    "file:///C:/DEV/nav/",
+    "unknown",
+    "",
+    42,
+    null,
+    { uri: DEV.uri },
+    [TEST.uri],
+  ];
+  for (const stored of invalid) {
+    const { selector, env } = setup({ stored, folders: [TEST, DEV] });
+    await flush();
+    assert.equal(selector.current().uri, TEST.uri, `stored=${JSON.stringify(stored)}`);
+    assert.equal(selector.generation(), 0);
+    assert.equal(env.events, 0);
+    assert.deepEqual(env.writes, []);
+  }
+});
+
+test("empty folder list: no current folder, select does nothing, sync selects the first appearing folder", async () => {
+  const { selector, env } = setup({ folders: [], stored: TEST.uri });
+  assert.equal(selector.current(), undefined);
+  assert.equal(selector.generation(), 0);
+  await selector.select();
+  assert.equal(env.picks.length, 0);
+  selector.sync();
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+
+  env.folders = [TEST, DEV];
+  selector.sync();
+  await flush();
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.generation(), 1);
+  assert.equal(env.events, 1);
+  assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+});
+
+test("a single folder is still offered in the picker and can be re-selected without changes", async () => {
+  const { selector, env } = setup({ folders: [DEV] });
+  await selector.select();
+  assert.equal(env.picks.length, 1);
+  assert.deepEqual(env.picks[0], [
+    { label: "$(check) nav", description: DEV.path, uri: DEV.uri, detail: CURRENT_DETAIL },
+  ]);
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("select shows names, paths and a visible mark on the current folder, then changes the URI once", async () => {
+  const { selector, env } = setup({ picker: items => items.find(item => item.uri === TEST.uri) });
+  await selector.select();
+  await flush();
+  assert.deepEqual(env.picks[0], [
+    { label: "$(check) nav", description: DEV.path, uri: DEV.uri, detail: CURRENT_DETAIL },
+    { label: "nav", description: TEST.path, uri: TEST.uri },
+  ]);
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.current().path, TEST.path);
+  assert.equal(selector.generation(), 1);
+  assert.equal(env.events, 1);
+  assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+  assert.equal(env.store.get(KEY), TEST.uri);
+});
+
+test("cancelled pick changes nothing", async () => {
+  const { selector, env } = setup({ picker: () => undefined });
+  await selector.select();
+  await flush();
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("picking the current URI changes nothing", async () => {
+  const { selector, env } = setup({ picker: items => items.find(item => item.uri === DEV.uri) });
+  await selector.select();
+  await flush();
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("generation grows only when the URI really changes", async () => {
+  let next = TEST;
+  const { selector, env } = setup({ picker: items => items.find(item => item.uri === next.uri) });
+  await selector.select();
+  assert.equal(selector.generation(), 1);
+  selector.sync();
+  assert.equal(selector.generation(), 1);
+  next = DEV;
+  await selector.select();
+  assert.equal(selector.generation(), 2);
+  await selector.select();
+  assert.equal(selector.generation(), 2);
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(env.events, 2);
+  await flush();
+  assert.deepEqual(env.writes, [[KEY, TEST.uri], [KEY, DEV.uri]]);
+});
+
+test("sync keeps the current folder after reordering and adding folders", async () => {
+  const { selector, env } = setup({ stored: TEST.uri });
+  env.folders = [OTHER, TEST, DEV];
+  selector.sync();
+  env.folders = [DEV, OTHER, TEST];
+  selector.sync();
+  await flush();
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("sync replaces a removed current folder with the first remaining one and saves it", async () => {
+  const { selector, env } = setup({ stored: TEST.uri });
+  env.folders = [DEV];
+  selector.sync();
+  await flush();
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(selector.generation(), 1);
+  assert.equal(env.events, 1);
+  assert.deepEqual(env.writes, [[KEY, DEV.uri]]);
+  assert.equal(env.store.get(KEY), DEV.uri);
+});
+
+test("sync with a removed current folder picks the first remaining folder, not the old position", async () => {
+  const { selector, env } = setup({ stored: TEST.uri });
+  env.folders = [OTHER, DEV];
+  selector.sync();
+  await flush();
+  assert.equal(selector.current().uri, OTHER.uri);
+  assert.equal(selector.generation(), 1);
+  assert.deepEqual(env.writes, [[KEY, OTHER.uri]]);
+});
+
+test("removing the last folder clears the current folder and the saved URI", async () => {
+  const { selector, env } = setup({ stored: TEST.uri });
+  env.folders = [];
+  selector.sync();
+  await flush();
+  assert.equal(selector.current(), undefined);
+  assert.equal(selector.generation(), 1);
+  assert.equal(env.events, 1);
+  assert.deepEqual(env.writes, [[KEY, undefined]]);
+  assert.equal(env.store.has(KEY), false);
+});
+
+test("sync with no folders and no current folder does nothing", async () => {
+  const { selector, env } = setup({ folders: [] });
+  selector.sync();
+  await flush();
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("stale pick: the picked folder disappeared while the picker was open", async () => {
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const { selector, env } = setup({
+    folders: [DEV, TEST],
+    picker: async items => {
+      await gate;
+      return items.find(item => item.uri === TEST.uri);
+    },
+  });
+  const selecting = selector.select();
+  env.folders = [DEV];
+  selector.sync();
+  release();
+  await selecting;
+  await flush();
+  assert.equal(selector.current().uri, DEV.uri);
+  assert.equal(selector.generation(), 0);
+  assert.equal(env.events, 0);
+  assert.deepEqual(env.writes, []);
+});
+
+test("stale pick: a newer selection made while the picker was open is not overridden", async () => {
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const { selector, env } = setup({
+    folders: [DEV, TEST, OTHER],
+    picker: async items => {
+      await gate;
+      return items.find(item => item.uri === OTHER.uri);
+    },
+  });
+  const selecting = selector.select();
+  env.folders = [TEST, OTHER];
+  selector.sync();
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.generation(), 1);
+  release();
+  await selecting;
+  await flush();
+  assert.equal(selector.current().uri, TEST.uri);
+  assert.equal(selector.generation(), 1);
+  assert.equal(env.events, 1);
+  assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+});
+
+test("saves are applied in order, so the last change wins in the state", async () => {
+  const { selector, env } = setup({
+    deferWrites: true,
+    picker: items => items.find(item => item.uri === TEST.uri),
+  });
+  await selector.select();
+  env.folders = [DEV];
+  selector.sync();
+  await flush();
+  assert.deepEqual(env.writes, [[KEY, TEST.uri]]);
+  env.pendingWrites.shift()();
+  await flush();
+  assert.deepEqual(env.writes, [[KEY, TEST.uri], [KEY, DEV.uri]]);
+  env.pendingWrites.shift()();
+  await flush();
+  assert.equal(env.store.get(KEY), DEV.uri);
+  assert.equal(selector.current().uri, DEV.uri);
+});
+
+test("a failed save is reported through onError without an unhandled rejection", async () => {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const errors = [];
+    const failure = new Error("disk full");
+    const writes = [];
+    let events = 0;
+    const selector = createNavSyncWorkspaceSelector({
+      getFolders: () => [DEV, TEST],
+      state: {
+        get: () => undefined,
+        update(key, value) {
+          writes.push([key, value]);
+          return Promise.reject(failure);
+        },
+      },
+      pick: async items => items.find(item => item.uri === TEST.uri),
+      onChange: () => {
+        events += 1;
+      },
+      onError: error => errors.push(error),
+    });
+    await selector.select();
+    await flush();
+    assert.deepEqual(errors, [failure]);
+    assert.equal(selector.current().uri, TEST.uri);
+    assert.equal(selector.generation(), 1);
+    assert.equal(events, 1);
+    assert.deepEqual(writes, [[KEY, TEST.uri]]);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("a synchronous throw from state.update is reported and later saves still run", async () => {
+  const errors = [];
+  const env = { folders: [DEV, TEST], writes: [], events: 0 };
+  let fail = true;
+  const failure = new Error("store locked");
+  const selector = createNavSyncWorkspaceSelector({
+    getFolders: () => env.folders,
+    state: {
+      get: () => undefined,
+      update(key, value) {
+        env.writes.push([key, value]);
+        if (fail) {
+          throw failure;
+        }
+        return Promise.resolve();
+      },
+    },
+    pick: async items => items.find(item => item.uri === TEST.uri),
+    onChange: () => {
+      env.events += 1;
+    },
+    onError: error => errors.push(error),
+  });
+  await selector.select();
+  await flush();
+  assert.deepEqual(errors, [failure]);
+  fail = false;
+  env.folders = [DEV];
+  selector.sync();
+  await flush();
+  assert.deepEqual(env.writes, [[KEY, TEST.uri], [KEY, DEV.uri]]);
+  assert.equal(env.events, 2);
+  assert.equal(selector.generation(), 2);
+});
+
+test("a failed save without onError is ignored without an unhandled rejection", async () => {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const env = { folders: [DEV, TEST] };
+    const selector = createNavSyncWorkspaceSelector({
+      getFolders: () => env.folders,
+      state: {
+        get: () => undefined,
+        update: () => Promise.reject(new Error("nope")),
+      },
+      pick: async items => items.find(item => item.uri === TEST.uri),
+      onChange: () => {},
+    });
+    await selector.select();
+    await flush();
+    assert.equal(selector.current().uri, TEST.uri);
+    assert.equal(selector.generation(), 1);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("a throwing onError does not cause an unhandled rejection", async () => {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const env = { folders: [DEV, TEST] };
+    const selector = createNavSyncWorkspaceSelector({
+      getFolders: () => env.folders,
+      state: {
+        get: () => undefined,
+        update: () => Promise.reject(new Error("nope")),
+      },
+      pick: async items => items.find(item => item.uri === TEST.uri),
+      onChange: () => {},
+      onError: () => {
+        throw new Error("handler failed");
+      },
+    });
+    await selector.select();
+    await flush();
+    assert.equal(selector.current().uri, TEST.uri);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("the exported state key matches the documented workspaceState key", () => {
+  assert.equal(NAV_SYNC_WORKSPACE_URI_KEY, KEY);
+});
