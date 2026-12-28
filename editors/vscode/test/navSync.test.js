@@ -58,6 +58,9 @@ function createFakeUi(handlers = {}) {
     },
     async withProgress(title, task) {
       calls.progress.push(title);
+      if (typeof handlers.withProgress === "function") {
+        return handlers.withProgress(title, task);
+      }
       return task();
     },
     async writeClipboard(text) {
@@ -89,6 +92,10 @@ function createHarness(responses, options = {}) {
   const refreshLog = [];
   const baseStore = options.baseStore ?? createMemoryBaseStore();
   const ui = createFakeUi(options.ui);
+  const workspace = {
+    uri: options.workspaceUri === undefined ? WORKSPACE : options.workspaceUri,
+    generation: 0,
+  };
   const deps = {
     sendRequest: async (method, params) => {
       requests.push({ method, params });
@@ -98,14 +105,21 @@ function createHarness(responses, options = {}) {
       if (entry && Object.prototype.hasOwnProperty.call(entry, "error")) throw entry.error;
       return entry;
     },
-    getWorkspaceUri: () =>
-      options.workspaceUri === undefined ? WORKSPACE : options.workspaceUri,
+    getWorkspaceUri: () => workspace.uri,
+    getWorkspaceGeneration: () => workspace.generation,
     baseStore,
     ui,
     onDidChange: () => refreshLog.push(refreshes + refreshLog.length + 1),
   };
   const controller = createNavSyncController(deps);
-  return { controller, requests, refreshes: refreshLog, baseStore, ui, deps };
+  return { controller, requests, refreshes: refreshLog, baseStore, ui, deps, workspace };
+}
+
+const OTHER_WORKSPACE = "file:///D:/other";
+
+function switchWorkspace(harness, uri) {
+  harness.workspace.generation += 1;
+  harness.workspace.uri = uri;
 }
 
 function makeItem(type, id, over = {}) {
@@ -926,6 +940,430 @@ test("checkChanges ignores a second click while a check is running", async () =>
 
   await harness.controller.checkChanges();
   assert.equal(harness.requests.length, 2);
+});
+
+test("stale list results after workspace changes, including A->B->A, open no picker and send no run", async () => {
+  const item = makeItem("Table", 1);
+  for (const roundTrip of [false, true]) {
+    let harness;
+    harness = createHarness(
+      {
+        [navSyncMethods.list]: () => {
+          switchWorkspace(harness, OTHER_WORKSPACE);
+          if (roundTrip) switchWorkspace(harness, WORKSPACE);
+          return { status: STATUS, mode: "importBranch", items: [item] };
+        },
+        [navSyncMethods.run]: runResult("importBranch", 1),
+      },
+      { ui: { pick: (items) => items } },
+    );
+    await harness.controller.importBranch();
+    assert.equal(harness.requests.length, 1);
+    assert.equal(harness.requests[0].method, navSyncMethods.list);
+    assert.deepEqual(harness.requests[0].params, {
+      workspaceUri: WORKSPACE,
+      mode: "importBranch",
+    });
+    assert.equal(harness.ui.calls.quickPicks.length, 0);
+    assert.equal(harness.ui.calls.progress.length, 0);
+    assert.equal(harness.ui.calls.infos.length, 0);
+    assert.equal(harness.ui.calls.warnings.length, 0);
+    assert.equal(harness.ui.calls.errors.length, 0);
+    assert.equal(harness.refreshes.length, 0);
+  }
+
+  let failed;
+  failed = createHarness({
+    [navSyncMethods.list]: () => {
+      switchWorkspace(failed, OTHER_WORKSPACE);
+      throw Object.assign(new Error("stale git failure"), { data: { code: "INVALID_GIT" } });
+    },
+  });
+  await failed.controller.importBranch();
+  assert.equal(failed.requests.length, 1);
+  assert.equal(failed.ui.calls.quickPicks.length, 0);
+  assert.equal(failed.ui.calls.infos.length, 0);
+  assert.equal(failed.ui.calls.errors.length, 0);
+  assert.equal(failed.refreshes.length, 0);
+});
+
+test("folder change during picker or modal confirmation never sends run", async () => {
+  const dbModified = makeItem("Page", 18, {
+    warning: "DB_MODIFIED",
+    dbModified: true,
+  });
+  let picked;
+  picked = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [dbModified] },
+      [navSyncMethods.run]: runResult("importBranch", 1),
+    },
+    {
+      ui: {
+        pick: (items) => {
+          switchWorkspace(picked, OTHER_WORKSPACE);
+          return items;
+        },
+        warning: () => "Overwrite",
+      },
+    },
+  );
+  await picked.controller.importBranch();
+  assert.equal(picked.requests.length, 1);
+  assert.equal(picked.requests[0].method, navSyncMethods.list);
+  assert.deepEqual(picked.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "importBranch",
+  });
+  assert.equal(picked.ui.calls.quickPicks.length, 1);
+  assert.equal(picked.ui.calls.warnings.length, 0);
+  assert.equal(picked.ui.calls.progress.length, 0);
+  assert.equal(picked.ui.calls.infos.length, 0);
+  assert.equal(picked.ui.calls.errors.length, 0);
+  assert.equal(picked.refreshes.length, 0);
+
+  let confirmed;
+  confirmed = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "importBranch", items: [dbModified] },
+      [navSyncMethods.run]: runResult("importBranch", 1),
+    },
+    {
+      ui: {
+        pick: (items) => items,
+        warning: () => {
+          switchWorkspace(confirmed, OTHER_WORKSPACE);
+          switchWorkspace(confirmed, WORKSPACE);
+          return "Overwrite";
+        },
+      },
+    },
+  );
+  await confirmed.controller.importBranch();
+  assert.equal(confirmed.requests.length, 1);
+  assert.equal(confirmed.requests[0].method, navSyncMethods.list);
+  assert.deepEqual(confirmed.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "importBranch",
+  });
+  assert.equal(confirmed.ui.calls.quickPicks.length, 1);
+  assert.equal(confirmed.ui.calls.warnings.length, 1);
+  assert.equal(
+    confirmed.ui.calls.warnings[0].message,
+    "1 selected object(s) are Modified in NAV DB. Overwrite?",
+  );
+  assert.equal(confirmed.ui.calls.progress.length, 0);
+  assert.equal(confirmed.ui.calls.infos.length, 0);
+  assert.equal(confirmed.ui.calls.errors.length, 0);
+  assert.equal(confirmed.refreshes.length, 0);
+});
+
+test("folder change during exportById input sends no run and shows no stale error", async () => {
+  let harness;
+  harness = createHarness(
+    { [navSyncMethods.run]: runResult("exportById", 1) },
+    {
+      ui: {
+        input: () => {
+          switchWorkspace(harness, OTHER_WORKSPACE);
+          return "Table 1";
+        },
+      },
+    },
+  );
+  await harness.controller.exportById();
+  assert.equal(harness.requests.length, 0);
+  assert.equal(harness.ui.calls.inputs.length, 1);
+  assert.equal(harness.ui.calls.progress.length, 0);
+  assert.equal(harness.ui.calls.infos.length, 0);
+  assert.equal(harness.ui.calls.warnings.length, 0);
+  assert.equal(harness.ui.calls.errors.length, 0);
+  assert.equal(harness.refreshes.length, 0);
+});
+
+test("folder change before withProgress callback aborts run and check requests", async () => {
+  const table = makeItem("Table", 1);
+  let runHarness;
+  runHarness = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "exportModified", items: [table] },
+      [navSyncMethods.run]: runResult("exportModified", 1),
+    },
+    {
+      ui: {
+        pick: (items) => items,
+        withProgress: async (title, task) => {
+          assert.equal(title, "Export Modified Objects...");
+          switchWorkspace(runHarness, OTHER_WORKSPACE);
+          return task();
+        },
+      },
+    },
+  );
+  await runHarness.controller.exportModified();
+  assert.equal(runHarness.requests.length, 1);
+  assert.equal(runHarness.requests[0].method, navSyncMethods.list);
+  assert.deepEqual(runHarness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportModified",
+  });
+  assert.deepEqual(runHarness.ui.calls.progress, ["Export Modified Objects..."]);
+  assert.equal(runHarness.ui.calls.infos.length, 0);
+  assert.equal(runHarness.ui.calls.warnings.length, 0);
+  assert.equal(runHarness.ui.calls.errors.length, 0);
+  assert.equal(runHarness.refreshes.length, 0);
+
+  let checkHarness;
+  checkHarness = createHarness(
+    {
+      [navSyncMethods.check]: {
+        checked: 1,
+        diagnostics: 1,
+        errors: 0,
+        message: "Must not run.",
+      },
+    },
+    {
+      ui: {
+        withProgress: async (title, task) => {
+          assert.equal(title, "Проверка изменений…");
+          switchWorkspace(checkHarness, OTHER_WORKSPACE);
+          return task();
+        },
+      },
+    },
+  );
+  await checkHarness.controller.checkChanges();
+  assert.equal(checkHarness.requests.length, 0);
+  assert.deepEqual(checkHarness.ui.calls.progress, ["Проверка изменений…"]);
+  assert.deepEqual(checkHarness.ui.calls.executed, []);
+  assert.equal(checkHarness.ui.calls.infos.length, 0);
+  assert.equal(checkHarness.ui.calls.warnings.length, 0);
+  assert.equal(checkHarness.ui.calls.errors.length, 0);
+});
+
+test("a run result is still reported after a folder change once the request was sent", async () => {
+  const table = makeItem("Table", 1);
+  let harness;
+  harness = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "exportModified", items: [table] },
+      [navSyncMethods.run]: () => {
+        switchWorkspace(harness, OTHER_WORKSPACE);
+        return runResult("exportModified", 1);
+      },
+    },
+    { ui: { pick: (items) => items } },
+  );
+  await harness.controller.exportModified();
+  assert.equal(harness.requests.length, 2);
+  assert.equal(harness.requests[1].method, navSyncMethods.run);
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportModified",
+    keys: [{ type: "Table", id: 1 }],
+  });
+  assert.equal(harness.ui.calls.infos.length, 1);
+  assert.match(harness.ui.calls.infos[0].message, /Exported 1\/1 objects/);
+  assert.equal(harness.ui.calls.errors.length, 0);
+  assert.equal(harness.refreshes.length, 1);
+});
+
+test("selectBase ignores stale refs, errors or choices after folder changes", async () => {
+  const refs = {
+    configuredRef: "refs/heads/main",
+    autoRef: "main",
+    branches: [
+      { ref: "refs/heads/main", name: "main", remote: false },
+      { ref: "refs/heads/develop", name: "develop", remote: false },
+    ],
+  };
+  let refsHarness;
+  refsHarness = createHarness(
+    {
+      [navSyncMethods.baseRefs]: () => {
+        switchWorkspace(refsHarness, OTHER_WORKSPACE);
+        return refs;
+      },
+    },
+    { ui: { pick: (items) => items.find(item => item.label === "develop") } },
+  );
+  await refsHarness.controller.selectBase();
+  assert.equal(refsHarness.requests.length, 1);
+  assert.equal(refsHarness.requests[0].method, navSyncMethods.baseRefs);
+  assert.deepEqual(refsHarness.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.equal(refsHarness.ui.calls.quickPicks.length, 0);
+  assert.deepEqual(refsHarness.baseStore.get(WORKSPACE), { kind: "project" });
+  assert.deepEqual(refsHarness.baseStore.get(OTHER_WORKSPACE), { kind: "project" });
+  assert.equal(refsHarness.refreshes.length, 0);
+  assert.equal(refsHarness.ui.calls.errors.length, 0);
+
+  let pickHarness;
+  pickHarness = createHarness(
+    { [navSyncMethods.baseRefs]: refs },
+    {
+      ui: {
+        pick: (items) => {
+          switchWorkspace(pickHarness, OTHER_WORKSPACE);
+          switchWorkspace(pickHarness, WORKSPACE);
+          return items.find(item => item.label === "develop");
+        },
+      },
+    },
+  );
+  await pickHarness.controller.selectBase();
+  assert.equal(pickHarness.requests.length, 1);
+  assert.equal(pickHarness.requests[0].method, navSyncMethods.baseRefs);
+  assert.deepEqual(pickHarness.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.equal(pickHarness.ui.calls.quickPicks.length, 1);
+  assert.deepEqual(pickHarness.baseStore.get(WORKSPACE), { kind: "project" });
+  assert.deepEqual(pickHarness.baseStore.get(OTHER_WORKSPACE), { kind: "project" });
+  assert.equal(pickHarness.refreshes.length, 0);
+  assert.equal(pickHarness.ui.calls.errors.length, 0);
+
+  let failed;
+  failed = createHarness({
+    [navSyncMethods.baseRefs]: () => {
+      switchWorkspace(failed, OTHER_WORKSPACE);
+      throw Object.assign(new Error("stale git failure"), { data: { code: "INVALID_GIT" } });
+    },
+  });
+  await failed.controller.selectBase();
+  assert.equal(failed.requests.length, 1);
+  assert.equal(failed.ui.calls.quickPicks.length, 0);
+  assert.equal(failed.ui.calls.errors.length, 0);
+  assert.equal(failed.refreshes.length, 0);
+});
+
+test("showDiff suppresses stale diffs after folder changes and preserves explicit workspaceUri", async () => {
+  const item = makeItem("Codeunit", 50000);
+  let stale;
+  stale = createHarness({
+    [navSyncMethods.diff]: () => {
+      switchWorkspace(stale, OTHER_WORKSPACE);
+      return { key: item.key, path: "src/codeunit50000.txt", file: "FILE", db: "DB", base: "BASE" };
+    },
+  });
+  assert.equal(await stale.controller.showDiff(item), false);
+  assert.equal(stale.requests.length, 1);
+  assert.equal(stale.requests[0].method, navSyncMethods.diff);
+  assert.deepEqual(stale.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    key: item.key,
+  });
+  assert.equal(stale.ui.calls.contents.size, 0);
+  assert.equal(stale.ui.calls.executed.length, 0);
+  assert.equal(stale.ui.calls.infos.length, 0);
+  assert.equal(stale.ui.calls.errors.length, 0);
+
+  let roundTrip;
+  roundTrip = createHarness({
+    [navSyncMethods.diff]: () => {
+      switchWorkspace(roundTrip, OTHER_WORKSPACE);
+      switchWorkspace(roundTrip, WORKSPACE);
+      return { key: item.key, path: "", file: "", db: "DB", base: "" };
+    },
+  });
+  assert.equal(await roundTrip.controller.showDiff(item), false);
+  assert.equal(roundTrip.requests.length, 1);
+  assert.equal(roundTrip.ui.calls.contents.size, 0);
+  assert.equal(roundTrip.ui.calls.executed.length, 0);
+  assert.equal(roundTrip.ui.calls.errors.length, 0);
+
+  const explicitWorkspace = "file:///D:/project";
+  const explicitBaseStore = createMemoryBaseStore({
+    [explicitWorkspace]: JSON.stringify({ kind: "ref", ref: "refs/heads/develop" }),
+  });
+  const explicit = createHarness(
+    {
+      [navSyncMethods.diff]: {
+        key: item.key,
+        path: "",
+        file: "",
+        db: "EXPLICIT DB",
+        base: "",
+      },
+    },
+    { workspaceUri: OTHER_WORKSPACE, baseStore: explicitBaseStore },
+  );
+  assert.equal(
+    await explicit.controller.showDiff({ ...item, workspaceUri: explicitWorkspace }),
+    true,
+  );
+  assert.equal(explicit.requests.length, 1);
+  assert.equal(explicit.requests[0].method, navSyncMethods.diff);
+  assert.deepEqual(explicit.requests[0].params, {
+    workspaceUri: explicitWorkspace,
+    baseRef: "refs/heads/develop",
+    key: item.key,
+  });
+  assert.equal(explicit.ui.calls.executed.length, 1);
+  assert.equal(explicit.ui.calls.executed[0].command, "vscode.open");
+  const opened = explicit.ui.calls.executed[0].args[0];
+  assert.equal(opened.query, `src=${encodeURIComponent(explicitWorkspace)}&navSync=1`);
+  assert.equal(explicit.ui.calls.contents.get(opened.toString()), "EXPLICIT DB");
+  assert.equal(explicit.ui.calls.errors.length, 0);
+});
+
+test("checkChanges suppresses stale Problems and messages after folder changes", async () => {
+  let stale;
+  stale = createHarness({
+    [navSyncMethods.check]: () => {
+      switchWorkspace(stale, OTHER_WORKSPACE);
+      return {
+        checked: 2,
+        diagnostics: 3,
+        errors: 0,
+        message: "Checked 2 objects: 3 diagnostics.",
+      };
+    },
+  });
+  await stale.controller.checkChanges();
+  assert.equal(stale.requests.length, 1);
+  assert.equal(stale.requests[0].method, navSyncMethods.check);
+  assert.deepEqual(stale.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.deepEqual(stale.ui.calls.progress, ["Проверка изменений…"]);
+  assert.deepEqual(stale.ui.calls.executed, []);
+  assert.equal(stale.ui.calls.infos.length, 0);
+  assert.equal(stale.ui.calls.warnings.length, 0);
+  assert.equal(stale.ui.calls.errors.length, 0);
+
+  let failed;
+  failed = createHarness({
+    [navSyncMethods.check]: () => {
+      switchWorkspace(failed, OTHER_WORKSPACE);
+      throw Object.assign(new Error("stale failure"), { data: { code: "INVALID_GIT" } });
+    },
+  });
+  await failed.controller.checkChanges();
+  assert.equal(failed.requests.length, 1);
+  assert.deepEqual(failed.ui.calls.executed, []);
+  assert.equal(failed.ui.calls.infos.length, 0);
+  assert.equal(failed.ui.calls.warnings.length, 0);
+  assert.equal(failed.ui.calls.errors.length, 0);
+});
+
+test("controller remains compatible without optional getWorkspaceGeneration", async () => {
+  const table = makeItem("Table", 1);
+  const harness = createHarness(
+    {
+      [navSyncMethods.list]: { status: STATUS, mode: "exportModified", items: [table] },
+      [navSyncMethods.run]: runResult("exportModified", 1),
+    },
+    { ui: { pick: (items) => items } },
+  );
+  delete harness.deps.getWorkspaceGeneration;
+  await harness.controller.exportModified();
+  assert.equal(harness.requests.length, 2);
+  assert.equal(harness.requests[1].method, navSyncMethods.run);
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    mode: "exportModified",
+    keys: [{ type: "Table", id: 1 }],
+  });
+  assert.equal(harness.ui.calls.infos.length, 1);
+  assert.match(harness.ui.calls.infos[0].message, /Exported 1\/1 objects/);
+  assert.equal(harness.refreshes.length, 1);
 });
 
 test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires them", () => {
