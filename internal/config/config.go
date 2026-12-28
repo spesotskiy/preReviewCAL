@@ -152,7 +152,7 @@ const (
 	RuleIsHandledReset = "CAL073"
 	RuleEmptyAction    = "CAL074"
 
-	// Pre-compiler read-only rules (docs/PRECOMPILER_PLAN.md).
+	// Read-only pre-compiler rules.
 	RuleEventContract   = "CAL072"
 	RuleUnresolvedIdent = "CAL080"
 	RuleCallSignature   = "CAL081"

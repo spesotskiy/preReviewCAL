@@ -11,12 +11,8 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-// This file provides permanent, reproducible baseline benchmarks for the
-// full rule pipeline (Wave 0 / A2 part 1 in
-// docs/ARCHITECTURE_ACTION_PLAN.md). They complement the scale benchmarks in
-// scale_bench_test.go (which must not be duplicated here) so later waves —
-// the declarative pass table, the shared unitBodyCache, the unified LSP
-// cache — can be measured against a fixed baseline:
+// These benchmarks complement scale_bench_test.go with a fixed baseline for
+// the full rule pipeline. See docs/ARCHITECTURE.md for reproduction commands.
 //
 //	BenchmarkPipelineCodeunit400Fix
 //	BenchmarkPipelineCodeunit400Analyze
@@ -24,12 +20,8 @@ import (
 //	BenchmarkPipelineWithoutFormatAndParens (All / NoFormat / NoFormatAndParens
 //	  for both ModeFix and ModeAnalyze)
 //
-// Scope note: TestPipelineBenchFixturesDeterministic asserts cold-analysis
-// behaviour for the Page fixture (CAL074 on an empty OnAction). It
-// deliberately does not assert incremental-vs-cold parity for Page
-// OnAction edits: that parity is the subject of the separate Wave 0
-// CAL074 fix (T1), and asserting it here would couple this bench file to
-// that known bug.
+// The Page fixture checks cold analysis. Incremental parity for OnAction
+// edits is covered in cal074_incremental_test.go.
 
 const pipelineBenchCodeunitProcs = 400
 
@@ -71,7 +63,7 @@ func buildPipelineBenchPage(numActions int) []byte {
 // rules (CAL030-CAL034) and, when disableParens is set, the parens rules
 // (CAL020/CAL021) disabled. This reproduces the All / NoFormat /
 // NoFormatAndParens split used to attribute pipeline cost to formatting and
-// to the parens passes (see docs/ARCHITECTURE_REVIEW.md).
+// to the parens passes.
 func pipelineBenchConfig(disableFormat, disableParens bool) *config.Config {
 	cfg := config.Default()
 	if disableFormat {
