@@ -93,7 +93,7 @@ func TestLSPGitLabMRPreviewAndCreate(t *testing.T) {
 	runGit("commit", "-m", "add helper")
 
 	t.Setenv("JIRA_TOKEN", "jira-tok")
-	t.Setenv("PREREVIEWCAL_GITLAB_TOKEN", "gl-tok")
+	t.Setenv("GITLAB_TOKEN", "gl-tok")
 
 	srv := NewServer(nil, nil)
 	srv.workspaceRoot = repo

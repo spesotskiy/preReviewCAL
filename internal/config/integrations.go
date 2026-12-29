@@ -10,7 +10,7 @@ import (
 
 // GitLabConfig configures connection settings for GitLab MR operations.
 // Tokens are never stored in JSON configs; they come from environment variables
-// (PREREVIEWCAL_GITLAB_TOKEN / GITLAB_TOKEN) or CLI flags.
+// (GITLAB_TOKEN) or CLI flags.
 type GitLabConfig struct {
 	// BaseURL is the GitLab server URL (for example "https://gitlab.corp.local").
 	// Empty lets MR commands infer the server from git remote origin or CI vars.

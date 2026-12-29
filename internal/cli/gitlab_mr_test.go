@@ -100,7 +100,7 @@ func TestGitLabMRCLIDryRunAndCreate(t *testing.T) {
 	runGit("commit", "-m", "add codeunit")
 
 	t.Setenv("JIRA_TOKEN", "test-jira-token")
-	t.Setenv("PREREVIEWCAL_GITLAB_TOKEN", "test-gl-token")
+	t.Setenv("GITLAB_TOKEN", "test-gl-token")
 
 	// 1. Dry-run preview
 	var stdout, stderr bytes.Buffer

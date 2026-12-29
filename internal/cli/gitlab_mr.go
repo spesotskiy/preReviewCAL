@@ -39,7 +39,7 @@ func runGitLabMR(args []string, stdout, stderr io.Writer) int {
 
 	gitlabURL := fs.String("gitlab-url", "", "GitLab server URL (overrides gitlab.baseUrl and git remote origin)")
 	projectID := fs.String("project-id", "", "GitLab project ID or URL path (overrides gitlab.projectId and git remote origin)")
-	token := fs.String("token", "", "GitLab Personal/Project Access Token with 'api' scope (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
+	token := fs.String("token", "", "GitLab Personal/Project Access Token with 'api' scope (default: $GITLAB_TOKEN)")
 	insecure := fs.Bool("insecure", false, "skip TLS verification for GitLab and Jira requests")
 
 	jiraURL := fs.String("jira-url", "", "Jira Server/DC base URL (overrides $JIRA_URL and jira.baseUrl)")
@@ -205,7 +205,7 @@ func printGitLabMRUsage(w io.Writer) {
 	fmt.Fprintln(w, "GitLab & Jira Connection Flags:")
 	fmt.Fprintln(w, "  --gitlab-url <url>       GitLab URL (default: $PREREVIEWCAL_GITLAB_URL, gitlab.baseUrl, or git remote origin)")
 	fmt.Fprintln(w, "  --project-id <id|path>   GitLab project ID or path (default: $CI_PROJECT_ID, gitlab.projectId, or origin)")
-	fmt.Fprintln(w, "  --token <token>          GitLab API token (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
+	fmt.Fprintln(w, "  --token <token>          GitLab API token (default: $GITLAB_TOKEN)")
 	fmt.Fprintln(w, "  --jira-url <url>         Jira Server/DC URL (default: $JIRA_URL or jira.baseUrl)")
 	fmt.Fprintln(w, "  --jira-token <token>     Jira Bearer token (default: $JIRA_TOKEN)")
 	fmt.Fprintln(w, "  --no-jira                Skip Jira lookup and fall back to branch name")
