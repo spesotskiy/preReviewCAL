@@ -4,6 +4,7 @@ const {
   createNavSyncViewProvider,
   formatNavSyncHeader,
   formatNavSyncItemTooltip,
+  formatNavSyncWorkspaceTooltip,
   navSyncGroups,
 } = require("../out/navSyncView.js");
 
@@ -57,6 +58,7 @@ function createView(response, options = {}) {
     },
     getWorkspaceUri: () =>
       options.workspaceUri === undefined ? WORKSPACE : options.workspaceUri,
+    getWorkspaceInfo: options.getWorkspaceInfo,
     getBaseParams: options.getBaseParams ?? (() => ({ baseRef: "refs/heads/develop" })),
     onError: (error) => errors.push(error),
   });
@@ -322,4 +324,256 @@ test("caches summary until refresh and emits tree data changes", async () => {
   provider.dispose();
   assert.equal((await provider.getChildren())[1].description, "1");
   assert.equal(calls.length, 3);
+});
+
+const DEV_URI = "file:///C:/work/DEV";
+const TEST_DB = "Demo Database NAV (10-0) test";
+const TEST_FOLDER = { name: "TEST", path: "C:/work/TEST", multiRoot: true };
+const DEV_FOLDER = { name: "DEV", path: "C:/work/DEV", multiRoot: true };
+const SELECT_WORKSPACE = "prereviewcal.navSync.selectWorkspace";
+const SELECT_BASE = "prereviewcal.navSync.selectBase";
+
+test("formatNavSyncWorkspaceTooltip lists only the details that are known", () => {
+  assert.equal(
+    formatNavSyncWorkspaceTooltip({ name: "DEV", multiRoot: true }),
+    "Folder: DEV\nClick to switch workspace folder / NAV database",
+  );
+  assert.equal(
+    formatNavSyncWorkspaceTooltip({ name: "DEV", path: "C:/work/DEV", multiRoot: true }, status()),
+    [
+      "Folder: DEV", "Path: C:/work/DEV", "Server: NAV2017", "Database: CRONUS",
+      "Click to switch workspace folder / NAV database",
+    ].join("\n"),
+  );
+});
+
+test("multi-root renders a clickable folder row and a separate branch row", async () => {
+  const data = summary({
+    status: { branch: "TEST", baseRef: "refs/heads/main", database: TEST_DB },
+    branchChanges: [makeItem("Codeunit", 50000)],
+  });
+  const { provider, calls } = createView(data, { getWorkspaceInfo: () => TEST_FOLDER });
+  const root = await provider.getChildren();
+
+  assert.equal(calls.length, 1);
+  assert.equal(root.length, 5);
+  assert.deepEqual(root.map(node => node.kind), ["workspace", "header", "group", "group", "group"]);
+  assert.deepEqual(root.slice(2).map(node => node.label), [
+    "Branch Changes",
+    "Modified in NAV",
+    "Uncompiled",
+  ]);
+  assert.deepEqual(root.slice(2).map(node => node.description), ["1", "0", "0"]);
+
+  const [folderRow, branchRow] = root;
+  assert.equal(folderRow.id, "workspace");
+  assert.equal(folderRow.workspaceUri, WORKSPACE);
+  assert.equal(folderRow.label, "Folder: TEST");
+  assert.equal(folderRow.description, `DB: ${TEST_DB}`);
+  assert.equal(folderRow.contextValue, "navSyncWorkspace");
+  assert.equal(folderRow.icon, "folder-opened");
+  assert.deepEqual(folderRow.command, {
+    command: SELECT_WORKSPACE, title: "Select Workspace Folder", arguments: [],
+  });
+  assert.equal(folderRow.tooltip, [
+    "Folder: TEST", "Path: C:/work/TEST", "Server: NAV2017", `Database: ${TEST_DB}`,
+    "Click to switch workspace folder / NAV database",
+  ].join("\n"));
+  assert.deepEqual(await provider.getChildren(folderRow), []);
+
+  const folderItem = provider.getTreeItem(folderRow);
+  assert.equal(folderItem.label, "Folder: TEST");
+  assert.equal(folderItem.description, `DB: ${TEST_DB}`);
+  assert.equal(folderItem.icon, "folder-opened");
+  assert.equal(folderItem.collapsibleState, 0);
+  assert.equal(folderItem.command.command, SELECT_WORKSPACE);
+
+  assert.equal(branchRow.kind, "header");
+  assert.equal(branchRow.id, "header");
+  assert.equal(branchRow.label, "Branch: TEST → Base: main");
+  assert.equal(branchRow.description, undefined);
+  assert.equal(branchRow.contextValue, "navSyncHeader");
+  assert.equal(branchRow.icon, "git-branch");
+  assert.equal(branchRow.command.command, SELECT_BASE);
+  assert.equal(branchRow.tooltip, [
+    "Workspace: C:/work", "Server: NAV2017", `Database: ${TEST_DB}`, "Branch: TEST",
+    "Base: refs/heads/main", "Base tip: abc123", "HEAD: def456",
+  ].join("\n"));
+
+  const branchItem = provider.getTreeItem(branchRow);
+  assert.equal(branchItem.label, "Branch: TEST → Base: main");
+  assert.equal(branchItem.description, undefined);
+  assert.equal(branchItem.icon, "git-branch");
+  assert.equal(branchItem.collapsibleState, 0);
+  assert.equal(branchItem.command.command, SELECT_BASE);
+});
+
+test("multi-root folder row says Switch folder when no database is known", async () => {
+  const { provider } = createView(summary({ status: { database: undefined } }), {
+    getWorkspaceInfo: () => TEST_FOLDER,
+  });
+  const root = await provider.getChildren();
+
+  assert.equal(root.length, 5);
+  assert.equal(root[0].kind, "workspace");
+  assert.equal(root[0].description, "Switch folder");
+  assert.equal(root[1].kind, "header");
+  assert.equal(root[1].description, undefined);
+  assert.equal(root[1].label, "Branch: feature/x → Base: origin/main");
+});
+
+test("multi-root error states keep the clickable folder row first", async () => {
+  const cases = [
+    {
+      code: "BASE_REF_UNAVAILABLE", errorCode: "BASE_REF_UNAVAILABLE",
+      headerLabel: "Base branch unavailable", headerDescription: "Click to select a base branch",
+      headerCommand: SELECT_BASE,
+      infoId: "info:error:BASE_REF_UNAVAILABLE", infoLabel: "Select a base branch to continue",
+      infoCommand: SELECT_BASE,
+    },
+    {
+      code: "INVALID_CONFIG", errorCode: "INVALID_CONFIG",
+      headerLabel: "NAV Sync", headerDescription: "unavailable", headerCommand: undefined,
+      infoId: "info:error:INVALID_CONFIG", infoLabel: "NAV database is not configured",
+      infoCommand: undefined,
+    },
+    {
+      code: "DB_UNAVAILABLE", errorCode: "DB_UNAVAILABLE",
+      headerLabel: "NAV Sync", headerDescription: "unavailable", headerCommand: undefined,
+      infoId: "info:error:DB_UNAVAILABLE", infoLabel: "NAV database is unavailable",
+      infoCommand: undefined,
+    },
+    {
+      code: undefined, errorCode: undefined,
+      headerLabel: "NAV Sync", headerDescription: "unavailable", headerCommand: undefined,
+      infoId: "info:error:unknown", infoLabel: "NAV Sync unavailable",
+      infoCommand: undefined,
+    },
+  ];
+  for (const tc of cases) {
+    const error = tc.code === undefined
+      ? new Error("unexpected boom")
+      : Object.assign(new Error(`${tc.code} detail`), { data: { code: tc.code } });
+    const { provider, errors } = createView(error, { getWorkspaceInfo: () => TEST_FOLDER });
+    const root = await provider.getChildren();
+
+    assert.equal(errors.length, 1, String(tc.code));
+    assert.equal(root.length, 3, String(tc.code));
+    const [folderRow, header, info] = root;
+    assert.equal(folderRow.kind, "workspace", String(tc.code));
+    assert.equal(folderRow.label, "Folder: TEST", String(tc.code));
+    assert.equal(folderRow.description, "Click to switch folder", String(tc.code));
+    assert.equal(folderRow.command.command, SELECT_WORKSPACE, String(tc.code));
+    assert.equal(folderRow.status, undefined, String(tc.code));
+
+    assert.equal(header.kind, "header", String(tc.code));
+    assert.equal(header.id, "header", String(tc.code));
+    assert.equal(header.errorCode, tc.errorCode, String(tc.code));
+    assert.equal(header.label, tc.headerLabel, String(tc.code));
+    assert.equal(header.description, tc.headerDescription, String(tc.code));
+    assert.equal(header.command?.command, tc.headerCommand, String(tc.code));
+
+    assert.equal(info.kind, "info", String(tc.code));
+    assert.equal(info.id, tc.infoId, String(tc.code));
+    assert.equal(info.errorCode, tc.errorCode, String(tc.code));
+    assert.equal(info.label, tc.infoLabel, String(tc.code));
+    assert.equal(info.command?.command, tc.infoCommand, String(tc.code));
+  }
+});
+
+test("multi-root folder switch from TEST to DEV updates the folder and branch rows", async () => {
+  let folder = TEST_FOLDER;
+  const options = {
+    workspaceUri: WORKSPACE,
+    getWorkspaceInfo: () => folder,
+    getBaseParams: uri => ({ baseRef: uri === DEV_URI ? "refs/heads/release" : "refs/heads/main" }),
+  };
+  const { provider, calls } = createView((method, params) => summary({
+    status: params.workspaceUri === DEV_URI
+      ? { branch: "DEV", baseRef: params.baseRef, database: "Demo Database NAV (10-0)" }
+      : { branch: "TEST", baseRef: params.baseRef, database: TEST_DB },
+  }), options);
+
+  const testRoot = await provider.getChildren();
+  assert.equal(testRoot[0].label, "Folder: TEST");
+  assert.equal(testRoot[0].description, `DB: ${TEST_DB}`);
+  assert.equal(testRoot[1].label, "Branch: TEST → Base: main");
+
+  folder = DEV_FOLDER;
+  options.workspaceUri = DEV_URI;
+  provider.refresh();
+  const devRoot = await provider.getChildren();
+
+  assert.equal(devRoot.length, 5);
+  assert.equal(devRoot[0].kind, "workspace");
+  assert.equal(devRoot[0].workspaceUri, DEV_URI);
+  assert.equal(devRoot[0].label, "Folder: DEV");
+  assert.equal(devRoot[0].description, "DB: Demo Database NAV (10-0)");
+  assert.equal(devRoot[0].tooltip, [
+    "Folder: DEV", "Path: C:/work/DEV", "Server: NAV2017", "Database: Demo Database NAV (10-0)",
+    "Click to switch workspace folder / NAV database",
+  ].join("\n"));
+  assert.equal(devRoot[1].kind, "header");
+  assert.equal(devRoot[1].label, "Branch: DEV → Base: release");
+  assert.equal(devRoot[1].description, undefined);
+  assert.equal(devRoot[1].command.command, SELECT_BASE);
+  assert.deepEqual(calls.map(c => c.params), [
+    { workspaceUri: WORKSPACE, baseRef: "refs/heads/main" },
+    { workspaceUri: DEV_URI, baseRef: "refs/heads/release" },
+  ]);
+});
+
+test("refresh adds the folder row when the workspace becomes multi-root", async () => {
+  let multiRoot = false;
+  const { provider } = createView(summary(), {
+    getWorkspaceInfo: () => ({ name: "TEST", path: "C:/work/TEST", multiRoot }),
+  });
+
+  const single = await provider.getChildren();
+  assert.deepEqual(single.map(node => node.kind), ["header", "group", "group", "group"]);
+
+  multiRoot = true;
+  provider.refresh();
+  const multi = await provider.getChildren();
+  assert.deepEqual(multi.map(node => node.kind), ["workspace", "header", "group", "group", "group"]);
+  assert.equal(multi[0].label, "Folder: TEST");
+  assert.equal(multi[1].description, undefined);
+  provider.dispose();
+});
+
+test("single-root and folder-less states keep the original header without a folder row", async () => {
+  const singleFolder = createView(summary(), {
+    getWorkspaceInfo: () => ({ name: "DEV", path: "C:/work", multiRoot: false }),
+  });
+  const singleRoot = await singleFolder.provider.getChildren();
+  assert.deepEqual(singleRoot.map(node => node.kind), ["header", "group", "group", "group"]);
+  assert.equal(singleRoot[0].id, "header");
+  assert.equal(singleRoot[0].label, "Branch: feature/x → Base: origin/main");
+  assert.equal(singleRoot[0].description, "DB: CRONUS");
+  assert.equal(singleRoot[0].icon, "git-branch");
+  assert.equal(singleRoot[0].command.command, SELECT_BASE);
+  assert.equal(singleFolder.provider.getTreeItem(singleRoot[0]).icon, "git-branch");
+
+  const omitted = createView(summary());
+  const omittedRoot = await omitted.provider.getChildren();
+  assert.deepEqual(omittedRoot.map(node => node.kind), ["header", "group", "group", "group"]);
+  assert.equal(omittedRoot[0].description, "DB: CRONUS");
+  assert.equal(omittedRoot[0].command.command, SELECT_BASE);
+
+  const singleError = createView(new Error("unexpected boom"), {
+    getWorkspaceInfo: () => ({ name: "DEV", path: "C:/work", multiRoot: false }),
+  });
+  const singleErrorRoot = await singleError.provider.getChildren();
+  assert.deepEqual(singleErrorRoot.map(node => node.kind), ["header", "info"]);
+  assert.equal(singleErrorRoot[0].description, "unavailable");
+
+  const missingWorkspace = createView(summary(), {
+    workspaceUri: null,
+    getWorkspaceInfo: () => TEST_FOLDER,
+  });
+  const missingRoot = await missingWorkspace.provider.getChildren();
+  assert.equal(missingWorkspace.calls.length, 0);
+  assert.deepEqual(missingRoot.map(node => node.kind), ["header", "info"]);
+  assert.equal(missingRoot[0].description, "No workspace folder");
+  assert.equal(missingRoot.some(node => node.kind === "workspace"), false);
 });

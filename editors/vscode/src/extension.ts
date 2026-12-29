@@ -256,6 +256,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const navSyncViewProvider = createNavSyncViewProvider({
     sendRequest: sendNavSyncRequest,
     getWorkspaceUri,
+    getWorkspaceInfo: () => {
+      const folder = navWorkspace.current();
+      if (!folder) return undefined;
+      return { name: folder.name, path: folder.path, multiRoot: navFolders().length > 1 };
+    },
     getBaseParams: (workspaceUri) => baseSelectionToParams(baseStore.get(workspaceUri)),
   });
   navSyncView = navSyncViewProvider;
@@ -315,6 +320,9 @@ export function activate(context: vscode.ExtensionContext): void {
       treeItem.contextValue = item.contextValue;
       if (item.command) {
         treeItem.command = item.command as vscode.Command;
+      }
+      if (item.icon) {
+        treeItem.iconPath = new vscode.ThemeIcon(item.icon);
       }
       return treeItem;
     },
@@ -417,6 +425,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       navWorkspace.sync();
       updateNavTitle();
+      // sync() does not fire onChange when the current folder stays the same, but the folder count may change.
+      navSyncViewProvider.refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(configSection)) {
