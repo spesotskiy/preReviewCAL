@@ -281,19 +281,43 @@ func loadWorktreeIndex(ctx context.Context, root string, naming config.FileNamin
 	idx := make(map[finsql.ObjectKey]fileEntry, len(paths))
 	for _, rel := range paths {
 		base := pathpkg.Base(filepath.ToSlash(rel))
-		typ, id, name, ok := naming.ParseFilename(base)
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if typ, id, name, ok := naming.ParseFilename(base); ok {
+			k, ok := CanonicalKey(finsql.ObjectKey{Type: typ, ID: id})
+			if !ok {
+				continue
+			}
+			if requireExists {
+				info, statErr := os.Stat(full)
+				if statErr != nil || !info.Mode().IsRegular() {
+					continue
+				}
+			}
+			if _, exists := idx[k]; !exists {
+				idx[k] = fileEntry{path: rel, name: name}
+			}
+			continue
+		}
+		// The filename does not match fileNaming, but the object header may
+		// still identify the file. Never read links or non-regular files.
+		if !safePath(root, rel) {
+			continue
+		}
+		info, statErr := os.Stat(full)
+		if statErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			continue
+		}
+		typ, id, name, ok := objectfile.ParseHeader(data)
 		if !ok {
 			continue
 		}
 		k, ok := CanonicalKey(finsql.ObjectKey{Type: typ, ID: id})
 		if !ok {
 			continue
-		}
-		if requireExists {
-			info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
-			if statErr != nil || !info.Mode().IsRegular() {
-				continue
-			}
 		}
 		if _, exists := idx[k]; !exists {
 			idx[k] = fileEntry{path: rel, name: name}

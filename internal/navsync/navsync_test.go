@@ -1232,6 +1232,281 @@ func TestPartialCompileFailureWithDiagnostics(t *testing.T) {
 	}
 }
 
+func TestBranchRenameExistingFileWins(t *testing.T) {
+	cases := []struct {
+		name    string
+		typ     string
+		id      int
+		oldName string
+		newName string
+		oldDir  string
+		newDir  string
+	}{
+		{
+			name:    "moved_between_dirs",
+			typ:     "Codeunit",
+			id:      50000,
+			oldName: "Old",
+			newName: "New",
+			oldDir:  "A_Old",
+			newDir:  "Z_New",
+		},
+		{
+			name:    "renamed_same_dir",
+			typ:     "Table",
+			id:      50000,
+			oldName: "Alpha",
+			newName: "Beta",
+			oldDir:  ".",
+			newDir:  ".",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepo(t)
+			naming := testConfig().FileNaming
+			oldBase := naming.FormatFilename(tc.typ, tc.id, tc.oldName)
+			newBase := naming.FormatFilename(tc.typ, tc.id, tc.newName)
+			oldRel := filepath.ToSlash(filepath.Join(tc.oldDir, oldBase))
+			newRel := filepath.ToSlash(filepath.Join(tc.newDir, newBase))
+			writeRepoFile(t, repo, oldRel, objectText(tc.typ, tc.id, tc.oldName, "base body"))
+			runGit(t, repo, "add", "-A")
+			runGit(t, repo, "commit", "-m", "add old object")
+			runGit(t, repo, "checkout", "-b", "feature")
+			if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+				t.Fatal(err)
+			}
+			featureText := objectText(tc.typ, tc.id, tc.newName, "feature body")
+			writeRepoFile(t, repo, newRel, featureText)
+			commitAll(t, repo, "rename object")
+
+			svc, db := newService(t, repo, nil, nil)
+			key := finsql.ObjectKey{Type: tc.typ, ID: tc.id}
+			db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+				key: statusOf(key, tc.newName, true, false, false, ""),
+			}
+			ctx := context.Background()
+
+			summary, err := svc.Summary(ctx, Base{})
+			if err != nil {
+				t.Fatalf("Summary: %v", err)
+			}
+			if len(summary.BranchChanges) != 1 {
+				t.Fatalf("branch changes = %+v, want one", summary.BranchChanges)
+			}
+			branchItem := summary.BranchChanges[0]
+			if branchItem.Key != key || branchItem.Path != newRel || branchItem.Name != tc.newName ||
+				!branchItem.Selectable || branchItem.Warning == i18n.NavSyncCodeDeleted || branchItem.Warning != "" {
+				t.Fatalf("branch item = %+v, want path %q selectable without warning", branchItem, newRel)
+			}
+
+			list, err := svc.List(ctx, ListRequest{Mode: ModeImport})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(list.Items) != 1 {
+				t.Fatalf("list items = %+v, want one", list.Items)
+			}
+			item := list.Items[0]
+			if item.Key != key || item.Path != newRel || item.Name != tc.newName ||
+				!item.Selectable || item.Warning != "" || item.Warning == i18n.NavSyncCodeDeleted {
+				t.Fatalf("list item = %+v, want path %q selectable without DELETED", item, newRel)
+			}
+
+			run, err := svc.Run(ctx, RunRequest{Mode: ModeImport, All: true})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if run.Status != "succeeded" || run.Succeeded != 1 || run.Failed != 0 || len(run.Steps) != 1 {
+				t.Fatalf("run result = %+v", run)
+			}
+			if !run.Steps[0].OK || run.Steps[0].Key != key || run.Steps[0].Path != newRel {
+				t.Fatalf("run step = %+v, want OK with path %q", run.Steps[0], newRel)
+			}
+			if len(db.importCalls) != 1 || db.importCalls[0].key != key || db.importCalls[0].text != featureText {
+				t.Fatalf("import calls = %+v, want one import of %q", db.importCalls, newRel)
+			}
+		})
+	}
+}
+
+func TestDiffObjectRenamedFallsBackToBaseIndex(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	oldRel := "A_Old/" + naming.FormatFilename("Codeunit", 50100, "Old")
+	newRel := "Z_New/" + naming.FormatFilename("Codeunit", 50100, "New")
+	baseText := objectText("Codeunit", 50100, "Old", "base body")
+	featureText := objectText("Codeunit", 50100, "New", "feature body")
+	writeRepoFile(t, repo, oldRel, baseText)
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "add base object")
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, repo, newRel, featureText)
+	commitAll(t, repo, "rename object")
+
+	svc, db := newService(t, repo, nil, nil)
+	diff, err := svc.DiffObject(context.Background(), finsql.ObjectKey{Type: "Codeunit", ID: 50100}, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject: %v", err)
+	}
+	if diff.Path != newRel || diff.File != featureText || diff.Base != baseText || diff.DB != "" {
+		t.Fatalf("diff = %+v, want path=%q file=new base=old", diff, newRel)
+	}
+	if db.oneCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("diff DB calls = %+v", db)
+	}
+}
+
+func TestExportFindsWorktreeFileWithNonTemplateName(t *testing.T) {
+	repo := newRepo(t)
+	cfg := testConfig()
+	naming := cfg.FileNaming
+	customRel := "custom_name.txt"
+	worktreeText := objectText("Codeunit", 50200, "CustomName", "custom worktree body")
+	writeRepoFile(t, repo, customRel, worktreeText)
+	commitAll(t, repo, "add custom named object")
+
+	ctx := context.Background()
+	idx, err := loadWorktreeIndex(ctx, repo, naming, true)
+	if err != nil {
+		t.Fatalf("loadWorktreeIndex: %v", err)
+	}
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 50200}
+	entry, ok := idx[key]
+	if !ok || entry.path != customRel || entry.name != "CustomName" || len(idx) != 1 {
+		t.Fatalf("worktree index = %+v (entry %+v ok=%v), want %q", idx, entry, ok, customRel)
+	}
+
+	svc, db := newService(t, repo, cfg, nil)
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		key: statusOf(key, "CustomName", true, true, false, ""),
+	}
+	exportText := objectText("Codeunit", 50200, "CustomName", "db export body")
+	db.exportObjects = map[finsql.ObjectKey]string{key: exportText}
+
+	list, err := svc.List(ctx, ListRequest{Mode: ModeExport})
+	if err != nil {
+		t.Fatalf("List export: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("list items = %+v, want one", list.Items)
+	}
+	item := list.Items[0]
+	if item.Key != key || item.Path != customRel || !item.Selectable || item.Warning != "" || item.Warning == i18n.NavSyncCodeNewObject {
+		t.Fatalf("export list item = %+v, want existing %q without NEW_OBJECT", item, customRel)
+	}
+
+	svc.db = newFakeDB(nil)
+	diff, err := svc.DiffObject(ctx, key, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject custom file: %v", err)
+	}
+	if diff.Path != customRel || diff.File != worktreeText || diff.DB != "" {
+		t.Fatalf("diff = %+v, want worktree file %q", diff, customRel)
+	}
+	svc.db = db
+
+	run, err := svc.Run(ctx, RunRequest{Mode: ModeExport, All: true})
+	if err != nil {
+		t.Fatalf("Run export: %v", err)
+	}
+	if run.Status != "succeeded" || run.Succeeded != 1 || run.Failed != 0 || len(run.Steps) != 1 {
+		t.Fatalf("export result = %+v", run)
+	}
+	if !run.Steps[0].OK || run.Steps[0].Path != customRel || run.Steps[0].Key != key {
+		t.Fatalf("export step = %+v, want in-place update of %q", run.Steps[0], customRel)
+	}
+	if got := readFile(t, filepath.Join(repo, filepath.FromSlash(customRel))); got != exportText {
+		t.Fatalf("custom file content = %q, want %q", got, exportText)
+	}
+	duplicate := filepath.Join(repo, "export", naming.FormatFilename("Codeunit", 50200, "CustomName"))
+	if _, err := os.Stat(duplicate); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("duplicate export file %q must not be created (stat err = %v)", duplicate, err)
+	}
+}
+
+func TestGenuineDeletedObjectRemainsDeleted(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	oldRel := naming.FormatFilename("Codeunit", 50300, "Gone")
+	writeRepoFile(t, repo, oldRel, objectText("Codeunit", 50300, "Gone", "base body"))
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "add base object")
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "delete object")
+
+	svc, db := newService(t, repo, nil, nil)
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 50300}
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		key: statusOf(key, "Gone", true, false, false, ""),
+	}
+	ctx := context.Background()
+	list, err := svc.List(ctx, ListRequest{Mode: ModeImport})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("list items = %+v, want one", list.Items)
+	}
+	item := list.Items[0]
+	if item.Path != oldRel || item.Warning != i18n.NavSyncCodeDeleted || item.Selectable {
+		t.Fatalf("deleted item = %+v, want DELETED and not selectable", item)
+	}
+	run, err := svc.Run(ctx, RunRequest{Mode: ModeImport, All: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if run.Status != "failed" || len(run.Steps) != 1 || run.Steps[0].OK || run.Steps[0].Code != i18n.NavSyncCodeDeleted {
+		t.Fatalf("deleted run = %+v", run)
+	}
+	if len(db.importCalls) != 0 {
+		t.Fatalf("deleted object must not be imported: %+v", db.importCalls)
+	}
+}
+
+func TestLoadWorktreeIndexIgnoresNonNavTxt(t *testing.T) {
+	repo := newRepo(t)
+	writeRepoFile(t, repo, "notes.txt", "plain notes without an object header\r\n")
+	commitAll(t, repo, "add notes")
+	writeRepoFile(t, repo, "untracked_notes.txt", "more plain notes\r\n")
+
+	idx, err := loadWorktreeIndex(context.Background(), repo, testConfig().FileNaming, true)
+	if err != nil {
+		t.Fatalf("loadWorktreeIndex: %v", err)
+	}
+	if len(idx) != 0 {
+		t.Fatalf("non-NAV txt files must be ignored, got %+v", idx)
+	}
+}
+
+func TestDiffObjectNewBranchObjectHasEmptyBase(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	rel := naming.FormatFilename("Codeunit", 50400, "BrandNew")
+	branchText := objectText("Codeunit", 50400, "BrandNew", "branch new body")
+	runGit(t, repo, "checkout", "-b", "feature")
+	writeRepoFile(t, repo, rel, branchText)
+	commitAll(t, repo, "add new object")
+
+	svc, db := newService(t, repo, nil, nil)
+	diff, err := svc.DiffObject(context.Background(), finsql.ObjectKey{Type: "Codeunit", ID: 50400}, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject: %v", err)
+	}
+	if diff.Path != rel || diff.File != branchText || diff.Base != "" || diff.DB != "" {
+		t.Fatalf("diff = %+v, want new file without base", diff)
+	}
+	if db.oneCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("diff DB calls = %+v", db)
+	}
+}
+
 func TestListBaseRefs(t *testing.T) {
 	repo := newRepo(t)
 	runGit(t, repo, "branch", "alpha")

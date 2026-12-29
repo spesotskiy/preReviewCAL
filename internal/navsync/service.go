@@ -378,7 +378,8 @@ func (s *Service) DiffObject(ctx context.Context, key finsql.ObjectKey, base Bas
 			d.Base = string(data)
 			hasBase = true
 		}
-	} else {
+	}
+	if !hasBase {
 		baseIdx, err := loadBaseIndex(ctx, s.root, id.BaseTipSHA, s.naming)
 		if err != nil {
 			return Diff{}, s.gitFailure(ctx, err)
@@ -472,11 +473,14 @@ func (ic *itemContext) loadBranch() error {
 		if !ok {
 			continue
 		}
-		if _, dup := m[k]; dup {
-			continue
-		}
 		info, statErr := os.Stat(filepath.Join(ic.root, filepath.FromSlash(rel)))
 		exists := statErr == nil && info.Mode().IsRegular()
+		if existing, dup := m[k]; dup {
+			if !existing.fileExists && exists {
+				m[k] = &resolvedItem{Item: Item{Key: k, Name: name, Path: rel}, fileExists: true}
+			}
+			continue
+		}
 		m[k] = &resolvedItem{Item: Item{Key: k, Name: name, Path: rel}, fileExists: exists}
 	}
 	ic.branch = m
