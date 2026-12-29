@@ -71,7 +71,7 @@ compile: --all, --key <Type:ID>, --dry-run
 
 func navExitForCode(code string) int {
 	switch code {
-	case i18n.NavSyncCodeInvalidRequest, i18n.NavSyncCodeInvalidConfig, i18n.NavSyncCodeInvalidGit:
+	case i18n.NavSyncCodeInvalidRequest, i18n.NavSyncCodeInvalidConfig, i18n.NavSyncCodeSchemaSyncRequired, i18n.NavSyncCodeInvalidGit:
 		return 2
 	default:
 		return 1

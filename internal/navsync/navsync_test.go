@@ -961,38 +961,102 @@ func TestSchemaSyncRequirementOnlyForWrites(t *testing.T) {
 	cfg := testConfig()
 	cfg.Finsql.SynchronizeSchemaChanges = "no"
 	naming := cfg.FileNaming
-	path := naming.FormatFilename("Codeunit", 55000, "ExportOnly")
-	writeRepoFile(t, repo, path, "OLD\r\n")
-	commitAll(t, repo, "add export object")
-	svc, db := newService(t, repo, cfg, nil)
-	k := finsql.ObjectKey{Type: "Codeunit", ID: 55000}
-	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
-		k: statusOf(k, "ExportOnly", true, true, false, ""),
-	}
-	db.exportObjects = map[finsql.ObjectKey]string{k: "UPDATED\r\n"}
+
+	cuPath := naming.FormatFilename("Codeunit", 55000, "NonTableObj")
+	tblPath := naming.FormatFilename("Table", 55001, "SchemaTable")
+	writeRepoFile(t, repo, cuPath, objectText("Codeunit", 55000, "NonTableObj", "base"))
+	writeRepoFile(t, repo, tblPath, objectText("Table", 55001, "SchemaTable", "base"))
+	commitAll(t, repo, "add base objects")
+
+	runGit(t, repo, "checkout", "-b", "feature")
+	writeRepoFile(t, repo, cuPath, objectText("Codeunit", 55000, "NonTableObj", "branch"))
+	commitAll(t, repo, "modify codeunit only")
+
+	cuKey := finsql.ObjectKey{Type: "Codeunit", ID: 55000}
+	tblKey := finsql.ObjectKey{Type: "Table", ID: 55001}
 	ctx := context.Background()
 
+	// 1. With synchronizeschemachanges="no", non-Table objects (Codeunit) are
+	// allowed in Import, Restore, Compile, and Export.
+	svc, db := newService(t, repo, cfg, nil)
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		cuKey:  statusOf(cuKey, "NonTableObj", false, true, false, ""),
+		tblKey: statusOf(tblKey, "SchemaTable", true, true, false, ""),
+	}
+	db.exportObjects = map[finsql.ObjectKey]string{
+		cuKey:  "UPDATED_CU\r\n",
+		tblKey: "UPDATED_TBL\r\n",
+	}
+
+	for _, req := range []RunRequest{
+		{Mode: ModeImport, Keys: []finsql.ObjectKey{cuKey}},
+		{Mode: ModeRestore, Keys: []finsql.ObjectKey{cuKey}},
+		{Mode: ModeCompile, Keys: []finsql.ObjectKey{cuKey}},
+	} {
+		res, err := svc.Run(ctx, req)
+		if err != nil {
+			t.Fatalf("non-table %s with schemaSync=no failed: %v", req.Mode, err)
+		}
+		if res.Status != "succeeded" || res.Succeeded != 1 {
+			t.Fatalf("non-table %s result = %+v", req.Mode, res)
+		}
+	}
+
+	// 2. Explicit Table key fails fast with SCHEMA_SYNC_REQUIRED without touching DB.
+	svcTbl, dbTbl := newService(t, repo, cfg, nil)
+	dbTbl.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		tblKey: statusOf(tblKey, "SchemaTable", false, true, false, ""),
+	}
+	for _, req := range []RunRequest{
+		{Mode: ModeImport, Keys: []finsql.ObjectKey{tblKey}},
+		{Mode: ModeRestore, Keys: []finsql.ObjectKey{tblKey}},
+		{Mode: ModeCompile, Keys: []finsql.ObjectKey{tblKey}},
+	} {
+		_, err := svcTbl.Run(ctx, req)
+		requireCode(t, err, i18n.NavSyncCodeSchemaSyncRequired)
+		if !strings.Contains(err.Error(), "synchronizeschemachanges") {
+			t.Fatalf("expected actionable message mentioning synchronizeschemachanges, got %q", err.Error())
+		}
+	}
+	if dbTbl.statusCalls != 0 || len(dbTbl.importCalls) != 0 || len(dbTbl.compileCalls) != 0 || dbTbl.batchCalls != 0 {
+		t.Fatalf("explicit table key with schemaSync=no touched DB: %+v", dbTbl)
+	}
+
+	// 3. Export still works for Table objects even when schemaSync=no.
+	dbTbl.exportObjects = map[finsql.ObjectKey]string{tblKey: "UPDATED_TBL\r\n"}
+	resExp, err := svcTbl.Run(ctx, RunRequest{Mode: ModeExport, Keys: []finsql.ObjectKey{tblKey}})
+	if err != nil || resExp.Status != "succeeded" || resExp.Succeeded != 1 {
+		t.Fatalf("export Table with schemaSync=no: res=%+v err=%v", resExp, err)
+	}
+
+	// 4. All=true rejects when resolved candidates include a Table, before any writes.
+	writeRepoFile(t, repo, tblPath, objectText("Table", 55001, "SchemaTable", "branch"))
+	commitAll(t, repo, "modify table")
+	svcAll, dbAll := newService(t, repo, cfg, nil)
+	dbAll.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		cuKey:  statusOf(cuKey, "NonTableObj", false, false, false, ""),
+		tblKey: statusOf(tblKey, "SchemaTable", false, false, false, ""),
+	}
 	for _, req := range []RunRequest{
 		{Mode: ModeImport, All: true},
 		{Mode: ModeRestore, All: true},
 		{Mode: ModeCompile, All: true},
 	} {
-		_, err := svc.Run(ctx, req)
-		requireCode(t, err, i18n.NavSyncCodeInvalidConfig)
+		_, err := svcAll.Run(ctx, req)
+		requireCode(t, err, i18n.NavSyncCodeSchemaSyncRequired)
 	}
-	if db.statusCalls != 0 || len(db.importCalls) != 0 || len(db.compileCalls) != 0 || db.batchCalls != 0 {
-		t.Fatalf("invalid schemaSync touched DB: %+v", db)
+	if len(dbAll.importCalls) != 0 || len(dbAll.compileCalls) != 0 {
+		t.Fatalf("All=true with Table and schemaSync=no wrote to DB: %+v", dbAll)
 	}
 
-	res, err := svc.Run(ctx, RunRequest{Mode: ModeExport, All: true})
-	if err != nil {
-		t.Fatalf("exportModified with schemaSync=no: %v", err)
-	}
-	if res.Status != "succeeded" || res.Succeeded != 1 || db.batchCalls != 1 || db.exportCalls != 0 {
-		t.Fatalf("exportModified result=%+v batch=%d single=%d", res, db.batchCalls, db.exportCalls)
-	}
-	if got := readFile(t, filepath.Join(repo, path)); got != "UPDATED\r\n" {
-		t.Fatalf("exported content = %q", got)
+	// 5. synchronizeschemachanges="force" is always rejected with INVALID_CONFIG even for Codeunit.
+	forceCfg := testConfig()
+	forceCfg.Finsql.SynchronizeSchemaChanges = "force"
+	svcForce, dbForce := newService(t, repo, forceCfg, nil)
+	_, err = svcForce.Run(ctx, RunRequest{Mode: ModeRestore, Keys: []finsql.ObjectKey{cuKey}})
+	requireCode(t, err, i18n.NavSyncCodeInvalidConfig)
+	if dbForce.statusCalls != 0 || len(dbForce.importCalls) != 0 || len(dbForce.compileCalls) != 0 {
+		t.Fatalf("schemaSync=force touched DB: %+v", dbForce)
 	}
 }
 

@@ -145,26 +145,31 @@ func requireModifiedFlag(t *testing.T, text, want string) {
 
 func TestSchemaSyncRequirementForSnapshotAPI(t *testing.T) {
 	cases := []struct {
+		key   ObjectKey
 		value string
 		ok    bool
 	}{
-		{"", true},
-		{"yes", true},
-		{"YES", true},
-		{"1", true},
-		{"no", false},
-		{"0", false},
-		{"force", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "yes", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "YES", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "1", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "no", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "0", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "force", false},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "yes", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "no", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "0", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "force", false},
 	}
 	for _, tc := range cases {
 		cfg := config.DefaultFinsql()
 		cfg.SynchronizeSchemaChanges = tc.value
-		err := NewRunner(cfg).validateSnapshotConfig()
+		err := NewRunner(cfg).validateSnapshotConfig(tc.key)
 		if tc.ok && err != nil {
-			t.Fatalf("synchronizeschemachanges=%q must be accepted: %v", tc.value, err)
+			t.Fatalf("%s synchronizeschemachanges=%q must be accepted: %v", tc.key.Type, tc.value, err)
 		}
 		if !tc.ok && !errors.Is(err, ErrSchemaSyncNotYes) {
-			t.Fatalf("synchronizeschemachanges=%q must be rejected with ErrSchemaSyncNotYes, got %v", tc.value, err)
+			t.Fatalf("%s synchronizeschemachanges=%q must be rejected with ErrSchemaSyncNotYes, got %v", tc.key.Type, tc.value, err)
 		}
 	}
 }
@@ -310,7 +315,7 @@ func TestSnapshotRejectsInvalidInputWithoutSideEffects(t *testing.T) {
 		{name: "not_an_object", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: "plain text\r\n", wantErr: "parse snapshot"},
 		{name: "invalid_utf8", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: "OBJECT Codeunit 50100 Sales Helper\n{\n\xff\n}\n", wantErr: "not valid UTF-8"},
 		{name: "unrepresentable_in_cp866", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: unrepresentable, wantErr: "cannot be encoded"},
-		{name: "schema_sync_no", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: okText, tweak: noSync("no"), wantSync: true},
+		{name: "schema_sync_no_table", key: ObjectKey{Type: "Table", ID: 50100}, text: "OBJECT Table 50100 Test Table\r\n{\r\n  PROPERTIES {}\r\n  FIELDS {}\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n", tweak: noSync("no"), wantSync: true},
 		{name: "schema_sync_force", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: okText, tweak: noSync("force"), wantSync: true},
 	}
 
@@ -363,7 +368,7 @@ func TestCompileExistingRejectsInvalidRequestsWithoutSideEffects(t *testing.T) {
 	}{
 		{name: "zero_id", key: ObjectKey{Type: "Codeunit", ID: 0}, wantErr: "must be > 0"},
 		{name: "unknown_type", key: ObjectKey{Type: "Unknown", ID: 50100}, wantErr: "invalid NAV object type"},
-		{name: "schema_sync_no", key: ObjectKey{Type: "Codeunit", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "no" }, wantSync: true},
+		{name: "schema_sync_no_table", key: ObjectKey{Type: "Table", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "no" }, wantSync: true},
 		{name: "schema_sync_force", key: ObjectKey{Type: "Codeunit", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "force" }, wantSync: true},
 	}
 	for _, tc := range cases {
