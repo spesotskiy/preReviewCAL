@@ -28,6 +28,20 @@ const (
 	RequestNavSyncDiff     = "prereviewcal/navSyncDiff"
 )
 
+const (
+	// NotificationNavSyncUpdated tells the client that cached NAV Sync
+	// changed-line counts became available and the NAV Sync view should refresh.
+	NotificationNavSyncUpdated = "prereviewcal/navSyncUpdated"
+	// DefaultNavSyncWarmLimit caps how many modified objects one background
+	// warm may export. Larger sets are left uncached.
+	DefaultNavSyncWarmLimit = 30
+)
+
+// NavSyncUpdatedNotification is the parameter payload of NotificationNavSyncUpdated.
+type NavSyncUpdatedNotification struct {
+	WorkspaceURI string `json:"workspaceUri,omitempty"`
+}
+
 // NavSyncStatusParams are the parameters of RequestNavSyncStatus.
 type NavSyncStatusParams struct {
 	WorkspaceURI string `json:"workspaceUri,omitempty"`
@@ -76,6 +90,7 @@ type navSyncService interface {
 	Summary(ctx context.Context, base navsync.Base) (navsync.SummaryResult, error)
 	DiffObject(ctx context.Context, key finsql.ObjectKey, base navsync.Base) (navsync.Diff, error)
 	Run(ctx context.Context, req navsync.RunRequest) (navsync.RunResult, error)
+	WarmModifiedCache(ctx context.Context, base navsync.Base, maxObjects int) (int, error)
 }
 
 // navSyncServiceFactory builds the service of one request. Server.navSyncFactory
@@ -136,15 +151,64 @@ func (s *Server) handleNavSyncSummary(ctx context.Context, params json.RawMessag
 	if err := decodeNavSyncParams(params, &p); err != nil {
 		return nil, err
 	}
-	_, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
+	root, svc, err := s.navSyncFor(p.WorkspaceURI, nil)
 	if err != nil {
 		return nil, err
 	}
-	res, err := svc.Summary(ctx, navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase})
+	base := navsync.Base{Ref: p.BaseRef, Auto: p.AutoBase}
+	res, err := svc.Summary(ctx, base)
 	if err != nil {
 		return nil, navSyncResponseError(err)
 	}
+	needWarm := 0
+	for _, item := range res.Modified {
+		if item.ChangedLines == nil && item.Warning != i18n.NavSyncCodeNewObject && item.Path != "" {
+			needWarm++
+		}
+	}
+	if needWarm > 0 && needWarm <= DefaultNavSyncWarmLimit {
+		s.scheduleNavSyncWarm(root, svc, base)
+	}
 	return res, nil
+}
+
+// scheduleNavSyncWarm starts a background export of the modified objects of
+// root that lack a cached changed-line count. At most one warm runs per root.
+// A successful warm sends NotificationNavSyncUpdated so the client refreshes.
+func (s *Server) scheduleNavSyncWarm(root string, svc navSyncService, base navsync.Base) {
+	key := normalizedPathKey(root)
+	s.mu.Lock()
+	if s.stopped || s.navSyncWarming[key] {
+		s.mu.Unlock()
+		return
+	}
+	s.navSyncWarming[key] = true
+	s.wg.Add(1)
+	warmCtx := s.navSyncWarmCtx
+	s.mu.Unlock()
+
+	go func() {
+		defer s.wg.Done()
+		defer func() {
+			s.mu.Lock()
+			delete(s.navSyncWarming, key)
+			s.mu.Unlock()
+		}()
+		warmed, err := svc.WarmModifiedCache(warmCtx, base, DefaultNavSyncWarmLimit)
+		if err != nil || warmed <= 0 || warmCtx.Err() != nil {
+			s.log.Debug("lsp navSync warm finished without updates", "root", root, "warmed", warmed, "err", err)
+			return
+		}
+		s.mu.Lock()
+		stopped := s.stopped
+		s.mu.Unlock()
+		if stopped {
+			return
+		}
+		if err := s.Notify(NotificationNavSyncUpdated, NavSyncUpdatedNotification{WorkspaceURI: PathToFileURI(root)}); err != nil {
+			s.log.Debug("lsp navSync update notification failed", "root", root, "err", err)
+		}
+	}()
 }
 
 func (s *Server) handleNavSyncList(ctx context.Context, params json.RawMessage) (any, error) {
@@ -271,7 +335,7 @@ func (s *Server) navSyncFor(workspaceURI string, progress func(done, total int, 
 	if factory == nil {
 		factory = defaultNavSyncService
 	}
-	svc, err := factory(navsync.Options{Workspace: root, Config: cfg, Progress: progress, Guard: s.navSyncGuard()})
+	svc, err := factory(navsync.Options{Workspace: root, Config: cfg, Progress: progress, Guard: s.navSyncGuard(), Cache: s.navSyncCache})
 	if err != nil {
 		return "", nil, navSyncResponseError(err)
 	}

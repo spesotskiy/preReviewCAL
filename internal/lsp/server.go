@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"prereviewcal/internal/config"
+	"prereviewcal/internal/navsync"
 	"prereviewcal/internal/version"
 	"prereviewcal/internal/workspace"
 )
@@ -68,6 +69,13 @@ type Server struct {
 	navStatus *NavStatusController
 	// navSyncFactory builds the NAV Sync service of a request; nil uses navsync.New.
 	navSyncFactory navSyncServiceFactory
+	// navSyncCache holds exported NAV objects shared by all NAV Sync requests.
+	navSyncCache *navsync.ExportCache
+	// navSyncWarmCtx is cancelled on shutdown and stops background warms.
+	navSyncWarmCtx    context.Context
+	navSyncWarmCancel context.CancelFunc
+	// navSyncWarming marks the workspace roots with a background warm in flight.
+	navSyncWarming map[string]bool
 	// navChecks tracks closed-document diagnostics per root under analysisMu.
 	navChecks map[string]*navCheckState
 
@@ -105,21 +113,26 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	warmCtx, warmCancel := context.WithCancel(context.Background())
 	s := &Server{
-		out:            NewMessageWriter(stdout),
-		log:            logger,
-		requests:       make(map[string]RequestHandler),
-		notifications:  make(map[string]NotificationHandler),
-		documents:      NewDocumentStore(),
-		scheduler:      newDiagnosticScheduler(DefaultTier1Debounce),
-		tier2Scheduler: newDiagnosticScheduler(DefaultTier2Debounce),
-		docCache:       newDocCache(),
-		navChecks:      make(map[string]*navCheckState),
-		encoding:       PositionEncodingUTF16,
-		pending:        make(map[string]*inflight),
-		workspaces:     make(map[string]*workspaceEntry),
-		folderRoots:    make(map[string]string),
-		overlayStores:  make(map[string]*workspace.Store),
+		out:               NewMessageWriter(stdout),
+		log:               logger,
+		requests:          make(map[string]RequestHandler),
+		notifications:     make(map[string]NotificationHandler),
+		documents:         NewDocumentStore(),
+		scheduler:         newDiagnosticScheduler(DefaultTier1Debounce),
+		tier2Scheduler:    newDiagnosticScheduler(DefaultTier2Debounce),
+		docCache:          newDocCache(),
+		navSyncCache:      navsync.NewExportCache(512),
+		navSyncWarmCtx:    warmCtx,
+		navSyncWarmCancel: warmCancel,
+		navSyncWarming:    make(map[string]bool),
+		navChecks:         make(map[string]*navCheckState),
+		encoding:          PositionEncodingUTF16,
+		pending:           make(map[string]*inflight),
+		workspaces:        make(map[string]*workspaceEntry),
+		folderRoots:       make(map[string]string),
+		overlayStores:     make(map[string]*workspace.Store),
 	}
 	s.finsql = NewFinsqlController(s, s.publishFinsqlDiagnostics)
 	s.navStatus = NewNavStatusController(s)
@@ -219,6 +232,7 @@ func (s *Server) Serve(in io.Reader) int {
 		s.stopped = true
 		s.mu.Unlock()
 		cancel()
+		s.navSyncWarmCancel()
 		s.scheduler.stop()
 		s.tier2Scheduler.stop()
 		if s.navStatus != nil {
