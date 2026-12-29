@@ -17,9 +17,9 @@ const DefaultNavSyncBaseRef = ""
 // objects are written to when navSync.exportDir is not configured.
 const DefaultNavSyncExportDir = "."
 
-// NavSyncConfig configures the optional NAV Sync integration (see
-// docs/NAV_SYNC_PLAN.md). It only describes configuration; the sync
-// operations themselves live outside this package.
+// NavSyncConfig configures the optional NAV Sync integration. It only
+// describes configuration; the sync operations themselves live outside this
+// package.
 type NavSyncConfig struct {
 	// BaseRef is the git ref Restore reads base object versions from
 	// (for example "master" or "origin/master"). Empty means auto-detect.

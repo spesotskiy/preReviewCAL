@@ -110,6 +110,55 @@ func TestNavCheckClosedFilesMultiRootAndBaseChange(t *testing.T) {
 	shutdownNavTestClient(t, c)
 }
 
+// TestNavCheckUnparseableObjectFileDoesNotAbortBatch runs a branch that adds an
+// object with errors together with a file matching the naming template that is
+// not an object yet. The check must complete and publish only the object's findings.
+func TestNavCheckUnparseableObjectFileDoesNotAbortBatch(t *testing.T) {
+	const probe = "c50990 - Merge Probe.txt"
+	for _, tc := range []struct{ name, file, text string }{
+		{"empty new file", "c50999 - Empty.txt", ""},
+		{"comment only", "c50998 - Notes.txt", "// Placeholder for the next object\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := initNavSyncRepo(t)
+			runGitInDir(t, root, "checkout", "-q", "feature")
+			for name, text := range map[string]string{probe: navCheckSample, tc.file: tc.text} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGitInDir(t, root, "add", ".")
+			runGitInDir(t, root, "commit", "-qm", "add probe and unparseable file")
+			c := startServer(t, func(s *Server) {
+				s.SetConfigLoader(onlyRulesConfigLoader(config.RuleDeclIntegrity, config.RuleUnresolvedIdent))
+			})
+			initNavTestClient(t, c, root, false)
+			raw, side, rerr := navSyncCall(t, c, 2, RequestNavSyncCheck, NavSyncStatusParams{BaseRef: "main"})
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			var result navCheckResult
+			if err := json.Unmarshal(raw, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Changed != 2 || result.Elements != 2 || result.Checked != 2 || result.Diagnostics != 4 || result.Errors != 4 {
+				t.Fatalf("unexpected result: %s", raw)
+			}
+			pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, probe)))
+			if len(pubs) != 1 || len(pubs[0].Diagnostics) != 4 {
+				t.Fatalf("probe publications: %+v", pubs)
+			}
+			if d, ok := findDiagnosticOnLine(pubs[0].Diagnostics, "CAL080", 10); !ok || !strings.Contains(d.Message, "MissingCount") {
+				t.Fatalf("missing CAL080 for MissingCount: %+v", pubs[0].Diagnostics)
+			}
+			if pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, tc.file))); len(pubs) != 0 {
+				t.Fatalf("unparseable file published: %+v", pubs)
+			}
+			shutdownNavTestClient(t, c)
+		})
+	}
+}
+
 func findDiagnosticOnLine(diags []LSPDiagnostic, code string, line int) (LSPDiagnostic, bool) {
 	for _, d := range diags {
 		if d.Code == code && d.Range.Start.Line == line {

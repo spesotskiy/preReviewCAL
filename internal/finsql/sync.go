@@ -165,58 +165,122 @@ func (r *Runner) prepareSnapshot(text string, key ObjectKey, modified bool) (sna
 // whitespace after OBJECT so that the OBJECT-PROPERTIES section is not counted.
 var objectHeaderLineRe = regexp.MustCompile(`(?im)^[ \t]*OBJECT[ \t]+\S`)
 
+func normalizeNAVObjectText(text string) string {
+	norm := strings.TrimPrefix(text, "\uFEFF")
+	return strings.ReplaceAll(strings.ReplaceAll(norm, "\r\n", "\n"), "\r", "\n")
+}
+
+// navBlockState tracks brace nesting and RDLDATA/WORDLAYOUT raw blocks while
+// scanning NAV object text line by line.
+type navBlockState struct {
+	depth         int
+	opened        bool
+	closed        bool
+	rawEnd        string
+	rawOpenBrace  bool
+	rawCloseBrace bool
+}
+
+// advance processes one line. Raw section braces are skipped as a unit so
+// payload content cannot change the surrounding brace depth.
+func (s *navBlockState) advance(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if s.rawCloseBrace {
+		if trimmed == "" {
+			return true
+		}
+		s.rawCloseBrace = false
+		if trimmed == "}" {
+			return true
+		}
+	}
+	if s.rawEnd != "" {
+		if trimmed == s.rawEnd {
+			s.rawEnd = ""
+			s.rawCloseBrace = s.rawOpenBrace
+			s.rawOpenBrace = false
+			return true
+		}
+		if !s.rawOpenBrace && trimmed == "{" {
+			s.rawOpenBrace = true
+		}
+		return true
+	}
+	if s.depth >= 1 && (trimmed == "RDLDATA" || trimmed == "WORDLAYOUT") {
+		s.rawEnd = "END_OF_" + trimmed
+		s.rawOpenBrace = false
+		return true
+	}
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '{':
+			s.depth++
+			s.opened = true
+		case '}':
+			s.depth--
+		}
+	}
+	if s.depth < 0 {
+		return false
+	}
+	s.closed = s.opened && s.depth == 0
+	return true
+}
+
 // singleNAVObject reports whether text holds exactly one NAV object. Line
 // endings are normalized first, so a bare CR cannot hide a second header. A
 // second header is tolerated only inside a nested block (a comment, a section
 // or RDLDATA/WORDLAYOUT data). A header at the object's top level, before the
 // object opens, or after its closing brace is a second object.
 func singleNAVObject(text string) bool {
-	norm := strings.TrimPrefix(text, "\uFEFF")
-	norm = strings.ReplaceAll(strings.ReplaceAll(norm, "\r\n", "\n"), "\r", "\n")
+	norm := normalizeNAVObjectText(text)
 	if len(objectHeaderLineRe.FindAllStringIndex(norm, 2)) <= 1 {
 		return true
 	}
-	depth, headers, opened, closed := 0, 0, false, false
-	rawEnd := ""
+	headers := 0
+	var st navBlockState
 	for _, line := range strings.Split(norm, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if closed {
+		if st.closed {
 			if trimmed != "" {
 				return false
 			}
 			continue
 		}
-		if rawEnd != "" {
-			if trimmed == rawEnd {
-				rawEnd = ""
-			}
-			continue
-		}
-		if objectHeaderLineRe.MatchString(line) {
+		if st.rawEnd == "" && objectHeaderLineRe.MatchString(line) {
 			headers++
-			if headers > 1 && depth < 2 {
+			if headers > 1 && st.depth < 2 {
 				return false
 			}
 		}
-		if depth >= 1 && (trimmed == "RDLDATA" || trimmed == "WORDLAYOUT") {
-			rawEnd = "END_OF_" + trimmed
-			continue
-		}
-		for i := 0; i < len(line); i++ {
-			switch line[i] {
-			case '{':
-				depth++
-				opened = true
-			case '}':
-				depth--
-			}
-		}
-		if depth < 0 {
+		if !st.advance(line) {
 			return false
 		}
-		closed = opened && depth == 0
 	}
-	return closed
+	return st.closed
+}
+
+// completeNAVObject reports whether text is exactly one NAV object whose
+// top-level braces are balanced and closed with only whitespace afterwards.
+func completeNAVObject(text string) bool {
+	if !singleNAVObject(text) {
+		return false
+	}
+	norm := normalizeNAVObjectText(text)
+	var st navBlockState
+	for _, line := range strings.Split(norm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if st.closed {
+			if trimmed != "" {
+				return false
+			}
+			continue
+		}
+		if !st.advance(line) {
+			return false
+		}
+	}
+	return st.closed && st.rawEnd == ""
 }
 
 // validateSnapshotConfig checks the runner configuration and requires
@@ -291,7 +355,7 @@ func (r *Runner) ExportObjectsBatch(ctx context.Context, keys []ObjectKey) (map[
 				continue
 			}
 
-			exported, batchErr := r.exportObjectChunk(ctx, typ, chunk)
+			exported, _ := r.exportObjectChunk(ctx, typ, chunk)
 			if ctx != nil && ctx.Err() != nil {
 				return out, ctx.Err()
 			}
@@ -300,6 +364,9 @@ func (r *Runner) ExportObjectsBatch(ctx context.Context, keys []ObjectKey) (map[
 			}
 			// Fallback to single export for any key that the batch run did not return.
 			for _, id := range chunk {
+				if ctx != nil && ctx.Err() != nil {
+					return out, ctx.Err()
+				}
 				k := ObjectKey{Type: typ, ID: id}
 				if _, ok := out[k]; ok {
 					continue
@@ -307,11 +374,7 @@ func (r *Runner) ExportObjectsBatch(ctx context.Context, keys []ObjectKey) (map[
 				text, err := r.ExportObject(ctx, typ, id)
 				if err != nil {
 					if firstErr == nil {
-						if batchErr != nil {
-							firstErr = err
-						} else {
-							firstErr = err
-						}
+						firstErr = err
 					}
 					continue
 				}
@@ -403,6 +466,9 @@ func (r *Runner) exportObjectChunk(ctx context.Context, canonType string, ids []
 		cleaned = strings.TrimLeft(cleaned, "\r\n")
 		if strings.TrimSpace(cleaned) != "" {
 			cleaned = strings.TrimRight(cleaned, " \t\r\n") + "\r\n"
+		}
+		if !completeNAVObject(cleaned) {
+			continue
 		}
 		objType, objID, _, ok := objectfile.ParseHeader([]byte(cleaned))
 		if !ok {

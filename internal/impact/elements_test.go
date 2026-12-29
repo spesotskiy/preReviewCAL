@@ -64,6 +64,13 @@ const (
 		"    { 3   ;   ;Amount              ;Decimal        ;CaptionML=[ENU=Amount] }\n"
 )
 
+// withAmount renders tableFields with the Amount row carrying the given Enabled
+// column and extra property text, which precedes CaptionML.
+func withAmount(enabled, props string) string {
+	row := "    { 3   ;" + enabled + ";Amount              ;Decimal        ;" + props + "CaptionML=[ENU=Amount] }\n"
+	return table(rep(tableFields, "    { 3   ;   ;Amount              ;Decimal        ;CaptionML=[ENU=Amount] }\n", row), "")
+}
+
 func TestChangedNil(t *testing.T) {
 	cu := symbolsOf(t, codeunit(proc(calcPrice)+publisher("Integration", onBeforePost)))
 	empty := symbolsOf(t, codeunit(""))
@@ -108,6 +115,12 @@ func TestChanged(t *testing.T) {
 			codeunit(proc(calcPrice) + proc("LOCAL PROCEDURE Helper@2(X@1000 : Text[30];Y@1001 : Integer);")), nil},
 		{"field caption only", table(tableFields, ""), table(rep(tableFields, "ENU=Amount", "ENU=Total Amount"), ""), nil},
 		{"field name case only", table(tableFields, ""), table(rep(tableFields, "No.", "NO."), ""), nil},
+		{"field description only", table(tableFields, ""), table(rep(tableFields, "CaptionML=[ENU=Amount]", "CaptionML=[ENU=Amount];Description=Total"), ""), nil},
+		{"field trigger body only", table(tableFields, ""),
+			table(rep(tableFields, "CaptionML=[ENU=Amount] }", "CaptionML=[ENU=Amount];OnValidate=BEGIN\n      MESSAGE('x');\n    END;\n    }"), ""), nil},
+		{"FieldClass explicit Normal and omitted default", withAmount("   ", ""), withAmount("   ", "FieldClass=Normal;"), nil},
+		{"FieldClass case only", withAmount("   ", "FieldClass=FlowField;"), withAmount("   ", "FieldClass=flowfield;"), nil},
+		{"Enabled Yes and omitted default", withAmount("Yes", ""), withAmount("   ", ""), nil},
 
 		// Procedures.
 		{"parameter type", codeunit(base),
@@ -158,6 +171,15 @@ func TestChanged(t *testing.T) {
 		{"local publisher made public", codeunit(publisher("Integration", "LOCAL PROCEDURE OnLocal@4(Amount@1000 : Decimal);")),
 			codeunit(publisher("Integration", "PROCEDURE OnLocal@4(Amount@1000 : Decimal);")),
 			[]Element{{kindEvent, "onlocal"}}},
+		{"local publisher return type", codeunit(publisher("Integration", "LOCAL PROCEDURE OnLocalRet@5(Amount@1000 : Decimal) : Decimal;")),
+			codeunit(publisher("Integration", "LOCAL PROCEDURE OnLocalRet@5(Amount@1000 : Decimal) : Integer;")),
+			[]Element{{kindEvent, "onlocalret"}}},
+		{"local publisher return type added", codeunit(publisher("Integration", "LOCAL PROCEDURE OnLocalRet@5(Amount@1000 : Decimal);")),
+			codeunit(publisher("Integration", "LOCAL PROCEDURE OnLocalRet@5(Amount@1000 : Decimal) : Decimal;")),
+			[]Element{{kindEvent, "onlocalret"}}},
+		{"public publisher return type", codeunit(publisher("Integration", "PROCEDURE OnPubRet@6(Amount@1000 : Decimal) : Decimal;")),
+			codeunit(publisher("Integration", "PROCEDURE OnPubRet@6(Amount@1000 : Decimal) : Integer;")),
+			[]Element{{kindEvent, "onpubret"}}},
 
 		// Table fields: type, number and OptionString.
 		{"field type", table(tableFields, ""), table(rep(tableFields, "Decimal", "Integer"), ""),
@@ -172,6 +194,14 @@ func TestChanged(t *testing.T) {
 			[]Element{{kindField, "type"}}},
 		{"OptionString member added", table(tableFields, ""), table(rep(tableFields, "Sale,Purchase", "Sale,Purchase,Transfer"), ""),
 			[]Element{{kindField, "type"}}},
+		{"FieldClass Normal to FlowField", table(tableFields, ""), withAmount("   ", "FieldClass=FlowField;"),
+			[]Element{{kindField, "amount"}}},
+		{"FieldClass Normal to FlowFilter", table(tableFields, ""), withAmount("   ", "FieldClass=FlowFilter;"),
+			[]Element{{kindField, "amount"}}},
+		{"FieldClass FlowField to Normal", withAmount("   ", "FieldClass=FlowField;"), table(tableFields, ""),
+			[]Element{{kindField, "amount"}}},
+		{"field enabled Yes to No", withAmount("Yes", ""), withAmount("No", ""),
+			[]Element{{kindField, "amount"}}},
 
 		// Mixed kinds: sorted by Kind (event, field, procedure) and then Name.
 		{"mixed kinds", table(tableFields, pub+proc(calcPrice)),

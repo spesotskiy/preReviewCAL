@@ -75,6 +75,21 @@ func (t targets) references(obj *objectfile.ObjectFile, idx *objectfile.Workspac
 	return false
 }
 
+// prefilterNeedles returns the textual forms in which an element name can
+// occur in a dependent: the bare name, a double-quoted identifier, and a
+// single-quoted attribute argument. An empty name yields nothing, because an
+// empty needle would match every file.
+func prefilterNeedles(name string) []string {
+	if name == "" {
+		return nil
+	}
+	return []string{
+		name,
+		strings.ReplaceAll(name, `"`, `""`),
+		strings.ReplaceAll(name, "'", "''"),
+	}
+}
+
 // versionIndex installs only the selected side of the diff over the common
 // inventory. In particular a deleted declaration must not leak into After.
 func versionIndex(ctx context.Context, naming config.FileNamingConfig, files map[string][]byte, common []objectfile.SchemaSource) (*objectfile.WorkspaceIndex, map[workspace.ObjectKey]*objectfile.ObjectSymbols, error) {
@@ -140,7 +155,9 @@ func (v Versions) Select(ctx context.Context, naming config.FileNamingConfig, en
 			changed.byObject[key][elem] = true
 			changed.fields = changed.fields || elem.Kind == kindField
 			changed.events = changed.events || elem.Kind == kindEvent
-			names[strings.ReplaceAll(elem.Name, `"`, `""`)] = true
+			for _, needle := range prefilterNeedles(elem.Name) {
+				names[needle] = true
+			}
 			result.Elements++
 		}
 	}

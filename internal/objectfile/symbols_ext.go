@@ -38,11 +38,12 @@ type TableKeyInfo struct {
 
 // EventPublisherInfo describes an [Integration]/[Business] procedure.
 type EventPublisherInfo struct {
-	Name    string
-	Kind    string // "Integration" or "Business"
-	IsLocal bool
-	Params  []ParamSignature
-	Line    int
+	Name       string
+	Kind       string // "Integration" or "Business"
+	IsLocal    bool
+	Params     []ParamSignature
+	ReturnType string
+	Line       int
 }
 
 // EventSubscriberInfo describes an [EventSubscriber(...)] procedure.
@@ -138,11 +139,12 @@ func ExtractObjectSymbols(obj *ObjectFile) *ObjectSymbols {
 
 			if kind, ok := publisherKind(proc); ok {
 				syms.EventPublishers = append(syms.EventPublishers, EventPublisherInfo{
-					Name:    proc.Name,
-					Kind:    kind,
-					IsLocal: proc.IsLocal,
-					Params:  convertParamsCopy(params),
-					Line:    line,
+					Name:       proc.Name,
+					Kind:       kind,
+					IsLocal:    proc.IsLocal,
+					Params:     convertParamsCopy(params),
+					ReturnType: obj.ProcedureReturnType(proc),
+					Line:       line,
 				})
 			}
 

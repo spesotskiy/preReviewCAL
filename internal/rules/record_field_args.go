@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"maps"
 	"strings"
 
 	"prereviewcal/internal/cal"
@@ -15,7 +16,7 @@ func recordFieldArgumentTokens(tokens []cal.Token, scope *localScope) map[int]bo
 
 func fieldArgumentTokens(tokens []cal.Token, recordReceiver func(int) bool) map[int]bool {
 	var fields map[int]bool
-	visitFieldArguments(tokens, recordReceiver, func(arg int) {
+	visitFieldArguments(tokens, recordFirstArgFieldMethods, recordReceiver, func(arg int) {
 		if fields == nil {
 			fields = make(map[int]bool)
 		}
@@ -24,7 +25,15 @@ func fieldArgumentTokens(tokens []cal.Token, recordReceiver func(int) bool) map[
 	return fields
 }
 
-func visitFieldArguments(tokens []cal.Token, recordReceiver func(int) bool, visit func(int)) {
+// recordOwnerFirstArgFieldMethods adds FIELDNO for dependency tracking only.
+// CAL005, CAL013 and CAL052 keep recordFirstArgFieldMethods unchanged.
+var recordOwnerFirstArgFieldMethods = func() map[string]bool {
+	m := maps.Clone(recordFirstArgFieldMethods)
+	m["FIELDNO"] = true
+	return m
+}()
+
+func visitFieldArguments(tokens []cal.Token, firstArgMethods map[string]bool, recordReceiver func(int) bool, visit func(int)) {
 	for lp, tok := range tokens {
 		if tok.Kind != cal.TokLParen {
 			continue
@@ -35,7 +44,7 @@ func visitFieldArguments(tokens []cal.Token, recordReceiver func(int) bool, visi
 		}
 		name := strings.ToUpper(tokens[method].IdentName())
 		all := recordAllArgsFieldMethods[name]
-		if !all && !recordFirstArgFieldMethods[name] {
+		if !all && !firstArgMethods[name] {
 			continue
 		}
 		if !recordReceiver(method) {
@@ -67,7 +76,7 @@ func RecordArgumentOwners(model *semantic.Model) map[int]int {
 	for _, unit := range model.Units {
 		tokens := unit.Significant
 		var table, pos int
-		visitFieldArguments(tokens, func(method int) bool {
+		visitFieldArguments(tokens, recordOwnerFirstArgFieldMethods, func(method int) bool {
 			// Both lists are in token order; avoid scanning the whole model per call.
 			start := tokens[method].Start
 			for pos < len(unit.References) && unit.References[pos].Start < start {

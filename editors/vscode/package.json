@@ -177,8 +177,7 @@
       },
       {
         "command": "prereviewcal.navSync.selectWorkspace",
-        "title": "Выбрать рабочую папку",
-        "category": "NAV Sync",
+        "title": "PreReviewCAL: NAV Sync: Select Workspace Folder…",
         "icon": "$(folder-opened)"
       },
       {
@@ -188,7 +187,7 @@
       },
       {
         "command": "prereviewcal.navSync.checkChanges",
-        "title": "Проверить изменения",
+        "title": "PreReviewCAL: NAV Sync: Check Changes",
         "icon": "$(checklist)"
       },
       {

@@ -50,12 +50,13 @@ describe('package.json configurationDefaults', () => {
 describe('NAV Sync check changes command', () => {
   const commandId = 'prereviewcal.navSync.checkChanges';
 
-  it('contributes the command with the Russian title and a checklist icon', () => {
+  it('contributes the command with the aligned English title and a checklist icon', () => {
     const pkg = loadPackageJson();
     const command = pkg.contributes.commands.find(item => item.command === commandId);
     assert.ok(command, 'missing prereviewcal.navSync.checkChanges');
-    assert.equal(command.title, 'Проверить изменения');
+    assert.equal(command.title, 'PreReviewCAL: NAV Sync: Check Changes');
     assert.equal(command.icon, '$(checklist)');
+    assert.equal(command.category, undefined);
   });
 
   it('shows a visible button in the NAV Sync view title and is not hidden from the command palette', () => {
@@ -66,6 +67,15 @@ describe('NAV Sync check changes command', () => {
     assert.equal(entries[0].group, 'navigation');
     const palette = pkg.contributes.menus.commandPalette || [];
     assert.equal(palette.some(item => item.command === commandId), false);
+  });
+
+  it('contributes selectWorkspace with the aligned English title, folder icon and no category', () => {
+    const pkg = loadPackageJson();
+    const command = pkg.contributes.commands.find(item => item.command === 'prereviewcal.navSync.selectWorkspace');
+    assert.ok(command, 'missing prereviewcal.navSync.selectWorkspace');
+    assert.equal(command.title, 'PreReviewCAL: NAV Sync: Select Workspace Folder…');
+    assert.equal(command.icon, '$(folder-opened)');
+    assert.equal(command.category, undefined);
   });
 
   it('keeps the command inside the NAV Sync view that activates the extension', () => {
