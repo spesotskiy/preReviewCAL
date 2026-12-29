@@ -80,7 +80,7 @@ func TestNavCheckClosedFilesMultiRootAndBaseChange(t *testing.T) {
 				code = "CAL080"
 			}
 			d, ok := findDiagnosticOnLine(pubs[0].Diagnostics, code, line)
-			if !ok || d.Source != "prereviewcal" || !strings.Contains(d.Message, want) {
+			if !ok || d.Source != "ripside" || !strings.Contains(d.Message, want) {
 				t.Fatalf("missing %s %s at %d: %+v", code, want, line, pubs)
 			}
 		}

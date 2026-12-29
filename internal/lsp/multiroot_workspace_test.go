@@ -295,7 +295,7 @@ func assertSingleCodePrimaryKey(t *testing.T, c *testClient, uri, text, tableURI
 
 // TestMultiRootScenarioUserFolders reproduces the reported multi-root bug:
 // clnav holds a 2-field PK table (also hidden under .cline) while STR has its
-// own .prereviewcal.json with symbolsDir Store and a 1-field PK table.
+// own .ripside.json with symbolsDir Store and a 1-field PK table.
 func TestMultiRootScenarioUserFolders(t *testing.T) {
 	base := t.TempDir()
 	clnav := filepath.Join(base, "clnav")
@@ -307,7 +307,7 @@ func TestMultiRootScenarioUserFolders(t *testing.T) {
 
 	writeTestFile(t, clnavHiddenTable, holdingTableTwoFieldPK(50070, "Holding Division"))
 	writeTestFile(t, clnavVisibleTable, holdingTableTwoFieldPK(50070, "Holding Division"))
-	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"symbolsDir":"Store"}`)
+	writeTestFile(t, filepath.Join(str, ".ripside.json"), `{"symbolsDir":"Store"}`)
 	writeTestFile(t, strNavTable, holdingTableOneFieldPK(50070, "Holding Division"))
 	singleText := holdingConsumerSource(holdingSingleCall)
 	writeTestFile(t, strDoc, singleText)
@@ -388,7 +388,7 @@ func TestConfigBoundaryDoesNotScanAboveConfig(t *testing.T) {
 	parent := filepath.Join(base, "parent")
 	str := filepath.Join(parent, "STR")
 	parentTable := filepath.Join(parent, "t50070 - Holding Division.txt")
-	strConfig := filepath.Join(str, ".prereviewcal.json")
+	strConfig := filepath.Join(str, ".ripside.json")
 	strNavTable := filepath.Join(str, "Store", "NAV", "t50070 - Holding Division.txt")
 	strDoc := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
 
@@ -440,7 +440,7 @@ func TestConfigBoundaryDoesNotScanAboveConfig(t *testing.T) {
 			}
 			for _, e := range snap.Entries() {
 				if CanonicalURI(PathToFileURI(e.Path)) == CanonicalURI(PathToFileURI(parentTable)) {
-					t.Fatalf("parent table outside .prereviewcal.json leaked into nested store: %s", e.Path)
+					t.Fatalf("parent table outside .ripside.json leaked into nested store: %s", e.Path)
 				}
 			}
 
@@ -458,7 +458,7 @@ func TestSymbolsDirExcludesSiblingDumps(t *testing.T) {
 	navTable := filepath.Join(str, "Store", "NAV", "t50070 - Holding Division.txt")
 	docPath := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
 
-	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"symbolsDir":"Store"}`)
+	writeTestFile(t, filepath.Join(str, ".ripside.json"), `{"symbolsDir":"Store"}`)
 	writeTestFile(t, archiveTable, holdingTableTwoFieldPK(50070, "Holding Division"))
 	writeTestFile(t, navTable, holdingTableOneFieldPK(50070, "Holding Division"))
 	singleText := holdingConsumerSource(holdingSingleCall)
@@ -535,7 +535,7 @@ func newMultiRootIsolationFixture(t *testing.T) *multiRootIsolationFixture {
 		tableTwo:     holdingTableTwoFieldPK(50070, "Holding Division"),
 		docSingle:    holdingConsumerSource(holdingSingleCall),
 	}
-	writeTestFile(t, filepath.Join(rootA, ".prereviewcal.json"), `{"language":"enu","symbolsDir":"Symbols"}`)
+	writeTestFile(t, filepath.Join(rootA, ".ripside.json"), `{"language":"enu","symbolsDir":"Symbols"}`)
 	writeTestFile(t, f.tableA, f.tableOne)
 	writeTestFile(t, f.docA, f.docSingle)
 	writeTestFile(t, f.hiddenTableA, f.tableTwo)
@@ -739,7 +739,7 @@ func TestDidChangeWorkspaceFoldersAddsAndRemovesProjects(t *testing.T) {
 	strDoc := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
 
 	writeTestFile(t, clnavTable, holdingTableTwoFieldPK(50070, "Holding Division"))
-	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"symbolsDir":"Store"}`)
+	writeTestFile(t, filepath.Join(str, ".ripside.json"), `{"symbolsDir":"Store"}`)
 	writeTestFile(t, strNavTable, holdingTableOneFieldPK(50070, "Holding Division"))
 	singleText := holdingConsumerSource(holdingSingleCall)
 	writeTestFile(t, strDoc, singleText)
@@ -807,7 +807,7 @@ func TestExternalSymbolsDirRemainsAvailable(t *testing.T) {
 	externalTable := filepath.Join(external, "t50991 - External.txt")
 	docPath := filepath.Join(project, "c50992 - Consumer.txt")
 
-	writeTestFile(t, filepath.Join(project, ".prereviewcal.json"), `{"symbolsDir":"../external-symbols"}`)
+	writeTestFile(t, filepath.Join(project, ".ripside.json"), `{"symbolsDir":"../external-symbols"}`)
 	writeTestFile(t, localTable, wsSymbolTableSource(50990, "Local"))
 	writeTestFile(t, externalTable, wsSymbolTableSource(50991, "External"))
 	docText := `OBJECT Codeunit 50992 Consumer

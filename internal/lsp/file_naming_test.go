@@ -52,7 +52,7 @@ func notifyWatchedFile(t *testing.T, c *testClient, path string, changeType int)
 
 func TestWorkspaceTemplateExtensionDiscoveryWatchAndConfigReload(t *testing.T) {
 	root := t.TempDir()
-	cfgPath := filepath.Join(root, ".prereviewcal.json")
+	cfgPath := filepath.Join(root, ".ripside.json")
 	writeTestFile(t, cfgPath, `{"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`)
 
 	standardPath := filepath.Join(root, "t50990 - Navobj Table.navobj")
@@ -170,7 +170,7 @@ func TestWorkspaceTemplateExtensionDiscoveryWatchAndConfigReload(t *testing.T) {
 
 func TestTemplateWorkspaceExplicitOverlaysAcrossExtensions(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`)
 	tablePath := filepath.Join(root, "t50990 - Tier2 Table.navobj")
 	writeTestFile(t, tablePath, lspNavobjTableSourceWithField(50990, "Tier2 Customer", "MyCode", 20))
 
@@ -244,7 +244,7 @@ func TestTemplateWorkspaceExplicitOverlaysAcrossExtensions(t *testing.T) {
 
 func TestWatchedServiceJSONStillHandledWithCustomTemplate(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`)
 	workFile := filepath.Join(root, "Codeunit50100.txt")
 	writeTestFile(t, workFile, finsqlTestObject)
 
@@ -259,7 +259,7 @@ func TestWatchedServiceJSONStillHandledWithCustomTemplate(t *testing.T) {
 	})
 	waitPublishForURI(t, c, workURI)
 
-	compileDir := filepath.Join(root, ".prereviewcal", "compile")
+	compileDir := filepath.Join(root, ".ripside", "compile")
 	resultPath, err := finsql.WriteResult(compileDir, finsql.Result{
 		ObjectType:    "Codeunit",
 		ObjectID:      50100,
@@ -307,7 +307,7 @@ func TestWatchedServiceJSONStillHandledWithCustomTemplate(t *testing.T) {
 
 func TestJSONTemplateWatchRecognizesSourceNamesLikeCompileResults(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"fileNaming":{"template":"{type}{id}.json"}}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"fileNaming":{"template":"{type}{id}.json"}}`)
 	c := startServer(t, nil)
 	initializeServer(t, c, []string{"utf-8"}, root, nil)
 	path := filepath.Join(root, "Table18.json")

@@ -203,7 +203,7 @@ func TestDidCloseWithoutSaveRevertsWorkspaceSymbol(t *testing.T) {
 
 func TestConfigWatchRecomputesTier1ForAllOpenDocumentsOncePerBatch(t *testing.T) {
 	root := t.TempDir()
-	cfgPath := filepath.Join(root, ".prereviewcal.json")
+	cfgPath := filepath.Join(root, ".ripside.json")
 	writeTestFile(t, cfgPath, `{}`)
 
 	textA := incrementalDoc
@@ -343,7 +343,7 @@ func TestConfigWatchRecomputesTier1ForAllOpenDocumentsOncePerBatch(t *testing.T)
 		}
 	}
 
-	localPath := filepath.Join(root, ".prereviewcal.local.json")
+	localPath := filepath.Join(root, ".ripside.local.json")
 	writeTestFile(t, localPath, `{"lsp":{"showFormatDiagnostics":true},"rules":{"CAL012":{"enabled":true}}}`)
 	notifyWatchedFile(t, c, localPath, FileChangeTypeCreated)
 	local := requestCollecting(t, c, 130, "workspace/symbol", WorkspaceSymbolParams{Query: "no-such-symbol"})
@@ -355,7 +355,7 @@ func TestConfigWatchRecomputesTier1ForAllOpenDocumentsOncePerBatch(t *testing.T)
 	notesPath := filepath.Join(root, "notes.json")
 	settingsPath := filepath.Join(root, ".vscode", "settings.json")
 	unrelatedDir := t.TempDir()
-	unrelatedCfg := filepath.Join(unrelatedDir, ".prereviewcal.json")
+	unrelatedCfg := filepath.Join(unrelatedDir, ".ripside.json")
 	writeTestFile(t, notesPath, `{"rules":{"CAL012":{"enabled":true}}}`)
 	writeTestFile(t, settingsPath, `{"editor.tabSize": 2}`)
 	writeTestFile(t, unrelatedCfg, `{"rules":{"CAL012":{"enabled":true}}}`)
@@ -415,7 +415,7 @@ func waitPublishForCode(t *testing.T, c *testClient, uri, code string) PublishDi
 
 func TestConfigWatchRecomputesTier2AndPreservesOverlays(t *testing.T) {
 	root := t.TempDir()
-	cfgPath := filepath.Join(root, ".prereviewcal.json")
+	cfgPath := filepath.Join(root, ".ripside.json")
 	writeTestFile(t, cfgPath, `{}`)
 
 	table10 := strings.Replace(reloadTable20, ";MyCode              ;Code20", ";MyCode              ;Code10", 1)
@@ -493,7 +493,7 @@ func TestConfigWatchReloadsWorkspaceSymbolsForSymbolsDirAndFileNaming(t *testing
 	root := filepath.Join(base, "workspace")
 	symbolsA := filepath.Join(base, "symbolsA")
 	symbolsB := filepath.Join(base, "symbolsB")
-	cfgPath := filepath.Join(root, ".prereviewcal.json")
+	cfgPath := filepath.Join(root, ".ripside.json")
 	writeTestFile(t, cfgPath, fmt.Sprintf(`{"symbolsDir":%q}`, filepath.ToSlash(symbolsA)))
 	pathA := filepath.Join(symbolsA, "t50990 - Symbols A.txt")
 	pathB := filepath.Join(symbolsB, "t50990 - Symbols B.txt")

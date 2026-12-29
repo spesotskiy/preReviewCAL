@@ -99,8 +99,8 @@ func assertCAL035Ranges(t *testing.T, got []LSPDiagnostic, want []Range) {
 		if d.Range != want[i] {
 			t.Fatalf("CAL035 diagnostic %d range = %+v, want %+v (all: %+v)", i, d.Range, want[i], got)
 		}
-		if d.Severity != DiagnosticSeverityInformation || d.Code != config.RuleCommentedCode || d.Source != "prereviewcal" {
-			t.Fatalf("CAL035 diagnostic %d = %+v, want Info CAL035 from prereviewcal", i, d)
+		if d.Severity != DiagnosticSeverityInformation || d.Code != config.RuleCommentedCode || d.Source != "ripside" {
+			t.Fatalf("CAL035 diagnostic %d = %+v, want Info CAL035 from ripside", i, d)
 		}
 	}
 }
@@ -156,9 +156,9 @@ func TestCAL035FixAllChangedProcedureKeepsUnchangedAndRepeatsClean(t *testing.T)
 	const uri = "file:///C:/work/cal035-fixall.txt"
 	c := cal035StartClient(t, uri)
 
-	actions := requestCodeAction(t, c, 2, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
-	if len(actions) != 1 || actions[0].Edit == nil || actions[0].Kind != CodeActionKindSourceFixAllPreReviewCAL {
-		t.Fatalf("Fix All actions = %+v, want exactly one source.fixAll.prereviewcal action with edits", actions)
+	actions := requestCodeAction(t, c, 2, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
+	if len(actions) != 1 || actions[0].Edit == nil || actions[0].Kind != CodeActionKindSourceFixAllRipSide {
+		t.Fatalf("Fix All actions = %+v, want exactly one source.fixAll.ripside action with edits", actions)
 	}
 	edits := actions[0].Edit.Changes[uri]
 	if len(edits) != 3 {
@@ -176,7 +176,7 @@ func TestCAL035FixAllChangedProcedureKeepsUnchangedAndRepeatsClean(t *testing.T)
 	checkCAL035AfterEdit(t, c, uri, got, []Range{
 		{Start: Position{Line: 21, Character: 6}, End: Position{Line: 21, Character: 21}},
 	})
-	if again := requestCodeAction(t, c, 3, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(again) != 0 {
+	if again := requestCodeAction(t, c, 3, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide}); len(again) != 0 {
 		t.Fatalf("Fix All after cleanup = %+v, want none", again)
 	}
 	c.shutdown(4)

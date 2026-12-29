@@ -215,10 +215,10 @@ type ExecuteCommandOptions struct {
 
 // Code action kinds used by the server.
 const (
-	CodeActionKindQuickFix                 = "quickfix"
-	CodeActionKindRefactorExtract          = "refactor.extract"
-	CodeActionKindSourceFixAll             = "source.fixAll"
-	CodeActionKindSourceFixAllPreReviewCAL = "source.fixAll.prereviewcal"
+	CodeActionKindQuickFix            = "quickfix"
+	CodeActionKindRefactorExtract     = "refactor.extract"
+	CodeActionKindSourceFixAll        = "source.fixAll"
+	CodeActionKindSourceFixAllRipSide = "source.fixAll.ripside"
 )
 
 // TextEdit is an LSP edit replacing Range with NewText.

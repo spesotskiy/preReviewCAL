@@ -10,7 +10,7 @@ import (
 	"ripside/internal/rules"
 )
 
-const fixAllTitle = "Fix all auto-fixable PreReviewCAL issues"
+const fixAllTitle = "Fix all auto-fixable ripSide issues"
 
 func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (any, error) {
 	var p CodeActionParams
@@ -22,7 +22,7 @@ func (s *Server) handleCodeAction(ctx context.Context, params json.RawMessage) (
 	}
 	wantQuick := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
 	wantExtract := onlyAllowsKind(p.Context.Only, CodeActionKindRefactorExtract)
-	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
+	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllRipSide)
 	wantCompile := onlyAllowsKind(p.Context.Only, CodeActionKindFinsqlCompile)
 	onlyFixAll := wantFixAll && !wantQuick && !wantExtract && !wantCompile
 	// Retry a bounded number of times if the document changes while a
@@ -179,7 +179,7 @@ func fixAllAction(snap DocumentSnapshot, diags []rules.Diagnostic, enc PositionE
 	}
 	return CodeAction{
 		Title: fixAllTitle,
-		Kind:  CodeActionKindSourceFixAllPreReviewCAL,
+		Kind:  CodeActionKindSourceFixAllRipSide,
 		Edit: &WorkspaceEdit{
 			Changes: map[string][]TextEdit{snap.URI: lspEdits},
 		},
@@ -206,7 +206,7 @@ func (s *Server) codeActionAnalysis(snap DocumentSnapshot, enc PositionEncoding)
 func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionParams, raw []rules.Diagnostic, cfg *config.Config, showFormat bool, enc PositionEncoding, tier1LSP []LSPDiagnostic, loaded LoadedConfig, diffFixAllDiags []rules.Diagnostic, hasDiffFixAll bool) []CodeAction {
 	actions := make([]CodeAction, 0)
 	wantQuickFix := onlyAllowsKind(p.Context.Only, CodeActionKindQuickFix)
-	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllPreReviewCAL)
+	wantFixAll := onlyAllowsKind(p.Context.Only, CodeActionKindSourceFixAllRipSide)
 	wantCompile := onlyAllowsKind(p.Context.Only, CodeActionKindFinsqlCompile)
 	if !wantQuickFix && !wantFixAll && !wantCompile {
 		return actions
@@ -221,7 +221,7 @@ func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionPa
 	if wantQuickFix {
 		var contextRules map[string]bool
 		if len(p.Context.Diagnostics) > 0 {
-			contextRules = prereviewcalContextRules(p.Context.Diagnostics)
+			contextRules = ripsideContextRules(p.Context.Diagnostics)
 		}
 		for _, d := range raw {
 			if len(d.Fixes) == 0 {
@@ -296,13 +296,13 @@ func buildCodeActions(ctx context.Context, snap DocumentSnapshot, p CodeActionPa
 	return actions
 }
 
-// prereviewcalContextRules returns the upper-cased rule codes of the
-// prereviewcal diagnostics in ctxDiags. Diagnostics from other sources, such as
+// ripsideContextRules returns the upper-cased rule codes of the
+// ripside diagnostics in ctxDiags. Diagnostics from other sources, such as
 // finsql, contribute nothing, so their ranges never admit rule Quick Fixes.
-func prereviewcalContextRules(ctxDiags []LSPDiagnostic) map[string]bool {
+func ripsideContextRules(ctxDiags []LSPDiagnostic) map[string]bool {
 	codes := make(map[string]bool, len(ctxDiags))
 	for _, cd := range ctxDiags {
-		if cd.Source != "" && cd.Source != "prereviewcal" {
+		if cd.Source != "" && cd.Source != "ripside" {
 			continue
 		}
 		code := strings.ToUpper(strings.TrimSpace(cd.Code))
@@ -316,7 +316,7 @@ func prereviewcalContextRules(ctxDiags []LSPDiagnostic) map[string]bool {
 
 // onlyAllowsKind reports whether requested kinds permit kind. An empty only
 // list allows every kind. Entries match exact kinds or ancestor kinds (for
-// example "source.fixAll" permits "source.fixAll.prereviewcal").
+// example "source.fixAll" permits "source.fixAll.ripside").
 func onlyAllowsKind(only []string, kind string) bool {
 	if len(only) == 0 {
 		return true

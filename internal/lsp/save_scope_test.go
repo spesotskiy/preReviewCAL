@@ -28,7 +28,7 @@ func TestSaveScopeKeepsCAL002Manual(t *testing.T) {
 			if got := applyLSPEdits(t, changed, quick.Edit.Changes[uri], PositionEncodingUTF16); got != strings.Replace(changed, globals, "", 1) {
 				t.Fatalf("unexpected CAL002 edit:\n%s", got)
 			}
-			if _, ok := findActionByKind(actions, CodeActionKindSourceFixAllPreReviewCAL); ok {
+			if _, ok := findActionByKind(actions, CodeActionKindSourceFixAllRipSide); ok {
 				t.Fatalf("Fix All must never delete globals: %+v", actions)
 			}
 		})
@@ -74,7 +74,7 @@ func TestSaveScopeTriggerCleanupAndSort(t *testing.T) {
 	s := diffScopeTestServer(t, uri, doc, lspConfigLoaderFor(cfg))
 	changed := strings.Replace(doc, "N:=1", "N:=3", 1)
 	changeDiffScopeDoc(t, s, uri, changed, 2)
-	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("expected one Fix All action: %+v", actions)
 	}

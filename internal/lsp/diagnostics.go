@@ -342,7 +342,7 @@ func syntaxDiagnosticsForSnapshot(snap DocumentSnapshot, enc PositionEncoding) [
 			},
 			Severity: DiagnosticSeverityError,
 			Code:     code,
-			Source:   "prereviewcal",
+			Source:   "ripside",
 			Message:  d.Message,
 		})
 	}
@@ -414,7 +414,7 @@ func convertDiagnostic(d rules.Diagnostic, cfg *config.Config, conv *Converter, 
 		Range:    diagnosticRange(d, conv, idx, textLen),
 		Severity: mapDiagnosticSeverity(cfg.RuleSeverity(d.Rule, string(d.Severity))),
 		Code:     d.Rule,
-		Source:   "prereviewcal",
+		Source:   "ripside",
 		Message:  msg,
 		Tags:     tags,
 	}, true

@@ -215,7 +215,7 @@ func buildFormatGroupSummary(uri, ruleCode string, items []formatDiagEntry, cfg 
 		Range:              ordered[0].lsp.Range,
 		Severity:           mapDiagnosticSeverity(cfg.RuleSeverity(ruleCode, string(firstRaw.Severity))),
 		Code:               ruleCode,
-		Source:             "prereviewcal",
+		Source:             "ripside",
 		Message:            formatGroupMessage(lang, ruleCode, total),
 		RelatedInformation: related,
 	}
@@ -310,7 +310,7 @@ func formatQuickFixActions(ctx context.Context, snap DocumentSnapshot, p CodeAct
 	contextCodes := make(map[string]bool)
 	if len(p.Context.Diagnostics) > 0 {
 		for _, cd := range p.Context.Diagnostics {
-			if cd.Source != "" && cd.Source != "prereviewcal" {
+			if cd.Source != "" && cd.Source != "ripside" {
 				continue
 			}
 			code := strings.ToUpper(strings.TrimSpace(cd.Code))

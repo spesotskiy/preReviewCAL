@@ -179,7 +179,7 @@ func TestLifecycle(t *testing.T) {
 			if res.Capabilities.PositionEncoding != tt.want {
 				t.Fatalf("positionEncoding = %q, want %q", res.Capabilities.PositionEncoding, tt.want)
 			}
-			if res.ServerInfo == nil || res.ServerInfo.Name != "prereviewcal" || res.ServerInfo.Version != version.Version {
+			if res.ServerInfo == nil || res.ServerInfo.Name != "ripside" || res.ServerInfo.Version != version.Version {
 				t.Fatalf("serverInfo = %+v", res.ServerInfo)
 			}
 			c.notify("initialized", map[string]any{})

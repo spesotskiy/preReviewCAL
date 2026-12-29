@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	CommandNavRefreshStatus     = "prereviewcal.nav.refreshStatus"
-	CommandNavExportToFile      = "prereviewcal.nav.exportToFile"
+	CommandNavRefreshStatus     = "ripside.nav.refreshStatus"
+	CommandNavExportToFile      = "ripside.nav.exportToFile"
 	RequestNavExportObject      = "ripside/navExportObject"
 	NotificationNavObjectStatus = "ripside/navObjectStatus"
 	NotificationNavFocus        = "ripside/navFocus"
@@ -30,7 +30,7 @@ const (
 	navStatusCacheVersion  = 2
 )
 
-// NavObjectStatusNotification is the payload of prereviewcal/navObjectStatus.
+// NavObjectStatusNotification is the payload of ripside/navObjectStatus.
 type NavObjectStatusNotification struct {
 	URI         string `json:"uri"`
 	Configured  bool   `json:"configured"`
@@ -49,17 +49,17 @@ type NavObjectStatusNotification struct {
 	CheckedAt   string `json:"checkedAt,omitempty"` // RFC3339
 }
 
-// NavFocusParams is the params of prereviewcal/navFocus.
+// NavFocusParams is the params of ripside/navFocus.
 type NavFocusParams struct {
 	URI string `json:"uri"`
 }
 
-// NavExportObjectParams is the params of prereviewcal/navExportObject.
+// NavExportObjectParams is the params of ripside/navExportObject.
 type NavExportObjectParams struct {
 	URI string `json:"uri"`
 }
 
-// NavExportObjectResult is the result of prereviewcal/navExportObject and
+// NavExportObjectResult is the result of ripside/navExportObject and
 // workspace/executeCommand for CommandNavExportToFile.
 type NavExportObjectResult struct {
 	URI        string `json:"uri"`
@@ -212,7 +212,7 @@ func defaultNavObjectExport(ctx context.Context, cfg config.FinsqlConfig, lang, 
 	opts := []finsql.Option{finsql.WithLanguage(lang)}
 	if strings.TrimSpace(baseDir) != "" {
 		opts = append(opts, finsql.WithWorkingDir(baseDir))
-		opts = append(opts, finsql.WithResultDir(filepath.Join(baseDir, ".prereviewcal", "compile")))
+		opts = append(opts, finsql.WithResultDir(filepath.Join(baseDir, config.RuntimeDirName, "compile")))
 	}
 	runner := finsql.NewRunner(cfg, opts...)
 	return runner.ExportObject(ctx, objType, objID)
@@ -654,7 +654,7 @@ func (c *NavStatusController) cacheCompiledExport(target navDocTarget, postExpor
 }
 
 // ResetAndRefresh clears cached DB statuses and re-evaluates open documents
-// after .prereviewcal.json configuration reloads. Documents are grouped by
+// after .ripside.json configuration reloads. Documents are grouped by
 // database so each navDBKey is queried once; each open document then gets one
 // status notification.
 func (c *NavStatusController) ResetAndRefresh(snaps []DocumentSnapshot) {
@@ -898,7 +898,7 @@ func (c *NavStatusController) publishMatchSync(target navDocTarget, uri string, 
 
 func writeFileAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".prereviewcal-export-*.tmp")
+	tmp, err := os.CreateTemp(dir, ".ripside-export-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -1505,7 +1505,7 @@ func (c *NavStatusController) notifyStatus(notif NavObjectStatusNotification) {
 }
 
 func navStatusCachePath(baseDir string) string {
-	return filepath.Join(baseDir, ".prereviewcal", navStatusCacheFileName)
+	return filepath.Join(baseDir, config.RuntimeDirName, navStatusCacheFileName)
 }
 
 func (c *NavStatusController) ensureDiskCacheLoaded(baseDir string) {
@@ -1616,7 +1616,7 @@ func readNavDiskCache(baseDir string, log *slog.Logger) map[navHashKey]string {
 }
 
 func writeNavDiskCache(baseDir string, hashes map[string]string) error {
-	dir := filepath.Join(baseDir, ".prereviewcal")
+	dir := filepath.Join(baseDir, config.RuntimeDirName)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

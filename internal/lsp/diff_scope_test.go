@@ -175,7 +175,7 @@ func changeDiffScopeDoc(t *testing.T, s *Server, uri, text string, version int) 
 
 func diffScopeAssertFixAll(t *testing.T, s *Server, uri, text, want string) {
 	t.Helper()
-	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1 with edits", actions)
 	}
@@ -187,7 +187,7 @@ func diffScopeAssertFixAll(t *testing.T, s *Server, uri, text, want string) {
 
 func assertNoSaveEdits(t *testing.T, s *Server, uri string) {
 	t.Helper()
-	if actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 0 {
+	if actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide}); len(actions) != 0 {
 		t.Fatalf("unexpected Fix All: %+v", actions)
 	}
 	if edits := formattingEdits(t, s, uri, nil); len(edits) != 0 {
@@ -207,12 +207,12 @@ func TestFixAllDiffScopeLimitsToChangedProcedureAndKeepsQuickFix(t *testing.T) {
 
 	s := diffScopeTestServer(t, uri, diffScopeUnusedBaseDoc, lspConfigLoaderFor(config.Default()))
 	changeDiffScopeDoc(t, s, uri, modified, 2)
-	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
 	}
 	action := actions[0]
-	if action.Kind != CodeActionKindSourceFixAllPreReviewCAL || action.Edit == nil {
+	if action.Kind != CodeActionKindSourceFixAllRipSide || action.Edit == nil {
 		t.Fatalf("fixAll action = %+v", action)
 	}
 	edits := action.Edit.Changes[uri]
@@ -268,7 +268,7 @@ func TestFixAllDiffScopeCAL013RenamesOnlyInChangedProcedure(t *testing.T) {
 		cfg.Rules[config.RuleTempPrefix] = rc
 		s := diffScopeTestServer(t, uri, baseText, lspConfigLoaderFor(cfg))
 		changeDiffScopeDoc(t, s, uri, text, 2)
-		return diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+		return diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	}
 	if actions := fixAll(modified, false); len(actions) != 0 {
 		t.Fatalf("autoFix=false produced edits: %+v", actions)
@@ -327,7 +327,7 @@ func TestFixAllDiffScopePartialLargeOldProcedure(t *testing.T) {
 	cfg.Diff.MaxOldFunctionLines = 5
 	s := diffScopeTestServer(t, uri, baseDoc, lspConfigLoaderFor(cfg))
 	changeDiffScopeDoc(t, s, uri, modified, 2)
-	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
 	}
@@ -434,7 +434,7 @@ func TestFixScopeFileViaConfigAndInitializationOptions(t *testing.T) {
 			repo := initDiffScopeGitRepo(t)
 			rel := "c50314 - File Scope.txt"
 			path := commitDiffScopeFile(t, repo, rel, []byte(diffScopeUnusedBaseDoc))
-			if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(tc.configJSON), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(repo, ".ripside.json"), []byte(tc.configJSON), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			modified := diffScopeUnusedModifiedDoc()
@@ -442,7 +442,7 @@ func TestFixScopeFileViaConfigAndInitializationOptions(t *testing.T) {
 			initializeServer(t, c, []string{"utf-16"}, repo, tc.initOptions)
 			uri := PathToFileURI(path)
 			openCodeActionDoc(t, c, uri, modified)
-			actions := requestCodeAction(t, c, 2, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+			actions := requestCodeAction(t, c, 2, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 			if len(actions) != 1 || actions[0].Edit == nil {
 				t.Fatalf("fixAll actions = %+v, want 1", actions)
 			}
@@ -590,7 +590,7 @@ func TestFixAllDiffScopeWorkspaceRule(t *testing.T) {
 	// is no fixAll action.
 	noWS := diffScopeTestServer(t, uri, baseDoc, loader)
 	changeDiffScopeDoc(t, noWS, uri, modified, 2)
-	if actions := diffScopeCodeActions(t, noWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}); len(actions) != 0 {
+	if actions := diffScopeCodeActions(t, noWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide}); len(actions) != 0 {
 		t.Fatalf("without WorkspaceStore fixAll actions = %+v, want 0", actions)
 	}
 
@@ -598,7 +598,7 @@ func TestFixAllDiffScopeWorkspaceRule(t *testing.T) {
 	withWS := diffScopeTestServer(t, uri, baseDoc, loader)
 	changeDiffScopeDoc(t, withWS, uri, modified, 2)
 	withWS.SetWorkspaceStore(st)
-	actions := diffScopeCodeActions(t, withWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, withWS, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions with WorkspaceStore = %+v, want 1", actions)
 	}
@@ -644,7 +644,7 @@ func TestFixAllDiffScopeCP866Baseline(t *testing.T) {
 	repo := initDiffScopeGitRepo(t)
 	rel := "c50340 - Encoding Base.txt"
 	path := commitDiffScopeFile(t, repo, rel, encoded)
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(`{"encoding":"cp866"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".ripside.json"), []byte(`{"encoding":"cp866"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	uri := PathToFileURI(path)
@@ -654,7 +654,7 @@ func TestFixAllDiffScopeCP866Baseline(t *testing.T) {
 	s.SetWorkspaceRoot(repo)
 	s.Documents().Open(uri, "cal", 1, baseDoc)
 	changeDiffScopeDoc(t, s, uri, modified, 2)
-	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
 	}

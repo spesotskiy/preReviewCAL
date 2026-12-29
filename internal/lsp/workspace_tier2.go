@@ -7,7 +7,6 @@ import (
 	"maps"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"ripside/internal/config"
@@ -209,7 +208,7 @@ func (s *Server) buildWorkspaceStore(root string, loaded LoadedConfig, snaps []D
 	}
 	dirs := workspaceDirsFor(root, loaded)
 	st := workspace.NewStore(cfg.FileNaming)
-	cacheDir := filepath.Join(root, ".prereviewcal", "cache")
+	cacheDir := filepath.Join(root, config.RuntimeDirName, "cache")
 	if _, err := st.LoadDirsCached(cacheDir, dirs...); err != nil {
 		s.log.Debug("lsp workspace load failed", "root", root, "dirs", dirs, "err", err)
 	}
@@ -409,7 +408,7 @@ func (s *Server) workspaceWatchDirs() []string {
 		if baseDir == "" {
 			continue
 		}
-		compileDir := filepath.Join(baseDir, ".prereviewcal", "compile")
+		compileDir := filepath.Join(baseDir, config.RuntimeDirName, "compile")
 		key := normalizedPathKey(compileDir)
 		if seen[key] {
 			continue
@@ -643,8 +642,7 @@ func (s *Server) handleDidChangeWatchedFiles(ctx context.Context, params json.Ra
 		if !ok || path == "" {
 			continue
 		}
-		name := filepath.Base(path)
-		if strings.EqualFold(name, configFileName) || strings.EqualFold(name, config.LocalFileName) {
+		if isConfigWatchPath(path) {
 			if !configChanged && s.isConfigEventRelevant(path) {
 				configChanged = true
 			}

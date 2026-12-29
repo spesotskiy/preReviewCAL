@@ -62,7 +62,7 @@ type LoadedConfig struct {
 	localErr  error
 }
 
-// ConfigLoader loads the PreReviewCAL configuration for a document. workspaceRoot
+// ConfigLoader loads the ripSide configuration for a document. workspaceRoot
 // is the directory advertised by the client in initialize (may be empty);
 // docPath is the filesystem path of the document being analyzed.
 type ConfigLoader func(workspaceRoot, docPath string) (LoadedConfig, error)
@@ -127,7 +127,7 @@ func findConfigFile(workspaceRoot, docPath string) string {
 	workspaceRoot = filePathFromURI(workspaceRoot)
 	docPath = filePathFromURI(docPath)
 	// When the document lives inside the workspace root, a nested project's
-	// own .prereviewcal.json must win over a config at the workspace root.
+	// own .ripside.json must win over a config at the workspace root.
 	if workspaceRoot != "" && docPath != "" && pathWithinDir(workspaceRoot, docPath) {
 		if p := findConfigUpward(docPath, true); p != "" {
 			return p
@@ -176,8 +176,7 @@ func findConfigUpward(start string, isDocument bool) string {
 		return ""
 	}
 	for {
-		candidate := filepath.Join(abs, ".prereviewcal.json")
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		if candidate, ok := config.FindProjectConfigInDir(abs); ok {
 			return candidate
 		}
 		parent := filepath.Dir(abs)

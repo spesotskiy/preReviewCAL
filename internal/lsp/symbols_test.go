@@ -428,7 +428,7 @@ func TestBuildDocumentSymbolsBOMAndUnparseable(t *testing.T) {
 
 func TestDocumentSymbolEndToEnd(t *testing.T) {
 	rootDir := t.TempDir()
-	writeTestFile(t, filepath.Join(rootDir, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(rootDir, ".ripside.json"), `{}`)
 	text := symFixtureText(t, symCodeunitFixture)
 	c := startServer(t, func(s *Server) {
 		s.registerDocumentSymbols()

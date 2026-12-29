@@ -146,7 +146,7 @@ func TestProgressForceEnabledHelperEmits(t *testing.T) {
 
 func TestTier1AnalysisEmitsProgressWhenNegotiated(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	c := startServer(t, nil)
 	initializeWithWindowCapabilities(t, c, []string{"utf-16"}, boolPtrForTest(true))
 	uri := PathToFileURI(filepath.Join(root, "c50110 - Demo.txt"))

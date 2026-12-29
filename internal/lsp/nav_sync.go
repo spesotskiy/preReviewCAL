@@ -172,7 +172,7 @@ func (s *Server) handleNavSyncRun(ctx context.Context, params json.RawMessage) (
 	if err := decodeNavSyncParams(params, &p); err != nil {
 		return nil, err
 	}
-	progress := s.BeginProgress(s.finsql.nextProgressToken(), "PreReviewCAL: NAV Sync "+p.Mode, "")
+	progress := s.BeginProgress(s.finsql.nextProgressToken(), "ripSide: NAV Sync "+p.Mode, "")
 	defer progress.End("")
 	root, svc, err := s.navSyncFor(p.WorkspaceURI, func(done, total int, key finsql.ObjectKey, step string) {
 		pct := 0

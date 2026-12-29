@@ -53,7 +53,7 @@ func TestWave9QuickFixAndRecovery(t *testing.T) {
 	if !ok || rename.Edit == nil || len(rename.Edit.Changes[uri]) != 3 || applyLSPEdits(t, doc, rename.Edit.Changes[uri], PositionEncodingUTF16) != strings.ReplaceAll(doc, "Text001", "Text001Err") {
 		t.Fatalf("rename action: %+v", rename)
 	}
-	fixAll, ok := findActionByKind(actions, CodeActionKindSourceFixAllPreReviewCAL)
+	fixAll, ok := findActionByKind(actions, CodeActionKindSourceFixAllRipSide)
 	if !ok || fixAll.Edit == nil || len(fixAll.Edit.Changes[uri]) != 1 || applyLSPEdits(t, doc, fixAll.Edit.Changes[uri], PositionEncodingUTF16) != strings.Replace(doc, "'1M'", "'<1M>'", 1) {
 		t.Fatalf("fixAll: %+v", fixAll)
 	}

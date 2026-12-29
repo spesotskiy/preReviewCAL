@@ -19,6 +19,10 @@ import (
 	"ripside/internal/finsql"
 )
 
+// finsqlPathEnv is the finsql executable override read by internal/finsql. It
+// keeps the legacy PREREVIEWCAL_FINSQL name until that package reads RIPSIDE_FINSQL.
+const finsqlPathEnv = "PREREVIEWCAL_FINSQL"
+
 const finsqlTestObject = `OBJECT Codeunit 50100 Sales Helper
 {
   OBJECT-PROPERTIES
@@ -281,7 +285,7 @@ func TestFinsqlExecuteCommandPublishesAndClearsDiagnostics(t *testing.T) {
 	ctrl, events := newFinsqlTestController(t, srv)
 
 	scenarioPath := filepath.Join(root, "scenario.json")
-	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv(finsqlPathEnv, fake)
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 	writeFinsqlScenario(t, scenarioPath, finsqlFakeScenario{
 		CompileLogPath:       finsqlFixture(t, "enu_compile_error.log"),
@@ -334,8 +338,8 @@ func TestFinsqlExecuteCommandRejectsInvalidRequests(t *testing.T) {
 		params string
 	}{
 		{"unknown command", `{"command":"other.command","arguments":["file:///x/Codeunit1.txt"]}`},
-		{"missing argument", `{"command":"prereviewcal.finsql.compile"}`},
-		{"unknown document", `{"command":"prereviewcal.finsql.compile","arguments":["file:///closed/Codeunit1.txt"]}`},
+		{"missing argument", `{"command":"ripside.finsql.compile"}`},
+		{"unknown document", `{"command":"ripside.finsql.compile","arguments":["file:///closed/Codeunit1.txt"]}`},
 		{"malformed params", `[]`},
 	}
 	for _, tc := range cases {
@@ -350,7 +354,7 @@ func TestFinsqlExecuteCommandRejectsInvalidRequests(t *testing.T) {
 func TestFinsqlWatchPublishesExternalResults(t *testing.T) {
 	root := t.TempDir()
 	workFile := filepath.Join(root, "Codeunit50100.txt")
-	compileDir := filepath.Join(root, ".prereviewcal", "compile")
+	compileDir := filepath.Join(root, ".ripside", "compile")
 	srv := newFinsqlTestServer(t, root, config.DefaultFinsql())
 	snap := openFinsqlDoc(t, srv, workFile, finsqlTestObject)
 	ctrl, events := newFinsqlTestController(t, srv)
@@ -417,7 +421,7 @@ func TestFinsqlCompileOnSaveCancelsPreviousAndReportsProgress(t *testing.T) {
 	scenarioPath := filepath.Join(root, "scenario.json")
 	eventLog := filepath.Join(root, "events.log")
 	writeFinsqlScenario(t, scenarioPath, finsqlFakeScenario{SleepMs: 30000})
-	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv(finsqlPathEnv, fake)
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 	t.Setenv("FINSQL_FAKE_EVENTLOG", eventLog)
 
@@ -549,7 +553,7 @@ func newAutoExportFixture(t *testing.T, compileOnSave bool, saved string, scenar
 	root := t.TempDir()
 	scenarioPath := filepath.Join(root, "scenario.json")
 	writeFinsqlScenario(t, scenarioPath, scenario)
-	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv(finsqlPathEnv, fake)
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 
 	fin := configuredTestFinsql()
@@ -642,7 +646,7 @@ func TestFinsqlAutoExportOverwritesDiskAfterCompileOnSave(t *testing.T) {
 	root := t.TempDir()
 	scenarioPath := filepath.Join(root, "scenario.json")
 	writeFinsqlScenario(t, scenarioPath, finsqlFakeScenario{})
-	t.Setenv("PREREVIEWCAL_FINSQL", fake)
+	t.Setenv(finsqlPathEnv, fake)
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 
 	path := filepath.Join(root, "Codeunit50100.txt")
@@ -808,7 +812,7 @@ func TestFinsqlManualCompileNeverOverwritesDisk(t *testing.T) {
 
 func TestFinsqlLoadResultFileNeverOverwritesDisk(t *testing.T) {
 	f := newAutoExportFixture(t, true, finsqlTestObject, finsqlFakeScenario{})
-	compileDir := filepath.Join(filepath.Dir(f.path), ".prereviewcal", "compile")
+	compileDir := filepath.Join(filepath.Dir(f.path), ".ripside", "compile")
 	resultPath, err := finsql.WriteResult(compileDir, finsql.Result{
 		ObjectType:    "Codeunit",
 		ObjectID:      50100,

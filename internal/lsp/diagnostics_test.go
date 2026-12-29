@@ -167,8 +167,8 @@ func TestEndToEndFixtureDiagnostics(t *testing.T) {
 				}
 			}
 			for _, d := range p.Diagnostics {
-				if d.Source != "prereviewcal" {
-					t.Errorf("%s source = %q, want prereviewcal", d.Code, d.Source)
+				if d.Source != "ripside" {
+					t.Errorf("%s source = %q, want ripside", d.Code, d.Source)
 				}
 				if d.Severity < DiagnosticSeverityError || d.Severity > DiagnosticSeverityHint {
 					t.Errorf("%s severity = %d", d.Code, d.Severity)
@@ -442,7 +442,7 @@ func TestFormatDiagnosticsConfigAndInitOptions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), tt.configJSON)
+			writeTestFile(t, filepath.Join(root, ".ripside.json"), tt.configJSON)
 			c := startServer(t, nil)
 			initializeServer(t, c, []string{"utf-16"}, root, tt.initOptions)
 			uri := PathToFileURI(filepath.Join(root, "c50100 - All Rules Combined.txt"))
@@ -479,7 +479,7 @@ func TestFormatDiagnosticsConfigAndInitOptions(t *testing.T) {
 
 func TestCAL035VisibleByDefault(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	doc := `OBJECT Codeunit 50101 Commented
 {
   CODE
@@ -505,7 +505,7 @@ func TestCAL035VisibleByDefault(t *testing.T) {
 	if !ok {
 		t.Fatalf("CAL035 must be visible by default, got %+v", p.Diagnostics)
 	}
-	if d.Source != "prereviewcal" {
+	if d.Source != "ripside" {
 		t.Fatalf("CAL035 source = %q", d.Source)
 	}
 	c.shutdown(2)
@@ -531,7 +531,7 @@ const incrementalDoc = `OBJECT Codeunit 50110 Demo
 
 func TestIncrementalDidChangeFixesWarningAndDidCloseClearsDiagnostics(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) { srv = s })
 	initializeServer(t, c, []string{"utf-16"}, root, nil)
@@ -610,7 +610,7 @@ func TestIncrementalDidChangeFixesWarningAndDidCloseClearsDiagnostics(t *testing
 
 func TestExcludePatternTESTPathSuppressesSuffixRules(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	text := fixtureText(t)
 	c := startServer(t, nil)
 	initializeServer(t, c, []string{"utf-16"}, root, nil)
@@ -644,7 +644,7 @@ func TestExcludePatternTESTPathSuppressesSuffixRules(t *testing.T) {
 
 func TestUnparseableBufferDoesNotCrashServer(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	c := startServer(t, nil)
 	initializeServer(t, c, []string{"utf-16"}, root, nil)
 	uri := PathToFileURI(filepath.Join(root, "c50110 - Demo.txt"))
