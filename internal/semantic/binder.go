@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
+	"ripside/internal/syntax"
 )
 
 // Model is the immutable semantic model of one object file. After Bind returns,

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 var snapshotFixedNow = time.Date(2026, 12, 19, 14, 5, 6, 0, time.UTC)
@@ -42,7 +42,7 @@ func newSnapshotEnv(t *testing.T, fakeExe string, sc fakeScenario, tweak func(*c
 
 	t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 	t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-	t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+	t.Setenv("RIPSIDE_FINSQL", fakeExe)
 	t.Setenv("TMP", scratch)
 	t.Setenv("TEMP", scratch)
 	t.Setenv("TMPDIR", scratch)
@@ -52,7 +52,7 @@ func newSnapshotEnv(t *testing.T, fakeExe string, sc fakeScenario, tweak func(*c
 	if tweak != nil {
 		tweak(&cfg)
 	}
-	resultDir := filepath.Join(root, ".prereviewcal", "compile")
+	resultDir := filepath.Join(root, ".ripside", "compile")
 	runner := NewRunner(cfg,
 		WithClock(func() time.Time { return snapshotFixedNow }),
 		WithLanguage("rus"),

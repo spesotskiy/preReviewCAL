@@ -10,10 +10,10 @@ import (
 	"os/exec"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/jira"
-	"prereviewcal/internal/mrdesc"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/jira"
+	"ripside/internal/mrdesc"
 )
 
 // PrepareMRParams configures local MR preparation (branch resolution, diff
@@ -205,7 +205,7 @@ func PublishMR(ctx context.Context, p PrepareMRParams, prep *PreparedMR, opts Pu
 		}
 	}
 
-	glURL := firstNonEmptyStr(prep.GitLabURL, p.GitLabURL, os.Getenv("PREREVIEWCAL_GITLAB_URL"), os.Getenv("CI_API_V4_URL"), os.Getenv("CI_SERVER_URL"), cfg.GitLab.BaseURL)
+	glURL := firstNonEmptyStr(prep.GitLabURL, p.GitLabURL, config.Getenv("RIPSIDE_GITLAB_URL", "PREREVIEWCAL_GITLAB_URL"), os.Getenv("CI_API_V4_URL"), os.Getenv("CI_SERVER_URL"), cfg.GitLab.BaseURL)
 	glProject := firstNonEmptyStr(prep.ProjectID, p.ProjectID, os.Getenv("CI_PROJECT_ID"), cfg.GitLab.ProjectID)
 	glToken := firstNonEmptyStr(p.GitLabToken, os.Getenv("GITLAB_TOKEN"))
 
@@ -338,7 +338,7 @@ func resolveGitLabTarget(ctx context.Context, root string, cfg *config.Config, p
 	}
 	glURL = firstNonEmptyStr(
 		p.GitLabURL,
-		os.Getenv("PREREVIEWCAL_GITLAB_URL"),
+		config.Getenv("RIPSIDE_GITLAB_URL", "PREREVIEWCAL_GITLAB_URL"),
 		os.Getenv("CI_API_V4_URL"),
 		os.Getenv("CI_SERVER_URL"),
 		cfg.GitLab.BaseURL,

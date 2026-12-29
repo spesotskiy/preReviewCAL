@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 // CollectGitChanges inspects the Git commit diff between baseRef and headRef

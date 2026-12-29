@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestEngineCAL025CAL023ChainAndCAL073Modes(t *testing.T) {

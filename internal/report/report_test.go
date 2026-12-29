@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
+	"ripside/internal/uniqueness"
 )
 
 func TestReportBuilderGradationAndFingerprints(t *testing.T) {

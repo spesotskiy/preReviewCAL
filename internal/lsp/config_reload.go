@@ -5,10 +5,15 @@ import (
 	"maps"
 	"path/filepath"
 
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/workspace"
 )
 
-const configFileName = ".prereviewcal.json"
+// isConfigWatchPath reports whether a watched file is a project or local
+// configuration file, current or legacy, and therefore requires a reload.
+func isConfigWatchPath(path string) bool {
+	return config.IsConfigFile(path)
+}
 
 // Only these settings affect the disk inventory. Changing a rule should
 // refresh diagnostics without scanning the entire workspace.

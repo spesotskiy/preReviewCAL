@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func writeTestFile(t *testing.T, path, content string) {
@@ -22,7 +22,7 @@ func writeTestFile(t *testing.T, path, content string) {
 
 func TestLoadConfigFileParsesConfigAndLSP(t *testing.T) {
 	root := t.TempDir()
-	cfgPath := filepath.Join(root, ".prereviewcal.json")
+	cfgPath := filepath.Join(root, ".ripside.json")
 	writeTestFile(t, cfgPath, `{
 		"language": "enu",
 		"symbolsDir": "symbols",
@@ -62,7 +62,7 @@ func TestLoadConfigFileParsesConfigAndLSP(t *testing.T) {
 
 func TestLoadConfigFileSearchUpwardFromDocument(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"language":"enu"}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"language":"enu"}`)
 	docPath := filepath.Join(root, "a", "b", "c.txt")
 	writeTestFile(t, docPath, "x")
 
@@ -81,8 +81,8 @@ func TestLoadConfigFileSearchUpwardFromDocument(t *testing.T) {
 func TestLoadConfigFileWorkspaceRootTakesPrecedence(t *testing.T) {
 	rootA := t.TempDir()
 	rootB := t.TempDir()
-	writeTestFile(t, filepath.Join(rootA, ".prereviewcal.json"), `{"language":"enu","lsp":{"showFormatDiagnostics":true}}`)
-	writeTestFile(t, filepath.Join(rootB, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeTestFile(t, filepath.Join(rootA, ".ripside.json"), `{"language":"enu","lsp":{"showFormatDiagnostics":true}}`)
+	writeTestFile(t, filepath.Join(rootB, ".ripside.json"), `{"language":"rus"}`)
 	docPath := filepath.Join(rootB, "obj.txt")
 	writeTestFile(t, docPath, "x")
 
@@ -97,13 +97,61 @@ func TestLoadConfigFileWorkspaceRootTakesPrecedence(t *testing.T) {
 
 func TestLoadConfigFileAcceptsFileURIWorkspaceRoot(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"language":"enu"}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"language":"enu"}`)
 	loaded, err := LoadConfigFile(PathToFileURI(root), "")
 	if err != nil {
 		t.Fatalf("LoadConfigFile: %v", err)
 	}
 	if loaded.ConfigDir != root || loaded.Config.LanguageValue() != config.LanguageENU {
 		t.Fatalf("loaded = %+v dir=%q", loaded, loaded.ConfigDir)
+	}
+}
+
+func TestLoadConfigFileFallsBackToLegacyProjectName(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"language":"enu"}`)
+	docPath := filepath.Join(root, "sub", "obj.txt")
+	writeTestFile(t, docPath, "x")
+
+	loaded, err := LoadConfigFile(root, docPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFile: %v", err)
+	}
+	if loaded.ConfigDir != root || loaded.Config.LanguageValue() != config.LanguageENU {
+		t.Fatalf("legacy .prereviewcal.json not used: %+v dir=%q", loaded, loaded.ConfigDir)
+	}
+}
+
+func TestLoadConfigFilePrefersRipSideNameOverLegacyInSameDir(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"language":"enu"}`)
+	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"language":"rus"}`)
+	docPath := filepath.Join(root, "obj.txt")
+	writeTestFile(t, docPath, "x")
+
+	loaded, err := LoadConfigFile(root, docPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFile: %v", err)
+	}
+	if loaded.ConfigDir != root || loaded.Config.LanguageValue() != config.LanguageENU {
+		t.Fatalf(".ripside.json must win over .prereviewcal.json: %+v dir=%q", loaded, loaded.ConfigDir)
+	}
+}
+
+func TestLoadConfigFileNearestDirectoryWinsOverParentWithLegacyName(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"language":"rus"}`)
+	writeTestFile(t, filepath.Join(nested, ".prereviewcal.json"), `{"language":"enu"}`)
+	docPath := filepath.Join(nested, "obj.txt")
+	writeTestFile(t, docPath, "x")
+
+	loaded, err := LoadConfigFile(root, docPath)
+	if err != nil {
+		t.Fatalf("LoadConfigFile: %v", err)
+	}
+	if loaded.ConfigDir != nested || loaded.Config.LanguageValue() != config.LanguageENU {
+		t.Fatalf("nearest legacy config not used: %+v dir=%q", loaded, loaded.ConfigDir)
 	}
 }
 
@@ -129,7 +177,7 @@ func TestLoadConfigFileDefaultsWhenMissing(t *testing.T) {
 func TestLoadConfigFileErrors(t *testing.T) {
 	t.Run("invalid local settings preserve project rules and disable NAV", func(t *testing.T) {
 		root := t.TempDir()
-		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+		writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
 		writeTestFile(t, filepath.Join(root, config.LocalFileName), `{"finsql":{"database":"private","compileOnSave":true},"lsp":{"fixScope":"bad"}}`)
 		loaded, err := LoadConfigFile(root, "")
 		if err != nil || loaded.localErr == nil || loaded.Config.IsRuleEnabled(config.RuleNoWith) ||
@@ -139,14 +187,14 @@ func TestLoadConfigFileErrors(t *testing.T) {
 	})
 	t.Run("invalid config json", func(t *testing.T) {
 		root := t.TempDir()
-		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{`)
+		writeTestFile(t, filepath.Join(root, ".ripside.json"), `{`)
 		if _, err := LoadConfigFile(root, ""); err == nil {
 			t.Fatal("expected error for invalid config JSON")
 		}
 	})
 	t.Run("invalid lsp section", func(t *testing.T) {
 		root := t.TempDir()
-		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{"lsp":{"showFormatDiagnostics":"yes"}}`)
+		writeTestFile(t, filepath.Join(root, ".ripside.json"), `{"lsp":{"showFormatDiagnostics":"yes"}}`)
 		if _, err := LoadConfigFile(root, ""); err == nil {
 			t.Fatal("expected error for invalid lsp section")
 		}
@@ -241,9 +289,9 @@ func TestPathWithinDir(t *testing.T) {
 func TestLoadConfigFileNestedConfigBeatsWorkspaceRootConfig(t *testing.T) {
 	parent := t.TempDir()
 	str := filepath.Join(parent, "STR")
-	writeTestFile(t, filepath.Join(parent, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeTestFile(t, filepath.Join(parent, ".ripside.json"), `{"language":"rus"}`)
 	writeTestFile(t, filepath.Join(parent, config.LocalFileName), `{"finsql":{"database":"parent"},"lsp":{"fixScope":"file"}}`)
-	writeTestFile(t, filepath.Join(str, ".prereviewcal.json"), `{"language":"enu","symbolsDir":"Store"}`)
+	writeTestFile(t, filepath.Join(str, ".ripside.json"), `{"language":"enu","symbolsDir":"Store"}`)
 	nestedDoc := filepath.Join(str, "Store", "TEST", "c50001 - Test Holding.txt")
 	writeTestFile(t, nestedDoc, "x")
 
@@ -282,10 +330,10 @@ func TestLocalLSPTemplateOverridesProjectAndClient(t *testing.T) {
 	root := t.TempDir()
 	doc := filepath.Join(root, "obj.txt")
 	local := filepath.Join(root, config.LocalFileName)
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{
 		"lsp":{"hideGetInlayHints":true,"formatOnType":false,"formatGroupThreshold":8}
 	}`)
-	template, err := os.ReadFile(filepath.Join("..", "..", ".prereviewcal.local.example.json"))
+	template, err := os.ReadFile(filepath.Join("..", "..", ".ripside.local.example.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +383,7 @@ func resolvedFormatGroupThreshold(t *testing.T, configJSON string, initOptions a
 	t.Helper()
 	root := t.TempDir()
 	if configJSON != "" {
-		writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), configJSON)
+		writeTestFile(t, filepath.Join(root, ".ripside.json"), configJSON)
 	}
 	docPath := filepath.Join(root, "obj.txt")
 	writeTestFile(t, docPath, "x")

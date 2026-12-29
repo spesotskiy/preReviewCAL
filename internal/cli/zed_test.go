@@ -12,7 +12,7 @@ import (
 func TestZedAssociations(t *testing.T) {
 	root := t.TempDir()
 	settings := filepath.Join(root, ".zed", "settings.json")
-	cfg := filepath.Join(root, ".prereviewcal.json")
+	cfg := filepath.Join(root, ".ripside.json")
 	writeFile(t, cfg, "{\"fileNaming\":{\"template\":\"{prefix}_{id}_{name}.navobj\",\"typePrefixes\":{\"Table\":\"TAB\"}}}")
 	for name, body := range map[string]string{
 		"copy.navobj": "\uFEFFOBJECT Table 18 Customer\n{",
@@ -72,7 +72,7 @@ func TestZedAssociations(t *testing.T) {
 
 func TestZedSettingsWriteRefusesMalformedInput(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, ".prereviewcal.json"), "{}")
+	writeFile(t, filepath.Join(root, ".ripside.json"), "{}")
 	var out, stderr bytes.Buffer
 	if code := Run([]string{"zed", "--write", root}, &out, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, &stderr)
@@ -89,9 +89,33 @@ func TestZedSettingsWriteRefusesMalformedInput(t *testing.T) {
 	}
 }
 
+func TestZedSkipsHiddenDirectories(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".ripside.json"), `{"fileNaming":{"template":"{prefix}_{id}_{name}.navobj","typePrefixes":{"Table":"TAB"}}}`)
+	body := "OBJECT Table 18 Customer\n{"
+	for _, dir := range []string{".git", ".zed", ".ripside", ".prereviewcal"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(root, dir, "legacy.navobj"), body)
+	}
+	writeFile(t, filepath.Join(root, "visible.navobj"), body)
+	var out bytes.Buffer
+	if err := zedSettings(root, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "**/[vV][iI][sS][iI][bB][lL][eE].[nN][aA][vV][oO][bB][jJ]") {
+		t.Fatalf("visible export missing from generated globs: %s", got)
+	}
+	if strings.Contains(got, "[lL][eE][gG][aA][cC][yY].[nN][aA][vV][oO][bB][jJ]") {
+		t.Fatalf("hidden directory exports must be skipped: %s", got)
+	}
+}
+
 func TestZedProjectDefaultsAndUnicode(t *testing.T) {
 	caller, root := t.TempDir(), t.TempDir()
-	writeFile(t, filepath.Join(caller, ".prereviewcal.json"), `{"fileNaming":{"template":"{type}{id}.other"}}`)
+	writeFile(t, filepath.Join(caller, ".ripside.json"), `{"fileNaming":{"template":"{type}{id}.other"}}`)
 	t.Chdir(caller)
 	var out bytes.Buffer
 	if err := zedSettings(root, false, &out); err != nil {
@@ -100,7 +124,7 @@ func TestZedProjectDefaultsAndUnicode(t *testing.T) {
 	if !strings.Contains(out.String(), "[tT][xX][tT]") {
 		t.Fatal("project without a config inherited the caller's template")
 	}
-	writeFile(t, filepath.Join(root, ".prereviewcal.json"), `{"fileNaming":{"template":"[{prefix}]{id} - {name}.ДАТ"}}`)
+	writeFile(t, filepath.Join(root, ".ripside.json"), `{"fileNaming":{"template":"[{prefix}]{id} - {name}.ДАТ"}}`)
 	writeFile(t, filepath.Join(root, "копия.дат"), "OBJECT Table 18 Customer")
 	out.Reset()
 	if err := zedSettings(root, false, &out); err != nil {

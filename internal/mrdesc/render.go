@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const maxItemsPerGroup = 10

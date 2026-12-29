@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
 )
 
 type validateCall struct {
@@ -162,7 +162,7 @@ func testConfig() *config.Config {
 
 func newService(t *testing.T, repo string, cfg *config.Config, tweak func(*Options)) (*Service, *fakeDB) {
 	t.Helper()
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", filepath.Join(t.TempDir(), "navdata"))
+	t.Setenv("RIPSIDE_NAV_DATA_DIR", filepath.Join(t.TempDir(), "navdata"))
 	if cfg == nil {
 		cfg = testConfig()
 	}

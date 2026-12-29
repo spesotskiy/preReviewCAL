@@ -4,10 +4,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL024 (AL LC0012, auto-fixable): a numeric object ID passed to a static

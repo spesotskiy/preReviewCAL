@@ -3,8 +3,8 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // ReferencesMetadata reports whether obj contains a metadata reference to the

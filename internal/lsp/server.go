@@ -20,13 +20,13 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/navsync"
-	"prereviewcal/internal/version"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/navsync"
+	"ripside/internal/version"
+	"ripside/internal/workspace"
 )
 
-const serverName = "prereviewcal"
+const serverName = "ripside"
 
 // RequestHandler handles a request. A returned *ResponseError is sent
 // as is, other errors become InternalError, and a request cancelled
@@ -426,7 +426,7 @@ func (s *Server) initialize(msg incomingMessage) {
 				CodeActionKinds: []string{
 					CodeActionKindQuickFix,
 					CodeActionKindRefactorExtract,
-					CodeActionKindSourceFixAllPreReviewCAL,
+					CodeActionKindSourceFixAllRipSide,
 					CodeActionKindFinsqlCompile,
 				},
 			},
@@ -589,7 +589,7 @@ func parseInitFixScope(raw json.RawMessage) *string {
 
 // parseInitFormatGroupThreshold reads formatGroupThreshold from
 // initializationOptions (top level or under "lsp"). Missing, null, invalid or
-// negative values yield nil so that .prereviewcal.json stays in effect; 0 is a
+// negative values yield nil so that .ripside.json stays in effect; 0 is a
 // valid override that disables grouping.
 func parseInitFormatGroupThreshold(raw json.RawMessage) *int {
 	trimmed := bytes.TrimSpace(raw)

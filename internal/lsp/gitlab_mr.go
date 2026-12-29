@@ -6,15 +6,15 @@ import (
 	"fmt"
 	"strings"
 
-	"prereviewcal/internal/gitlab"
+	"ripside/internal/gitlab"
 )
 
 const (
 	// RequestGitLabMRPreview generates the MR title (from Jira + databaseAlias)
 	// and Variant A C/AL change summary without calling GitLab.
-	RequestGitLabMRPreview = "prereviewcal/gitlabMrPreview"
+	RequestGitLabMRPreview = "ripside/gitlabMrPreview"
 	// RequestGitLabMRCreate creates (or updates) a GitLab Merge Request via API.
-	RequestGitLabMRCreate = "prereviewcal/gitlabMrCreate"
+	RequestGitLabMRCreate = "ripside/gitlabMrCreate"
 )
 
 // GitLabMRPreviewParams are the parameters of RequestGitLabMRPreview.

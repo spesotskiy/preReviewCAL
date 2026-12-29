@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { parseFileNaming, type FileNaming } from "./fileNaming";
 
-export const configName = ".prereviewcal.json";
+export const configName = ".ripside.json";
+// Projects created before the rename keep this name until they are renamed.
+export const legacyConfigName = ".prereviewcal.json";
 const defaults = parseFileNaming(undefined);
 
 // A workspace can be opened inside a NAV project. Keep the path even when
@@ -15,12 +17,14 @@ export async function readProjectConfig(...starts: (string | undefined)[]) {
     }
     for (let dir = start; !visited.has(dir); dir = path.dirname(dir)) {
       visited.add(dir);
-      try {
-        const json = await readFile(path.join(dir, configName), "utf8");
-        return { dir, json };
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          throw error;
+      for (const name of [configName, legacyConfigName]) {
+        try {
+          const json = await readFile(path.join(dir, name), "utf8");
+          return { dir, json };
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+            throw error;
+          }
         }
       }
     }

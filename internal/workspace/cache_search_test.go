@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func salesPostSource(extraProc string) string {

@@ -3,7 +3,7 @@ package semantic
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 // CallArgSpans extracts the token index ranges [start, end) of each top-level

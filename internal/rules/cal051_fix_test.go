@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func verifiedDateConfig(t *testing.T) *config.Config {

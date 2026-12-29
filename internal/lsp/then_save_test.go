@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestSaveScopeThenElse(t *testing.T) {
@@ -50,7 +50,7 @@ func TestSaveScopeThenElse(t *testing.T) {
 		if show && found != 3 {
 			t.Fatalf("missing CAL031 for lines %v", keywords)
 		}
-		actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+		actions := diffScopeCodeActions(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 		if len(actions) != 0 {
 			t.Fatalf("unexpected Fix All: %+v", actions)
 		}

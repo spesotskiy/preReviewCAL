@@ -5,7 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/textpos"
+	"ripside/internal/textpos"
 )
 
 type scanMode int

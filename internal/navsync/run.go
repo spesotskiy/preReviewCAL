@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/finsql"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
 )
 
 // Run executes one NAV Sync mode directly without saved plans or backups.

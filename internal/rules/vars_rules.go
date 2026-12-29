@@ -8,12 +8,12 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // runUnusedLocalVarRule implements CAL001: remove unused local variables (and empty local VAR sections).

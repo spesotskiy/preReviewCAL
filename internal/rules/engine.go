@@ -7,13 +7,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/uniqueness"
 )
 
 type Severity string
@@ -790,7 +790,7 @@ func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagn
 }
 
 // CollectFixAllEdits selects fix-all proposals from diagnostics for the
-// source.fixAll.prereviewcal code action:
+// source.fixAll.ripside code action:
 //   - only diagnostics with at least one Fix are considered;
 //   - manual-only proposals (Fix.ManualOnly) are never selected;
 //   - formatting, refactoring and removal of globals (CAL002) are excluded;

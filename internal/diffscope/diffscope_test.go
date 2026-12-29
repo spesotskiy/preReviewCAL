@@ -6,8 +6,8 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 func TestChangedLineNumbers(t *testing.T) {

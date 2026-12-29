@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
 )
 
 // CheckSelection holds the changed worktree object paths to check and the

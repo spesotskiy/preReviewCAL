@@ -16,10 +16,10 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // BaselineObject is one (type, id) claim from the priority baseline tree.

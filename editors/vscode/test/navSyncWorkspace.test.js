@@ -10,7 +10,7 @@ const {
   NAV_SYNC_WORKSPACE_URI_KEY,
 } = require("../out/navSyncWorkspace.js");
 
-const KEY = "prereviewcal.navSync.workspaceUri";
+const KEY = "ripside.navSync.workspaceUri";
 const CURRENT_DETAIL = "Current NAV Sync folder";
 const DEV = { uri: "file:///C:/DEV/nav", name: "nav", path: "C:\\DEV\\nav" };
 const TEST = { uri: "file:///C:/TEST/nav", name: "nav", path: "C:\\TEST\\nav" };
@@ -407,12 +407,12 @@ function forwardHarness({ uri, filePath, folderPaths, type, running = true }) {
   return { result, sent, refreshes: () => refreshes };
 }
 
-test("parent .prereviewcal.local.json outside workspace folders forwards exact LSP change types", () => {
+test("parent .ripside.local.json outside workspace folders forwards exact LSP change types", () => {
   assert.deepEqual(localConfigFileChangeTypes, { created: 1, changed: 2, deleted: 3 });
   const folderPaths = ["C:\\repo\\STR"];
   for (const [type, label] of [[1, "created"], [2, "changed"], [3, "deleted"]]) {
-    const uri = "file:///C:/repo/.prereviewcal.local.json";
-    const filePath = "C:\\repo\\.prereviewcal.local.json";
+    const uri = "file:///C:/repo/.ripside.local.json";
+    const filePath = "C:\\repo\\.ripside.local.json";
     assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), true, label);
     assert.deepEqual(buildDidChangeWatchedFilesParams(uri, filePath, type, folderPaths), {
       changes: [{ uri, type }],
@@ -427,22 +427,22 @@ test("parent .prereviewcal.local.json outside workspace folders forwards exact L
   }
 });
 
-test(".prereviewcal.local.json inside a workspace folder does not emit a duplicate forwarding", () => {
+test(".ripside.local.json inside a workspace folder does not emit a duplicate forwarding", () => {
   const folderPaths = ["C:\\repo\\STR"];
   for (const filePath of [
-    "C:\\repo\\STR\\.prereviewcal.local.json",
-    "C:\\repo\\STR\\sub\\.prereviewcal.local.json",
-    "c:\\REPO\\str\\.prereviewcal.local.json",
+    "C:\\repo\\STR\\.ripside.local.json",
+    "C:\\repo\\STR\\sub\\.ripside.local.json",
+    "c:\\REPO\\str\\.ripside.local.json",
   ]) {
     assert.equal(isPathInsideWorkspaceFolders(filePath, folderPaths), true, filePath);
     assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), false, filePath);
     assert.equal(
-      buildDidChangeWatchedFilesParams("file:///C:/repo/STR/.prereviewcal.local.json", filePath, 2, folderPaths),
+      buildDidChangeWatchedFilesParams("file:///C:/repo/STR/.ripside.local.json", filePath, 2, folderPaths),
       undefined,
       filePath,
     );
     const { result, sent, refreshes } = forwardHarness({
-      uri: "file:///C:/repo/STR/.prereviewcal.local.json",
+      uri: "file:///C:/repo/STR/.ripside.local.json",
       filePath,
       folderPaths,
       type: localConfigFileChangeTypes.changed,
@@ -456,10 +456,10 @@ test(".prereviewcal.local.json inside a workspace folder does not emit a duplica
 
 test("sibling directory sharing a path prefix is outside, not inside, the workspace folder", () => {
   const folderPaths = ["C:\\repo\\STR"];
-  const filePath = "C:\\repo\\STR2\\.prereviewcal.local.json";
+  const filePath = "C:\\repo\\STR2\\.ripside.local.json";
   assert.equal(isPathInsideWorkspaceFolders(filePath, folderPaths), false);
   assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), true);
-  const uri = "file:///C:/repo/STR2/.prereviewcal.local.json";
+  const uri = "file:///C:/repo/STR2/.ripside.local.json";
   assert.deepEqual(buildDidChangeWatchedFilesParams(uri, filePath, 1, folderPaths), {
     changes: [{ uri, type: 1 }],
   });
@@ -476,8 +476,8 @@ test("sibling directory sharing a path prefix is outside, not inside, the worksp
 
 test("forwarding refreshes but sends nothing when the language client is not running", () => {
   const { result, sent, refreshes } = forwardHarness({
-    uri: "file:///C:/repo/.prereviewcal.local.json",
-    filePath: "C:\\repo\\.prereviewcal.local.json",
+    uri: "file:///C:/repo/.ripside.local.json",
+    filePath: "C:\\repo\\.ripside.local.json",
     folderPaths: ["C:\\repo\\STR"],
     type: localConfigFileChangeTypes.deleted,
     running: false,

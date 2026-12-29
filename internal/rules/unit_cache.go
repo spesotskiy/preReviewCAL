@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/textpos"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/textpos"
+	"ripside/internal/uniqueness"
 )
 
 // AnalyzeCacheStats reports incremental analysis counters. They are intended

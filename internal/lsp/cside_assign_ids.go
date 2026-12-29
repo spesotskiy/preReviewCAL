@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // csideIDVarFloor is the first ID handed out in a variable scope. C/SIDE

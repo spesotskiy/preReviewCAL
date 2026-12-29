@@ -4,8 +4,8 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/linediff"
+	"ripside/internal/finsql"
+	"ripside/internal/linediff"
 )
 
 const defaultExportCacheEntries = 512

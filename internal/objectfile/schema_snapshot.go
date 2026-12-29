@@ -9,7 +9,7 @@ import (
 	"sort"
 	"sync"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 type sourceLoad struct {

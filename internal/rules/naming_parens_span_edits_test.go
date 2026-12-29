@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 // npCodeunit assembles a minimal Codeunit object around the given CODE body

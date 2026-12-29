@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
 )
 
 // Count database round trips without including SQL Server or network latency.

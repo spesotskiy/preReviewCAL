@@ -4,11 +4,11 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL015 (AL AA0021 port): stable sorting of local VAR declarations by type.

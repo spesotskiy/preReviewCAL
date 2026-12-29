@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // TableSchema holds field and public procedure metadata for a NAV object

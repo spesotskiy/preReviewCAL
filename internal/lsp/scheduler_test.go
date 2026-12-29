@@ -9,13 +9,13 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 func TestDebouncedDidChangeCoalescesRapidBurst(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s
@@ -61,7 +61,7 @@ func TestDebouncedDidChangeCoalescesRapidBurst(t *testing.T) {
 
 func TestCancelledInFlightTier1NeverPublishesObsoleteVersion(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s
@@ -133,7 +133,7 @@ func TestCancelledInFlightTier1NeverPublishesObsoleteVersion(t *testing.T) {
 
 func TestDidCloseCancelsPendingDebouncedRunAndPublishesEmpty(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s
@@ -203,7 +203,7 @@ func TestDidCloseCancelsPendingDebouncedRunAndPublishesEmpty(t *testing.T) {
 
 func TestSetTier2ResultMergesMatchingVersionAndDropsStale(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) { srv = s })
 	initializeServer(t, c, []string{"utf-16"}, root, nil)
@@ -239,7 +239,7 @@ func TestSetTier2ResultMergesMatchingVersionAndDropsStale(t *testing.T) {
 	if !ok {
 		t.Fatalf("merged publish missing Tier-2 CAL005: %+v", p.Diagnostics)
 	}
-	if wsDiag.Source != "prereviewcal" {
+	if wsDiag.Source != "ripside" {
 		t.Fatalf("Tier-2 CAL005 source = %q", wsDiag.Source)
 	}
 
@@ -266,7 +266,7 @@ func TestSetTier2ResultMergesMatchingVersionAndDropsStale(t *testing.T) {
 
 func TestShutdownCancelsInFlightTier1AndWaitsForWorkers(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s

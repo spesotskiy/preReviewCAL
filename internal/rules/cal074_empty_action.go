@@ -5,10 +5,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL074 inspects leaf actions inside Page ACTIONS blocks. A neighbour's

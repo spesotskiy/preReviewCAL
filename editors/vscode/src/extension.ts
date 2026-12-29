@@ -55,13 +55,17 @@ import {
   type OnTypeCursorMiddleware,
 } from "./onTypeCursor";
 import { createStartupSaveHandler } from "./startupSave";
-import { configName, loadNaming } from "./projectNaming";
-import { createLocalConfig, localConfigName, localConfigState } from "./localConfig";
-import { prepareServerOptions } from "./serverOptions";
+import { configName, legacyConfigName, loadNaming } from "./projectNaming";
+import {
+  createLocalConfig,
+  legacyLocalConfigName,
+  localConfigName,
+  localConfigState,
+} from "./localConfig";
+import { prepareServerOptions, serverCommandFromSettings } from "./serverOptions";
 import { resolveWindowsServerCommand } from "./windowsServer";
 
-const configSection = "prereviewcal";
-const defaultServerCommand = "prereviewcal";
+const configSection = "ripside";
 
 let client: LanguageClient | undefined;
 let clientQueue: Promise<void> = Promise.resolve();
@@ -120,7 +124,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Window,
-            title: "PreReviewCAL: Exporting from NAV DB...",
+            title: "ripSide: Exporting from NAV DB...",
           },
           () => activeClient.sendRequest<NavExportObjectResult>(
             navExportObjectRequestMethod,
@@ -149,7 +153,7 @@ export function activate(context: vscode.ExtensionContext): void {
         vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Window,
-            title: "PreReviewCAL: Exporting from NAV DB...",
+            title: "ripSide: Exporting from NAV DB...",
           },
           () => activeClient.sendRequest<NavExportObjectResult>("workspace/executeCommand", {
             command: navExportToFileCommand,
@@ -185,29 +189,29 @@ export function activate(context: vscode.ExtensionContext): void {
     statusController,
     dbContentProvider,
     vscode.workspace.registerTextDocumentContentProvider(navDbScheme, dbContentProvider),
-    vscode.commands.registerCommand("prereviewcal.restartServer", () =>
+    vscode.commands.registerCommand("ripside.restartServer", () =>
       started ? restartClient() : ensureStarted()),
     vscode.commands.registerCommand(navStatusMenuCommand, () => statusController.openMenu()),
-    vscode.commands.registerCommand("prereviewcal.refreshNavStatus", () => {
+    vscode.commands.registerCommand("ripside.refreshNavStatus", () => {
       const active = vscode.window.activeTextEditor;
       const uri = isCalFileEditor(active) ? active.document.uri.toString() : undefined;
       return runServerCommand(navRefreshCommand, uri ? [uri] : []);
     }),
-    vscode.commands.registerCommand("prereviewcal.compileInNav", () => {
+    vscode.commands.registerCommand("ripside.compileInNav", () => {
       const active = vscode.window.activeTextEditor;
       if (!isCalFileEditor(active)) {
         return undefined;
       }
       return runServerCommand(navCompileCommand, [active.document.uri.toString()]);
     }),
-    vscode.commands.registerCommand("prereviewcal.diffWithNav", () => {
+    vscode.commands.registerCommand("ripside.diffWithNav", () => {
       const active = vscode.window.activeTextEditor;
       if (!isCalFileEditor(active)) {
         return undefined;
       }
       return diffWithNav(active);
     }),
-    vscode.commands.registerCommand("prereviewcal.exportFromNav", () => {
+    vscode.commands.registerCommand("ripside.exportFromNav", () => {
       const active = vscode.window.activeTextEditor;
       if (!isCalFileEditor(active)) {
         return undefined;
@@ -241,7 +245,7 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncViewProvider.refresh();
     },
     onError: (error: unknown) => {
-      void vscode.window.showErrorMessage(`PreReviewCAL: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`);
+      void vscode.window.showErrorMessage(`ripSide: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`);
     },
   });
   const getWorkspaceUri = () => navWorkspace.current()?.uri;
@@ -254,7 +258,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const active = client;
     if (!active?.isRunning()) {
-      throw new Error("PreReviewCAL language server is not running.");
+      throw new Error("ripSide language server is not running.");
     }
     return active.sendRequest<T>(method, params);
   };
@@ -363,7 +367,7 @@ export function activate(context: vscode.ExtensionContext): void {
       return treeItem;
     },
   };
-  const navSyncTreeView = vscode.window.createTreeView("prereviewcal.navSync", {
+  const navSyncTreeView = vscode.window.createTreeView("ripside.navSync", {
     treeDataProvider: navSyncTreeDataProvider,
     showCollapseAll: true,
   });
@@ -396,7 +400,7 @@ export function activate(context: vscode.ExtensionContext): void {
       watchedLocalFile = state?.target;
       if (watchedLocalFile) {
         localWatcher = vscode.workspace.createFileSystemWatcher(
-          new vscode.RelativePattern(path.dirname(watchedLocalFile), localConfigName),
+          new vscode.RelativePattern(path.dirname(watchedLocalFile), path.basename(watchedLocalFile)),
         );
         const onEvent = (type: LocalConfigFileChangeType) => (uri: vscode.Uri) => {
           forwardLocalConfigFileEvent({
@@ -416,7 +420,7 @@ export function activate(context: vscode.ExtensionContext): void {
         localWatcher.onDidDelete(onEvent(localConfigFileChangeTypes.deleted));
       }
     }
-    await vscode.commands.executeCommand("setContext", "prereviewcal.navSync.localConfigMissing", !!state?.missing);
+    await vscode.commands.executeCommand("setContext", "ripside.navSync.localConfigMissing", !!state?.missing);
   };
   void updateCreateButton();
   context.subscriptions.push(
@@ -426,39 +430,39 @@ export function activate(context: vscode.ExtensionContext): void {
     navSyncTreeView.onDidChangeVisibility(({ visible }) => {
       if (visible) void updateCreateButton();
     }),
-    vscode.commands.registerCommand("prereviewcal.navSync.createLocalConfig", async () => {
+    vscode.commands.registerCommand("ripside.navSync.createLocalConfig", async () => {
       try {
         const target = await createLocalConfig(navWorkspacePath());
         navSyncViewProvider.refresh();
         if (target) await vscode.window.showTextDocument(vscode.Uri.file(target), { preview: false });
       } catch (error) {
-        void vscode.window.showErrorMessage(`PreReviewCAL: ${localConfigName}: ${errorMessage(error)}`);
+        void vscode.window.showErrorMessage(`ripSide: ${localConfigName}: ${errorMessage(error)}`);
       }
     }),
     new vscode.Disposable(() => navSyncViewProvider.dispose()),
-    vscode.commands.registerCommand("prereviewcal.navSync.selectWorkspace", async () => {
+    vscode.commands.registerCommand("ripside.navSync.selectWorkspace", async () => {
       if (!navWorkspace.current()) {
-        void vscode.window.showInformationMessage("PreReviewCAL: Open a local workspace folder to use NAV Sync.");
+        void vscode.window.showInformationMessage("ripSide: Open a local workspace folder to use NAV Sync.");
         return;
       }
       await navWorkspace.select();
     }),
-    vscode.commands.registerCommand("prereviewcal.navSync.importBranch", forCurrentFolder(navSyncController.importBranch)),
-    vscode.commands.registerCommand("prereviewcal.navSync.restoreBase", forCurrentFolder(navSyncController.restoreBase)),
-    vscode.commands.registerCommand("prereviewcal.navSync.exportModified", forCurrentFolder(navSyncController.exportModified)),
-    vscode.commands.registerCommand("prereviewcal.navSync.exportById", () =>
+    vscode.commands.registerCommand("ripside.navSync.importBranch", forCurrentFolder(navSyncController.importBranch)),
+    vscode.commands.registerCommand("ripside.navSync.restoreBase", forCurrentFolder(navSyncController.restoreBase)),
+    vscode.commands.registerCommand("ripside.navSync.exportModified", forCurrentFolder(navSyncController.exportModified)),
+    vscode.commands.registerCommand("ripside.navSync.exportById", () =>
       navSyncController.exportById()),
-    vscode.commands.registerCommand("prereviewcal.navSync.compileExisting", forCurrentFolder(navSyncController.compileExisting)),
-    vscode.commands.registerCommand("prereviewcal.navSync.selectBase", () =>
+    vscode.commands.registerCommand("ripside.navSync.compileExisting", forCurrentFolder(navSyncController.compileExisting)),
+    vscode.commands.registerCommand("ripside.navSync.selectBase", () =>
       navSyncController.selectBase()),
-    vscode.commands.registerCommand("prereviewcal.navSync.checkChanges", () =>
+    vscode.commands.registerCommand("ripside.navSync.checkChanges", () =>
       navSyncController.checkChanges()),
-    vscode.commands.registerCommand("prereviewcal.gitlab.createMr", () =>
+    vscode.commands.registerCommand("ripside.gitlab.createMr", () =>
       gitlabMrController.createMergeRequest()),
-    vscode.commands.registerCommand("prereviewcal.navSync.refresh", () =>
+    vscode.commands.registerCommand("ripside.navSync.refresh", () =>
       navSyncController.refresh()),
-    vscode.commands.registerCommand("prereviewcal.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
-    vscode.commands.registerCommand("prereviewcal.navSync.copyFilter", forCurrentFolder(arg =>
+    vscode.commands.registerCommand("ripside.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
+    vscode.commands.registerCommand("ripside.navSync.copyFilter", forCurrentFolder(arg =>
       navSyncController.copyFilter(collectNavSyncKeys(arg)))),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       navWorkspace.sync();
@@ -476,11 +480,12 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 function registerServer(context: vscode.ExtensionContext): void {
-  const configs = vscode.workspace.createFileSystemWatcher("**/" + configName);
+  const configs = [configName, legacyConfigName].map(name => vscode.workspace.createFileSystemWatcher("**/" + name));
   const refreshNavSync = () => navSyncView?.refresh();
   fileWatchers = [
-    configs,
-    vscode.workspace.createFileSystemWatcher("**/" + localConfigName),
+    ...configs,
+    ...[localConfigName, legacyLocalConfigName].map(name => vscode.workspace.createFileSystemWatcher("**/" + name)),
+    vscode.workspace.createFileSystemWatcher("**/.ripside/compile/*.json"),
     vscode.workspace.createFileSystemWatcher("**/.prereviewcal/compile/*.json"),
   ];
 
@@ -494,11 +499,13 @@ function registerServer(context: vscode.ExtensionContext): void {
   };
   context.subscriptions.push(
     ...fileWatchers,
-    configs.onDidCreate(refreshNavSync),
-    configs.onDidDelete(refreshNavSync),
-    configs.onDidCreate(refreshSources),
-    configs.onDidChange(refreshSources),
-    configs.onDidDelete(refreshSources),
+    ...configs.flatMap(watcher => [
+      watcher.onDidCreate(refreshNavSync),
+      watcher.onDidDelete(refreshNavSync),
+      watcher.onDidCreate(refreshSources),
+      watcher.onDidChange(refreshSources),
+      watcher.onDidDelete(refreshSources),
+    ]),
     vscode.workspace.onDidChangeWorkspaceFolders(refreshSources),
     new vscode.Disposable(() => sourceWatchers.forEach(watcher => watcher.dispose())),
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -588,7 +595,7 @@ async function startClient(): Promise<void> {
     navStatus?.reset();
     navSyncView?.refresh();
     void vscode.window.showErrorMessage(
-      `PreReviewCAL: failed to start the language server: ${errorMessage(error)}`,
+      `ripSide: failed to start the language server: ${errorMessage(error)}`,
     );
   }
 }
@@ -596,10 +603,10 @@ async function startClient(): Promise<void> {
 async function createClient(): Promise<LanguageClient> {
   const { LanguageClient } = await import("vscode-languageclient/node");
   const config = vscode.workspace.getConfiguration(configSection);
-  const command = (config.get<string>("serverPath") ?? "").trim() || defaultServerCommand;
+  const command = serverCommandFromSettings(config.get<string>("serverPath"));
   const serverCommand = process.platform === "win32" ? await resolveWindowsServerCommand(command) : command;
   const logPath = config.get<string>("logPath") ?? "";
-  // The extension's default must not mask changes to .prereviewcal.json.
+  // The extension's default must not mask changes to .ripside.json.
   // An explicit false (or 0) is still an override.
   const showFormatDiagnostics = inspectExplicitSetting(config.inspect<boolean>("showFormatDiagnostics"));
   const formatGroupThreshold = inspectExplicitSetting(config.inspect<number>("formatGroupThreshold"));
@@ -637,7 +644,7 @@ async function createClient(): Promise<LanguageClient> {
     middleware: onTypeCursor.middleware,
   };
 
-  return new LanguageClient("prereviewcal", "PreReviewCAL", prepared.serverOptions, clientOptions);
+  return new LanguageClient("ripside", "ripSide", prepared.serverOptions, clientOptions);
 }
 
 function isLogPathFromUserSettings(config: vscode.WorkspaceConfiguration): boolean {

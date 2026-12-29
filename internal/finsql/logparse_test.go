@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 func readFixture(t *testing.T, name string) string {

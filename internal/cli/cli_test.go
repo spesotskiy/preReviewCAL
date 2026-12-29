@@ -186,7 +186,7 @@ func TestCLIFixedWarningVisible(t *testing.T) {
 	}
 }
 
-// Review fix 6: a relative "symbolsDir" in .prereviewcal.json must resolve against
+// Review fix 6: a relative "symbolsDir" in .ripside.json must resolve against
 // the config file's directory, not the process CWD.
 func TestCLIRelativeConfigSymbolsDir(t *testing.T) {
 	tmp := t.TempDir()
@@ -202,7 +202,7 @@ func TestCLIRelativeConfigSymbolsDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(objects, "t32 - Item Ledger Entry.txt"), tabBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tmp, ".prereviewcal.json"), []byte(`{"symbolsDir":"objects"}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, ".ripside.json"), []byte(`{"symbolsDir":"objects"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	inBytes, err := os.ReadFile(filepath.Join(root, "testdata", "cases", "cal005_no_with", "input", "c50005 - No With.txt"))
@@ -298,7 +298,7 @@ func TestCLILanguageFlagAndConfig(t *testing.T) {
 			if sc.cfgLang != "" {
 				langJSON = `"language": "` + sc.cfgLang + `", `
 			}
-			cfgPath := filepath.Join(tmp, ".prereviewcal.json")
+			cfgPath := filepath.Join(tmp, ".ripside.json")
 			if err := os.WriteFile(cfgPath, []byte(`{`+langJSON+`"symbolsDir": "objects"}`), 0o644); err != nil {
 				t.Fatal(err)
 			}

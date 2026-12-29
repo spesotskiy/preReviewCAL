@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 const utf8BOM = "\xef\xbb\xbf"

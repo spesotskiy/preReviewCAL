@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 func incScaleWriteln(sb *strings.Builder, line string) {
@@ -134,7 +134,7 @@ func incNotify(tb testing.TB, s *Server, method string, params any) {
 func incLSPStart(t *testing.T) (*testClient, *Server, string, string) {
 	t.Helper()
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	var srv *Server
 	c := startServer(t, func(s *Server) {
 		srv = s
@@ -416,7 +416,7 @@ func TestLSPIncrementalCacheBOMCRLFAndLF(t *testing.T) {
 
 func TestLSPIncrementalCacheGlobalVarTriggerConfigAndClose(t *testing.T) {
 	root := t.TempDir()
-	writeTestFile(t, filepath.Join(root, ".prereviewcal.json"), `{}`)
+	writeTestFile(t, filepath.Join(root, ".ripside.json"), `{}`)
 	activeCfg := config.Default()
 	var srv *Server
 	c := startServer(t, func(s *Server) {
@@ -518,7 +518,7 @@ func TestLSPIncrementalCacheUnparseableDocumentFallback(t *testing.T) {
 	incRequireLSPParity(t, "recovered", srv, root, uri, base, PositionEncodingUTF16, p)
 
 	// Nil cache behavior is identical to cold ModeAnalyze (rules-level).
-	if _, err := os.Stat(filepath.Join(root, ".prereviewcal.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".ripside.json")); err != nil {
 		t.Fatal(err)
 	}
 	cfg := config.Default()

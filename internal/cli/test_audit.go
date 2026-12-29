@@ -10,9 +10,9 @@ import (
 	"regexp"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/jira"
-	"prereviewcal/internal/testaudit"
+	"ripside/internal/config"
+	"ripside/internal/jira"
+	"ripside/internal/testaudit"
 )
 
 type jiraStatusAdapter struct {
@@ -23,7 +23,7 @@ type jiraStatusAdapter struct {
 
 func (a *jiraStatusAdapter) GetIssueStatuses(ctx context.Context, keys []string) (map[string]testaudit.IssueInfo, error) {
 	if strings.TrimSpace(a.baseURL) == "" {
-		return nil, fmt.Errorf("jira base URL is required (set jira.baseUrl in .prereviewcal.json, $JIRA_URL, or --jira-url)")
+		return nil, fmt.Errorf("jira base URL is required (set jira.baseUrl in .ripside.json, $JIRA_URL, or --jira-url)")
 	}
 	if strings.TrimSpace(a.token) == "" {
 		return nil, fmt.Errorf("jira API token is required (set $JIRA_TOKEN or --jira-token)")
@@ -61,7 +61,7 @@ func runTestAudit(args []string, stdout, stderr io.Writer) int {
 		printTestAuditUsage(stderr)
 	}
 
-	configPath := fs.String("config", "", "path to .prereviewcal.json configuration file")
+	configPath := fs.String("config", "", "path to .ripside.json configuration file")
 	repoDir := fs.String("repo", "", "git repository directory (default: current directory)")
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 
@@ -194,7 +194,7 @@ func splitCSVFlag(raw string) []string {
 }
 
 func printTestAuditUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: prereviewcal test-audit [flags] [path ...]")
+	fmt.Fprintln(w, "Usage: rs test-audit [flags] [path ...]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Audit differences between master and TEST branches using per-file blob-match")
 	fmt.Fprintln(w, "boundaries and Jira issue statuses, classifying files into 5 buckets:")
@@ -213,5 +213,5 @@ func printTestAuditUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --issue-pattern <regex>      Custom regex for Jira issue keys (default: jira.issueKeyPattern or built-in)")
 	fmt.Fprintln(w, "  --inactive-statuses <csv>    Comma-separated inactive Jira status names (overrides config/defaults)")
 	fmt.Fprintln(w, "  --repo <dir>                 Git repository directory (default: current directory)")
-	fmt.Fprintln(w, "  --config <path>              Path to .prereviewcal.json configuration file")
+	fmt.Fprintln(w, "  --config <path>              Path to .ripside.json configuration file")
 }

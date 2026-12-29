@@ -10,10 +10,10 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
+	"ripside/internal/uniqueness"
 )
 
 // SchemaVersion identifies the JSON output format produced by --format json.
@@ -80,7 +80,7 @@ type ReportSummary struct {
 	Ignored      int `json:"ignored"`
 }
 
-// Report is the top-level structured output for `prereviewcal check --format json`.
+// Report is the top-level structured output for `rs check --format json`.
 type Report struct {
 	Version  string `json:"version"`
 	Language string `json:"language,omitempty"`

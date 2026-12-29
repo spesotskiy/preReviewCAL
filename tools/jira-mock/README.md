@@ -1,6 +1,6 @@
 # Mock Jira для локального стенда
 
-Лёгкий mock-сервер Jira Server / Data Center REST API v2/v3 для локальной отладки `prereviewcal gitlab-mr`, команды **Create GitLab Merge Request…** в VS Code и пакетной проверки статусов задач.
+Лёгкий mock-сервер Jira Server / Data Center REST API v2/v3 для локальной отладки `rs gitlab-mr`, команды **Create GitLab Merge Request…** в VS Code и пакетной проверки статусов задач.
 
 ## Поддерживаемые эндпоинты
 
@@ -10,7 +10,7 @@
   {
     "key": "NAV-10001",
     "fields": {
-      "summary": "Тестовая задача для отладки PreReviewCAL MR",
+      "summary": "Тестовая задача для отладки ripSide MR",
       "status": { "name": "Closed", "statusCategory": { "key": "done" } },
       "resolution": { "name": "Done" }
     }
@@ -106,7 +106,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/rest/api/2/search" `
 
 ## Настройка локального проекта
 
-В `.prereviewcal.local.json`:
+В `.ripside.local.json`:
 
 ```json
 {
@@ -127,7 +127,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8090/rest/api/2/search" `
 ```powershell
 $env:JIRA_TOKEN = "jira-lab-token"
 $env:GITLAB_TOKEN = "<ваш_токен_gitlab>"
-.\prereviewcal.exe gitlab-mr --dry-run
+.\rs.exe gitlab-mr --dry-run
 ```
 
 ## Запуск тестов

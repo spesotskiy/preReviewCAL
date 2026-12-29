@@ -1,9 +1,9 @@
 package rules
 
 import (
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // An active WITH with no schema shadows Rec just as a known target does.

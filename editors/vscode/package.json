@@ -1,8 +1,8 @@
 {
-  "name": "prereviewcal",
-  "displayName": "PreReviewCAL (C/AL for NAV 2017)",
+  "name": "ripside",
+  "displayName": "ripSide (C/AL for NAV 2017)",
   "description": "C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017: syntax highlighting, fast pre-compiler diagnostics (CAL072, CAL080-CAL085), formatting, code actions, C/SIDE actions, navigation, hover, completion, rename, inlay hints, semantic tokens, and finsql integration.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "spesotskiy",
   "private": true,
   "license": "AGPL-3.0-only",
@@ -30,7 +30,8 @@
   "activationEvents": [
     "onLanguage:cal",
     "onLanguage:plaintext",
-    "onView:prereviewcal.navSync",
+    "onView:ripside.navSync",
+    "workspaceContains:.ripside.json",
     "workspaceContains:.prereviewcal.json"
   ],
   "main": "./out/extension.js",
@@ -103,25 +104,25 @@
       }
     },
     "configuration": {
-      "title": "PreReviewCAL",
+      "title": "ripSide",
       "properties": {
-        "prereviewcal.serverPath": {
+        "ripside.serverPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Path to the prereviewcal or prereviewcal.exe binary. Empty uses prereviewcal from PATH. Set in user settings: a workspace cannot choose the executable."
+          "description": "Path to the rs or rs.exe binary. Empty uses rs from PATH. Set in user settings: a workspace cannot choose the executable."
         },
-        "prereviewcal.logPath": {
+        "ripside.logPath": {
           "type": "string",
           "default": "",
           "description": "Optional log file for the language server (passed as --log). Empty disables the log file."
         },
-        "prereviewcal.showFormatDiagnostics": {
+        "ripside.showFormatDiagnostics": {
           "type": "boolean",
           "default": false,
           "description": "Show formatting diagnostics (CAL030-CAL034) from the language server."
         },
-        "prereviewcal.formatGroupThreshold": {
+        "ripside.formatGroupThreshold": {
           "type": "integer",
           "default": 5,
           "minimum": 0,
@@ -131,166 +132,166 @@
     },
     "commands": [
       {
-        "command": "prereviewcal.restartServer",
-        "title": "PreReviewCAL: Restart Language Server"
+        "command": "ripside.restartServer",
+        "title": "ripSide: Restart Language Server"
       },
       {
-        "command": "prereviewcal.refreshNavStatus",
-        "title": "PreReviewCAL: Refresh NAV Object Status"
+        "command": "ripside.refreshNavStatus",
+        "title": "ripSide: Refresh NAV Object Status"
       },
       {
-        "command": "prereviewcal.compileInNav",
-        "title": "PreReviewCAL: Compile in NAV"
+        "command": "ripside.compileInNav",
+        "title": "ripSide: Compile in NAV"
       },
       {
-        "command": "prereviewcal.diffWithNav",
-        "title": "PreReviewCAL: Diff with NAV DB"
+        "command": "ripside.diffWithNav",
+        "title": "ripSide: Diff with NAV DB"
       },
       {
-        "command": "prereviewcal.exportFromNav",
-        "title": "PreReviewCAL: Export from NAV to Repo"
+        "command": "ripside.exportFromNav",
+        "title": "ripSide: Export from NAV to Repo"
       },
       {
-        "command": "prereviewcal.navSync.importBranch",
-        "title": "PreReviewCAL: NAV: Import Branch Changes…"
+        "command": "ripside.navSync.importBranch",
+        "title": "ripSide: NAV: Import Branch Changes…"
       },
       {
-        "command": "prereviewcal.navSync.restoreBase",
-        "title": "PreReviewCAL: NAV: Restore from Base Branch…"
+        "command": "ripside.navSync.restoreBase",
+        "title": "ripSide: NAV: Restore from Base Branch…"
       },
       {
-        "command": "prereviewcal.navSync.exportModified",
-        "title": "PreReviewCAL: NAV: Export Modified Objects…"
+        "command": "ripside.navSync.exportModified",
+        "title": "ripSide: NAV: Export Modified Objects…"
       },
       {
-        "command": "prereviewcal.navSync.exportById",
-        "title": "PreReviewCAL: NAV: Export Object by Type + ID…"
+        "command": "ripside.navSync.exportById",
+        "title": "ripSide: NAV: Export Object by Type + ID…"
       },
       {
-        "command": "prereviewcal.navSync.compileExisting",
-        "title": "PreReviewCAL: NAV: Compile Uncompiled Objects…"
+        "command": "ripside.navSync.compileExisting",
+        "title": "ripSide: NAV: Compile Uncompiled Objects…"
       },
       {
-        "command": "prereviewcal.navSync.createLocalConfig",
-        "title": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
+        "command": "ripside.navSync.createLocalConfig",
+        "title": "ripSide: NAV Sync: Create .ripside.local.json",
         "icon": "$(new-file)"
       },
       {
-        "command": "prereviewcal.navSync.selectWorkspace",
-        "title": "PreReviewCAL: NAV Sync: Select Workspace Folder…",
+        "command": "ripside.navSync.selectWorkspace",
+        "title": "ripSide: NAV Sync: Select Workspace Folder…",
         "icon": "$(folder-opened)"
       },
       {
-        "command": "prereviewcal.navSync.selectBase",
-        "title": "PreReviewCAL: NAV: Select Base Branch…",
+        "command": "ripside.navSync.selectBase",
+        "title": "ripSide: NAV: Select Base Branch…",
         "icon": "$(git-branch)"
       },
       {
-        "command": "prereviewcal.navSync.checkChanges",
-        "title": "PreReviewCAL: NAV Sync: Check Changes",
+        "command": "ripside.navSync.checkChanges",
+        "title": "ripSide: NAV Sync: Check Changes",
         "icon": "$(checklist)"
       },
       {
-        "command": "prereviewcal.gitlab.createMr",
-        "title": "PreReviewCAL: Create GitLab Merge Request…",
+        "command": "ripside.gitlab.createMr",
+        "title": "ripSide: Create GitLab Merge Request…",
         "icon": "$(git-pull-request-create)"
       },
       {
-        "command": "prereviewcal.navSync.refresh",
-        "title": "PreReviewCAL: NAV Sync: Refresh",
+        "command": "ripside.navSync.refresh",
+        "title": "ripSide: NAV Sync: Refresh",
         "icon": "$(refresh)"
       },
       {
-        "command": "prereviewcal.navSync.diff",
-        "title": "PreReviewCAL: NAV Sync: Show Diff",
+        "command": "ripside.navSync.diff",
+        "title": "ripSide: NAV Sync: Show Diff",
         "icon": "$(diff)"
       },
       {
-        "command": "prereviewcal.navSync.copyFilter",
-        "title": "PreReviewCAL: NAV: Copy ID Filter"
+        "command": "ripside.navSync.copyFilter",
+        "title": "ripSide: NAV: Copy ID Filter"
       }
     ],
     "views": {
       "scm": [
         {
-          "id": "prereviewcal.navSync",
+          "id": "ripside.navSync",
           "name": "NAV Sync",
-          "contextualTitle": "PreReviewCAL NAV Sync"
+          "contextualTitle": "ripSide NAV Sync"
         }
       ]
     },
     "menus": {
       "view/title": [
         {
-          "command": "prereviewcal.navSync.selectWorkspace",
-          "when": "view == prereviewcal.navSync && workspaceFolderCount > 1",
+          "command": "ripside.navSync.selectWorkspace",
+          "when": "view == ripside.navSync && workspaceFolderCount > 1",
           "group": "navigation@-1"
         },
         {
-          "command": "prereviewcal.navSync.createLocalConfig",
-          "when": "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing",
+          "command": "ripside.navSync.createLocalConfig",
+          "when": "view == ripside.navSync && ripside.navSync.localConfigMissing",
           "group": "navigation@1"
         },
         {
-          "command": "prereviewcal.navSync.checkChanges",
-          "when": "view == prereviewcal.navSync",
+          "command": "ripside.navSync.checkChanges",
+          "when": "view == ripside.navSync",
           "group": "navigation"
         },
         {
-          "command": "prereviewcal.gitlab.createMr",
-          "when": "view == prereviewcal.navSync",
+          "command": "ripside.gitlab.createMr",
+          "when": "view == ripside.navSync",
           "group": "navigation"
         },
         {
-          "command": "prereviewcal.navSync.selectBase",
-          "when": "view == prereviewcal.navSync",
+          "command": "ripside.navSync.selectBase",
+          "when": "view == ripside.navSync",
           "group": "navigation"
         },
         {
-          "command": "prereviewcal.navSync.refresh",
-          "when": "view == prereviewcal.navSync",
+          "command": "ripside.navSync.refresh",
+          "when": "view == ripside.navSync",
           "group": "navigation"
         }
       ],
       "view/item/context": [
         {
-          "command": "prereviewcal.navSync.diff",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncItem.branchChanges || viewItem == navSyncItem.modified || viewItem == navSyncItem.uncompiled)",
+          "command": "ripside.navSync.diff",
+          "when": "view == ripside.navSync && (viewItem == navSyncItem.branchChanges || viewItem == navSyncItem.modified || viewItem == navSyncItem.uncompiled)",
           "group": "inline"
         },
         {
-          "command": "prereviewcal.navSync.copyFilter",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncGroup.modified || viewItem == navSyncGroup.uncompiled || viewItem == navSyncItem.branchChanges || viewItem == navSyncItem.modified || viewItem == navSyncItem.uncompiled)",
+          "command": "ripside.navSync.copyFilter",
+          "when": "view == ripside.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncGroup.modified || viewItem == navSyncGroup.uncompiled || viewItem == navSyncItem.branchChanges || viewItem == navSyncItem.modified || viewItem == navSyncItem.uncompiled)",
           "group": "navSync@1"
         },
         {
-          "command": "prereviewcal.navSync.importBranch",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncItem.branchChanges)",
+          "command": "ripside.navSync.importBranch",
+          "when": "view == ripside.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncItem.branchChanges)",
           "group": "navSync@2"
         },
         {
-          "command": "prereviewcal.navSync.restoreBase",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncItem.branchChanges || viewItem == navSyncGroup.modified || viewItem == navSyncItem.modified)",
+          "command": "ripside.navSync.restoreBase",
+          "when": "view == ripside.navSync && (viewItem == navSyncGroup.branchChanges || viewItem == navSyncItem.branchChanges || viewItem == navSyncGroup.modified || viewItem == navSyncItem.modified)",
           "group": "navSync@3"
         },
         {
-          "command": "prereviewcal.navSync.exportModified",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncGroup.modified || viewItem == navSyncItem.modified)",
+          "command": "ripside.navSync.exportModified",
+          "when": "view == ripside.navSync && (viewItem == navSyncGroup.modified || viewItem == navSyncItem.modified)",
           "group": "navSync@4"
         },
         {
-          "command": "prereviewcal.navSync.compileExisting",
-          "when": "view == prereviewcal.navSync && (viewItem == navSyncGroup.uncompiled || viewItem == navSyncItem.uncompiled)",
+          "command": "ripside.navSync.compileExisting",
+          "when": "view == ripside.navSync && (viewItem == navSyncGroup.uncompiled || viewItem == navSyncItem.uncompiled)",
           "group": "navSync@5"
         }
       ],
       "commandPalette": [
         {
-          "command": "prereviewcal.navSync.createLocalConfig",
+          "command": "ripside.navSync.createLocalConfig",
           "when": "false"
         },
         {
-          "command": "prereviewcal.navSync.diff",
+          "command": "ripside.navSync.diff",
           "when": "false"
         }
       ]

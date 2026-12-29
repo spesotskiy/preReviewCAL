@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 func TestPipelinePassesCompleteness(t *testing.T) {

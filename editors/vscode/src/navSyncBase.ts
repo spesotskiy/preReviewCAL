@@ -42,7 +42,7 @@ export interface NavSyncBaseStore {
   set(workspaceUri: string, selection: NavSyncBaseSelection): Promise<void>;
 }
 
-export const navSyncBaseStoragePrefix = "prereviewcal.navSync.baseSelection:";
+export const navSyncBaseStoragePrefix = "ripside.navSync.baseSelection:";
 
 export function navSyncBaseStorageKey(workspaceUri: string): string {
   return `${navSyncBaseStoragePrefix}${workspaceUri}`;

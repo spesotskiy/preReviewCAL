@@ -10,13 +10,13 @@ import (
 	"slices"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/impact"
-	"prereviewcal/internal/navsync"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/impact"
+	"ripside/internal/navsync"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 type navCheckResult struct {

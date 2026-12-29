@@ -8,9 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // registryRuleIDs lists every built-in rule constant. The registry must describe

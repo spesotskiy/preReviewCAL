@@ -14,7 +14,7 @@ function uriBuilder(components) {
   };
 }
 
-test("closing a prereviewcal-navdb document clears cached content and ignores other schemes", () => {
+test("closing a ripside-navdb document clears cached content and ignores other schemes", () => {
   const provider = createNavDbContentProvider();
   const virtualUri = buildNavSyncUri(
     uriBuilder,

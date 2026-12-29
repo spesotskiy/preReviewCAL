@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 const cal056Header = `OBJECT Codeunit 50560 Cal056 Commit Comment

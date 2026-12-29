@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func BenchmarkProcessTestdataCases(b *testing.B) {
@@ -56,9 +56,9 @@ func BenchmarkProcessTestdataCases(b *testing.B) {
 }
 
 func TestBenchmarkCorpus(t *testing.T) {
-	dir := os.Getenv("PREREVIEWCAL_CORPUS_DIR")
+	dir := config.Getenv("RIPSIDE_CORPUS_DIR", "PREREVIEWCAL_CORPUS_DIR")
 	if dir == "" {
-		t.Skip("set PREREVIEWCAL_CORPUS_DIR to benchmark on a NAV object directory")
+		t.Skip("set RIPSIDE_CORPUS_DIR to benchmark on a NAV object directory")
 	}
 
 	entries, err := os.ReadDir(dir)

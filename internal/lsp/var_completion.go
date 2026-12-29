@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 const (

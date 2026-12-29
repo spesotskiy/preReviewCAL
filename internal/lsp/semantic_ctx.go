@@ -3,9 +3,9 @@ package lsp
 import (
 	"strings"
 
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/workspace"
 )
 
 // docSemantic holds the immutable parsed ObjectFile and semantic Model for one

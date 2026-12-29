@@ -4,8 +4,8 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/linediff"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/linediff"
+	"ripside/internal/objectfile"
 )
 
 // identityLineMap creates a 1-based line map where line i maps to i.

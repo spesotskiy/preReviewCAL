@@ -1,4 +1,4 @@
-export const navDbScheme = "prereviewcal-navdb";
+export const navDbScheme = "ripside-navdb";
 
 export interface NavDbUriLike {
   readonly scheme: string;

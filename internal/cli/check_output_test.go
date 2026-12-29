@@ -162,7 +162,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 	for _, tc := range aliases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			cfg := filepath.Join(dir, ".prereviewcal.json")
+			cfg := filepath.Join(dir, ".ripside.json")
 			coWriteFile(t, cfg, []byte(coConfigJSON))
 			input := filepath.Join(dir, "c50920 - Check Output Dirty.txt")
 			coWriteFile(t, input, []byte(coDirtySource))
@@ -186,7 +186,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("config file", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
 		input := filepath.Join(dir, "c50920 - Check Output Dirty.txt")
 		coWriteFile(t, input, []byte(coDirtySource))
@@ -205,7 +205,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("custom extension file as explicit input", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
 		input := filepath.Join(dir, "c50920 - Check Output Dirty.navobj")
 		coWriteFile(t, input, []byte(coDirtySource))
@@ -221,7 +221,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("cal file as explicit input is never overwritten", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
 		calInput := filepath.Join(dir, "c50920 - Check Output Dirty.cal")
 		coWriteFile(t, calInput, []byte(coDirtySource))
@@ -241,7 +241,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("custom extension files inside directory input", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
 		objs := filepath.Join(dir, "objs")
 		navDirty := filepath.Join(objs, "c50920 - Check Output Dirty.navobj")
@@ -274,7 +274,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("symbols dir file", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
 		input := filepath.Join(dir, "c50920 - Check Output Dirty.txt")
 		coWriteFile(t, input, []byte(coDirtySource))
@@ -293,7 +293,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 
 	t.Run("symbols dir file with custom extension", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(`{"rules":{"CAL005":{"enabled":false}},"fileNaming":{"template":"{prefix}{id} - {name}.navobj"}}`))
 		input := filepath.Join(dir, "c50920 - Check Output Dirty.navobj")
 		coWriteFile(t, input, []byte(coDirtySource))
@@ -318,7 +318,7 @@ func TestCheckOutputRefusesInputAliases(t *testing.T) {
 func TestCheckOutputKeepsPriorReportOnFailure(t *testing.T) {
 	t.Run("missing target", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
 		report := filepath.Join(dir, "report.json")
 		coWriteFile(t, report, []byte(coPrior))
@@ -362,7 +362,7 @@ func TestCheckOutputKeepsPriorReportOnFailure(t *testing.T) {
 
 func TestCheckOutputPublishesReportForExitCodes(t *testing.T) {
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, ".prereviewcal.json")
+	cfg := filepath.Join(dir, ".ripside.json")
 	coWriteFile(t, cfg, []byte(coConfigJSON))
 	dirty := filepath.Join(dir, "dirty", "c50920 - Check Output Dirty.txt")
 	coWriteFile(t, dirty, []byte(coDirtySource))
@@ -450,7 +450,7 @@ func TestCheckOutputGitTargetsAreProtected(t *testing.T) {
 
 	t.Run("directory output", func(t *testing.T) {
 		dir := t.TempDir()
-		cfg := filepath.Join(dir, ".prereviewcal.json")
+		cfg := filepath.Join(dir, ".ripside.json")
 		coWriteFile(t, cfg, []byte(coConfigJSON))
 		input := filepath.Join(dir, "c50920 - Check Output Dirty.txt")
 		coWriteFile(t, input, []byte(coDirtySource))

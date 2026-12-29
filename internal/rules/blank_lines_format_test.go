@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Task 5B: blank lines immediately after BEGIN and immediately before END

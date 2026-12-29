@@ -3,8 +3,8 @@
 import { baseSelectionToParams, type NavSyncBaseOverride, type NavSyncBaseStore } from "./navSyncBase";
 
 export const gitlabMrMethods = {
-  preview: "prereviewcal/gitlabMrPreview",
-  create: "prereviewcal/gitlabMrCreate",
+  preview: "ripside/gitlabMrPreview",
+  create: "ripside/gitlabMrCreate",
 } as const;
 
 export interface GitLabMrPreviewResult {
@@ -85,8 +85,8 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
     try {
       const result = await deps.ui.withProgress(
         opts.updateExisting
-          ? "PreReviewCAL: Updating GitLab Merge Request…"
-          : "PreReviewCAL: Creating GitLab Merge Request…",
+          ? "ripSide: Updating GitLab Merge Request…"
+          : "ripSide: Creating GitLab Merge Request…",
         () => deps.sendRequest<GitLabMrCreateResult>(gitlabMrMethods.create, {
           workspaceUri,
           ...baseParams,
@@ -100,7 +100,7 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
       const verb = result.updated ? "Updated" : "Created";
       const buttons = result.webUrl ? ["Open in GitLab", "Copy URL"] : [];
       const chosen = await deps.ui.showInformationMessage(
-        `PreReviewCAL: ${verb} MR !${result.iid}: ${result.title}`,
+        `ripSide: ${verb} MR !${result.iid}: ${result.title}`,
         ...buttons,
       );
       if (chosen === "Open in GitLab" && result.webUrl) {
@@ -110,7 +110,7 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
       }
       return result;
     } catch (error) {
-      await deps.ui.showErrorMessage(`PreReviewCAL: GitLab MR failed: ${errorMessage(error)}`);
+      await deps.ui.showErrorMessage(`ripSide: GitLab MR failed: ${errorMessage(error)}`);
       return undefined;
     }
   }
@@ -119,7 +119,7 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
     async createMergeRequest(): Promise<GitLabMrCreateResult | undefined> {
       const workspaceUri = deps.getWorkspaceUri();
       if (!workspaceUri) {
-        await deps.ui.showInformationMessage("PreReviewCAL: Open a local workspace folder to create a GitLab Merge Request.");
+        await deps.ui.showInformationMessage("ripSide: Open a local workspace folder to create a GitLab Merge Request.");
         return undefined;
       }
       const baseParams = baseSelectionToParams(deps.baseStore.get(workspaceUri));
@@ -127,19 +127,19 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
       let preview: GitLabMrPreviewResult;
       try {
         preview = await deps.ui.withProgress(
-          "PreReviewCAL: Preparing GitLab Merge Request summary…",
+          "ripSide: Preparing GitLab Merge Request summary…",
           () => deps.sendRequest<GitLabMrPreviewResult>(gitlabMrMethods.preview, {
             workspaceUri,
             ...baseParams,
           }),
         );
       } catch (error) {
-        await deps.ui.showErrorMessage(`PreReviewCAL: Failed to prepare MR: ${errorMessage(error)}`);
+        await deps.ui.showErrorMessage(`ripSide: Failed to prepare MR: ${errorMessage(error)}`);
         return undefined;
       }
 
       if (preview.warnings && preview.warnings.length > 0) {
-        void deps.ui.showWarningMessage(`PreReviewCAL: ${preview.warnings.join(" · ")}`);
+        void deps.ui.showWarningMessage(`ripSide: ${preview.warnings.join(" · ")}`);
       }
 
       const title = await deps.ui.showInputBox({
@@ -198,7 +198,7 @@ export function createGitLabMrController(deps: GitLabMrControllerDeps) {
       if (picked.action === "preview") {
         const editor = await deps.ui.openMarkdownPreview(preview.description);
         const confirm = await deps.ui.showInformationMessage(
-          `PreReviewCAL: Review or edit the MR description for ${preview.sourceBranch} → ${preview.targetBranch}, then publish.`,
+          `ripSide: Review or edit the MR description for ${preview.sourceBranch} → ${preview.targetBranch}, then publish.`,
           "Create MR",
           "Create Draft MR",
           "Update Existing MR",

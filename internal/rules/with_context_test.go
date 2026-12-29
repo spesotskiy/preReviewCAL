@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func TestLexicalWithContextsAreScopedAndNested(t *testing.T) {

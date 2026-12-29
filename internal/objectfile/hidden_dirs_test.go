@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func hiddenDirTable(id int, name, pkFields string) string {

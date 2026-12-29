@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 func TestCodeActionCapabilityAndUnopenedDocument(t *testing.T) {
@@ -19,7 +19,7 @@ func TestCodeActionCapabilityAndUnopenedDocument(t *testing.T) {
 	if provider == nil {
 		t.Fatal("codeActionProvider capability missing")
 	}
-	wantKinds := []string{CodeActionKindQuickFix, CodeActionKindRefactorExtract, CodeActionKindSourceFixAllPreReviewCAL, CodeActionKindFinsqlCompile}
+	wantKinds := []string{CodeActionKindQuickFix, CodeActionKindRefactorExtract, CodeActionKindSourceFixAllRipSide, CodeActionKindFinsqlCompile}
 	if len(provider.CodeActionKinds) != len(wantKinds) {
 		t.Fatalf("codeActionKinds = %v, want %v", provider.CodeActionKinds, wantKinds)
 	}
@@ -417,12 +417,12 @@ func TestSourceFixAllAppliesSafeFixesAndSkipsOverlappingSort(t *testing.T) {
 		}
 	}
 
-	actions := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 {
 		t.Fatalf("source.fixAll actions = %+v, want 1", actions)
 	}
 	action := actions[0]
-	if action.Kind != CodeActionKindSourceFixAllPreReviewCAL || action.Title != fixAllTitle {
+	if action.Kind != CodeActionKindSourceFixAllRipSide || action.Title != fixAllTitle {
 		t.Fatalf("fixAll action = %+v", action)
 	}
 	if action.Edit == nil {
@@ -497,7 +497,7 @@ func TestSourceFixAllCAL015(t *testing.T) {
 			}
 
 			fixAll := func(id int) []CodeAction {
-				return requestCodeAction(t, c, id, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL})
+				return requestCodeAction(t, c, id, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide})
 			}
 			actions := fixAll(2)
 			if !autoFix {
@@ -571,7 +571,7 @@ func TestSourceFixAllExcludesDisabledRules(t *testing.T) {
 	if hasCode(p.Diagnostics, config.RuleCallParens) {
 		t.Fatalf("disabled CAL020 must not produce diagnostics: %+v", p.Diagnostics)
 	}
-	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v", actions)
 	}
@@ -635,7 +635,7 @@ func TestSourceFixAllDropsOverlappingProposalsAtomically(t *testing.T) {
 	srv.SetTier2Result(uri, 1, raw, config.Default(), false)
 	recvPublish(t, c)
 
-	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("fixAll actions = %+v, want 1", actions)
 	}
@@ -729,8 +729,8 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 	if _, ok := findActionByKind(all, CodeActionKindQuickFix); !ok {
 		t.Fatalf("empty only list missing quickfix: %+v", all)
 	}
-	if _, ok := findActionByKind(all, CodeActionKindSourceFixAllPreReviewCAL); !ok {
-		t.Fatalf("empty only list missing source.fixAll.prereviewcal: %+v", all)
+	if _, ok := findActionByKind(all, CodeActionKindSourceFixAllRipSide); !ok {
+		t.Fatalf("empty only list missing source.fixAll.ripside: %+v", all)
 	}
 
 	onlyQuick := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindQuickFix})
@@ -743,13 +743,13 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 		}
 	}
 
-	onlyFixAll := requestCodeAction(t, c, 4, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
-	if len(onlyFixAll) != 1 || onlyFixAll[0].Kind != CodeActionKindSourceFixAllPreReviewCAL {
-		t.Fatalf("only=[source.fixAll.prereviewcal] actions = %+v", onlyFixAll)
+	onlyFixAll := requestCodeAction(t, c, 4, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide})
+	if len(onlyFixAll) != 1 || onlyFixAll[0].Kind != CodeActionKindSourceFixAllRipSide {
+		t.Fatalf("only=[source.fixAll.ripside] actions = %+v", onlyFixAll)
 	}
 
 	onlyParent := requestCodeAction(t, c, 5, uri, fullRange, []string{CodeActionKindSourceFixAll})
-	if len(onlyParent) != 1 || onlyParent[0].Kind != CodeActionKindSourceFixAllPreReviewCAL {
+	if len(onlyParent) != 1 || onlyParent[0].Kind != CodeActionKindSourceFixAllRipSide {
 		t.Fatalf("only=[source.fixAll] actions = %+v", onlyParent)
 	}
 
@@ -773,7 +773,7 @@ func TestCodeActionContextOnlyFiltering(t *testing.T) {
 }
 
 // TestQuickFixFollowsContextDiagnosticSource checks that a per-diagnostic
-// Quick Fix is offered only when context.diagnostics carries a prereviewcal
+// Quick Fix is offered only when context.diagnostics carries a ripside
 // diagnostic of the same rule, so a finsql diagnostic on the same line never
 // exposes it.
 func TestQuickFixFollowsContextDiagnosticSource(t *testing.T) {
@@ -797,8 +797,29 @@ func TestQuickFixFollowsContextDiagnosticSource(t *testing.T) {
 		Range:    lineRange,
 		Severity: DiagnosticSeverityInformation,
 		Code:     config.RuleUnusedLocalVar,
-		Source:   "prereviewcal",
+		Source:   "ripside",
 		Message:  "unused",
+	}
+	ripsideSameRuleDiag := LSPDiagnostic{
+		Range:    lineRange,
+		Severity: DiagnosticSeverityError,
+		Code:     config.RuleCallParens,
+		Source:   "ripside",
+		Message:  "parens",
+	}
+	legacySourceDiag := LSPDiagnostic{
+		Range:    lineRange,
+		Severity: DiagnosticSeverityError,
+		Code:     config.RuleCallParens,
+		Source:   "prereviewcal",
+		Message:  "parens",
+	}
+	foreignSourceDiag := LSPDiagnostic{
+		Range:    lineRange,
+		Severity: DiagnosticSeverityError,
+		Code:     config.RuleCallParens,
+		Source:   "other",
+		Message:  "parens",
 	}
 	cases := []struct {
 		name string
@@ -806,9 +827,12 @@ func TestQuickFixFollowsContextDiagnosticSource(t *testing.T) {
 		want bool
 	}{
 		{name: "empty context", ctx: nil, want: true},
-		{name: "own prereviewcal diagnostic", ctx: []LSPDiagnostic{cal020[0]}, want: true},
+		{name: "own ripside diagnostic", ctx: []LSPDiagnostic{cal020[0]}, want: true},
+		{name: "ripside source with same rule", ctx: []LSPDiagnostic{ripsideSameRuleDiag}, want: true},
 		{name: "finsql diagnostic only", ctx: []LSPDiagnostic{finsqlDiag}, want: false},
-		{name: "other prereviewcal rule", ctx: []LSPDiagnostic{otherRuleDiag}, want: false},
+		{name: "other ripside rule", ctx: []LSPDiagnostic{otherRuleDiag}, want: false},
+		{name: "legacy prereviewcal source with same rule", ctx: []LSPDiagnostic{legacySourceDiag}, want: false},
+		{name: "foreign source with same rule", ctx: []LSPDiagnostic{foreignSourceDiag}, want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -919,7 +943,7 @@ func TestQuickFixAddTemporaryModifierIsManualOnly(t *testing.T) {
 						t.Fatalf("applied text mismatch:\n--- got ---\n%s\n--- want ---\n%s", applied, wantDoc)
 					}
 
-					if fixAll := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL}); len(fixAll) != 0 {
+					if fixAll := requestCodeAction(t, c, 3, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide}); len(fixAll) != 0 {
 						t.Fatalf("source.fixAll must not offer the manual TEMPORARY fix: %+v", fixAll)
 					}
 
@@ -949,7 +973,7 @@ func TestSourceFixAllSkipsManualTemporaryModifier(t *testing.T) {
 	uri := "file:///C:/work/temp-marker-fixall.txt"
 	editCodeActionDoc(t, c, uri, tempMarkerFixAllDoc, "CustL.INIT;", "CustL.RESET;")
 
-	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllPreReviewCAL})
+	actions := requestCodeAction(t, c, 2, uri, fullRange, []string{CodeActionKindSourceFixAllRipSide})
 	if len(actions) != 1 || actions[0].Edit == nil {
 		t.Fatalf("source.fixAll actions = %+v, want the CustL rename only", actions)
 	}

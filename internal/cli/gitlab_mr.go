@@ -8,8 +8,8 @@ import (
 	"io"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitlab"
+	"ripside/internal/config"
+	"ripside/internal/gitlab"
 )
 
 func runGitLabMR(args []string, stdout, stderr io.Writer) int {
@@ -19,7 +19,7 @@ func runGitLabMR(args []string, stdout, stderr io.Writer) int {
 		printGitLabMRUsage(stderr)
 	}
 
-	configPath := fs.String("config", "", "path to .prereviewcal.json configuration file")
+	configPath := fs.String("config", "", "path to .ripside.json configuration file")
 	repoDir := fs.String("repo", "", "git repository directory (default: current directory)")
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 
@@ -184,7 +184,7 @@ func runGitLabMR(args []string, stdout, stderr io.Writer) int {
 }
 
 func printGitLabMRUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: prereviewcal gitlab-mr [flags]")
+	fmt.Fprintln(w, "Usage: rs gitlab-mr [flags]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Generate a concise C/AL change summary for the current branch and create (or update) a GitLab Merge Request.")
 	fmt.Fprintln(w, "")
@@ -203,7 +203,7 @@ func printGitLabMRUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --format <text|json>     Output format (default: text)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "GitLab & Jira Connection Flags:")
-	fmt.Fprintln(w, "  --gitlab-url <url>       GitLab URL (default: $PREREVIEWCAL_GITLAB_URL, gitlab.baseUrl, or git remote origin)")
+	fmt.Fprintln(w, "  --gitlab-url <url>       GitLab URL (default: $RIPSIDE_GITLAB_URL, gitlab.baseUrl, or git remote origin)")
 	fmt.Fprintln(w, "  --project-id <id|path>   GitLab project ID or path (default: $CI_PROJECT_ID, gitlab.projectId, or origin)")
 	fmt.Fprintln(w, "  --token <token>          GitLab API token (default: $GITLAB_TOKEN)")
 	fmt.Fprintln(w, "  --jira-url <url>         Jira Server/DC URL (default: $JIRA_URL or jira.baseUrl)")
@@ -211,5 +211,5 @@ func printGitLabMRUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --no-jira                Skip Jira lookup and fall back to branch name")
 	fmt.Fprintln(w, "  --insecure               Skip TLS verification for self-signed certificates")
 	fmt.Fprintln(w, "  --repo <dir>             Git repository directory (default: current directory)")
-	fmt.Fprintln(w, "  --config <path>          Path to .prereviewcal.json configuration file")
+	fmt.Fprintln(w, "  --config <path>          Path to .ripside.json configuration file")
 }

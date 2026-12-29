@@ -55,7 +55,7 @@ test("startup formatting respects disabled formatting, modified lines and other 
 
 test("startup formatting discards edits for stale or closed documents", async () => {
   for (const change of [{ version: 3 }, { isClosed: true }]) {
-    const { handle, event, document, pending } = setup({ defaultFormatter: "spesotskiy.prereviewcal" });
+    const { handle, event, document, pending } = setup({ defaultFormatter: "spesotskiy.ripside" });
     handle(event);
     Object.assign(document, change);
     assert.deepEqual(await Promise.all(pending), [[]]);

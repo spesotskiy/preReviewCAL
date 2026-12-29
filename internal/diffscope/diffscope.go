@@ -4,9 +4,9 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/linediff"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/linediff"
+	"ripside/internal/objectfile"
 )
 
 // Mode describes how much of a procedure or trigger should be transformed.

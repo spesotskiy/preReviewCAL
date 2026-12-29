@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // suffixExcludeObject is a dirty NAV 2017 codeunit exercising four independent

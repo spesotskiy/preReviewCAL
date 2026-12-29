@@ -6,9 +6,9 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 const symbolCacheCodeunit = `OBJECT Codeunit 50300 Symbol Cache

@@ -32,7 +32,7 @@ func cliDirEntries(t *testing.T, dir string) []string {
 
 func TestCLICustomExtensionDirectoryAndExplicitDiscovery(t *testing.T) {
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, ".prereviewcal.json")
+	cfg := filepath.Join(dir, ".ripside.json")
 	writeFile(t, cfg, navobjConfigJSON)
 	objs := filepath.Join(dir, "objs")
 	if err := os.MkdirAll(objs, 0o755); err != nil {
@@ -97,7 +97,7 @@ func TestCLICustomExtensionDirectoryAndExplicitDiscovery(t *testing.T) {
 
 func TestCLIDefaultExtensionDirectoryAndExplicitDiscovery(t *testing.T) {
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, ".prereviewcal.json")
+	cfg := filepath.Join(dir, ".ripside.json")
 	writeFile(t, cfg, `{"rules":{"CAL005":{"enabled":false}}}`)
 	objs := filepath.Join(dir, "objs")
 	if err := os.MkdirAll(objs, 0o755); err != nil {
@@ -148,7 +148,7 @@ func TestCLIDefaultExtensionDirectoryAndExplicitDiscovery(t *testing.T) {
 
 func TestCLINoFilesMessageLocalizedForConfiguredExtension(t *testing.T) {
 	dir := t.TempDir()
-	cfg := filepath.Join(dir, ".prereviewcal.json")
+	cfg := filepath.Join(dir, ".ripside.json")
 	writeFile(t, cfg, navobjConfigJSON)
 	objs := filepath.Join(dir, "objs")
 	if err := os.MkdirAll(objs, 0o755); err != nil {
@@ -171,7 +171,7 @@ func TestCLINoFilesMessageLocalizedForConfiguredExtension(t *testing.T) {
 
 func TestCAL040NavobjNonstandardBaselineAndRename(t *testing.T) {
 	repo := initTestRepo(t)
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), navobjConfigJSON)
+	writeFile(t, filepath.Join(repo, ".ripside.json"), navobjConfigJSON)
 	baselinePath := filepath.Join(repo, "legacy copy.navobj")
 	baseline := readFile(t, filepath.Join(repoRootForTest(t), "testdata", "cases", "cal040_baseline_immutable", "baseline", "t50050 - Priority Alpha.txt"))
 	writeFile(t, baselinePath, baseline)

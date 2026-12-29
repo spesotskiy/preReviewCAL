@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // indexCacheVersion is the on-disk gob cache schema version. Caches with any
@@ -350,10 +350,10 @@ func loadIndexCache(cacheDir string) map[string]*cachedFileEntry {
 	return out
 }
 
-const cacheGitIgnoreContent = "# Created by PreReviewCAL automatically.\n*\n"
+const cacheGitIgnoreContent = "# Created by ripSide automatically.\n*\n"
 
 // ensureCacheGitIgnore creates a self-ignoring .gitignore (containing "*") in
-// the .prereviewcal runtime directory (when cacheDir is <root>/.prereviewcal/<sub...>)
+// the .ripside runtime directory (when cacheDir is <root>/.ripside/<sub...>)
 // or in cacheDir itself otherwise. Existing .gitignore files are never overwritten,
 // and errors are ignored so cache operations never fail.
 func ensureCacheGitIgnore(cacheDir string) {
@@ -362,7 +362,7 @@ func ensureCacheGitIgnore(cacheDir string) {
 		return
 	}
 	targetDir := clean
-	if parent := filepath.Dir(clean); filepath.Base(parent) == ".prereviewcal" {
+	if parent := filepath.Dir(clean); filepath.Base(parent) == config.RuntimeDirName {
 		targetDir = parent
 	}
 	path := filepath.Join(targetDir, ".gitignore")

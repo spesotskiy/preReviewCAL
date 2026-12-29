@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/linediff"
+	"ripside/internal/linediff"
 )
 
 type patchLine struct {

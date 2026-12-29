@@ -3,7 +3,7 @@ import { stat } from "node:fs/promises";
 import { win32 as path } from "node:path";
 import { promisify } from "node:util";
 
-// A running VS Code can predate the installation of prereviewcal. Read the
+// A running VS Code can predate the installation of rs. Read the
 // persisted PATH only on a miss, without changing the extension host's env.
 async function savedWindowsPath(): Promise<string> {
   const systemRoot = process.env.SystemRoot;
@@ -35,7 +35,7 @@ export async function resolveWindowsServerCommand(
   exists = isFile,
 ): Promise<string> {
   // An explicit executable path or custom command takes precedence.
-  if (!/^prereviewcal(?:\.exe)?$/i.test(command)) return command;
+  if (!/^rs(?:\.exe)?$/i.test(command)) return command;
 
   const seen = new Set<string>();
   async function find(searchPath: string): Promise<string | undefined> {
@@ -43,7 +43,7 @@ export async function resolveWindowsServerCommand(
       const dir = entry.trim().replace(/^"(.*)"$/, "$1");
       // Never resolve an empty, relative or drive-relative entry against the workspace.
       if (!path.isAbsolute(dir) || path.parse(dir).root.length === 1) continue;
-      const candidate = path.join(dir, "prereviewcal.exe");
+      const candidate = path.join(dir, "rs.exe");
       const key = candidate.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -57,7 +57,7 @@ export async function resolveWindowsServerCommand(
   const fallback = await find(saved);
   if (fallback) return fallback;
   throw new Error(
-    "Cannot find prereviewcal.exe on PATH. Set prereviewcal.serverPath in User Settings " +
-    "to the full path of prereviewcal.exe or fully restart VS Code after updating PATH.",
+    "Cannot find rs.exe on PATH. Set ripside.serverPath in User Settings " +
+    "to the full path of rs.exe or fully restart VS Code after updating PATH.",
   );
 }

@@ -4,8 +4,8 @@ import (
 	"maps"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/semantic"
 )
 
 // recordFieldArgumentTokens marks only bare field names, never value expressions.

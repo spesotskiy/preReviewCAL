@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestParseRemoteURL(t *testing.T) {

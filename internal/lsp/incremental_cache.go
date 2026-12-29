@@ -4,8 +4,8 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/rules"
+	"ripside/internal/syntax"
 )
 
 // incDocEntry holds the per-document incremental analysis state. The lock

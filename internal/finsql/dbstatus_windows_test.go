@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestEncodePowerShellUTF16LE(t *testing.T) {
@@ -43,7 +43,7 @@ func TestQueryObjectStatusesUnreachableServerReturnsError(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cfg := config.DefaultFinsql()
-	cfg.ServerName = `.\PREREVIEWCAL_NONEXISTENT_SQL_INSTANCE_99999`
+	cfg.ServerName = `.\RIPSIDE_NONEXISTENT_SQL_INSTANCE_99999`
 	cfg.Database = "NoSuchDatabase"
 
 	// Must return an actual connection error (never a silent empty map due to

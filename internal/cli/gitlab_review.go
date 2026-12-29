@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitlab"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/gitlab"
+	"ripside/internal/i18n"
+	"ripside/internal/report"
 )
 
 func runGitLabReview(args []string, stdout, stderr io.Writer) int {
@@ -23,7 +23,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 		printGitLabReviewUsage(stderr)
 	}
 
-	configPath := fs.String("config", "", "path to .prereviewcal.json configuration file")
+	configPath := fs.String("config", "", "path to .ripside.json configuration file")
 	reportPath := fs.String("report", "", "use pre-generated JSON report from 'check --format json' instead of running analysis")
 
 	gitBase := fs.String("git-base", "", "base git ref/commit (default: $CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")
@@ -37,10 +37,10 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 	langFlag := fs.String("language", "", "output language: rus (default) or enu")
 
 	gitlabURL := fs.String("gitlab-url", "", "GitLab server or API v4 URL (default: $CI_API_V4_URL or $CI_SERVER_URL)")
-	token := fs.String("token", "", "GitLab Project/Personal Access Token with 'api' scope (default: $PREREVIEWCAL_GITLAB_TOKEN or $GITLAB_TOKEN)")
+	token := fs.String("token", "", "GitLab Project/Personal Access Token with 'api' scope (default: $RIPSIDE_GITLAB_TOKEN, $PREREVIEWCAL_GITLAB_TOKEN, or $GITLAB_TOKEN)")
 	projectID := fs.String("project-id", "", "GitLab project ID or URL path (default: $CI_PROJECT_ID)")
 	mrIID := fs.Int("mr-iid", 0, "GitLab Merge Request IID (default: $CI_MERGE_REQUEST_IID)")
-	notifyUser := fs.String("notify-user", os.Getenv("PREREVIEWCAL_NOTIFY_USER"), "mention one GitLab username in a summary per CI_PIPELINE_ID")
+	notifyUser := fs.String("notify-user", config.Getenv("RIPSIDE_NOTIFY_USER", "PREREVIEWCAL_NOTIFY_USER"), "mention one GitLab username in a summary per CI_PIPELINE_ID")
 
 	failOn := fs.String("fail-on", "", "exit code 1 policy: error, inline, any, never (overrides config review.failOn)")
 	warnExitCode := fs.Int("warn-exit-code", -1, "custom exit code (3..125, e.g. 10; 0 disables) when non-ignored findings exist without failing (overrides config review.warnExitCode)")
@@ -143,7 +143,7 @@ func runGitLabReview(args []string, stdout, stderr io.Writer) int {
 
 	// Resolve GitLab connection settings from flags or standard GitLab CI variables.
 	resolvedURL := firstNonEmpty(*gitlabURL, os.Getenv("CI_API_V4_URL"), os.Getenv("CI_SERVER_URL"))
-	resolvedToken := firstNonEmpty(*token, os.Getenv("PREREVIEWCAL_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN"))
+	resolvedToken := firstNonEmpty(*token, config.Getenv("RIPSIDE_GITLAB_TOKEN", "PREREVIEWCAL_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN"))
 	resolvedProject := firstNonEmpty(*projectID, os.Getenv("CI_PROJECT_ID"))
 	resolvedMRIID := *mrIID
 	if resolvedMRIID == 0 {
@@ -332,23 +332,23 @@ func firstNonEmpty(values ...string) string {
 
 func printGitLabReviewUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  rs gitlab-review [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Runs C/AL diff review (or reads --report JSON) and idempotently syncs")
 	fmt.Fprintln(w, "inline diff discussions + a single sticky summary note to a GitLab MR.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "GitLab API Flags:")
 	fmt.Fprintln(w, "  --gitlab-url <url>          GitLab server or API v4 URL (env: CI_API_V4_URL, CI_SERVER_URL)")
-	fmt.Fprintln(w, "  --token <token>             Project/Personal Access Token with 'api' scope (env: PREREVIEWCAL_GITLAB_TOKEN, GITLAB_TOKEN)")
+	fmt.Fprintln(w, "  --token <token>             Project/Personal Access Token with 'api' scope (env: RIPSIDE_GITLAB_TOKEN, PREREVIEWCAL_GITLAB_TOKEN, GITLAB_TOKEN)")
 	fmt.Fprintln(w, "  --project-id <id>           GitLab project ID or namespace/path (env: CI_PROJECT_ID)")
 	fmt.Fprintln(w, "  --mr-iid <iid>              Merge Request IID (env: CI_MERGE_REQUEST_IID)")
 	fmt.Fprintln(w, "  --notify-user <username>    Mention one GitLab user in a per-file review summary per CI_PIPELINE_ID")
-	fmt.Fprintln(w, "                              (env: PREREVIEWCAL_NOTIFY_USER; disabled by default)")
+	fmt.Fprintln(w, "                              (env: RIPSIDE_NOTIFY_USER, PREREVIEWCAL_NOTIFY_USER; disabled by default)")
 	fmt.Fprintln(w, "  --insecure                  Skip TLS certificate verification")
 	fmt.Fprintln(w, "  --dry-run                   Fetch MR state and preview actions without posting comments")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Review & Analysis Flags:")
-	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json")
+	fmt.Fprintln(w, "  --config <path>             Path to .ripside.json")
 	fmt.Fprintln(w, "  --language <lang>           Output language for GitLab comments and terminal summary: rus (default), enu")
 	fmt.Fprintln(w, "  --report <path>             Use JSON from 'check --git-base <ref> --git-head <ref> --format json'")
 	fmt.Fprintln(w, "  --git-base <ref>            Base git ref/commit (env: CI_MERGE_REQUEST_DIFF_BASE_SHA or origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME)")

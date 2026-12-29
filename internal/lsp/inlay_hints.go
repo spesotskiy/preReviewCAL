@@ -9,9 +9,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/rules"
+	"ripside/internal/semantic"
 )
 
 // registerInlayHints wires textDocument/inlayHint.

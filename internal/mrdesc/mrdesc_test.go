@@ -911,8 +911,8 @@ func TestBuildAndRenderVariantAWithPublicInterface(t *testing.T) {
 		},
 		{
 			Status:  StatusModified,
-			OldPath: ".prereviewcal.json",
-			NewPath: ".prereviewcal.json",
+			OldPath: ".ripside.json",
+			NewPath: ".ripside.json",
 		},
 	})
 
@@ -939,7 +939,7 @@ func TestBuildAndRenderVariantAWithPublicInterface(t *testing.T) {
 		"`[EventSubscriber] HandleOnBeforePostSalesDoc` (Codeunit 80)",
 		"`TextConst CreditErr`",
 		"### Прочие файлы (1)",
-		"- `.prereviewcal.json` _(изменён)_",
+		"- `.ripside.json` _(изменён)_",
 	} {
 		if !strings.Contains(mdRU, want) {
 			t.Errorf("RU markdown missing %q\n--- got ---\n%s", want, mdRU)

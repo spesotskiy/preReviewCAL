@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 func runCaseCleanup(body string) (string, []Diagnostic) {

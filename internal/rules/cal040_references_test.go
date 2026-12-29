@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/uniqueness"
 )
 
 func cal040RefTestOpts(objType string, oldID, newID int, newName string) ProcessOptions {

@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // SymbolsDirSources returns schema sources pinned to the staged index or

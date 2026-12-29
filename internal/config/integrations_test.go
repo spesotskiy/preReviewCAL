@@ -10,7 +10,7 @@ import (
 
 func TestGitLabAndJiraConfigMergeAndValidation(t *testing.T) {
 	dir := t.TempDir()
-	projectPath := filepath.Join(dir, ".prereviewcal.json")
+	projectPath := filepath.Join(dir, ".ripside.json")
 	localPath := filepath.Join(dir, LocalFileName)
 
 	if err := os.WriteFile(projectPath, []byte(`{

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"unicode"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/impact"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/impact"
+	"ripside/internal/objectfile"
 )
 
 // ChangeStatus describes how a file changed between base and head.

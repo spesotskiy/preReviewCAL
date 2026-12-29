@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestReadNavIdentityAndBranchFiles(t *testing.T) {

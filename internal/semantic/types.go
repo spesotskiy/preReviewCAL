@@ -6,8 +6,8 @@ package semantic
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // SymbolKind identifies what a declaration or implicit symbol represents.

@@ -10,11 +10,11 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/syntax"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/syntax"
+	"ripside/internal/workspace"
 )
 
 const semPerfExtSrc = `OBJECT Table 50910 Perf Ext

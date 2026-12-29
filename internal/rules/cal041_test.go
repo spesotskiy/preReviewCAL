@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // cal041Config returns a config with ONLY CAL041 enabled (diff-mode behavior),

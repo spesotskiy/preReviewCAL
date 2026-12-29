@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func cal040OnlyConfig() *config.Config {

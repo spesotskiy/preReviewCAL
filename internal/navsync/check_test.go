@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 func requireCheckError(t *testing.T, err error, lang, code string, forbidden ...string) {
@@ -67,7 +67,7 @@ func TestCheckPathsChangedAndNewObjectsNoDB(t *testing.T) {
 	writeRepoFile(t, repo, otherPath, objectText("Codeunit", 61000, "Other", "independent"))
 
 	dataDir := filepath.Join(t.TempDir(), "navdata")
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", dataDir)
+	t.Setenv("RIPSIDE_NAV_DATA_DIR", dataDir)
 
 	paths, err := CheckPaths(context.Background(), repo, cfg, Base{})
 	if err != nil {

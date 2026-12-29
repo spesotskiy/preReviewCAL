@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func formatWithWrap(body string, maxLen int) (string, []Diagnostic) {

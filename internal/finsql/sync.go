@@ -14,8 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/codec"
+	"ripside/internal/objectfile"
 )
 
 // schemaSyncYes is required for Table objects in the snapshot API; "no" is

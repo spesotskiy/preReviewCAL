@@ -23,7 +23,7 @@ const repoRoot = path.resolve(zedDir, '..', '..');
 const grammarDir = path.join(repoRoot, 'editors', 'tree-sitter-cal');
 const langDir = path.join(zedDir, 'languages', 'cal');
 const casesDir = path.join(repoRoot, 'testdata', 'cases');
-const template = JSON.parse(readFileSync(path.join(repoRoot, '.prereviewcal.json'), 'utf8')).fileNaming.template;
+const template = JSON.parse(readFileSync(path.join(repoRoot, '.ripside.json'), 'utf8')).fileNaming.template;
 const suffix = path.extname(template).toLowerCase();
 
 const REPO_URL = 'https://github.com/spesotskiy/preReviewCAL';
@@ -243,7 +243,7 @@ function validateManifestAndConfig() {
 
 function validateAssociations(tmp) {
   const custom = '{prefix}_{id}_{name}.navobj';
-  writeFileSync(path.join(tmp, '.prereviewcal.json'), JSON.stringify({
+  writeFileSync(path.join(tmp, '.ripside.json'), JSON.stringify({
     fileNaming: { template: custom, typePrefixes: { Table: 'TAB' } },
   }));
   const headers = NAV_OBJECT_TYPES.map((type, i) => {
@@ -261,7 +261,7 @@ function validateAssociations(tmp) {
     ['blank.navobj', ''], ['wrong.navobj', 'OBJECT Foo 1 Bar'],
     ['other.txt', 'OBJECT Table 18 Customer'], ['other.cal', 'OBJECT Table 18 Customer'],
   ]) writeFileSync(path.join(tmp, name), text);
-  const run = spawnSync('go', ['run', './cmd/prereviewcal', 'zed', tmp], { cwd: repoRoot, encoding: 'utf8' });
+  const run = spawnSync('go', ['run', './cmd/rs', 'zed', tmp], { cwd: repoRoot, encoding: 'utf8' });
   if (run.status !== 0) throw new Error(run.stderr || String(run.error));
   const patterns = JSON.parse(run.stdout).file_types['C/AL'];
   const matches = name => patterns.some(glob => path.posix.matchesGlob('project/' + name, glob));

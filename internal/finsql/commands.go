@@ -13,9 +13,9 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/codec"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 // Microsoft Dynamics NAV 2017 Development Environment command line:
@@ -34,7 +34,7 @@ const FinsqlDocsURL = "https://learn.microsoft.com/en-us/dynamics-nav/developmen
 
 // BuildCommandLine builds the comma-separated argument string passed to
 // finsql.exe. The password, when SQL authentication is used, is read from
-// PREREVIEWCAL_FINSQL_PASSWORD and never from configuration.
+// RIPSIDE_FINSQL_PASSWORD (or legacy PREREVIEWCAL_FINSQL_PASSWORD) and never from configuration.
 func BuildCommandLine(cfg config.FinsqlConfig, command, file, filter, logfile string) (string, error) {
 	parts := []string{"command=" + command}
 	if file != "" {

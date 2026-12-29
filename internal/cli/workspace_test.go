@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/report"
 )
 
 const snapshotCaller = `OBJECT Codeunit 50100 Snapshot Caller
@@ -36,7 +36,7 @@ func snapshotTable(field string) string {
 
 func TestCLICheckUsesSnapshotSchemas(t *testing.T) {
 	repo := initTestRepo(t)
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{}`)
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{}`)
 	symbols := filepath.Join(repo, "symbols")
 	if err := os.Mkdir(symbols, 0o755); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestCLIDirectoryAndGitDiscovery(t *testing.T) {
 
 func TestCLIDirectoryAndGitDiscoveryCustomNavobj(t *testing.T) {
 	repo := initTestRepo(t)
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
   "fileNaming": { "template": "{prefix}{id} - {name}.navobj" }
 }
 `)

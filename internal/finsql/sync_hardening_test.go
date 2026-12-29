@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func hardeningRunner(t *testing.T, tweak func(*config.FinsqlConfig)) *Runner {

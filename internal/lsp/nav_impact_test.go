@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const impactService = `OBJECT Codeunit 51000 Posting Service

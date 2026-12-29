@@ -11,8 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 type diskRecord struct {

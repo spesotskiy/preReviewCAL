@@ -3,8 +3,8 @@ package rules
 import (
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func allPrecompilerConfig() *config.Config {

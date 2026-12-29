@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // ErrSQLStatusUnsupported is returned on non-Windows platforms where the

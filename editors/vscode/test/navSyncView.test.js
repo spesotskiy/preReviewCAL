@@ -83,7 +83,7 @@ test("renders workspace header and exactly three groups with count badges", asyn
 
   const root = await provider.getChildren();
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].method, "prereviewcal/navSyncSummary");
+  assert.equal(calls[0].method, "ripside/navSyncSummary");
   assert.deepEqual(calls[0].params, {
     workspaceUri: WORKSPACE,
     baseRef: "refs/heads/develop",
@@ -95,7 +95,7 @@ test("renders workspace header and exactly three groups with count badges", asyn
   assert.equal(header.label, "Branch: feature/x → Base: origin/main");
   assert.equal(header.description, "DB: CRONUS");
   assert.equal(header.contextValue, "navSyncHeader");
-  assert.equal(header.command.command, "prereviewcal.navSync.selectBase");
+  assert.equal(header.command.command, "ripside.navSync.selectBase");
   assert.match(formatNavSyncHeader(status()), /Branch: feature\/x → Base: origin\/main/);
   assert.match(header.tooltip, /Database: CRONUS/);
 
@@ -115,7 +115,7 @@ test("renders workspace header and exactly three groups with count badges", asyn
 
   const headerTreeItem = provider.getTreeItem(header);
   assert.equal(headerTreeItem.collapsibleState, 0);
-  assert.equal(headerTreeItem.command.command, "prereviewcal.navSync.selectBase");
+  assert.equal(headerTreeItem.command.command, "ripside.navSync.selectBase");
 
   const groupTreeItem = provider.getTreeItem(groups[0]);
   assert.equal(groupTreeItem.collapsibleState, 1);
@@ -130,12 +130,12 @@ test("renders workspace header and exactly three groups with count badges", asyn
   ]);
   assert.equal(branchChildren[0].kind, "item");
   assert.equal(branchChildren[0].contextValue, "navSyncItem.branchChanges");
-  assert.equal(branchChildren[0].command.command, "prereviewcal.navSync.diff");
+  assert.equal(branchChildren[0].command.command, "ripside.navSync.diff");
   assert.deepEqual(branchChildren[0].command.arguments, [{ ...branchItem, workspaceUri: WORKSPACE }]);
   const itemTreeItem = provider.getTreeItem(branchChildren[0]);
   assert.equal(itemTreeItem.label, "Codeunit 50000 Sales Helper");
   assert.equal(itemTreeItem.collapsibleState, 0);
-  assert.equal(itemTreeItem.command.command, "prereviewcal.navSync.diff");
+  assert.equal(itemTreeItem.command.command, "ripside.navSync.diff");
   assert.deepEqual(await provider.getChildren(branchChildren[0]), []);
 
   const modifiedChildren = await provider.getChildren(groups[1]);
@@ -203,10 +203,10 @@ test("handles BASE_REF_UNAVAILABLE with actionable select-base prompt", async ()
   assert.equal(header.kind, "header");
   assert.equal(header.errorCode, "BASE_REF_UNAVAILABLE");
   assert.equal(header.label, "Base branch unavailable");
-  assert.equal(header.command.command, "prereviewcal.navSync.selectBase");
+  assert.equal(header.command.command, "ripside.navSync.selectBase");
   assert.equal(info.kind, "info");
   assert.equal(info.contextValue, "navSyncInfo");
-  assert.equal(info.command.command, "prereviewcal.navSync.selectBase");
+  assert.equal(info.command.command, "ripside.navSync.selectBase");
   assert.match(info.label, /base branch/i);
   assert.match(info.description, /BASE_REF_UNAVAILABLE/);
   assert.match(info.description, /base branch is missing/);
@@ -230,7 +230,7 @@ test("handles offline, unconfigured, invalid git and unexpected errors without t
     assert.match(root[1].label, pattern, code);
     assert.match(root[1].description, new RegExp(code), code);
     if (code === "INVALID_CONFIG") {
-      assert.match(root[1].description, /\.prereviewcal\.local\.json/);
+      assert.match(root[1].description, /\.ripside\.local\.json/);
     }
     assert.equal(root[1].command, undefined, code);
   }
@@ -330,8 +330,8 @@ const DEV_URI = "file:///C:/work/DEV";
 const TEST_DB = "Demo Database NAV (10-0) test";
 const TEST_FOLDER = { name: "TEST", path: "C:/work/TEST", multiRoot: true };
 const DEV_FOLDER = { name: "DEV", path: "C:/work/DEV", multiRoot: true };
-const SELECT_WORKSPACE = "prereviewcal.navSync.selectWorkspace";
-const SELECT_BASE = "prereviewcal.navSync.selectBase";
+const SELECT_WORKSPACE = "ripside.navSync.selectWorkspace";
+const SELECT_BASE = "ripside.navSync.selectBase";
 
 test("formatNavSyncWorkspaceTooltip lists only the details that are known", () => {
   assert.equal(

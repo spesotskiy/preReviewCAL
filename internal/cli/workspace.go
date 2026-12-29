@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 	"sort"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/objectfile"
 )
 
 func prepareGitWorkspace(cfg *config.Config, root, symbolsDir string, mode gitdiff.Mode, snapshot gitdiff.Snapshot, targets []gitdiff.TargetFile, reader *gitdiff.BlobReader) (*objectfile.WorkspaceIndex, error) {

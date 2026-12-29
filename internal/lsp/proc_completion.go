@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 // procState is the sub-state of a top-level declaration slot in CODE.

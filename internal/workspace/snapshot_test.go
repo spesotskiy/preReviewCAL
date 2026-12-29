@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 const acceptanceTableID = 50990

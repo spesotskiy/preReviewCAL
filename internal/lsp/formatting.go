@@ -6,14 +6,14 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/linediff"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/linediff"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
 )
 
 // FormattingOptions is the LSP FormattingOptions object. C/AL layout comes from
-// the format rules in .prereviewcal.json, so these values are accepted but do
+// the format rules in .ripside.json, so these values are accepted but do
 // not change the result.
 type FormattingOptions struct {
 	TabSize                int   `json:"tabSize"`

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/testaudit"
+	"ripside/internal/testaudit"
 )
 
 func runGitForAuditTest(t *testing.T, dir string, args ...string) string {
@@ -178,8 +178,8 @@ func TestRunTestAudit_EndToEndFiveBucketsAndIssueFilter(t *testing.T) {
 	})
 	defer srv.Close()
 
-	// Write jira config into .prereviewcal.local.json so CLI picks it up automatically.
-	writeAuditFile(t, repo, ".prereviewcal.local.json", `{"jira":{"baseUrl":"`+srv.URL+`"}}`)
+	// Write jira config into .ripside.local.json so CLI picks it up automatically.
+	writeAuditFile(t, repo, ".ripside.local.json", `{"jira":{"baseUrl":"`+srv.URL+`"}}`)
 	t.Setenv("JIRA_TOKEN", "secret-token")
 	t.Setenv("JIRA_URL", "")
 

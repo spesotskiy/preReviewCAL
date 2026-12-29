@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/syntax"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/syntax"
+	"ripside/internal/workspace"
 )
 
 type csideDeclTestFixture struct {

@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/objectfile"
+	"ripside/internal/textpos"
 )
 
 // LogIssue is a diagnostic extracted from a finsql log file or from

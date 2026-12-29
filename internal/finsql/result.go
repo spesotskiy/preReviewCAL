@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"ripside/internal/config"
 )
 
 // Diagnostic is one compilation/import/export diagnostic stored in the
-// .prereviewcal/compile/<Type><ID>.json result file. Line is 1-based and
+// .ripside/compile/<Type><ID>.json result file. Line is 1-based and
 // Start/End are byte offsets in the original UTF-8 ObjectFile (-1 when unknown).
 type Diagnostic struct {
 	Message   string `json:"message"`
@@ -78,13 +80,13 @@ func WriteResult(resultDir string, res Result) (string, error) {
 	return path, nil
 }
 
-const runtimeGitIgnoreContent = "# Created by PreReviewCAL automatically.\n*\n"
+const runtimeGitIgnoreContent = "# Created by ripSide automatically.\n*\n"
 
 // ensureRuntimeGitIgnore writes a self-ignoring .gitignore into the parent
-// .prereviewcal directory when resultDir lives inside .prereviewcal/.
+// .ripside directory when resultDir lives inside .ripside/.
 func ensureRuntimeGitIgnore(resultDir string) {
 	parent := filepath.Dir(filepath.Clean(resultDir))
-	if filepath.Base(parent) != ".prereviewcal" {
+	if filepath.Base(parent) != config.RuntimeDirName {
 		return
 	}
 	f, err := os.OpenFile(filepath.Join(parent, ".gitignore"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)

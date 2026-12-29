@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/report"
-	"prereviewcal/internal/rules"
+	"ripside/internal/report"
+	"ripside/internal/rules"
 )
 
 // profileRow holds the numeric columns of one pass row of the --profile table.

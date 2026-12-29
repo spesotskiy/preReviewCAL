@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/workspace"
 )
 
 const hoverTable18Src = `OBJECT Table 18 Customer

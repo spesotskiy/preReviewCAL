@@ -58,20 +58,20 @@ func init() {
 			RUS: "Во время проверки изменились файлы проекта. Запустите проверку ещё раз.",
 		},
 		"finsql.connectionRequired": {
-			ENU: "Set finsql.servername and finsql.database in .prereviewcal.local.json before running finsql.",
-			RUS: "Перед запуском finsql укажите finsql.servername и finsql.database в .prereviewcal.local.json.",
+			ENU: "Set finsql.servername and finsql.database in .ripside.local.json before running finsql.",
+			RUS: "Перед запуском finsql укажите finsql.servername и finsql.database в .ripside.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidRequest: {
 			ENU: "Invalid NAV Sync request parameters.",
 			RUS: "Некорректные параметры запроса NAV Sync.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidConfig: {
-			ENU: "Invalid NAV Sync or finsql configuration. Check the connection in .prereviewcal.local.json.",
-			RUS: "Некорректная конфигурация NAV Sync или finsql. Проверьте подключение в .prereviewcal.local.json.",
+			ENU: "Invalid NAV Sync or finsql configuration. Check the connection in .ripside.local.json.",
+			RUS: "Некорректная конфигурация NAV Sync или finsql. Проверьте подключение в .ripside.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeSchemaSyncRequired: {
-			ENU: "Importing, restoring, or compiling Table objects requires finsql.synchronizeschemachanges = \"yes\" in .prereviewcal.local.json.",
-			RUS: "Для импорта, восстановления и компиляции таблиц (Table) укажите finsql.synchronizeschemachanges = \"yes\" в .prereviewcal.local.json.",
+			ENU: "Importing, restoring, or compiling Table objects requires finsql.synchronizeschemachanges = \"yes\" in .ripside.local.json.",
+			RUS: "Для импорта, восстановления и компиляции таблиц (Table) укажите finsql.synchronizeschemachanges = \"yes\" в .ripside.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidGit: {
 			ENU: "Workspace is not a valid Git repository.",
@@ -90,8 +90,8 @@ func init() {
 			RUS: "База данных NAV недоступна.",
 		},
 		navSyncMsgPrefix + NavSyncCodeDBBusy: {
-			ENU: "NAV database is busy with another PreReviewCAL operation.",
-			RUS: "База данных NAV занята другой операцией PreReviewCAL.",
+			ENU: "NAV database is busy with another ripSide operation.",
+			RUS: "База данных NAV занята другой операцией ripSide.",
 		},
 		navSyncMsgPrefix + NavSyncCodeNotFound: {
 			ENU: "NAV object was not found.",

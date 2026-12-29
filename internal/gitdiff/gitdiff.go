@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Mode represents one of the Git comparison workflows.

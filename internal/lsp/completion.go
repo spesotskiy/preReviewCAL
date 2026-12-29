@@ -8,10 +8,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // Completion sort priorities (lower SortText sorts first).

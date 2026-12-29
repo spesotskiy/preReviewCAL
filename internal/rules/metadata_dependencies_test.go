@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 type mdCall struct {

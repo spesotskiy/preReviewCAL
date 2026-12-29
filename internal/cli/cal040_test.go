@@ -37,7 +37,7 @@ func initTestRepo(t *testing.T) string {
 	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
 	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
   "rules": { "CAL005": { "enabled": false } },
   "uniqueness": { "objectIDRanges": { "Table": "50000-59999" }, "onConflict": "error" }
 }
@@ -85,7 +85,7 @@ func TestCAL040ObjectIDDuplicateRenumber(t *testing.T) {
 
 func TestCAL040NavobjTemplateReservesEditedIDsAndKeepOtherTypes(t *testing.T) {
 	repo := initTestRepo(t)
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
   "rules": { "CAL005": { "enabled": false } },
   "fileNaming": { "template": "{prefix}{id} - {name}.navobj" },
   "uniqueness": { "objectIDRanges": { "Table": "50000-59999" }, "onConflict": "error" }

@@ -107,7 +107,7 @@ func assertSuffixes(t *testing.T, path string, wantSuffixes bool) {
 	}
 }
 
-// Full-file mode with built-in defaults (no .prereviewcal.json): TEST/ objects
+// Full-file mode with built-in defaults (no .ripside.json): TEST/ objects
 // skip the suffix rules, NAV/ objects stay enforced.
 func TestSuffixExcludeCLIFullFileDefaults(t *testing.T) {
 	tmp := t.TempDir()
@@ -166,7 +166,7 @@ func suffixRulesReported(output, pathFragment string) bool {
 	return false
 }
 
-// A discovered .prereviewcal.json anchors path matching to its own directory,
+// A discovered .ripside.json anchors path matching to its own directory,
 // and an explicit "excludePattern": "" re-enables the rules for TEST/.
 func TestSuffixExcludeCLIFullFileConfig(t *testing.T) {
 	t.Run("config with the TEST/ exclusion", func(t *testing.T) {
@@ -182,7 +182,7 @@ func TestSuffixExcludeCLIFullFileConfig(t *testing.T) {
   }
 }
 `
-		if err := os.WriteFile(filepath.Join(root, ".prereviewcal.json"), []byte(cfg), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, ".ripside.json"), []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -208,12 +208,12 @@ func TestSuffixExcludeCLIFullFileConfig(t *testing.T) {
   }
 }
 `
-		if err := os.WriteFile(filepath.Join(root, ".prereviewcal.json"), []byte(cfg), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, ".ripside.json"), []byte(cfg), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
 		var stdout, stderr bytes.Buffer
-		code := Run([]string{"fix", "--config", filepath.Join(root, ".prereviewcal.json"), root}, &stdout, &stderr)
+		code := Run([]string{"fix", "--config", filepath.Join(root, ".ripside.json"), root}, &stdout, &stderr)
 		if code != 0 {
 			t.Fatalf("fix exit=%d want 0 (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
 		}
@@ -265,7 +265,7 @@ func TestSuffixExcludeCLIGitModes(t *testing.T) {
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte("{}\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".ripside.json"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("git", "init", "-b", "main")

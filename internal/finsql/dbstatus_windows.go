@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const defaultSQLStatusTimeout = 15 * time.Second
@@ -67,17 +67,17 @@ function Append-JsonString([System.Text.StringBuilder]$sb, [string]$s) {
 
 try {
   $builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-  $builder['Data Source'] = $env:PREREVIEWCAL_SQL_SERVER
-  $builder['Initial Catalog'] = $env:PREREVIEWCAL_SQL_DATABASE
+  $builder['Data Source'] = $env:RIPSIDE_SQL_SERVER
+  $builder['Initial Catalog'] = $env:RIPSIDE_SQL_DATABASE
   $builder['Connect Timeout'] = 5
   $builder['ApplicationIntent'] = 'ReadOnly'
   $builder['TrustServerCertificate'] = $true
-  if ($env:PREREVIEWCAL_SQL_NTAUTH -eq '1') {
+  if ($env:RIPSIDE_SQL_NTAUTH -eq '1') {
     $builder['Integrated Security'] = $true
   } else {
     $builder['Integrated Security'] = $false
-    $builder['User ID'] = $env:PREREVIEWCAL_SQL_USER
-    $builder['Password'] = $env:PREREVIEWCAL_SQL_PASSWORD
+    $builder['User ID'] = $env:RIPSIDE_SQL_USER
+    $builder['Password'] = $env:RIPSIDE_SQL_PASSWORD
   }
 
   $conn = New-Object System.Data.SqlClient.SqlConnection($builder.ConnectionString)
@@ -87,10 +87,10 @@ try {
     $conn.Open()
     $cmd = $conn.CreateCommand()
     $cmd.CommandText = 'SELECT [Type], [ID], [Name], [Compiled], [Modified], [Date], [Time], [Version List], [Locked], [Locked By], CONVERT(varchar(16), CONVERT(varbinary(8), [timestamp]), 2) AS RowVersion FROM [dbo].[Object] WHERE [Type] > 0'
-    if ($env:PREREVIEWCAL_SQL_OBJECT_ID) {
+    if ($env:RIPSIDE_SQL_OBJECT_ID) {
       $cmd.CommandText += ' AND [Type] = @type AND [ID] = @id'
-      $cmd.Parameters.Add('@type', [System.Data.SqlDbType]::Int).Value = [int]$env:PREREVIEWCAL_SQL_OBJECT_TYPE
-      $cmd.Parameters.Add('@id', [System.Data.SqlDbType]::Int).Value = [int]$env:PREREVIEWCAL_SQL_OBJECT_ID
+      $cmd.Parameters.Add('@type', [System.Data.SqlDbType]::Int).Value = [int]$env:RIPSIDE_SQL_OBJECT_TYPE
+      $cmd.Parameters.Add('@id', [System.Data.SqlDbType]::Int).Value = [int]$env:RIPSIDE_SQL_OBJECT_ID
     }
     $reader = $cmd.ExecuteReader()
     $sb = New-Object System.Text.StringBuilder 262144
@@ -175,13 +175,13 @@ func queryObjectStatusesPlatform(ctx context.Context, cfg config.FinsqlConfig, k
 		objectType, objectID = strconv.Itoa(typ), strconv.Itoa(key.ID)
 	}
 	cmd.Env = append(os.Environ(),
-		"PREREVIEWCAL_SQL_OBJECT_TYPE="+objectType,
-		"PREREVIEWCAL_SQL_OBJECT_ID="+objectID,
-		"PREREVIEWCAL_SQL_SERVER="+cfg.ServerName,
-		"PREREVIEWCAL_SQL_DATABASE="+cfg.Database,
-		"PREREVIEWCAL_SQL_NTAUTH="+ntAuth,
-		"PREREVIEWCAL_SQL_USER="+user,
-		"PREREVIEWCAL_SQL_PASSWORD="+password,
+		"RIPSIDE_SQL_OBJECT_TYPE="+objectType,
+		"RIPSIDE_SQL_OBJECT_ID="+objectID,
+		"RIPSIDE_SQL_SERVER="+cfg.ServerName,
+		"RIPSIDE_SQL_DATABASE="+cfg.Database,
+		"RIPSIDE_SQL_NTAUTH="+ntAuth,
+		"RIPSIDE_SQL_USER="+user,
+		"RIPSIDE_SQL_PASSWORD="+password,
 	)
 
 	var stdout, stderr bytes.Buffer

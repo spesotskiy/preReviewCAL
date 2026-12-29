@@ -1,6 +1,6 @@
 package lsp
 
-import "prereviewcal/internal/textpos"
+import "ripside/internal/textpos"
 
 // PositionEncoding is the unit in which Position.Character is counted.
 type PositionEncoding string

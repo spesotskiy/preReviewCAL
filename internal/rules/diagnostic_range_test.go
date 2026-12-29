@@ -7,10 +7,10 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/textpos"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/textpos"
+	"ripside/internal/uniqueness"
 )
 
 func rangeTestWS(t *testing.T, cfg *config.Config) *objectfile.WorkspaceIndex {

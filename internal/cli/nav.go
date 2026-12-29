@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navsync"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
+	"ripside/internal/navsync"
 )
 
 // navService is the stateless NAV Sync surface used by the nav CLI.
@@ -46,17 +46,17 @@ type navFlags struct {
 
 func printNavUsage(w io.Writer) {
 	fmt.Fprint(w, `Usage:
-  prereviewcal nav status [flags]
-  prereviewcal nav list [flags]
-  prereviewcal nav diff [flags]
-  prereviewcal nav import [flags]
-  prereviewcal nav restore [flags]
-  prereviewcal nav export [flags]
-  prereviewcal nav compile [flags]
+  rs nav status [flags]
+  rs nav list [flags]
+  rs nav diff [flags]
+  rs nav import [flags]
+  rs nav restore [flags]
+  rs nav export [flags]
+  rs nav compile [flags]
 
 Common flags:
   --workspace <dir>   Workspace directory (default: current directory)
-  --config <path>     Path to .prereviewcal.json (default: auto-discover from workspace)
+  --config <path>     Path to .ripside.json (default: auto-discover from workspace)
   --base <ref>        Explicit base ref override
   --auto-base         Ignore configured navSync.baseRef
   --json              Machine-readable JSON output
@@ -235,7 +235,7 @@ func runNavCommand(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("nav "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.workspace, "workspace", "", "workspace directory")
-	fs.StringVar(&f.configPath, "config", "", "path to .prereviewcal.json")
+	fs.StringVar(&f.configPath, "config", "", "path to .ripside.json")
 	fs.StringVar(&f.baseRef, "base", "", "explicit base ref override")
 	fs.BoolVar(&f.autoBase, "auto-base", false, "ignore configured navSync.baseRef")
 	fs.BoolVar(&f.jsonOut, "json", false, "machine-readable JSON output")

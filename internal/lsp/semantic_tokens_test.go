@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/workspace"
+	"ripside/internal/workspace"
 )
 
 // Semantic token type indices (see DefaultSemanticTokensLegend).

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 const legacyCodeunitBase = `OBJECT Codeunit 50200 Legacy Helper

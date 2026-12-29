@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 const raceTableFixture = `OBJECT Table 50950 Race Ledger

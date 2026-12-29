@@ -924,7 +924,7 @@ test("checkChanges reports request failures and invalid responses without a succ
   const invalid = createHarness({ [navSyncMethods.check]: { checked: 1, diagnostics: 0, errors: 0 } });
   await invalid.controller.checkChanges();
   assert.equal(invalid.ui.calls.errors.length, 1);
-  assert.equal(invalid.ui.calls.errors[0], "PreReviewCAL: Invalid server response while checking changes.");
+  assert.equal(invalid.ui.calls.errors[0], "ripSide: Invalid server response while checking changes.");
   assert.equal(invalid.ui.calls.infos.length, 0);
 });
 
@@ -1268,13 +1268,13 @@ test("context-menu single blocked object warns without picker or run", async () 
       item: makeItem("Codeunit", 2, {
         warning: "OBJECT_LOCKED", locked: true, lockedBy: "ADMIN", selectable: false, action: "restore",
       }),
-      message: "PreReviewCAL: Codeunit 2: OBJECT_LOCKED",
+      message: "ripSide: Codeunit 2: OBJECT_LOCKED",
     },
     {
       item: makeItem("Codeunit", 2, {
         warning: "NO_BASE_OBJECT", existsInDB: false, selectable: false, action: "restore",
       }),
-      message: "PreReviewCAL: Codeunit 2: NO_BASE_OBJECT",
+      message: "ripSide: Codeunit 2: NO_BASE_OBJECT",
     },
   ];
   for (const { item, message } of cases) {
@@ -1404,7 +1404,7 @@ test("showDiff announces identical DB and worktree text and stays silent for rea
   assert.equal(await same.controller.showDiff(item), true);
   assert.equal(same.ui.calls.executed[0].command, "vscode.diff");
   assert.deepEqual(same.ui.calls.infos.map(info => info.message), [
-    "PreReviewCAL: Codeunit 2 matches the worktree file (no text differences).",
+    "ripSide: Codeunit 2 matches the worktree file (no text differences).",
   ]);
   assert.equal(same.ui.calls.errors.length, 0);
 
@@ -1428,10 +1428,10 @@ test("shouldRefreshNavSyncForUpdate refreshes only for the current or an unscope
   assert.equal(shouldRefreshNavSyncForUpdate(undefined, undefined), true);
   assert.equal(shouldRefreshNavSyncForUpdate("file:///C:/work/TEST", "file:///C:/work/DEV"), false);
   assert.equal(shouldRefreshNavSyncForUpdate(undefined, "file:///C:/work/DEV"), false);
-  assert.equal(navSyncUpdatedNotificationMethod, "prereviewcal/navSyncUpdated");
+  assert.equal(navSyncUpdatedNotificationMethod, "ripside/navSyncUpdated");
 });
 
-test("extension.ts refreshes the NAV Sync tree on prereviewcal/navSyncUpdated", () => {
+test("extension.ts refreshes the NAV Sync tree on ripside/navSyncUpdated", () => {
   const extensionSource = fs.readFileSync(
     path.join(__dirname, "..", "src", "extension.ts"),
     "utf8",
@@ -1456,31 +1456,31 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
   );
 
   assert.deepEqual(navSyncMethods, {
-    status: "prereviewcal/navSyncStatus",
-    baseRefs: "prereviewcal/navSyncBaseRefs",
-    summary: "prereviewcal/navSyncSummary",
-    list: "prereviewcal/navSyncList",
-    run: "prereviewcal/navSyncRun",
-    diff: "prereviewcal/navSyncDiff",
-    check: "prereviewcal/navSyncCheck",
+    status: "ripside/navSyncStatus",
+    baseRefs: "ripside/navSyncBaseRefs",
+    summary: "ripside/navSyncSummary",
+    list: "ripside/navSyncList",
+    run: "ripside/navSyncRun",
+    diff: "ripside/navSyncDiff",
+    check: "ripside/navSyncCheck",
   });
 
   const expectedTitles = {
-    "prereviewcal.navSync.importBranch": "PreReviewCAL: NAV: Import Branch Changes…",
-    "prereviewcal.navSync.restoreBase": "PreReviewCAL: NAV: Restore from Base Branch…",
-    "prereviewcal.navSync.exportModified": "PreReviewCAL: NAV: Export Modified Objects…",
-    "prereviewcal.navSync.exportById": "PreReviewCAL: NAV: Export Object by Type + ID…",
-    "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
-    "prereviewcal.navSync.createLocalConfig": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
-    "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
-    "prereviewcal.navSync.selectWorkspace": "PreReviewCAL: NAV Sync: Select Workspace Folder…",
-    "prereviewcal.navSync.checkChanges": "PreReviewCAL: NAV Sync: Check Changes",
-    "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
-    "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
-    "prereviewcal.navSync.copyFilter": "PreReviewCAL: NAV: Copy ID Filter",
+    "ripside.navSync.importBranch": "ripSide: NAV: Import Branch Changes…",
+    "ripside.navSync.restoreBase": "ripSide: NAV: Restore from Base Branch…",
+    "ripside.navSync.exportModified": "ripSide: NAV: Export Modified Objects…",
+    "ripside.navSync.exportById": "ripSide: NAV: Export Object by Type + ID…",
+    "ripside.navSync.compileExisting": "ripSide: NAV: Compile Uncompiled Objects…",
+    "ripside.navSync.createLocalConfig": "ripSide: NAV Sync: Create .ripside.local.json",
+    "ripside.navSync.selectBase": "ripSide: NAV: Select Base Branch…",
+    "ripside.navSync.selectWorkspace": "ripSide: NAV Sync: Select Workspace Folder…",
+    "ripside.navSync.checkChanges": "ripSide: NAV Sync: Check Changes",
+    "ripside.navSync.refresh": "ripSide: NAV Sync: Refresh",
+    "ripside.navSync.diff": "ripSide: NAV Sync: Show Diff",
+    "ripside.navSync.copyFilter": "ripSide: NAV: Copy ID Filter",
   };
   const navSyncCommands = (pkg.contributes.commands ?? [])
-    .filter(command => command.command.startsWith("prereviewcal.navSync."));
+    .filter(command => command.command.startsWith("ripside.navSync."));
   assert.deepEqual(
     navSyncCommands.map(command => command.command).sort(),
     Object.keys(expectedTitles).sort(),
@@ -1489,15 +1489,15 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     assert.equal(command.title, expectedTitles[command.command]);
   }
   assert.equal(
-    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.selectBase").icon,
+    pkg.contributes.commands.find(c => c.command === "ripside.navSync.selectBase").icon,
     "$(git-branch)",
   );
   assert.equal(
-    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.refresh").icon,
+    pkg.contributes.commands.find(c => c.command === "ripside.navSync.refresh").icon,
     "$(refresh)",
   );
   assert.equal(
-    pkg.contributes.commands.find(c => c.command === "prereviewcal.navSync.diff").icon,
+    pkg.contributes.commands.find(c => c.command === "ripside.navSync.diff").icon,
     "$(diff)",
   );
 
@@ -1515,34 +1515,34 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
   }
 
   assert.deepEqual(pkg.contributes.views.scm, [{
-    id: "prereviewcal.navSync",
+    id: "ripside.navSync",
     name: "NAV Sync",
-    contextualTitle: "PreReviewCAL NAV Sync",
+    contextualTitle: "ripSide NAV Sync",
   }]);
-  assert.ok(pkg.activationEvents.includes("onView:prereviewcal.navSync"));
+  assert.ok(pkg.activationEvents.includes("onView:ripside.navSync"));
 
   const titleMenu = pkg.contributes.menus["view/title"];
-  const selectFolder = "prereviewcal.navSync.selectWorkspace";
+  const selectFolder = "ripside.navSync.selectWorkspace";
   assert.equal(navSyncCommands.find(c => c.command === selectFolder).icon, "$(folder-opened)");
   assert.deepEqual(titleMenu.filter(item => item.command === selectFolder), [{
-    command: selectFolder, when: "view == prereviewcal.navSync && workspaceFolderCount > 1",
+    command: selectFolder, when: "view == ripside.navSync && workspaceFolderCount > 1",
     group: "navigation@-1",
   }]);
   assert.equal(pkg.contributes.menus.commandPalette.some(item => item.command === selectFolder), false);
-  const createConfig = "prereviewcal.navSync.createLocalConfig";
+  const createConfig = "ripside.navSync.createLocalConfig";
   assert.equal(navSyncCommands.find(c => c.command === createConfig).icon, "$(new-file)");
   const createButton = titleMenu.find(item => item.command === createConfig);
-  assert.equal(createButton.when, "view == prereviewcal.navSync && prereviewcal.navSync.localConfigMissing");
+  assert.equal(createButton.when, "view == ripside.navSync && ripside.navSync.localConfigMissing");
   assert.match(createButton.group, /^navigation/);
   assert.equal(pkg.contributes.menus.commandPalette.find(item => item.command === createConfig).when, "false");
-  for (const command of ["prereviewcal.navSync.selectBase", "prereviewcal.navSync.refresh"]) {
+  for (const command of ["ripside.navSync.selectBase", "ripside.navSync.refresh"]) {
     const entry = titleMenu.find(item => item.command === command);
     assert.ok(entry, `missing view/title entry for ${command}`);
-    assert.match(entry.when, /view == prereviewcal\.navSync/);
+    assert.match(entry.when, /view == ripside\.navSync/);
   }
 
   const itemMenu = pkg.contributes.menus["view/item/context"];
-  const diffMenu = itemMenu.find(item => item.command === "prereviewcal.navSync.diff");
+  const diffMenu = itemMenu.find(item => item.command === "ripside.navSync.diff");
   assert.ok(diffMenu);
   assert.equal(diffMenu.group, "inline");
   for (const group of ["branchChanges", "modified", "uncompiled"]) {
@@ -1555,16 +1555,16 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "compileExisting",
     "copyFilter",
   ]) {
-    const command = `prereviewcal.navSync.${action}`;
+    const command = `ripside.navSync.${action}`;
     const entry = itemMenu.find(item => item.command === command);
     assert.ok(entry, `missing view/item/context entry for ${command}`);
-    assert.match(entry.when, /view == prereviewcal\.navSync/);
+    assert.match(entry.when, /view == ripside\.navSync/);
     assert.match(entry.when, /viewItem == navSyncGroup\./);
     assert.match(entry.when, /viewItem == navSyncItem\./);
   }
 
   const palette = pkg.contributes.menus.commandPalette ?? [];
-  const hiddenDiff = palette.find(item => item.command === "prereviewcal.navSync.diff");
+  const hiddenDiff = palette.find(item => item.command === "ripside.navSync.diff");
   assert.ok(hiddenDiff);
   assert.equal(hiddenDiff.when, "false");
 
@@ -1584,10 +1584,10 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     assert.ok(extensionSource.includes(symbol), `extension.ts missing ${symbol}`);
   }
 
-  const selectWorkspace = navSyncCommands.find(c => c.command === "prereviewcal.navSync.selectWorkspace");
+  const selectWorkspace = navSyncCommands.find(c => c.command === "ripside.navSync.selectWorkspace");
   assert.equal(selectWorkspace.category, undefined);
   assert.equal(selectWorkspace.icon, "$(folder-opened)");
-  const checkChangesCmd = navSyncCommands.find(c => c.command === "prereviewcal.navSync.checkChanges");
+  const checkChangesCmd = navSyncCommands.find(c => c.command === "ripside.navSync.checkChanges");
   assert.equal(checkChangesCmd.category, undefined);
   assert.equal(checkChangesCmd.icon, "$(checklist)");
 });
@@ -1601,9 +1601,9 @@ test("extension wires parent local-config forwarding and aligned English NAV Syn
   for (const exact of [
     'title: "NAV Sync · Select Workspace Folder"',
     'placeHolder: "Select the workspace folder for NAV Sync check and synchronization"',
-    "`PreReviewCAL: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`",
+    "`ripSide: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`",
     '"NAV Sync workspace folder changed. Retry the command."',
-    '"PreReviewCAL: Open a local workspace folder to use NAV Sync."',
+    '"ripSide: Open a local workspace folder to use NAV Sync."',
     "forwardLocalConfigFileEvent",
     "localConfigFileChangeTypes.created",
     "localConfigFileChangeTypes.changed",
@@ -1616,7 +1616,7 @@ test("extension wires parent local-config forwarding and aligned English NAV Syn
   assert.ok(workspaceSource.includes('"workspace/didChangeWatchedFiles"'));
   assert.ok(workspaceSource.includes('"Current NAV Sync folder"'));
   assert.ok(navSyncSource.includes('"Checking changes…"'));
-  assert.ok(navSyncSource.includes('"PreReviewCAL: Invalid server response while checking changes."'));
+  assert.ok(navSyncSource.includes('"ripSide: Invalid server response while checking changes."'));
   assert.ok(navSyncSource.includes("changed?: number;"));
   assert.ok(navSyncSource.includes("elements?: number;"));
   assert.ok(navSyncSource.includes("dependents?: number;"));

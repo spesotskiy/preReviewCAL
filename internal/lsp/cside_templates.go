@@ -6,7 +6,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // csideTemplateCompletions returns NAV 2017 object skeleton snippets for

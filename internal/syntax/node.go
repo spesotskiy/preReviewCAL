@@ -11,7 +11,7 @@ package syntax
 import (
 	"strings"
 
-	"prereviewcal/internal/textpos"
+	"ripside/internal/textpos"
 )
 
 // Kind identifies the syntactic role of a Node.

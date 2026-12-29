@@ -4,8 +4,8 @@ import (
 	"sort"
 	"sync"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // Entry is one immutable object record inside a Snapshot. Raw contains the

@@ -46,7 +46,7 @@ func TestGitWorkflowsThreeModes(t *testing.T) {
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
 
 	// Config with maxOldFunctionLines = 8 for clear small vs large function separation.
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
   "diff": { "maxOldFunctionLines": 8 }
 }
 
@@ -360,7 +360,7 @@ func TestStagedFixUsesIndexAndPreflightsWholeBatch(t *testing.T) {
 	runGitCmd(t, repo, "config", "user.email", "dev@example.com")
 	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
 	writeFile(t, filepath.Join(repo, "base.txt"), "base\n")
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "base")
@@ -425,7 +425,7 @@ func TestStagedFixPreservesCRLFCheckout(t *testing.T) {
 	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
 	writeFile(t, filepath.Join(repo, ".gitattributes"), "*.txt text eol=crlf\n")
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{"rules":{"CAL005":{"enabled":false}}}`)
 	writeFile(t, filepath.Join(repo, "base.txt"), "base\n")
 	runGitCmd(t, repo, "add", ".")
 	runGitCmd(t, repo, "commit", "-m", "base")

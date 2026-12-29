@@ -1,5 +1,5 @@
 // Command jira-mock is a lightweight mock Jira Server / Data Center REST API
-// for local testing of PreReviewCAL's gitlab-mr title resolution and branch audits.
+// for local testing of ripSide's gitlab-mr title resolution and branch audits.
 package main
 
 import (
@@ -75,7 +75,7 @@ func newIssueStore(filePath string) *issueStore {
 		filePath: filePath,
 		issues: map[string]issueRecord{
 			"NAV-45678": normalizeRecord(issueRecord{Summary: "Проверка кредитного лимита при проведении заказа"}),
-			"NAV-10001": normalizeRecord(issueRecord{Summary: "Тестовая задача для отладки PreReviewCAL MR"}),
+			"NAV-10001": normalizeRecord(issueRecord{Summary: "Тестовая задача для отладки ripSide MR"}),
 		},
 	}
 	if filePath != "" {
@@ -173,7 +173,7 @@ func statusCategoryKey(status string) string {
 	return "indeterminate"
 }
 
-// issueResponse builds the Jira issue JSON with the fields used by PreReviewCAL.
+// issueResponse builds the Jira issue JSON with the fields used by ripSide.
 func issueResponse(key string, rec issueRecord) map[string]any {
 	var resolution any
 	if rec.Resolution != "" {

@@ -1,5 +1,5 @@
 // Command fake_finsql is a test double for finsql.exe used by unit tests.
-// Tests compile it into a temporary executable and point PREREVIEWCAL_FINSQL
+// Tests compile it into a temporary executable and point RIPSIDE_FINSQL
 // (or finsql.path) at it. Its behaviour is controlled by a JSON scenario file
 // named by the FINSQL_FAKE_SCENARIO environment variable; invocations are
 // recorded as JSON lines in FINSQL_FAKE_CAPTURE and events in

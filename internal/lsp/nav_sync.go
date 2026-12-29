@@ -10,28 +10,28 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navsync"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
+	"ripside/internal/navsync"
 )
 
 // JSON-RPC methods of the stateless NAV Sync v2 protocol. Each request is
 // self-contained: no plan or backup is kept between calls.
 const (
-	RequestNavSyncStatus   = "prereviewcal/navSyncStatus"
-	RequestNavSyncBaseRefs = "prereviewcal/navSyncBaseRefs"
-	RequestNavSyncSummary  = "prereviewcal/navSyncSummary"
-	RequestNavSyncCheck    = "prereviewcal/navSyncCheck"
-	RequestNavSyncList     = "prereviewcal/navSyncList"
-	RequestNavSyncRun      = "prereviewcal/navSyncRun"
-	RequestNavSyncDiff     = "prereviewcal/navSyncDiff"
+	RequestNavSyncStatus   = "ripside/navSyncStatus"
+	RequestNavSyncBaseRefs = "ripside/navSyncBaseRefs"
+	RequestNavSyncSummary  = "ripside/navSyncSummary"
+	RequestNavSyncCheck    = "ripside/navSyncCheck"
+	RequestNavSyncList     = "ripside/navSyncList"
+	RequestNavSyncRun      = "ripside/navSyncRun"
+	RequestNavSyncDiff     = "ripside/navSyncDiff"
 )
 
 const (
 	// NotificationNavSyncUpdated tells the client that cached NAV Sync
 	// changed-line counts became available and the NAV Sync view should refresh.
-	NotificationNavSyncUpdated = "prereviewcal/navSyncUpdated"
+	NotificationNavSyncUpdated = "ripside/navSyncUpdated"
 	// DefaultNavSyncWarmLimit caps how many modified objects one background
 	// warm may export. Larger sets are left uncached.
 	DefaultNavSyncWarmLimit = 30
@@ -236,7 +236,7 @@ func (s *Server) handleNavSyncRun(ctx context.Context, params json.RawMessage) (
 	if err := decodeNavSyncParams(params, &p); err != nil {
 		return nil, err
 	}
-	progress := s.BeginProgress(s.finsql.nextProgressToken(), "PreReviewCAL: NAV Sync "+p.Mode, "")
+	progress := s.BeginProgress(s.finsql.nextProgressToken(), "ripSide: NAV Sync "+p.Mode, "")
 	defer progress.End("")
 	root, svc, err := s.navSyncFor(p.WorkspaceURI, func(done, total int, key finsql.ObjectKey, step string) {
 		pct := 0

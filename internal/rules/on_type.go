@@ -5,9 +5,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // FormatOnType computes minimal, non-overlapping byte-span TextEdits (in

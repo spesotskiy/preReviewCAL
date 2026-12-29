@@ -9,13 +9,13 @@ import {
 
 export { navDbScheme };
 
-export const navStatusNotificationMethod = "prereviewcal/navObjectStatus";
-export const navFocusNotificationMethod = "prereviewcal/navFocus";
-export const navExportObjectRequestMethod = "prereviewcal/navExportObject";
-export const navCompileCommand = "prereviewcal.finsql.compile";
-export const navRefreshCommand = "prereviewcal.nav.refreshStatus";
-export const navExportToFileCommand = "prereviewcal.nav.exportToFile";
-export const navStatusMenuCommand = "prereviewcal.navStatusMenu";
+export const navStatusNotificationMethod = "ripside/navObjectStatus";
+export const navFocusNotificationMethod = "ripside/navFocus";
+export const navExportObjectRequestMethod = "ripside/navExportObject";
+export const navCompileCommand = "ripside.finsql.compile";
+export const navRefreshCommand = "ripside.nav.refreshStatus";
+export const navExportToFileCommand = "ripside.nav.exportToFile";
+export const navStatusMenuCommand = "ripside.navStatusMenu";
 
 export interface NavExportObjectResult {
   uri: string;
@@ -414,7 +414,7 @@ export async function runDiffWithNav<TUri extends NavDbUriLike = NavDbUriLike>(
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    options.showErrorMessage(`PreReviewCAL: Diff with NAV DB failed: ${message}`);
+    options.showErrorMessage(`ripSide: Diff with NAV DB failed: ${message}`);
     return false;
   }
 }
@@ -459,12 +459,12 @@ export async function runExportFromNav(options: RunExportFromNavOptions): Promis
       await options.executeCommand("workbench.action.files.revert");
     }
     options.showInformationMessage(
-      `PreReviewCAL: Exported ${result.objectType} ${result.objectId} from NAV DB.`,
+      `ripSide: Exported ${result.objectType} ${result.objectId} from NAV DB.`,
     );
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    options.showErrorMessage(`PreReviewCAL: Export from NAV failed: ${message}`);
+    options.showErrorMessage(`ripSide: Export from NAV failed: ${message}`);
     return false;
   }
 }

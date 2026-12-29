@@ -1,5 +1,5 @@
 // Package navlock provides cross-process locks that protect a NAV database and
-// a repository worktree from concurrent PreReviewCAL operations.
+// a repository worktree from concurrent ripSide operations.
 package navlock
 
 import (
@@ -14,12 +14,15 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // dataDirOverrideEnv overrides the shared data directory. It exists for tests
 // and isolated installations; when empty os.UserConfigDir is used.
-const dataDirOverrideEnv = "PREREVIEWCAL_NAV_DATA_DIR"
+const dataDirOverrideEnv = "RIPSIDE_NAV_DATA_DIR"
+
+// legacyDataDirOverrideEnv is the deprecated override kept as a fallback.
+const legacyDataDirOverrideEnv = "PREREVIEWCAL_NAV_DATA_DIR"
 
 const (
 	lockPollInitial = 10 * time.Millisecond
@@ -35,10 +38,10 @@ var ErrTimeout = errors.New("timed out waiting for lock")
 var errLockBusy = errors.New("lock is busy")
 
 // DataDir returns the shared private data directory of NAV Sync:
-// os.UserConfigDir()/prereviewcal/navsync/v1. The directory is created with
+// os.UserConfigDir()/ripside/navsync/v1. The directory is created with
 // owner-only permissions when missing.
 func DataDir() (string, error) {
-	dir := strings.TrimSpace(os.Getenv(dataDirOverrideEnv))
+	dir := config.Getenv(dataDirOverrideEnv, legacyDataDirOverrideEnv)
 	if dir != "" {
 		abs, err := filepath.Abs(dir)
 		if err != nil {
@@ -50,7 +53,7 @@ func DataDir() (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("navlock: resolve user config dir: %w", err)
 		}
-		dir = filepath.Join(base, "prereviewcal", "navsync", "v1")
+		dir = filepath.Join(base, "ripside", "navsync", "v1")
 	}
 	if info, err := os.Stat(dir); err == nil {
 		if !info.IsDir() {

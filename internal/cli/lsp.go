@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 
-	"prereviewcal/internal/lsp"
+	"ripside/internal/lsp"
 )
 
 // runLSPCommand serves the LSP protocol on stdin/stdout and returns the
@@ -35,12 +35,12 @@ func runLSPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 			return 0
 		}
 		fmt.Fprintf(stderr, "error: %v\n", err)
-		fmt.Fprintln(stderr, "run 'prereviewcal lsp --help' for usage")
+		fmt.Fprintln(stderr, "run 'rs lsp --help' for usage")
 		return 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "error: unexpected argument %q\n", fs.Arg(0))
-		fmt.Fprintln(stderr, "run 'prereviewcal lsp --help' for usage")
+		fmt.Fprintln(stderr, "run 'rs lsp --help' for usage")
 		return 2
 	}
 
@@ -61,7 +61,7 @@ func runLSPCommand(args []string, stdin io.Reader, stdout, stderr io.Writer) int
 
 func printLSPUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
+	fmt.Fprintln(w, "  rs lsp [flags]")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Run the C/AL language server over stdio (LSP 3.17, JSON-RPC 2.0).")
 	fmt.Fprintln(w, "Protocol messages are written to stdout; logs go to stderr or to --log.")

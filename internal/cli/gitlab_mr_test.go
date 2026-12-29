@@ -61,19 +61,19 @@ func TestGitLabMRCLIDryRunAndCreate(t *testing.T) {
 	}))
 	defer glSrv.Close()
 
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(`{
+	if err := os.WriteFile(filepath.Join(repo, ".ripside.json"), []byte(`{
 		"language": "rus",
 		"gitlab": { "baseUrl": "`+glSrv.URL+`" },
 		"jira": { "baseUrl": "`+jiraSrv.URL+`" }
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.local.json"), []byte(`{
+	if err := os.WriteFile(filepath.Join(repo, ".ripside.local.json"), []byte(`{
 		"navSync": { "databaseAlias": "NAV_DEV" }
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runGit("add", ".prereviewcal.json")
+	runGit("add", ".ripside.json")
 	runGit("commit", "-m", "base")
 
 	runGit("checkout", "-b", "feature/NAV-45678")

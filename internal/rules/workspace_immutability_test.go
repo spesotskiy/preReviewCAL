@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 const selfSchemaTableObject = `OBJECT Table 50123 Self Schema Probe

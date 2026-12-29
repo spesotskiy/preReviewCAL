@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // onTypeUnit is a codeunit whose TestProc body is supplied by the caller. The
@@ -564,7 +564,7 @@ func TestOnTypeFormattingHonorsConfigFile(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeTestFile(t, filepath.Join(dir, ".prereviewcal.json"), tc.json)
+			writeTestFile(t, filepath.Join(dir, ".ripside.json"), tc.json)
 			uri := PathToFileURI(filepath.Join(dir, "c50600 - OnType.txt"))
 
 			ifText := onTypeDoc(onTypeBody("      if "), "\n")
@@ -867,7 +867,7 @@ func TestOnTypeFormattingProcedureHeaderDisabled(t *testing.T) {
 	for _, eol := range onTypeEOLs {
 		t.Run(eol.name, func(t *testing.T) {
 			dir := t.TempDir()
-			writeTestFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"lsp": {"formatOnType": false}}`)
+			writeTestFile(t, filepath.Join(dir, ".ripside.json"), `{"lsp": {"formatOnType": false}}`)
 			uri := PathToFileURI(filepath.Join(dir, "c50600 - OnType Proc Header.txt"))
 			body := "    PROCEDURE Foo@1();\n    \n"
 			text := strings.ReplaceAll(fmt.Sprintf(onTypeProcHeaderUnit, body), "\n", eol.eol)

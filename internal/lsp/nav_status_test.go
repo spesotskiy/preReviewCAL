@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
 )
 
 const navTestCU12 = `OBJECT Codeunit 12 Gen. Jnl.-Post Line
@@ -419,7 +419,7 @@ func TestNavStatusRowVersionCacheLazyExportAndPersistence(t *testing.T) {
 		t.Fatalf("export count after rowVersion bump = %d, want 2", got)
 	}
 
-	cacheFile := filepath.Join(root, ".prereviewcal", "nav-status-cache.json")
+	cacheFile := filepath.Join(root, ".ripside", "nav-status-cache.json")
 	if _, err := os.Stat(cacheFile); err != nil {
 		t.Fatalf("expected persisted cache file %s: %v", cacheFile, err)
 	}
@@ -994,7 +994,7 @@ func TestNavExportObjectRequest(t *testing.T) {
 			t.Fatalf("cached status = (%+v, %v), want syncState=diff", status, ok)
 		}
 		// Cache file must contain the rowVersion hash.
-		cacheFile := filepath.Join(root, ".prereviewcal", navStatusCacheFileName)
+		cacheFile := filepath.Join(root, ".ripside", navStatusCacheFileName)
 		if _, err := os.Stat(cacheFile); err != nil {
 			t.Fatalf("expected persisted cache file %s: %v", cacheFile, err)
 		}
@@ -1140,7 +1140,7 @@ func TestNavExportToFileCommand(t *testing.T) {
 			}
 			assertNoCodeLensRefresh(t, side)
 
-			cacheFile := filepath.Join(root, ".prereviewcal", navStatusCacheFileName)
+			cacheFile := filepath.Join(root, ".ripside", navStatusCacheFileName)
 			if _, err := os.Stat(cacheFile); err != nil {
 				t.Fatalf("expected persisted cache file %s: %v", cacheFile, err)
 			}

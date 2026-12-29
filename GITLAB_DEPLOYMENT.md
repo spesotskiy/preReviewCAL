@@ -1,14 +1,14 @@
-# Размещение PreReviewCAL на стороннем сервере GitLab
+# Размещение ripSide на стороннем сервере GitLab
 
 Руководство по развёртыванию автоматического pre-review C/AL-кода (NAV 2017) в **GitLab Community Edition v19.5+** (и EE).
 
 ---
 
-## 1. Нужен ли репозиторий `preReviewCAL` на сервере GitLab?
+## 1. Нужен ли репозиторий `ripSide` на сервере GitLab?
 
-**Нет, исходный репозиторий `preReviewCAL` на сервере GitLab не нужен.**
+**Нет, исходный репозиторий `ripSide` на сервере GitLab не нужен.**
 
-`prereviewcal` компилируется в **один самодостаточный статический бинарник** (чистый Go, без внешних зависимостей и библиотек времени выполнения). Для работы на раннере требуется только сам бинарник `prereviewcal` и обычный `git`.
+`rs` компилируется в **один самодостаточный статический бинарник** (чистый Go, без внешних зависимостей и библиотек времени выполнения). Для работы на раннере требуется только сам бинарник `rs` и обычный `git`.
 
 ### Варианты доставки бинарника на сторонний GitLab Runner
 
@@ -17,7 +17,7 @@
 | Способ | Кому подходит | Плюсы | Минусы |
 | :--- | :--- | :--- | :--- |
 | **1. Docker-образ в корпоративном Registry** *(рекомендуется)* | Есть GitLab Runner с `docker`-экзекьютором | Можно закрепить версию образа в CI | Нужен доступ к Container Registry (встроенному в GitLab или внешнему Harbor/Nexus) |
-| **2. Бинарник на машине раннера** (`shell` / `powershell` executor) | Нет Docker на раннере или используется Windows-раннер | Нулевой оверхед, просто скопировать один файл `prereviewcal` / `prereviewcal.exe` | Обновлять бинарник нужно вручную на каждом хосте раннера |
+| **2. Бинарник на машине раннера** (`shell` / `powershell` executor) | Нет Docker на раннере или используется Windows-раннер | Нулевой оверхед, просто скопировать один файл `rs` / `rs.exe` | Обновлять бинарник нужно вручную на каждом хосте раннера |
 | **3. Generic Package Registry в GitLab / корпоративный артефакторий** | Нельзя хранить Docker-образы, но есть файловое хранилище | Версионирование через URL, простая замена версии одной переменной | Бинарник скачивается при запуске джобы (можно кешировать) |
 | **4. Зеркало репозитория + сборка внутри контура** | Требование ИБ: все бинарники должны собираться из исходников внутри периметра | Полная прозрачность для ИБ | Нужен Go-тулчейн в отдельном служебном проекте сборки |
 
@@ -31,7 +31,7 @@
 $env:GOOS = "linux"
 $env:GOARCH = "amd64"
 $env:CGO_ENABLED = "0"
-go build -o prereviewcal ./cmd/prereviewcal
+go build -o rs ./cmd/rs
 ```
 
 `Dockerfile`:
@@ -39,26 +39,26 @@ go build -o prereviewcal ./cmd/prereviewcal
 ```dockerfile
 FROM alpine:3.21
 RUN apk add --no-cache git ca-certificates bash
-COPY prereviewcal /usr/local/bin/prereviewcal
-RUN chmod +x /usr/local/bin/prereviewcal
+COPY rs /usr/local/bin/rs
+RUN chmod +x /usr/local/bin/rs
 ENTRYPOINT []
 ```
 
 Сборка и загрузка в корпоративный registry (или перенос tar-архивом в закрытый контур):
 
 ```bash
-docker build -t registry.corp.local/tools/prereviewcal:v0.3.0 .
-docker push registry.corp.local/tools/prereviewcal:v0.3.0
+docker build -t registry.corp.local/tools/ripside:v0.3.0 .
+docker push registry.corp.local/tools/ripside:v0.3.0
 
 # Если нет registry — перенос файлом на хост раннера:
-# docker save -o prereviewcal-v0.3.0.tar registry.corp.local/tools/prereviewcal:v0.3.0
-# (на хосте раннера) docker load -i prereviewcal-v0.3.0.tar
+# docker save -o ripside-v0.3.0.tar registry.corp.local/tools/ripside:v0.3.0
+# (на хосте раннера) docker load -i ripside-v0.3.0.tar
 ```
 
 #### Вариант 2: Размещение бинарника на Shell / Windows Runner
 
-- **Linux runner:** положить бинарник в `/usr/local/bin/prereviewcal` и выдать `chmod +x /usr/local/bin/prereviewcal`.
-- **Windows runner:** собрать `go build -o prereviewcal.exe ./cmd/prereviewcal`, положить в `C:\Tools\prereviewcal\prereviewcal.exe` (добавить в `PATH` или вызывать по полному пути).
+- **Linux runner:** положить бинарник в `/usr/local/bin/rs` и выдать `chmod +x /usr/local/bin/rs`.
+- **Windows runner:** собрать `go build -o rs.exe ./cmd/rs`, положить в `C:\Tools\ripside\rs.exe` (добавить в `PATH` или вызывать по полному пути).
 
 #### Вариант 3: GitLab Generic Package Registry (без Docker-образов)
 
@@ -66,8 +66,8 @@ docker push registry.corp.local/tools/prereviewcal:v0.3.0
 
 ```bash
 curl --header "PRIVATE-TOKEN: <ADMIN_OR_MAINTAINER_TOKEN>" \
-     --upload-file prereviewcal \
-     "https://gitlab.corp.local/api/v4/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.3.0/prereviewcal"
+     --upload-file rs \
+     "https://gitlab.corp.local/api/v4/projects/<TOOLS_PROJECT_ID>/packages/generic/ripside/0.3.0/rs"
 ```
 
 И скачивать в `before_script` джобы (подходит стандартный `$CI_JOB_TOKEN`, если проект доступен в allowlist):
@@ -76,9 +76,9 @@ curl --header "PRIVATE-TOKEN: <ADMIN_OR_MAINTAINER_TOKEN>" \
 before_script:
   - >-
     curl -fSL --header "JOB-TOKEN: $CI_JOB_TOKEN"
-    "$CI_API_V4_URL/projects/<TOOLS_PROJECT_ID>/packages/generic/prereviewcal/0.3.0/prereviewcal"
-    -o /usr/local/bin/prereviewcal
-  - chmod +x /usr/local/bin/prereviewcal
+    "$CI_API_V4_URL/projects/<TOOLS_PROJECT_ID>/packages/generic/ripside/0.3.0/rs"
+    -o /usr/local/bin/rs
+  - chmod +x /usr/local/bin/rs
 ```
 
 ---
@@ -92,14 +92,14 @@ before_script:
 1. **Выпустить токен со scope `api`:**
    - **Project Access Token** *(рекомендуется, доступен в Self-Managed CE)*:
      `Settings → Access Tokens → Add new token`
-     - **Token name:** `PreReviewCAL Bot` *(это имя будет отображаться как автор комментариев в MR)*
+     - **Token name:** `ripSide Bot` *(это имя будет отображаться как автор комментариев в MR)*
      - **Role:** `Reporter` или `Developer`
      - **Scopes:** `api`
    - *Альтернатива для множества репозиториев:* завести одну сервисную учётную запись бота, добавить её в группу проектов с ролью `Reporter`/`Developer` и выпустить ей **Personal Access Token** со scope `api`.
 
 2. **Сохранить токен в CI/CD Variables:**
    `Settings → CI/CD → Variables → Add variable`
-   - **Key:** `PREREVIEWCAL_GITLAB_TOKEN`
+   - **Key:** `RIPSIDE_GITLAB_TOKEN`
    - **Value:** `<выпущенный токен>`
    - Включите маскирование. Оно помогает скрыть токен в журнале, но код джобы по-прежнему может прочитать переменную. См. [рекомендации GitLab](https://docs.gitlab.com/ci/variables/#cicd-variable-security).
    - Ограничьте доступ к токену доверенными пайплайнами. Проверьте [условия доступа к защищённым переменным](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/#control-access-to-protected-variables-and-runners). Для MR из незащищённой ветки или форка оставьте в недоверенной джобе `check --format json` без токена и выполняйте публикацию из доверенной конфигурации.
@@ -110,11 +110,13 @@ before_script:
 
 ## 3. Подготовка целевого репозитория (NAV-объекты)
 
-Добавьте `.prereviewcal.local.json` в `.gitignore` целевого репозитория. [Личные настройки NAV и редактора](README.md#настройки-проекта-и-разработчика) не нужны в CI. Команда `gitlab-review` их не читает.
+Добавьте `.ripside.local.json` в `.gitignore` целевого репозитория. [Личные настройки NAV и редактора](README.md#настройки-проекта-и-разработчика) не нужны в CI. Команда `gitlab-review` их не читает.
+
+> **Миграция с бывшего имени PreReviewCAL.** Для плавного перехода временно поддерживается fallback на старые имена: `.prereviewcal.json`, переменную токена `PREREVIEWCAL_GITLAB_TOKEN` (и другие `PREREVIEWCAL_*`) и прежние GitLab-маркеры комментариев (`<!-- prereviewcal:... -->`), чтобы уже опубликованные сводки и треды не терялись. Новые имена — `.ripside.json` и `RIPSIDE_*` — имеют приоритет.
 
 В корне репозитория с объектами NAV 2017 размещаются два файла:
 
-1. **`.prereviewcal.json`** — конфигурация правил, языка и градации комментариев:
+1. **`.ripside.json`** — конфигурация правил, языка и градации комментариев:
    - `"language": "rus"` (`"rus"` или `"enu"`);
    - `"symbolsDir": "./Store"` (путь к папке со схемами таблиц — обходится **рекурсивно**, поэтому достаточно указать родительскую папку, например `./Store` для `./Store/NAV` и `./Store/TEST`; обязателен, если включено правило `CAL005`);
    - `"review"`:
@@ -151,9 +153,9 @@ before_script:
 2. Используйте её в `rules`:
 
 ```yaml
-prereviewcal-mr-review:
+ripside-mr-review:
   stage: review
-  image: registry.corp.local/tools/prereviewcal:v0.3.0
+  image: registry.corp.local/tools/ripside:v0.3.0
   variables:
     GIT_DEPTH: 0
   rules:
@@ -256,7 +258,7 @@ prereviewcal-mr-review:
 1. Включите в настройках проекта GitLab:
    - **`Pipelines must succeed`** — красный пайплайн (`exit 1`) жёстко блокирует Merge.
    - **`All threads must be resolved`** — открытые `inline`-дискуссии (важные предупреждения) блокируют Merge, но разработчик может либо исправить код, либо осознанно закрыть тред (*Resolve*) с объяснением — без перезапуска пайплайна.
-2. Запускайте `prereviewcal gitlab-review` с `--fail-on error --warn-exit-code 10`, а в `.gitlab-ci.yml` укажите:
+2. Запускайте `rs gitlab-review` с `--fail-on error --warn-exit-code 10`, а в `.gitlab-ci.yml` укажите:
    ```yaml
    allow_failure:
      exit_codes:
@@ -280,9 +282,9 @@ prereviewcal-mr-review:
 - **CAL072** — нарушения контракта подписчика и издателя события.
 - **CAL080–CAL085** — ошибки разрешения имён, вызовов, типов, объявлений, ссылок в метаданных и синтаксиса.
 
-[Конфигурация этого репозитория](.prereviewcal.json) дополнительно задаёт `error` для CAL051, CAL054, CAL061 и CAL063. Если вы скопировали её в проект NAV, эти правила тоже могут остановить пайплайн при `failOn: "error"`. Замечания с `placement: "ignore"` при расчёте статуса пропускаются.
+[Конфигурация этого репозитория](.ripside.json) дополнительно задаёт `error` для CAL051, CAL054, CAL061 и CAL063. Если вы скопировали её в проект NAV, эти правила тоже могут остановить пайплайн при `failOn: "error"`. Замечания с `placement: "ignore"` при расчёте статуса пропускаются.
 
-Чтобы повысить **любое** правило до красного стопа (`error`), добавьте ему `"severity": "error"` в `.prereviewcal.json`:
+Чтобы повысить **любое** правило до красного стопа (`error`), добавьте ему `"severity": "error"` в `.ripside.json`:
 
 ```json
 {
@@ -312,10 +314,10 @@ stages:
 
 # Базовый пустой Code Quality отчёт на основной ветке: нужен, чтобы вкладка
 # "Reports -> Code quality" в GitLab CE 19.5+ показывала только новые замечания MR.
-prereviewcal-baseline:
+ripside-baseline:
   stage: review
   image:
-    name: registry.corp.local/tools/prereviewcal:v0.3.0
+    name: registry.corp.local/tools/ripside:v0.3.0
     pull_policy: always
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
@@ -325,10 +327,10 @@ prereviewcal-baseline:
     reports:
       codequality: gl-code-quality-report.json
 
-prereviewcal-mr-review:
+ripside-mr-review:
   stage: review
   image:
-    name: registry.corp.local/tools/prereviewcal:v0.3.0
+    name: registry.corp.local/tools/ripside:v0.3.0
     pull_policy: always
   variables:
     GIT_DEPTH: 0 # полная история нужна для корректного git merge-base / diff
@@ -341,30 +343,30 @@ prereviewcal-mr-review:
     - when: never
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-    - prereviewcal gitlab-review
+    - rs gitlab-review
         --notify-user "$GITLAB_USER_LOGIN"
         --symbols-dir ./Store
         --language rus
         --fail-on error
         --warn-exit-code 10
-        --json-out prereviewcal-report.json
+        --json-out ripside-report.json
         --codequality-out gl-code-quality-report.json
   artifacts:
     when: always
     expire_in: 14 days
     paths:
-      - prereviewcal-report.json
+      - ripside-report.json
     reports:
       codequality: gl-code-quality-report.json
 ```
 
-### Вариант 2: Windows-раннер (PowerShell, локальный `prereviewcal.exe`)
+### Вариант 2: Windows-раннер (PowerShell, локальный `rs.exe`)
 
 ```yaml
 stages:
   - review
 
-prereviewcal-baseline:
+ripside-baseline:
   stage: review
   tags:
     - windows
@@ -376,7 +378,7 @@ prereviewcal-baseline:
     reports:
       codequality: gl-code-quality-report.json
 
-prereviewcal-mr-review:
+ripside-mr-review:
   stage: review
   tags:
     - windows
@@ -392,24 +394,24 @@ prereviewcal-mr-review:
   script:
     - git fetch origin "$env:CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
-      C:\Tools\prereviewcal\prereviewcal.exe gitlab-review
+      C:\Tools\ripside\rs.exe gitlab-review
       --notify-user "$env:GITLAB_USER_LOGIN"
       --symbols-dir .\Store
       --language rus
       --fail-on error
       --warn-exit-code 10
-      --json-out prereviewcal-report.json
+      --json-out ripside-report.json
       --codequality-out gl-code-quality-report.json
   artifacts:
     when: always
     expire_in: 14 days
     paths:
-      - prereviewcal-report.json
+      - ripside-report.json
     reports:
       codequality: gl-code-quality-report.json
 ```
 
-> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `prereviewcal gitlab-review` автоматически берёт адрес API из `$CI_API_V4_URL`, токен из `$PREREVIEWCAL_GITLAB_TOKEN`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый коммит из `$CI_MERGE_REQUEST_DIFF_BASE_SHA`, а коммит исходной ветки из `$CI_MERGE_REQUEST_SOURCE_BRANCH_SHA` (если задан) или `$CI_COMMIT_SHA`.
+> **Примечание для продакшена:** флаг `--gitlab-url` указывать **не нужно** — `rs gitlab-review` автоматически берёт адрес API из `$CI_API_V4_URL`, токен из `$RIPSIDE_GITLAB_TOKEN`, ID проекта из `$CI_PROJECT_ID`, номер MR из `$CI_MERGE_REQUEST_IID`, базовый коммит из `$CI_MERGE_REQUEST_DIFF_BASE_SHA`, а коммит исходной ветки из `$CI_MERGE_REQUEST_SOURCE_BRANCH_SHA` (если задан) или `$CI_COMMIT_SHA`.
 
 При публикации из `--report` используйте JSON, полученный через `check --git-base <ref> --git-head <ref> --format json`. Синхронизация проверяет `baseSha` и `headSha` отчёта по текущему diff MR. Если после нового пуша SHA разошлись, нужно заново сформировать отчёт. Старые отчёты без SHA доступны для `--dry-run`.
 
@@ -432,9 +434,9 @@ workflow:
 
 Бот ведёт одну сводку в MR. Чтобы GitLab отправлял её инициатору каждого пайплайна, включите персональное `@упоминание` прямо в сводке.
 
-1. Обновите `prereviewcal` на раннере и используйте токен отдельного бота. **Для всей команды** один раз добавьте к команде `gitlab-review` аргумент `--notify-user "$GITLAB_USER_LOGIN"` (Linux) или `--notify-user "$env:GITLAB_USER_LOGIN"` (PowerShell). В `rules` оставьте условие `$CI_PIPELINE_SOURCE == "merge_request_event"` без фильтра пользователей. Оба шаблона раздела 6 уже настроены так. Переменную `PREREVIEWCAL_NOTIFY_USER` создавать не нужно.
+1. Обновите `rs` на раннере и используйте токен отдельного бота. **Для всей команды** один раз добавьте к команде `gitlab-review` аргумент `--notify-user "$GITLAB_USER_LOGIN"` (Linux) или `--notify-user "$env:GITLAB_USER_LOGIN"` (PowerShell). В `rules` оставьте условие `$CI_PIPELINE_SOURCE == "merge_request_event"` без фильтра пользователей. Оба шаблона раздела 6 уже настроены так. Переменную `RIPSIDE_NOTIFY_USER` создавать не нужно.
 2. В **Preferences → Notifications** проверьте **Global notification email** и адрес для группы. Чтобы получать только итог с упоминанием, выберите **On mention** у колокольчика на странице проекта. Это личная настройка каждого разработчика для всего проекта: она влияет и на другие обсуждения и пайплайны. Проверьте также ручную подписку на конкретный MR и отдельные почтовые интеграции проекта.
-3. Запустите MR-пайплайн и проверьте вкладку **Overview**. Найдите сводку PreReviewCAL с вашим `@упоминанием`, номером пайплайна и результатом проверки. Если письма нет, проверьте подтверждение адреса, спам и доставку уведомлений у администратора GitLab. Если бот использует ваш личный токен, GitLab по умолчанию не уведомляет о ваших собственных действиях.
+3. Запустите MR-пайплайн и проверьте вкладку **Overview**. Найдите сводку ripSide с вашим `@упоминанием`, номером пайплайна и результатом проверки. Если письма нет, проверьте подтверждение адреса, спам и доставку уведомлений у администратора GitLab. Если бот использует ваш личный токен, GitLab по умолчанию не уведомляет о ваших собственных действиях.
 
 **Как читать сводку.** В заголовке указаны итоги по всем файлам, у каждого файла — его собственные счётчики. Они включают подавленные замечания. Правила с `placement: "ignore"` в сводку не попадают.
 
@@ -446,11 +448,11 @@ workflow:
 
 **Кого упомянет бот.** GitLab подставляет `GITLAB_USER_LOGIN` для каждой задачи. Иванов запушил изменения в открытый MR — итог адресован `@ivanov`. Петров запушил следующий коммит в тот же MR — следующий итог адресован `@petrov`. Если один человек отправил коммиты нескольких авторов, упоминание получит только отправивший их. При создании MR или ручном запуске получателем может стать инициатор этого действия, в том числе служебная учётная запись.
 
-Для одного постоянного получателя вместо флага задайте `PREREVIEWCAL_NOTIFY_USER` в CI/CD Variables. Явный `--notify-user` имеет приоритет. Без логина режим выключен. Для включённого режима обязателен `CI_PIPELINE_ID`; `--dry-run` показывает запланированный итог без публикации.
+Для одного постоянного получателя вместо флага задайте `RIPSIDE_NOTIFY_USER` в CI/CD Variables. Явный `--notify-user` имеет приоритет. Без логина режим выключен. Для включённого режима обязателен `CI_PIPELINE_ID`; `--dry-run` показывает запланированный итог без публикации.
 
 **Как отправляется письмо.** Сначала бот публикует inline-обсуждения, затем обновляет сводку со ссылками на них. GitLab уведомляет пользователя, когда упоминание добавлено. Если инициатор тот же, бот сначала снимает старое упоминание и затем добавляет его к обновлённой сводке. Номер комментария и ответы в обсуждении сохраняются. Это поведение проверено на GitLab CE 19.5.9. При уровне **Participating** GitLab может отдельно присылать письма об inline-обсуждениях и падении пайплайна.
 
-При включённых уведомлениях даже с `postSummaryWhenClean: false` чистое ревью получит итог без пустых таблиц. При **Retry** бот проверяет скрытые метки пайплайнов в сводке и не добавляет упоминание повторно. Для параллельных запусков на одном MR задайте в задаче ревью `resource_group: "prereviewcal-$CI_MERGE_REQUEST_IID"`.
+При включённых уведомлениях даже с `postSummaryWhenClean: false` чистое ревью получит итог без пустых таблиц. При **Retry** бот проверяет скрытые метки пайплайнов в сводке и не добавляет упоминание повторно. Для параллельных запусков на одном MR задайте в задаче ревью `resource_group: "ripside-$CI_MERGE_REQUEST_IID"`.
 
 Итог появляется при завершении `gitlab-review`, включая красный результат по `failOn`. Если в проекте есть другие стадии, поместите ревью в последнюю стадию, чтобы уведомление приходило в конце пайплайна. Сбой анализа или несовпадение SHA не являются результатом ревью. За рассылку и количество писем отвечает [GitLab](https://docs.gitlab.com/user/profile/notifications/); почтовые настройки на раннере не нужны.
 
@@ -460,10 +462,10 @@ workflow:
 
 1. **Этап 0 — Инфраструктура:**
    - Доставить бинарник (Docker-образ или файл на раннере).
-   - Выпустить `Project Access Token` (`PreReviewCAL Bot`, scope `api`) и положить в `PREREVIEWCAL_GITLAB_TOKEN` с ограничениями доступа из раздела 2.
+   - Выпустить `Project Access Token` (`ripSide Bot`, scope `api`) и положить в `RIPSIDE_GITLAB_TOKEN` с ограничениями доступа из раздела 2.
    - Для пилота задать переменную `PREREVIEW_PILOT_USERS = /^(ваш_логин)$/` и применить фильтр из раздела 4, способ А.
 2. **Этап 1 — «Тихий» прогон (`--dry-run`):**
-   - Добавить `.prereviewcal.json` и `.gitlab-ci.yml` с флагом `--dry-run`.
+   - Добавить `.ripside.json` и `.gitlab-ci.yml` с флагом `--dry-run`.
    - Открыть тестовый MR, убедиться по логу джобы, что `git fetch`, парсинг `.txt`, кодировка UTF-8/кириллица и чтение MR через API работают без ошибок.
 3. **Этап 2 — Пилот на 2–3 разработчиках:**
    - Убрать `--dry-run`, оставить `--fail-on never` и `allow_failure: true`.

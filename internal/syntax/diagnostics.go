@@ -1,6 +1,6 @@
 package syntax
 
-import "prereviewcal/internal/textpos"
+import "ripside/internal/textpos"
 
 // SyntaxDiagnostic is a syntax problem found while parsing. Start and End are
 // 0-based byte offsets in Tree.Raw; Line is 1-based and computed via

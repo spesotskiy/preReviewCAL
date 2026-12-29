@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 // Element is one public element whose interface changed. Kind is "procedure",

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 // navObject wraps sections into a NAV 2017 text export of one object.

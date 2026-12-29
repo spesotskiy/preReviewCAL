@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 func buildFakeFinsql(t *testing.T) string {
@@ -200,11 +200,11 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		cfg := testFinsqlConfig()
 		cfg.Path = filepath.Join(tmp, "wrong-path-should-be-overridden-by-env.exe")
-		resultDir := filepath.Join(tmp, ".prereviewcal", "compile")
+		resultDir := filepath.Join(tmp, ".ripside", "compile")
 		runner := NewRunner(cfg, WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(resultDir), WithWorkingDir(tmp))
 
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -333,10 +333,10 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		cfg := testFinsqlConfig()
-		resultDir := filepath.Join(tmp, ".prereviewcal", "compile")
+		resultDir := filepath.Join(tmp, ".ripside", "compile")
 		runner := NewRunner(cfg, WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(resultDir), WithWorkingDir(tmp))
 
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -390,14 +390,14 @@ func TestFinsqlPipeline(t *testing.T) {
 		}
 		scenarioPath := filepath.Join(tmp, "scenario.json")
 		capturePath := filepath.Join(tmp, "capture.jsonl")
-		resultDir := filepath.Join(tmp, ".prereviewcal", "compile")
+		resultDir := filepath.Join(tmp, ".ripside", "compile")
 		writeScenario(t, scenarioPath, fakeScenario{
 			CompileLogPath:       fixturePath(t, "enu_compile_error.log"),
 			CompileNavResultPath: fixturePath(t, "navcommandresult_failure_enu.txt"),
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(resultDir), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -475,7 +475,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -534,7 +534,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{ExportSourcePath: exportSource})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		naming := config.Default().FileNaming
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
@@ -605,7 +605,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.ExportObjects(context.Background(), "Type=Codeunit;ID=50100", filepath.Join(tmp, "out"), config.Default().FileNaming)
@@ -638,7 +638,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
 		t.Setenv("FINSQL_FAKE_EVENTLOG", eventPath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		var wg sync.WaitGroup
@@ -695,7 +695,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{SleepMs: 5000})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		ctx, cancel := context.WithCancel(context.Background())
@@ -738,7 +738,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{NavResultInWorkDir: true, ExitCode: &two})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.ImportFile(context.Background(), workFile)
@@ -760,7 +760,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{OmitNavResult: true})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.ImportFile(context.Background(), workFile)
@@ -784,11 +784,11 @@ func TestFinsqlPipeline(t *testing.T) {
 		scenarioPath := filepath.Join(tmp, "scenario.json")
 		writeScenario(t, scenarioPath, fakeScenario{
 			CompileLogText:   "[23462397] You have specified an unknown variable.\r\rVariabl\r\rDefine the variable under 'Global C/AL symbols'. -- Object: Codeunit 50100 Sales Helper\r\n",
-			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\stanp\\AppData\\Local\\Temp\\prereviewcal-finsql-104929883\\compile.log\r\n",
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\stanp\\AppData\\Local\\Temp\\ripside-finsql-104929883\\compile.log\r\n",
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -809,7 +809,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		if d.Message != wantMsg {
 			t.Fatalf("diagnostic message =\n%q\nwant:\n%q", d.Message, wantMsg)
 		}
-		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "prereviewcal-finsql-") {
+		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "ripside-finsql-") {
 			t.Fatalf("diagnostic must not point to deleted temp log: %q", d.Message)
 		}
 	})
@@ -823,11 +823,11 @@ func TestFinsqlPipeline(t *testing.T) {
 		scenarioPath := filepath.Join(tmp, "scenario.json")
 		writeScenario(t, scenarioPath, fakeScenario{
 			ImportLogText:   "[21364758] There is a syntax error in the import on line 8 in position 2 :   BADSECTION.\r\rA '}' (ListEnd) is expected here.\r\n[0] The import stopped at line 8.\r\n",
-			ImportNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Temp\\prereviewcal-finsql-123\\import.log\r\n",
+			ImportNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Temp\\ripside-finsql-123\\import.log\r\n",
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -858,11 +858,11 @@ func TestFinsqlPipeline(t *testing.T) {
 		scenarioPath := filepath.Join(tmp, "scenario.json")
 		writeScenario(t, scenarioPath, fakeScenario{
 			CompileLogText:   "Unexpected raw failure from NAV\r\rDetails here\r\n",
-			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\prereviewcal-finsql-999\\compile.log\r\n",
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\ripside-finsql-999\\compile.log\r\n",
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -876,7 +876,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		if d.Message != "Unexpected raw failure from NAV\nDetails here" {
 			t.Fatalf("fallback message = %q", d.Message)
 		}
-		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "prereviewcal-finsql-") {
+		if strings.Contains(d.Message, "See the error log") || strings.Contains(d.Message, "ripside-finsql-") {
 			t.Fatalf("fallback message leaked deleted temp path: %q", d.Message)
 		}
 	})
@@ -889,11 +889,11 @@ func TestFinsqlPipeline(t *testing.T) {
 		}
 		scenarioPath := filepath.Join(tmp, "scenario.json")
 		writeScenario(t, scenarioPath, fakeScenario{
-			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\prereviewcal-finsql-999\\compile.log\r\n",
+			CompileNavResult: "[1] [25.12.26 16:35:12] The command completed with some errors. See the error log for more information: C:\\Users\\John.Doe\\AppData\\Local\\Temp\\ripside-finsql-999\\compile.log\r\n",
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithClock(func() time.Time { return fixedNow }), WithLanguage("rus"), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		res, err := runner.CompileFile(context.Background(), workFile)
@@ -907,7 +907,7 @@ func TestFinsqlPipeline(t *testing.T) {
 		if d.Message != "The command completed with some errors." {
 			t.Fatalf("sanitized message = %q, want %q", d.Message, "The command completed with some errors.")
 		}
-		if strings.Contains(d.Message, "prereviewcal-finsql-") {
+		if strings.Contains(d.Message, "ripside-finsql-") {
 			t.Fatalf("sanitized message still contains deleted temp path: %q", d.Message)
 		}
 	})

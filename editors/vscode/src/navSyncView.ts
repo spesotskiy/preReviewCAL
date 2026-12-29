@@ -102,13 +102,13 @@ export function describeNavSyncError(error: unknown): NavSyncErrorPresentation {
   switch (code) {
     case "BASE_REF_UNAVAILABLE":
       return {
-        label: "Select a base branch to continue", command: "prereviewcal.navSync.selectBase",
+        label: "Select a base branch to continue", command: "ripside.navSync.selectBase",
         description: `Base branch unavailable — ${detail}`,
       };
     case "INVALID_CONFIG":
       return {
         label: "NAV database is not configured",
-        description: `Set finsql.servername and finsql.database in .prereviewcal.local.json — ${detail}`,
+        description: `Set finsql.servername and finsql.database in .ripside.local.json — ${detail}`,
       };
     case "INVALID_GIT":
       return { label: "Git repository is required for NAV Sync", description: detail };
@@ -119,10 +119,10 @@ export function describeNavSyncError(error: unknown): NavSyncErrorPresentation {
   }
 }
 function selectBaseCommand(): NavSyncTreeCommand {
-  return { command: "prereviewcal.navSync.selectBase", title: "Select Base Branch", arguments: [] };
+  return { command: "ripside.navSync.selectBase", title: "Select Base Branch", arguments: [] };
 }
 function selectWorkspaceCommand(): NavSyncTreeCommand {
-  return { command: "prereviewcal.navSync.selectWorkspace", title: "Select Workspace Folder", arguments: [] };
+  return { command: "ripside.navSync.selectWorkspace", title: "Select Workspace Folder", arguments: [] };
 }
 export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewProvider {
   const listeners = new Set<{ listener: (node?: NavSyncTreeNode) => unknown; thisArgs?: unknown }>();
@@ -223,7 +223,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       tooltip: formatNavSyncItemTooltip(item), contextValue: `navSyncItem.${group.group}`,
       group: group.group, item, workspaceUri: group.workspaceUri,
       command: {
-        command: "prereviewcal.navSync.diff", title: "Show Diff",
+        command: "ripside.navSync.diff", title: "Show Diff",
         arguments: [{ ...item, workspaceUri: group.workspaceUri }],
       },
     }));

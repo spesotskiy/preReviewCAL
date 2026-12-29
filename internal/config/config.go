@@ -421,7 +421,7 @@ func (tc TextConstConfig) SkipTestObjects() bool {
 // DefaultTextConst returns the default CAL006 configuration: ENU/RUS languages,
 // technical argument-position functions excluded (plus the ASSERT.* test-helper
 // prefix mask), SQL-statement / JSON-brace default exclude patterns
-// (overridable in .prereviewcal.json).
+// (overridable in .ripside.json).
 func DefaultTextConst() TextConstConfig {
 	return TextConstConfig{
 		Languages:        []string{"ENU", "RUS"},
@@ -532,7 +532,7 @@ type Config struct {
 
 func boolPtr(v bool) *bool { return &v }
 
-// Default returns the default PreReviewCAL configuration.
+// Default returns the default ripSide configuration.
 func Default() *Config {
 	rules := make(map[string]RuleConfig, len(AllRuleCodes))
 	for _, code := range AllRuleCodes {
@@ -1250,7 +1250,7 @@ func (f FileNamingConfig) Extension() string {
 // IsObjectFile filters candidates by extension. The object header identifies
 // the object even if its filename does not match the rest of the template.
 func (f FileNamingConfig) IsObjectFile(filename string) bool {
-	return !strings.EqualFold(filepath.Base(filename), ".prereviewcal.json") &&
+	return !IsProjectConfigFile(filename) &&
 		strings.EqualFold(filepath.Ext(filename), f.Extension())
 }
 

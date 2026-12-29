@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 const nav2017EventsObject = `OBJECT Codeunit 50023 NAV2017 Events

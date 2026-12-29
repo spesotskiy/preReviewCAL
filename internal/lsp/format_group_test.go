@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
 )
 
 func formatGroupSpacingProc(name string, id int, value string) string {
@@ -210,7 +210,7 @@ func TestFormatGroupThresholdsDefaultCustomAndDisabled(t *testing.T) {
 				t.Fatalf("related[%d] has empty message", i)
 			}
 		}
-		if d.Source != "prereviewcal" || d.Code != config.RuleSpacing {
+		if d.Source != "ripside" || d.Code != config.RuleSpacing {
 			t.Fatalf("grouped diagnostic code/source = %q/%q", d.Code, d.Source)
 		}
 	})
@@ -234,7 +234,7 @@ func TestFormatGroupThresholdsDefaultCustomAndDisabled(t *testing.T) {
 	for _, tc := range customCases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeTestFile(t, root+"/.prereviewcal.json", tc.configJSON)
+			writeTestFile(t, root+"/.ripside.json", tc.configJSON)
 			doc := formatGroupSpacingDoc(2)
 			uri := PathToFileURI(root + "/c50500 - Format Group.txt")
 			c := startServer(t, nil)
@@ -257,7 +257,7 @@ func TestFormatGroupThresholdsDefaultCustomAndDisabled(t *testing.T) {
 
 	t.Run("threshold zero disables grouping", func(t *testing.T) {
 		root := t.TempDir()
-		writeTestFile(t, root+"/.prereviewcal.json", `{"lsp":{"showFormatDiagnostics":true,"formatGroupThreshold":0}}`)
+		writeTestFile(t, root+"/.ripside.json", `{"lsp":{"showFormatDiagnostics":true,"formatGroupThreshold":0}}`)
 		doc := formatGroupSpacingDoc(6)
 		uri := PathToFileURI(root + "/c50500 - Format Group.txt")
 		c := startServer(t, nil)
@@ -535,7 +535,7 @@ func TestFormatQuickFixContextDiagnosticsFiltering(t *testing.T) {
 		Range:    grouped032.Range,
 		Severity: DiagnosticSeverityInformation,
 		Code:     config.RuleUnusedLocalVar,
-		Source:   "prereviewcal",
+		Source:   "ripside",
 		Message:  "unused",
 	}
 	noFormat := formatGroupCodeAction(t, s, uri, grouped032.Range, []string{CodeActionKindQuickFix}, []LSPDiagnostic{cal001Context})
@@ -624,13 +624,13 @@ func TestFormatQuickFixExcludedFromOnlyFixAll(t *testing.T) {
 	doc := formatGroupSpacingDoc(6)
 	uri := "file:///C:/work/format-group-fixall.txt"
 	s := formatGroupShowServer(t, uri, doc, config.Default())
-	actions := formatGroupCodeAction(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllPreReviewCAL}, nil)
+	actions := formatGroupCodeAction(t, s, uri, diffScopeFullRange(), []string{CodeActionKindSourceFixAllRipSide}, nil)
 	if len(formatGroupActionsByCode(actions, config.RuleSpacing)) != 0 {
-		t.Fatalf("only=[source.fixAll.prereviewcal] returned format Quick Fix: %+v", actions)
+		t.Fatalf("only=[source.fixAll.ripside] returned format Quick Fix: %+v", actions)
 	}
 	for _, a := range actions {
 		if a.Kind == CodeActionKindQuickFix {
-			t.Fatalf("only=[source.fixAll.prereviewcal] returned Quick Fix kind: %+v", a)
+			t.Fatalf("only=[source.fixAll.ripside] returned Quick Fix kind: %+v", a)
 		}
 	}
 }

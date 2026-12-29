@@ -13,18 +13,18 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/navlock"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/navlock"
+	"ripside/internal/textpos"
 )
 
 // CommandFinsqlCompile is the workspace/executeCommand identifier that
 // compiles the NAV object of a document with finsql.exe.
-const CommandFinsqlCompile = "prereviewcal.finsql.compile"
+const CommandFinsqlCompile = "ripside.finsql.compile"
 
 // CodeActionKindFinsqlCompile is the kind of the "Compile in NAV" code action.
-const CodeActionKindFinsqlCompile = "source.compile.prereviewcal"
+const CodeActionKindFinsqlCompile = "source.compile.ripside"
 
 // DefaultFinsqlWatchInterval is the polling interval of StartWatch when the
 // caller passes a non-positive interval.
@@ -432,7 +432,7 @@ func (c *FinsqlController) compileDocument(ctx context.Context, snap DocumentSna
 		return finsql.Result{}, finsqlCompileEnv{}, nil, err
 	}
 
-	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
+	resultDir := filepath.Join(baseDir, config.RuntimeDirName, "compile")
 	runner := finsql.NewRunner(cfg.Finsql,
 		finsql.WithLanguage(cfg.LanguageValue()),
 		finsql.WithResultDir(resultDir),
@@ -480,7 +480,7 @@ func finsqlSourceFile(snap DocumentSnapshot, objType string, objID int, extensio
 			return snap.Path, noop, nil
 		}
 	}
-	dir, err := os.MkdirTemp("", "prereviewcal-finsql-src-*")
+	dir, err := os.MkdirTemp("", "ripside-finsql-src-*")
 	if err != nil {
 		return "", noop, fmt.Errorf("create temporary source directory: %w", err)
 	}
@@ -913,7 +913,7 @@ func (c *FinsqlController) nextProgressToken() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.progressSeq++
-	return fmt.Sprintf("prereviewcal.finsql.%d", c.progressSeq)
+	return fmt.Sprintf("ripside.finsql.%d", c.progressSeq)
 }
 
 func copyDiagnostics(in []LSPDiagnostic) []LSPDiagnostic {

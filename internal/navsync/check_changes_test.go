@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 func TestSelectForCheckReturnsAffectedMergeBaseSnapshots(t *testing.T) {
@@ -51,7 +51,7 @@ func TestSelectForCheckReturnsAffectedMergeBaseSnapshots(t *testing.T) {
 	writeRepoFile(t, repo, untrackedPath, objectText("Table", 65004, "Untracked", "untracked"))
 
 	dataDir := filepath.Join(t.TempDir(), "navdata")
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", dataDir)
+	t.Setenv("RIPSIDE_NAV_DATA_DIR", dataDir)
 
 	selection, err := SelectForCheck(context.Background(), repo, cfg, Base{})
 	if err != nil {
@@ -124,7 +124,7 @@ func TestSelectForCheckValidationErrorsAndCancellation(t *testing.T) {
 	repo := newRepo(t)
 	ctx := context.Background()
 	dataDir := filepath.Join(t.TempDir(), "navdata")
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", dataDir)
+	t.Setenv("RIPSIDE_NAV_DATA_DIR", dataDir)
 
 	_, err := SelectForCheck(ctx, repo, nil, Base{})
 	requireCheckError(t, err, i18n.DefaultLang, i18n.NavSyncCodeInvalidRequest, repo)

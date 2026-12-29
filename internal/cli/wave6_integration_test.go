@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestCLIOnlySkipCAL025AndCAL073AndLSPConfig(t *testing.T) {

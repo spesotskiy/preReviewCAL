@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/gitlab"
+	"ripside/internal/gitlab"
 )
 
 func TestLSPGitLabMRPreviewAndCreate(t *testing.T) {
@@ -62,14 +62,14 @@ func TestLSPGitLabMRPreviewAndCreate(t *testing.T) {
 
 	runGit("init", "-b", "master")
 	runGit("remote", "add", "origin", "http://localhost:8080/corp/nav.git")
-	if err := os.WriteFile(filepath.Join(repo, ".prereviewcal.json"), []byte(`{
+	if err := os.WriteFile(filepath.Join(repo, ".ripside.json"), []byte(`{
 		"language": "rus",
 		"gitlab": {"baseUrl": "`+glSrv.URL+`"},
 		"jira": {"baseUrl": "`+jiraSrv.URL+`"}
 	}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	runGit("add", ".prereviewcal.json")
+	runGit("add", ".ripside.json")
 	runGit("commit", "-m", "init")
 
 	runGit("checkout", "-b", "feature/NAV-777")

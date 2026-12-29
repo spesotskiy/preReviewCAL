@@ -55,24 +55,24 @@ func init() {
 			RUS: "Итог ревью для этого пайплайна уже опубликован.",
 		},
 		UIGitLabInlineFixHint: {
-			ENU: "_Can be fixed automatically with `prereviewcal fix`._",
-			RUS: "_Может быть исправлено автоматически через `prereviewcal fix`._",
+			ENU: "_Can be fixed automatically with `rs fix`._",
+			RUS: "_Может быть исправлено автоматически через `rs fix`._",
 		},
 		UIGitLabSummaryClean: {
-			ENU: "### ✅ PreReviewCAL — no issues found",
-			RUS: "### ✅ PreReviewCAL — замечаний не найдено",
+			ENU: "### ✅ ripSide — no issues found",
+			RUS: "### ✅ ripSide — замечаний не найдено",
 		},
 		UIGitLabSummaryErrors: {
-			ENU: "### ❌ PreReviewCAL — critical issues found · total findings: %d",
-			RUS: "### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: %d",
+			ENU: "### ❌ ripSide — critical issues found · total findings: %d",
+			RUS: "### ❌ ripSide — найдены критические замечания · всего замечаний: %d",
 		},
 		UIGitLabSummaryWarnings: {
-			ENU: "### ⚠️ PreReviewCAL — issues found: %d",
-			RUS: "### ⚠️ PreReviewCAL — найдено замечаний: %d",
+			ENU: "### ⚠️ ripSide — issues found: %d",
+			RUS: "### ⚠️ ripSide — найдено замечаний: %d",
 		},
 		UIGitLabSummaryAllSuppressed: {
-			ENU: "### ✅ PreReviewCAL — all warnings suppressed (%d)",
-			RUS: "### ✅ PreReviewCAL — все предупреждения подавлены (%d)",
+			ENU: "### ✅ ripSide — all warnings suppressed (%d)",
+			RUS: "### ✅ ripSide — все предупреждения подавлены (%d)",
 		},
 		UIGitLabMetaCommit: {
 			ENU: "commit `%s`",

@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/report"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/report"
+	"ripside/internal/rules"
 )
 
 func TestSyncMRStringTruncationAfterUnusedLocalInLargeObject(t *testing.T) {

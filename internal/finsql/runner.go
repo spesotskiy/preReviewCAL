@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/codec"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/textpos"
 )
 
 // Runner executes finsql.exe operations strictly one at a time because the
@@ -49,7 +49,7 @@ func WithLanguage(lang string) Option {
 	}
 }
 
-// WithResultDir overrides the directory for .prereviewcal/compile/*.json files.
+// WithResultDir overrides the directory for .ripside/compile/*.json files.
 func WithResultDir(dir string) Option {
 	return func(r *Runner) {
 		if strings.TrimSpace(dir) != "" {
@@ -72,7 +72,7 @@ func NewRunner(cfg config.FinsqlConfig, opts ...Option) *Runner {
 		cfg:       cfg,
 		lang:      config.DefaultLanguage,
 		now:       time.Now,
-		resultDir: filepath.Join(".prereviewcal", "compile"),
+		resultDir: filepath.Join(config.RuntimeDirName, "compile"),
 		opLock:    make(chan struct{}, 1),
 	}
 	for _, opt := range opts {
@@ -94,13 +94,13 @@ func (r *Runner) Config() config.FinsqlConfig {
 }
 
 func (r *Runner) resolveFinsqlPath() (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("PREREVIEWCAL_FINSQL")); envPath != "" {
+	if envPath := config.Getenv("RIPSIDE_FINSQL", "PREREVIEWCAL_FINSQL"); envPath != "" {
 		return envPath, nil
 	}
 	if p := strings.TrimSpace(r.cfg.Path); p != "" {
 		return p, nil
 	}
-	return "", fmt.Errorf("finsql path is not configured (set finsql.path in %s or PREREVIEWCAL_FINSQL)", config.LocalFileName)
+	return "", fmt.Errorf("finsql path is not configured (set finsql.path in %s or RIPSIDE_FINSQL)", config.LocalFileName)
 }
 
 func (r *Runner) acquire(ctx context.Context) (context.Context, func(), error) {
@@ -223,7 +223,7 @@ func (r *Runner) importFile(ctx context.Context, filePath string, doCompile bool
 // newScratchDir creates a temporary directory for one finsql invocation. The
 // returned cleanup removes it together with every file finsql wrote there.
 func newScratchDir() (string, func(), error) {
-	dir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
+	dir, err := os.MkdirTemp("", "ripside-finsql-*")
 	if err != nil {
 		return "", nil, fmt.Errorf("create finsql temp directory: %w", err)
 	}
@@ -303,17 +303,17 @@ func unrepresentableDiagnostics(text, encoding string) []Diagnostic {
 }
 
 var (
-	tempLogClauseRe = regexp.MustCompile(`(?i)\s*(?:see\s+the\s+error\s+log\b|for\s+more\s+information\b|дополнительные\s+сведения\b|см\.\s+[^\r\n]*журнал)[^\r\n]*prereviewcal-finsql-\S*\.?`)
-	tempLogTokenRe  = regexp.MustCompile(`(?:[A-Za-z]:\\|/)?[^\r\n:]*prereviewcal-finsql-\S*`)
+	tempLogClauseRe = regexp.MustCompile(`(?i)\s*(?:see\s+the\s+error\s+log\b|for\s+more\s+information\b|дополнительные\s+сведения\b|см\.\s+[^\r\n]*журнал)[^\r\n]*ripside-finsql-\S*\.?`)
+	tempLogTokenRe  = regexp.MustCompile(`(?:[A-Za-z]:\\|/)?[^\r\n:]*ripside-finsql-\S*`)
 )
 
 func sanitizeTempLogReference(msg string) string {
 	s := strings.TrimSpace(msg)
-	if !strings.Contains(s, "prereviewcal-finsql-") {
+	if !strings.Contains(s, "ripside-finsql-") {
 		return s
 	}
 	s = strings.TrimSpace(tempLogClauseRe.ReplaceAllString(s, ""))
-	if strings.Contains(s, "prereviewcal-finsql-") {
+	if strings.Contains(s, "ripside-finsql-") {
 		s = strings.TrimSpace(tempLogTokenRe.ReplaceAllString(s, ""))
 		s = strings.TrimRight(s, ": \t")
 	}
@@ -380,7 +380,7 @@ func (r *Runner) ExportObject(ctx context.Context, objType string, objID int) (s
 	}
 	defer release()
 
-	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-export-*")
+	tmpDir, err := os.MkdirTemp("", "ripside-finsql-export-*")
 	if err != nil {
 		return "", fmt.Errorf("create finsql export temp directory: %w", err)
 	}
@@ -447,7 +447,7 @@ func (r *Runner) ExportObjects(ctx context.Context, filter, outDir string, namin
 	if err := r.cfg.Validate(); err != nil {
 		return res, err
 	}
-	tmpDir, err := os.MkdirTemp("", "prereviewcal-finsql-*")
+	tmpDir, err := os.MkdirTemp("", "ripside-finsql-*")
 	if err != nil {
 		return res, fmt.Errorf("create finsql temp directory: %w", err)
 	}

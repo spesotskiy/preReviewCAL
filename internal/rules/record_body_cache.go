@@ -1,10 +1,10 @@
 package rules
 
 import (
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // Call fixes and record checks share one read-only analysis, even for bodies with

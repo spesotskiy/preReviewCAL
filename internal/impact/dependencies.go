@@ -9,11 +9,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
+	"ripside/internal/semantic"
+	"ripside/internal/workspace"
 )
 
 // Versions holds the two sides of the Git selection for one project.

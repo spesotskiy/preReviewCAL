@@ -8,12 +8,16 @@ import (
 	"strings"
 	"time"
 
-	"prereviewcal/internal/codec"
+	"ripside/internal/codec"
 )
 
-// FinsqlPasswordEnv is the environment variable that holds the NAV database
-// password for finsql.exe. Passwords are never stored in .prereviewcal.json.
-const FinsqlPasswordEnv = "PREREVIEWCAL_FINSQL_PASSWORD"
+// FinsqlPasswordEnv is the primary environment variable that holds the NAV
+// database password for finsql.exe. Passwords are never stored in .ripside.json.
+const FinsqlPasswordEnv = "RIPSIDE_FINSQL_PASSWORD"
+
+// LegacyFinsqlPasswordEnv is the deprecated password environment variable name
+// kept as a fallback during the PreReviewCAL -> ripSide transition.
+const LegacyFinsqlPasswordEnv = "PREREVIEWCAL_FINSQL_PASSWORD"
 
 // FinsqlConfig configures the Microsoft Dynamics NAV 2017 finsql.exe adapter.
 //
@@ -23,7 +27,7 @@ const FinsqlPasswordEnv = "PREREVIEWCAL_FINSQL_PASSWORD"
 // encoding finsql.exe reads and writes on the boundary (default "cp866").
 type FinsqlConfig struct {
 	// Path is the path to finsql.exe. It can be overridden by the
-	// PREREVIEWCAL_FINSQL environment variable.
+	// RIPSIDE_FINSQL (or legacy PREREVIEWCAL_FINSQL) environment variable.
 	Path string `json:"path"`
 	// ServerName is the SQL Server / NAV database server (servername=...).
 	ServerName string `json:"servername"`
@@ -33,8 +37,9 @@ type FinsqlConfig struct {
 	// vs. SQL authentication (ntauthentication=no). Defaults to true.
 	NTAuthentication *bool `json:"ntauthentication"`
 	// Username is used only when NTAuthentication is false. The matching
-	// password is read from the PREREVIEWCAL_FINSQL_PASSWORD environment
-	// variable and is never stored in configuration files.
+	// password is read from the RIPSIDE_FINSQL_PASSWORD (or legacy
+	// PREREVIEWCAL_FINSQL_PASSWORD) environment variable and is never stored in
+	// configuration files.
 	Username string `json:"username"`
 	// NavServerName / NavServerInstance / NavServerManagementPort are passed
 	// to finsql.exe as navservername / navserverinstance / navservermanagementport.
@@ -99,10 +104,14 @@ func (c FinsqlConfig) EffectivePasswordEnv() string {
 	return FinsqlPasswordEnv
 }
 
-// PasswordFromEnv reads the NAV password from the environment. The password
-// is never taken from JSON configuration.
+// PasswordFromEnv reads the NAV password from the environment, checking
+// RIPSIDE_FINSQL_PASSWORD first and falling back to PREREVIEWCAL_FINSQL_PASSWORD.
+// The password is never taken from JSON configuration.
 func (c FinsqlConfig) PasswordFromEnv() string {
-	return os.Getenv(c.EffectivePasswordEnv())
+	if v := os.Getenv(c.EffectivePasswordEnv()); v != "" {
+		return v
+	}
+	return os.Getenv(LegacyFinsqlPasswordEnv)
 }
 
 // NTAuthenticationEnabled reports whether Windows authentication is used.

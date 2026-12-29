@@ -1,14 +1,14 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# PreReviewCAL
+# ripSide
 
-**C/AL pre-compiler, linter, formatter & LSP for Microsoft Dynamics NAV 2017.**
+**`rs.exe` — современный C/AL-инструментарий для Microsoft Dynamics NAV 2017: пред-компилятор, линтер, форматтер и LSP.**
 
-Быстрый пред-компилятор, языковой сервер (LSP), форматтер и инструмент статического анализа C/AL-кода перед компиляцией в `finsql.exe` и код-ревью в GitLab.
+Быстрый пред-компилятор, языковой сервер (LSP), форматтер и инструмент статического анализа C/AL-кода перед компиляцией в `finsql.exe` и код-ревью в GitLab. Один бинарник `rs` (на Windows — `rs.exe`) обслуживает CLI, интеграцию с GitLab, расширения редакторов и синхронизацию с NAV.
 
 ## Лицензия
 
-Copyright © 2026 PreReviewCAL contributors.
+Copyright © 2026 ripSide contributors.
 
 Проект распространяется по [GNU Affero General Public License версии 3](LICENSE) (`AGPL-3.0-only`). Лицензия охватывает CLI, языковой сервер, расширения VS Code и Zed, грамматику C/AL и документацию. Программа поставляется без гарантий.
 
@@ -28,7 +28,7 @@ Copyright © 2026 PreReviewCAL contributors.
 
 ## Быстрый пред-компилятор
 
-PreReviewCAL проверяет текстовые экспорты без запуска `finsql.exe` и подключения к БД. Проверки доступны в редакторе, локальном CLI (`check`) и GitLab CI (`gitlab-review`). Для межобъектных проверок нужны схемы. Окончательный результат даёт компиляция в NAV.
+ripSide проверяет текстовые экспорты без запуска `finsql.exe` и подключения к БД. Проверки доступны в редакторе, локальном CLI (`check`) и GitLab CI (`gitlab-review`). Для межобъектных проверок нужны схемы. Окончательный результат даёт компиляция в NAV.
 
 - **Синтаксис и структура:** синтаксические ошибки CST (`CAL085` в CLI/`gitlab-review`, мгновенный `SYNTAX` в LSP), дубликаты имён/`@ID`, полей `FIELDS` и превышение лимитов длины `Code`/`Text`/идентификаторов (`CAL083`).
 - **Разрешение символов и метаданные:** неизвестные переменные, поля, процедуры, внешние вызовы `LOCAL`-процедур и несуществующие значения `Option` с учётом 29 виртуальных таблиц NAV 2017 (`CAL080`); ссылки на несуществующие поля в `KEYS`, `TableRelation` и `CalcFormula` (`CAL084`).
@@ -37,36 +37,38 @@ PreReviewCAL проверяет текстовые экспорты без за�
 ## Каталог правил
 
 Подробное описание всех правил (`CAL001`–`CAL085`) с примерами «до/после», исключениями и ссылками на тесты см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md).
-Каждое правило можно включать, выключать и настраивать в `.prereviewcal.json`.
+Каждое правило можно включать, выключать и настраивать в `.ripside.json`.
 
 Параметр `autoFix` управляет исправлениями отдельных правил. Для `CAL013` и `CAL022`–`CAL024` исправления включены по умолчанию. Для `CAL014`, `CAL015`, `CAL025`, `CAL051` и `CAL052` по умолчанию выдаётся только диагностика. В конфигурации этого репозитория включены сортировка локальных переменных по типам ([CAL015](RULES_EXAMPLES.md#cal015)) и замена сравнений `COUNT()` с нулём на `ISEMPTY()` (`CAL052`). Для [CAL051](RULES_EXAMPLES.md#cal051) дополнительно укажите локаль NAV и проверенные формулы. Команда `check` файлы не изменяет.
 
-При включённом `CAL005` (по умолчанию) укажите каталог экспортов NAV через `--symbols-dir` или `"symbolsDir": "./objects"` в `.prereviewcal.json`. Примеры ниже предполагают, что объекты лежат в `./objects/`. Без каталога схем можно выполнить `prereviewcal check --skip CAL005 ./objects/`. Схемы также помогают разрешать имена в `CAL024` и связанные поля в `CAL069`.
+При включённом `CAL005` (по умолчанию) укажите каталог экспортов NAV через `--symbols-dir` или `"symbolsDir": "./objects"` в `.ripside.json`. Примеры ниже предполагают, что объекты лежат в `./objects/`. Без каталога схем можно выполнить `rs check --skip CAL005 ./objects/`. Схемы также помогают разрешать имена в `CAL024` и связанные поля в `CAL069`.
 
-Расширение исходников задаёт последняя часть `fileNaming.template` в `.prereviewcal.json`. По умолчанию шаблон `{prefix}{id} - {name}.txt` выбирает `.txt`. При шаблоне `{prefix}_{id}_{name}.navobj` обход каталогов, явные пути, Git, CAL040 и индекс LSP учитывают только `.navobj` без учёта регистра. Для нестандартного имени с подходящим расширением тип и ID можно определить по заголовку `OBJECT`.
+Расширение исходников задаёт последняя часть `fileNaming.template` в `.ripside.json`. По умолчанию шаблон `{prefix}{id} - {name}.txt` выбирает `.txt`. При шаблоне `{prefix}_{id}_{name}.navobj` обход каталогов, явные пути, Git, CAL040 и индекс LSP учитывают только `.navobj` без учёта регистра. Для нестандартного имени с подходящим расширением тип и ID можно определить по заголовку `OBJECT`.
 
-Для [Zed](editors/zed/README.md) выполните в каталоге проекта `prereviewcal zed --write`. Повторите после изменения `fileNaming`. Без `--write` команда только показывает правила.
+Для [Zed](editors/zed/README.md) выполните в каталоге проекта `rs zed --write`. Повторите после изменения `fileNaming`. Без `--write` команда только показывает правила.
 
 ## Настройки проекта и разработчика
 
-В [`.prereviewcal.json`](.prereviewcal.json) храните общие правила проверки и исправлений. Команды `gitlab-review`, `check` и `fix` читают только проектный файл. Для статического анализа подключение к NAV не требуется.
+В [`.ripside.json`](.ripside.json) храните общие правила проверки и исправлений. Команды `gitlab-review`, `check` и `fix` читают только проектный файл. Для статического анализа подключение к NAV не требуется.
+
+> **Миграция с бывшего имени PreReviewCAL.** Для плавного перехода временно поддерживается fallback на старые имена: `.prereviewcal.json`, `.prereviewcal.local.json`, каталог `.prereviewcal/`, переменные окружения `PREREVIEWCAL_*` и прежние GitLab-маркеры комментариев (`<!-- prereviewcal:... -->`). Новые имена (`.ripside.json`, `.ripside.local.json`, `.ripside/`, `RIPSIDE_*`) имеют приоритет, старые — только запасной вариант на время миграции.
 
 | Где хранить | Какие настройки |
 | --- | --- |
-| В Git, в `.prereviewcal.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language`, общий относительный путь `symbolsDir`, а также общие адреса `gitlab` (`baseUrl`, `projectId`) и `jira` (`baseUrl`) |
-| Только в `.prereviewcal.local.json` | Вся секция `finsql`, включая путь, сервер, базу, авторизацию, параметры NAV Server, кодировку обмена, тайм-аут и `compileOnSave`. Сюда же относится `navSync.databaseAlias` |
+| В Git, в `.ripside.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language`, общий относительный путь `symbolsDir`, а также общие адреса `gitlab` (`baseUrl`, `projectId`) и `jira` (`baseUrl`) |
+| Только в `.ripside.local.json` | Вся секция `finsql`, включая путь, сервер, базу, авторизацию, параметры NAV Server, кодировку обмена, тайм-аут и `compileOnSave`. Сюда же относится `navSync.databaseAlias` |
 | В личном файле или как общие значения по умолчанию | Настройки редактора `lsp`, ветка сравнения `navSync.baseRef`, каталог экспорта `navSync.exportDir`, а также локальные переопределения `gitlab` и `jira` (например, на локальный стенд). Общий каталог экспорта лучше оставить в проекте, если от него зависит структура репозитория |
-| В окружении или параметрах запуска | Пароль SQL (`PREREVIEWCAL_FINSQL_PASSWORD`), токены GitLab (`GITLAB_TOKEN` для `gitlab-mr`, `PREREVIEWCAL_GITLAB_TOKEN` в CI для `gitlab-review`) и Jira (`JIRA_TOKEN`). Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
+| В окружении или параметрах запуска | Пароль SQL (`RIPSIDE_FINSQL_PASSWORD`), токены GitLab (`GITLAB_TOKEN` для `gitlab-mr`, `RIPSIDE_GITLAB_TOKEN` в CI для `gitlab-review`) и Jira (`JIRA_TOKEN`). Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
 
-**Переход со старой конфигурации.** Добавьте `.prereviewcal.local.json` в `.gitignore` репозитория с объектами NAV. Скопируйте [шаблон](.prereviewcal.local.example.json) под этим именем рядом с `.prereviewcal.json` и перенесите в него `finsql` и `navSync.databaseAlias`. Удалите их из общего файла. Эти поля в проектной конфигурации теперь игнорируются. Перед запуском укажите сервер и базу, а путь задайте в `finsql.path` или через `PREREVIEWCAL_FINSQL`. См. [пример подключения](docs/EDITOR_TASKS.md#что-нужно-заранее).
+**Переход со старой конфигурации.** Добавьте `.ripside.local.json` в `.gitignore` репозитория с объектами NAV. Скопируйте [шаблон](.ripside.local.example.json) под этим именем рядом с `.ripside.json` и перенесите в него `finsql` и `navSync.databaseAlias`. Удалите их из общего файла. Эти поля в проектной конфигурации теперь игнорируются. Перед запуском укажите сервер и базу, а путь задайте в `finsql.path` или через `RIPSIDE_FINSQL`. См. [пример подключения](docs/EDITOR_TASKS.md#что-нужно-заранее).
 
-В VS Code можно нажать **Create .prereviewcal.local.json** в заголовке [панели NAV Sync](editors/vscode/README.md#настройки). Кнопка доступна только при отсутствии файла. Расширение создаст его из встроенного шаблона и откроет в редакторе.
+В VS Code можно нажать **Create .ripside.local.json** в заголовке [панели NAV Sync](editors/vscode/README.md#настройки). Кнопка доступна только при отсутствии файла. Расширение создаст его из встроенного шаблона и откроет в редакторе.
 
 Команды `finsql`, `nav` и сервер LSP ищут личный файл только рядом с выбранным файлом проекта, в том числе при явном `--config` в CLI. Личные значения `lsp` и `navSync` заменяют только указанные поля. Другие секции, включая `rules` и `review`, в личном файле игнорируются. При ошибке в нём LSP продолжает анализ по правилам проекта и отключает операции NAV до исправления.
 
 ### Когда нужен `navSync.databaseAlias`
 
-Оставьте `databaseAlias` пустым, если во всех рабочих копиях одинаково записано имя SQL-сервера. PreReviewCAL уже различает базы по паре `servername` и `database`.
+Оставьте `databaseAlias` пустым, если во всех рабочих копиях одинаково записано имя SQL-сервера. ripSide уже различает базы по паре `servername` и `database`.
 
 Например, у вас на одном компьютере открыты две рабочие копии проекта. Обе подключаются к одной базе, но в первой указано короткое имя сервера, а во второй — полное. Чтобы не запускать импорт и компиляцию одновременно, укажите одинаковый псевдоним в обоих личных файлах.
 
@@ -79,45 +81,45 @@ PreReviewCAL проверяет текстовые экспорты без за�
 
 ### Приоритет настроек LSP
 
-Для каждого поля `lsp` сервер сначала ищет значение в `.prereviewcal.local.json`, затем учитывает явные параметры клиента, настройки `.prereviewcal.json` и встроенные значения по умолчанию. [Шаблон](.prereviewcal.local.example.json) явно задаёт все пять полей. Например, `"showFormatDiagnostics": false` скроет замечания форматирования, даже если в VS Code они включены. Чтобы снова управлять этим параметром из VS Code, удалите только это поле из личного файла.
+Для каждого поля `lsp` сервер сначала ищет значение в `.ripside.local.json`, затем учитывает явные параметры клиента, настройки `.ripside.json` и встроенные значения по умолчанию. [Шаблон](.ripside.local.example.json) явно задаёт все пять полей. Например, `"showFormatDiagnostics": false` скроет замечания форматирования, даже если в VS Code они включены. Чтобы снова управлять этим параметром из VS Code, удалите только это поле из личного файла.
 
 ## Команды
 
 ### Сборка бинарника
 ```powershell
 $env:CGO_ENABLED = "0"
-go build -o prereviewcal.exe ./cmd/prereviewcal
+go build -o rs.exe ./cmd/rs
 ```
 
 ### Обновить файл или папку на месте
 ```powershell
-.\prereviewcal.exe fix --symbols-dir ./objects "./objects/c50000 - My Object.txt"
-.\prereviewcal.exe fix --symbols-dir ./objects ./objects/
+.\rs.exe fix --symbols-dir ./objects "./objects/c50000 - My Object.txt"
+.\rs.exe fix --symbols-dir ./objects ./objects/
 ```
 
 ### Посмотреть diff без изменения файла
 ```powershell
-.\prereviewcal.exe fix --diff --symbols-dir ./objects "./objects/c50000 - My Object.txt"
+.\rs.exe fix --diff --symbols-dir ./objects "./objects/c50000 - My Object.txt"
 ```
 
 При `--diff` в stdout выводится патч для `git apply`, а диагностики — в stderr. Для staged-режима патч строится относительно версии из Git-индекса.
 
 ### Проверка без изменений (exit code 1 при нарушениях/предупреждениях)
 ```powershell
-.\prereviewcal.exe check --symbols-dir ./objects ./objects/
+.\rs.exe check --symbols-dir ./objects ./objects/
 ```
 
 ### Своя конфигурация правил
 ```powershell
-.\prereviewcal.exe fix --symbols-dir ./objects --config .prereviewcal.json "./objects/"
+.\rs.exe fix --symbols-dir ./objects --config .ripside.json "./objects/"
 ```
 
 ### LSP-сервер и интеграция с `finsql.exe` (NAV 2017)
 ```powershell
-.\prereviewcal.exe lsp --log prereviewcal-lsp.log
-.\prereviewcal.exe finsql import "./objects/c50000 - My Object.txt"
-.\prereviewcal.exe finsql compile "./objects/c50000 - My Object.txt"
-.\prereviewcal.exe finsql export --filter "Type=Codeunit;ID=50000" --out-dir ./objects/
+.\rs.exe lsp --log ripside-lsp.log
+.\rs.exe finsql import "./objects/c50000 - My Object.txt"
+.\rs.exe finsql compile "./objects/c50000 - My Object.txt"
+.\rs.exe finsql export --filter "Type=Codeunit;ID=50000" --out-dir ./objects/
 ```
 
 ### Профиль проверки и статистика правил
@@ -125,8 +127,8 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 Флаг `--profile` у `check` и `fix` выводит в `stderr` время по проходам и число повторных разборов. Для оценки замечаний в MR сохраните JSON-отчёты последовательных запусков `check --format json` или `gitlab-review --json-out`.
 
 ```powershell
-.\prereviewcal.exe check --profile --symbols-dir ./objects ./objects/
-.\prereviewcal.exe rule-stats --mr "mr42-1.json,mr42-2.json" --mr "mr57-1.json,mr57-2.json"
+.\rs.exe check --profile --symbols-dir ./objects ./objects/
+.\rs.exe rule-stats --mr "mr42-1.json,mr42-2.json" --mr "mr57-1.json,mr57-2.json"
 ```
 
 В каждом `--mr` перечислите файлы одного MR от старого к новому. Команда отдельно учитывает сдвиги строк, переименования и выход файла за пределы diff. По умолчанию результат выводится в Markdown. Для JSON добавьте `--format json`.
@@ -138,10 +140,10 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 Из CLI запускайте `nav` в корне Git-репозитория с [настроенным подключением](#настройки-проекта-и-разработчика). Для просмотра ветки, сравнения версий и проверки списка импорта без записи используйте следующие команды.
 
 ```powershell
-.\prereviewcal.exe nav status
-.\prereviewcal.exe nav list --mode importBranch
-.\prereviewcal.exe nav diff --key Codeunit:50000 --side both
-.\prereviewcal.exe nav import --dry-run
+.\rs.exe nav status
+.\rs.exe nav list --mode importBranch
+.\rs.exe nav diff --key Codeunit:50000 --side both
+.\rs.exe nav import --dry-run
 ```
 
 `--base <ref>` задаёт базовую ветку для одного вызова. `--auto-base` игнорирует `navSync.baseRef` и включает автоматический выбор. Перед выполнением проверьте сервер, базу и ветку в `nav status`.
@@ -159,14 +161,14 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 
 ## Редакторы (Zed и VS Code) и LSP-сервер
 
-Основной клиент для разработки и тестирования — **VS Code**. **Zed** использует тот же сервер `prereviewcal lsp` через stdio. Отличия клиента и проверки к следующей синхронизации собраны в [ZED_SYNC.md](docs/ZED_SYNC.md).
+Основной клиент для разработки и тестирования — **VS Code**. **Zed** использует тот же сервер `rs lsp` через stdio. Отличия клиента и проверки к следующей синхронизации собраны в [ZED_SYNC.md](docs/ZED_SYNC.md).
 
 - **Диагностики и пред-компилятор (Tier-1 и Tier-2):** мгновенные синтаксические ошибки (`SYNTAX`) на базе CST без потерь и проверка целостности объявлений (`CAL083`) в Tier-1; быстрый инкрементальный кэш анализа процедур/триггеров и кросс-файловый пред-компилятор (`CAL072`, `CAL080`–`CAL082`, `CAL084`, а также `CAL005`, `CAL024`, `CAL059`–`CAL063`, `CAL069` и др.) на несохранённых буферах в Tier-2.
 - **Форматирование:** `textDocument/formatting` и `textDocument/rangeFormatting` (`formatOnSave`, минимальные правки, без удаления закомментированного кода `CAL035`).
-- **Исправления и действия C/SIDE:** `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), компиляция `Compile in NAV`.
+- **Исправления и действия C/SIDE:** `quickfix`, `source.fixAll.ripside`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), компиляция `Compile in NAV`.
 - **Навигация и рефакторинг:** `definition`, `references` (включая кросс-файловые процедуры и поля таблиц), `hover` (тип, длина, значения `Option` с номерами для полей и переменных, `TableRelation`, сигнатуры, `TextConst`), безопасный `prepareRename` / `rename` (лимит 30 символов, коллизии, встроенные функции), `documentSymbol` и `workspace/symbol` (с gob-кэшем).
 - **Подсказки и подсветка:** `completion` (переменные, поля `Record`, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны 6 типов объектов и стандартных триггеров), `inlayHint` (имена параметров и индексы `Option`), `semanticTokens/full` и `range`.
-- **Компиляция в NAV 2017:** `prereviewcal finsql import|compile|export`, Code Action `Compile in NAV`, `compileOnSave`, наблюдение за `.prereviewcal/compile/*.json` с публикацией диагностик `source = "finsql"`.
+- **Компиляция в NAV 2017:** `rs finsql import|compile|export`, Code Action `Compile in NAV`, `compileOnSave`, наблюдение за `.ripside/compile/*.json` с публикацией диагностик `source = "finsql"`.
 
 ### Подсказки для Record.GET
 
@@ -178,7 +180,7 @@ go build -o prereviewcal.exe ./cmd/prereviewcal
 GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boolean
 ```
 
-Если в редакторе включены встроенные подсказки (`inlayHint`), рядом с аргументами появятся имена полей. Чтобы скрыть только эти подписи, задайте `"lsp": { "hideGetInlayHints": true }` в `.prereviewcal.local.json`. Наведение и подсказка сигнатуры останутся доступны.
+Если в редакторе включены встроенные подсказки (`inlayHint`), рядом с аргументами появятся имена полей. Чтобы скрыть только эти подписи, задайте `"lsp": { "hideGetInlayHints": true }` в `.ripside.local.json`. Наведение и подсказка сигнатуры останутся доступны.
 
 Таблица должна быть открыта или доступна в индексе рабочего пространства. Если сервер не может определить таблицу или состав ключа, он пропускает подсказку.
 
@@ -188,9 +190,9 @@ GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boo
 
 Например, если вы открыли файл с незакоммиченными изменениями в функции A и отредактировали только B, при сохранении сервер обработает только B. После сохранения правка A уже не вызовет повторную обработку B. Для длинных процедур действуют ограничения `diff.maxOldFunctionLines`.
 
-Эти же ограничения действуют при ручном запуске Fix All и форматирования документа. Для разовой правки используйте Quick Fix или форматирование выделения. Чтобы обрабатывать весь файл, укажите `"lsp": { "fixScope": "file" }` в `.prereviewcal.local.json`. В обоих режимах диагностика охватывает весь документ, а удаление глобальных переменных (CAL002) доступно через Quick Fix и CLI и исключено из Fix All.
+Эти же ограничения действуют при ручном запуске Fix All и форматирования документа. Для разовой правки используйте Quick Fix или форматирование выделения. Чтобы обрабатывать весь файл, укажите `"lsp": { "fixScope": "file" }` в `.ripside.local.json`. В обоих режимах диагностика охватывает весь документ, а удаление глобальных переменных (CAL002) доступно через Quick Fix и CLI и исключено из Fix All.
 
-Если клиент передаёт `workspace/didChangeWatchedFiles`, изменение `.prereviewcal.json` или `.prereviewcal.local.json` обновляет диагностики открытых документов. Изменение `symbolsDir` или `fileNaming` также перестраивает индекс с сохранением несохранённых правок. Если клиент не передаёт события, перезапустите сервер после смены настроек.
+Если клиент передаёт `workspace/didChangeWatchedFiles`, изменение `.ripside.json` или `.ripside.local.json` обновляет диагностики открытых документов. Изменение `symbolsDir` или `fileNaming` также перестраивает индекс с сохранением несохранённых правок. Если клиент не передаёт события, перезапустите сервер после смены настроек.
 
 Документация по редакторам:
 - Расширение **Zed**: [editors/zed/README.md](editors/zed/README.md)
@@ -200,7 +202,7 @@ GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boo
 
 ## Язык вывода
 
-Терминальные отчёты (`check`/`fix`) и комментарии GitLab локализованы. Язык задаётся параметром `language` в `.prereviewcal.json` (`"rus"` по умолчанию, `"enu"` для английского) или флагом `--language <rus|enu>` для `check`, `fix` и `gitlab-review` (флаг имеет приоритет над конфигом):
+Терминальные отчёты (`check`/`fix`) и комментарии GitLab локализованы. Язык задаётся параметром `language` в `.ripside.json` (`"rus"` по умолчанию, `"enu"` для английского) или флагом `--language <rus|enu>` для `check`, `fix` и `gitlab-review` (флаг имеет приоритет над конфигом):
 
 ```json
 {
@@ -209,39 +211,39 @@ GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boo
 ```
 
 ```powershell
-.\prereviewcal.exe check --symbols-dir ./objects --language enu "./objects/"
-.\prereviewcal.exe fix --symbols-dir ./objects --language rus ./objects/
-.\prereviewcal.exe gitlab-review --symbols-dir ./objects --language enu --codequality-out gl-code-quality-report.json
+.\rs.exe check --symbols-dir ./objects --language enu "./objects/"
+.\rs.exe fix --symbols-dir ./objects --language rus ./objects/
+.\rs.exe gitlab-review --symbols-dir ./objects --language enu --codequality-out gl-code-quality-report.json
 ```
 
 ## Режимы работы
 
 1. **Внутри разработки (до коммита):** staged против `HEAD`
 ```powershell
-.\prereviewcal.exe fix --symbols-dir ./objects --staged
-.\prereviewcal.exe check --symbols-dir ./objects --staged
+.\rs.exe fix --symbols-dir ./objects --staged
+.\rs.exe check --symbols-dir ./objects --staged
 ```
 
 `fix --staged` записывает исправления в рабочие файлы, не обновляя Git-индекс. Если в выбранном файле есть незастейдженные правки, команда останавливается до записи. `fix --staged --diff` показывает исправления для версии из индекса.
 
 2. **Преревью:** полировка локальной ветки относительно базовой ветки (например `origin/main`)
 ```powershell
-.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/main
-.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
-.\prereviewcal.exe fix --git-base origin/main --only CAL001,CAL032     # исправить только выбранные правила (без массовых правок)
-.\prereviewcal.exe fix --git-base origin/main --skip CAL005,CAL010     # пропустить указанные правила (если CAL005 пропущен, --symbols-dir не нужен)
+.\rs.exe fix --symbols-dir ./objects --git-base origin/main
+.\rs.exe fix --symbols-dir ./objects --git-base origin/main --max-old-func-lines 0   # править затронутые старые функции любого размера
+.\rs.exe fix --git-base origin/main --only CAL001,CAL032     # исправить только выбранные правила (без массовых правок)
+.\rs.exe fix --git-base origin/main --skip CAL005,CAL010     # пропустить указанные правила (если CAL005 пропущен, --symbols-dir не нужен)
 ```
 
 3. **Приоритетный ref при слияниях:** указанный ref задаёт неизменяемые числовые ID объектов (подробнее см. в [RULES_EXAMPLES.md](RULES_EXAMPLES.md#cal040))
 ```powershell
-.\prereviewcal.exe fix --symbols-dir ./objects --git-base origin/master --priority-ref origin/TEST
+.\rs.exe fix --symbols-dir ./objects --git-base origin/master --priority-ref origin/TEST
 ```
 
 4. **CI/CD (Merge Request):** проверка двух коммитов без изменения файлов (exit code 1 при нарушениях)
 ```powershell
-.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --diff
-.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format json --output review.json
-.\prereviewcal.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
+.\rs.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --diff
+.\rs.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format json --output review.json
+.\rs.exe check --symbols-dir ./objects --git-base origin/main --git-head HEAD --format codequality --output gl-code-quality-report.json
 ```
 
 Для `check --output` выбирайте отдельный файл отчёта. При совпадении с исходником или конфигурацией команда завершится с кодом 2. Отчёт публикуется при кодах 0 и 1. Ошибка анализа оставляет предыдущий отчёт на месте.
@@ -255,12 +257,12 @@ GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boo
 Подкоманда `gitlab-review` запускает проверку MR-diff (или читает готовый отчёт `--report review.json`) и идемпотентно синхронизирует замечания в Merge Request через GitLab REST API v4. Для публикации из файла используйте JSON от `check --git-base <ref> --git-head <ref> --format json`: его SHA должны совпадать с текущим diff MR. Отчёт без SHA можно открыть с `--dry-run`.
 
 - **Важные правила (`placement: "inline"`)** публикуются пакетно через GitLab Draft Notes API (`bulk_publish`, на старых версиях GitLab — по отдельности) как diff-дискуссии на конкретных строках (с учётом лимита `review.maxInlineComments`, по умолчанию `7`, автопереносом строк вне diff / сверх лимита в сводку и скрытым fingerprint для защиты от дублей).
-- **Все замечания**, включая inline и подавленные, собраны в одной обновляемой сводке со сворачиваемыми таблицами по файлам. У номера строки 📌 ведёт к обсуждению, ✅ отмечает подавленное замечание. Рядом с кодом правила цветной кружок показывает уровень, а 🔧 — возможность автоисправления. Команда `prereviewcal fix` и подсказки `--only` / `--skip` находятся под таблицами. Для `placement: "summary"` отдельный комментарий у строки не создаётся.
+- **Все замечания**, включая inline и подавленные, собраны в одной обновляемой сводке со сворачиваемыми таблицами по файлам. У номера строки 📌 ведёт к обсуждению, ✅ отмечает подавленное замечание. Рядом с кодом правила цветной кружок показывает уровень, а 🔧 — возможность автоисправления. Команда `rs fix` и подсказки `--only` / `--skip` находятся под таблицами. Для `placement: "summary"` отдельный комментарий у строки не создаётся.
 - При новых пушах в MR треды на неизменившихся строках не пересоздаются (даже при смене коммита `head_sha`), исправленные автоматически закрываются (`review.resolvedPolicy`), а оставшиеся некритические предупреждения можно подавить без правки старого кода — нажав **Resolve thread** у inline-тредов и у самой сводки (при `--warn-exit-code` джоба станет зелёной, но при появлении нового предупреждения или ошибки `error` сводка автоматически переоткроется).
 
 **Итог ревью по почте через GitLab.** Один раз добавьте `--notify-user "$GITLAB_USER_LOGIN"` к команде `gitlab-review` в CI, как в примере ниже. Бот упомянет инициатора пайплайна в той же сводке, даже если новых замечаний нет. GitLab отправляет письмо с её содержимым с учётом личных настроек уведомлений. Логины команды перечислять не нужно. [Настройка для всей команды, включая PowerShell](GITLAB_DEPLOYMENT.md#review-notifications).
 
-Настройка градации и языка в `.prereviewcal.json`:
+Настройка градации и языка в `.ripside.json`:
 ```json
 {
   "language": "rus",
@@ -279,9 +281,9 @@ GET("Document Type": Option, "Document No.": Code[20], "Line No.": Integer): Boo
 }
 ```
 
-Пример `.gitlab-ci.yml` (токен `PREREVIEWCAL_GITLAB_TOKEN` — Project/Personal Access Token со scope `api` в *Settings → CI/CD → Variables*):
+Пример `.gitlab-ci.yml` (токен `RIPSIDE_GITLAB_TOKEN` — Project/Personal Access Token со scope `api` в *Settings → CI/CD → Variables*):
 ```yaml
-prereviewcal:
+ripside:
   stage: test
   variables:
     GIT_DEPTH: 0
@@ -289,7 +291,7 @@ prereviewcal:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
-    - prereviewcal gitlab-review
+    - rs gitlab-review
         --notify-user "$GITLAB_USER_LOGIN"
         --symbols-dir ./objects
         --codequality-out gl-code-quality-report.json
@@ -303,31 +305,31 @@ prereviewcal:
 
 ### Создание Merge Request из ветки (`gitlab-mr`)
 
-Когда изменения в ветке готовы, `prereviewcal gitlab-mr` формирует краткое описание по затронутым C/AL-объектам (поля, ключи, процедуры, события, триггеры, контролы, действия, dataset, RDLC и пометки об изменении публичного интерфейса) и создаёт или обновляет Merge Request через GitLab REST API v4.
+Когда изменения в ветке готовы, `rs gitlab-mr` формирует краткое описание по затронутым C/AL-объектам (поля, ключи, процедуры, события, триггеры, контролы, действия, dataset, RDLC и пометки об изменении публичного интерфейса) и создаёт или обновляет Merge Request через GitLab REST API v4.
 
 - **Заголовок MR:** для веток `feature/<JiraTaskNo>` (например `feature/NAV-45678`) команда запрашивает название задачи из Jira Server / Data Center (`GET /rest/api/2/issue/<KEY>?fields=summary` с `Authorization: Bearer $JIRA_TOKEN`) и формирует:
-  - `[<navSync.databaseAlias>] <JiraTaskNo> : <JiraTaskName>` — если задан `navSync.databaseAlias` в `.prereviewcal.local.json`;
+  - `[<navSync.databaseAlias>] <JiraTaskNo> : <JiraTaskName>` — если задан `navSync.databaseAlias` в `.ripside.local.json`;
   - `<JiraTaskNo> : <JiraTaskName>` — если `databaseAlias` не задан.
   - Если ветка не подходит под шаблон или Jira недоступна / `JIRA_TOKEN` не задан, выполняется мягкий fallback на имя ветки с предупреждением.
-- **Адреса GitLab и Jira:** задаются в секциях `gitlab` (`baseUrl`, `projectId`, `insecure`) и `jira` (`baseUrl`, `insecure`) в `.prereviewcal.json` и могут переопределяться в `.prereviewcal.local.json` (например, для локального стенда). Если `gitlab.baseUrl` / `gitlab.projectId` не указаны, они автоматически определяются из `git remote origin`. Токены передаются только через `GITLAB_TOKEN` и `JIRA_TOKEN` (или флаги `--token` / `--jira-token`).
-- **VS Code:** в заголовке панели **NAV Sync** и в палитре команд доступна команда **PreReviewCAL: Create GitLab Merge Request…** с выбором режима (создать сразу, создать как Draft, открыть предпросмотр и редактирование Markdown перед отправкой или обновить существующий MR).
+- **Адреса GitLab и Jira:** задаются в секциях `gitlab` (`baseUrl`, `projectId`, `insecure`) и `jira` (`baseUrl`, `insecure`) в `.ripside.json` и могут переопределяться в `.ripside.local.json` (например, для локального стенда). Если `gitlab.baseUrl` / `gitlab.projectId` не указаны, они автоматически определяются из `git remote origin`. Токены передаются только через `GITLAB_TOKEN` и `JIRA_TOKEN` (или флаги `--token` / `--jira-token`).
+- **VS Code:** в заголовке панели **NAV Sync** и в палитре команд доступна команда **ripSide: Create GitLab Merge Request…** с выбором режима (создать сразу, создать как Draft, открыть предпросмотр и редактирование Markdown перед отправкой или обновить существующий MR).
 - **Локальный стенд (mock Jira):** см. [tools/jira-mock/README.md](tools/jira-mock/README.md).
 
 ```powershell
 # Предпросмотр заголовка и описания без обращения к GitLab
-.\prereviewcal.exe gitlab-mr --dry-run
+.\rs.exe gitlab-mr --dry-run
 
 # Создать MR (целевая ветка берётся из navSync.baseRef или определяется автоматически)
-.\prereviewcal.exe gitlab-mr --push
+.\rs.exe gitlab-mr --push
 
 # Создать Draft MR или обновить уже открытый MR этой ветки
-.\prereviewcal.exe gitlab-mr --draft --target master
-.\prereviewcal.exe gitlab-mr --update
+.\rs.exe gitlab-mr --draft --target master
+.\rs.exe gitlab-mr --update
 ```
 
 ### Аудит ветки `TEST` по статусам Jira (`test-audit`)
 
-Команда `prereviewcal test-audit` сравнивает `origin/master` и `origin/TEST`, для каждого отличающегося файла находит коммиты **после последнего совпадения `blob` файла с `origin/master`**, запрашивает статусы упомянутых задач в Jira Server / Data Center (REST API v2, `Bearer $JIRA_TOKEN`) и раскладывает файлы по 5 корзинам:
+Команда `rs test-audit` сравнивает `origin/master` и `origin/TEST`, для каждого отличающегося файла находит коммиты **после последнего совпадения `blob` файла с `origin/master`**, запрашивает статусы упомянутых задач в Jira Server / Data Center (REST API v2, `Bearer $JIRA_TOKEN`) и раскладывает файлы по 5 корзинам:
 
 - `behind_master` — файл менялся только в `master` (0 коммитов в `TEST` после границы); безопасен для обновления из `master`;
 - `safe_to_reset` — все упомянутые задачи найдены в Jira и неактивны (`Closed`, `Done`, `Cancelled`, `Rejected` и русские аналоги); кандидат на перезапись из `master` или удаление (для новых файлов);
@@ -335,14 +337,14 @@ prereviewcal:
 - `mixed` — есть и активные, и неактивные задачи; не трогать автоматически;
 - `unknown` — есть коммиты без ключа Jira или ключи, не найденные в Jira; требуется ручная проверка.
 
-В секции `jira` файла `.prereviewcal.json` (или `.prereviewcal.local.json`) можно дополнительно задать `issueKeyPattern` (кастомный regex ключа задачи) и `inactiveStatuses` (список статусов, считающихся неактивными).
+В секции `jira` файла `.ripside.json` (или `.ripside.local.json`) можно дополнительно задать `issueKeyPattern` (кастомный regex ключа задачи) и `inactiveStatuses` (список статусов, считающихся неактивными).
 
 ```powershell
 # Общий отчёт по 5 корзинам (text / markdown / json)
-.\prereviewcal.exe test-audit --master origin/master --test origin/TEST --format markdown objects
+.\rs.exe test-audit --master origin/master --test origin/TEST --format markdown objects
 
 # Точечный отчёт по одной задаче (разделение на чистые и пересекающиеся файлы)
-.\prereviewcal.exe test-audit --master origin/master --test origin/TEST --issue NAV-12345 objects
+.\rs.exe test-audit --master origin/master --test origin/TEST --issue NAV-12345 objects
 ```
 
 Created in [T3 Code](https://t3.codes).
