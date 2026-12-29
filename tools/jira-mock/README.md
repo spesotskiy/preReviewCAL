@@ -62,6 +62,6 @@ Invoke-RestMethod -Uri "http://127.0.0.1:8090/rest/api/2/issue/NAV-45678?fields=
 
 ```powershell
 $env:JIRA_TOKEN = "jira-lab-token"
-$env:PREREVIEWCAL_GITLAB_TOKEN = "<ваш_токен_gitlab>"
+$env:GITLAB_TOKEN = "<ваш_токен_gitlab>"
 .\prereviewcal.exe gitlab-mr --dry-run
 ```

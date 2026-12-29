@@ -118,7 +118,7 @@ VS Code запоминает выбор для этой рабочей обла�
 - Заголовок MR автоматически подтягивается из Jira для веток `feature/<JiraTaskNo>` в формате `[<databaseAlias>] <JiraTaskNo> : <JiraTaskName>` (или без `[...]` при пустом `navSync.databaseAlias`, с мягким fallback на имя ветки).
 - Описание формируется сервером `prereviewcal lsp` по C/AL-объектам, затронутым в ветке, с пометками об изменении публичного интерфейса.
 - Перед отправкой можно сразу создать MR / Draft MR, обновить уже открытый MR или выбрать **Preview & Edit Description…**, чтобы просмотреть и отредактировать Markdown в редакторе.
-- Адреса `gitlab` и `jira` задаются в `.prereviewcal.json` (с локальным переопределением в `.prereviewcal.local.json`), а токены — в переменных окружения `PREREVIEWCAL_GITLAB_TOKEN` / `GITLAB_TOKEN` и `JIRA_TOKEN`.
+- Адреса `gitlab` и `jira` задаются в `.prereviewcal.json` (с локальным переопределением в `.prereviewcal.local.json`), а токены — в переменных окружения `GITLAB_TOKEN` и `JIRA_TOKEN`.
 
 ## Настройки
 

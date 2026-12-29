@@ -207,13 +207,16 @@ func PublishMR(ctx context.Context, p PrepareMRParams, prep *PreparedMR, opts Pu
 
 	glURL := firstNonEmptyStr(prep.GitLabURL, p.GitLabURL, os.Getenv("PREREVIEWCAL_GITLAB_URL"), os.Getenv("CI_API_V4_URL"), os.Getenv("CI_SERVER_URL"), cfg.GitLab.BaseURL)
 	glProject := firstNonEmptyStr(prep.ProjectID, p.ProjectID, os.Getenv("CI_PROJECT_ID"), cfg.GitLab.ProjectID)
-	glToken := firstNonEmptyStr(p.GitLabToken, os.Getenv("PREREVIEWCAL_GITLAB_TOKEN"), os.Getenv("GITLAB_TOKEN"))
+	glToken := firstNonEmptyStr(p.GitLabToken, os.Getenv("GITLAB_TOKEN"))
 
 	if glURL == "" {
 		return nil, fmt.Errorf("gitlab URL is required (configure gitlab.baseUrl, set origin remote, or pass --gitlab-url)")
 	}
 	if glProject == "" {
 		return nil, fmt.Errorf("gitlab project ID or path is required (configure gitlab.projectId, set origin remote, or pass --project-id)")
+	}
+	if glToken == "" {
+		return nil, fmt.Errorf("gitlab API token is required (set GITLAB_TOKEN or --token)")
 	}
 	client, err := NewClient(ClientOptions{
 		BaseURL:            glURL,
