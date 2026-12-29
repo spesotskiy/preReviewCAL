@@ -503,20 +503,24 @@ func (s *Service) WarmModifiedCache(ctx context.Context, base Base, maxObjects i
 	}
 	defer release()
 	exported, err := s.db.ExportObjectsBatch(ctx, missing)
-	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, s.fail(i18n.NavSyncCodeCancelled)
-		}
-		return 0, s.fail(i18n.NavSyncCodeExportFailed)
-	}
+	stored := 0
 	for k, text := range exported {
 		meta, ok := db[k]
 		if !ok || meta.RowVersion == "" {
 			continue
 		}
 		s.opts.Cache.Put(cacheKey, k, meta.RowVersion, text)
+		stored++
 	}
-	return len(exported), nil
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return stored, s.fail(i18n.NavSyncCodeCancelled)
+		}
+		if stored == 0 {
+			return 0, s.fail(i18n.NavSyncCodeExportFailed)
+		}
+	}
+	return stored, nil
 }
 
 func (s *Service) populateBranchChangedLines(ctx context.Context, id gitdiff.NavGitIdentity, items map[finsql.ObjectKey]*resolvedItem) error {
