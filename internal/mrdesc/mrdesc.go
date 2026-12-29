@@ -4,9 +4,12 @@
 package mrdesc
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -25,6 +28,13 @@ const (
 	StatusRenamed  ChangeStatus = "renamed"
 )
 
+// Values of ItemChange.Action.
+const (
+	actionAdded    = "added"
+	actionRemoved  = "removed"
+	actionModified = "modified"
+)
+
 // ChangeEntry is one file changed between base and head.
 type ChangeEntry struct {
 	Status  ChangeStatus
@@ -36,11 +46,11 @@ type ChangeEntry struct {
 
 // ItemChange describes a single added, removed, or modified element inside a C/AL object.
 type ItemChange struct {
-	Action               string // "added", "removed", "modified"
-	Label                string // formatted identifier, e.g. `50100 "Skip Credit Check"` (`Boolean`)
-	Detail               string // optional short extra context, e.g. trigger name or target event
-	PublicInterface      bool   // true when part of public interface (impact.Changed)
-	PublicSignatureDiff  bool   // true when existing public procedure/event signature changed
+	Action              string // "added", "removed", "modified"
+	Label               string // formatted identifier, e.g. `50100 "Skip Credit Check"` (`Boolean`)
+	Detail              string // optional short extra context, e.g. trigger name or target event
+	PublicInterface     bool   // true when part of public interface (impact.Changed)
+	PublicSignatureDiff bool   // true when existing public procedure/event signature changed
 }
 
 // ObjectSummary holds the structured changes extracted for one C/AL object.
@@ -273,6 +283,114 @@ func normIdent(s string) string {
 	return strings.ToLower(s)
 }
 
+// codeSpan wraps s in a Markdown code span.
+func codeSpan(s string) string {
+	return "`" + s + "`"
+}
+
+// orderedMap holds values by key and remembers the order in which keys were first seen.
+type orderedMap[K comparable, V any] struct {
+	vals  map[K]V
+	order []K
+}
+
+// put stores v under k. A later put for the same key replaces the value and keeps the key's position.
+func (m *orderedMap[K, V]) put(k K, v V) {
+	if m.vals == nil {
+		m.vals = make(map[K]V)
+	}
+	if _, ok := m.vals[k]; !ok {
+		m.order = append(m.order, k)
+	}
+	m.vals[k] = v
+}
+
+// indexBy builds an orderedMap from items, keyed by key(item).
+func indexBy[K comparable, V any](items []V, key func(V) K) orderedMap[K, V] {
+	var m orderedMap[K, V]
+	for _, it := range items {
+		m.put(key(it), it)
+	}
+	return m
+}
+
+// mergeKeyOrder returns the keys of first in their order, followed by the keys
+// that exist only in second, in their order.
+func mergeKeyOrder[K comparable, V any](first, second orderedMap[K, V]) []K {
+	keys := append([]K(nil), first.order...)
+	for _, k := range second.order {
+		if _, ok := first.vals[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// sortedKeyUnion returns the keys of both maps in ascending order.
+func sortedKeyUnion[K cmp.Ordered, V any](first, second orderedMap[K, V]) []K {
+	keys := mergeKeyOrder(first, second)
+	slices.Sort(keys)
+	return keys
+}
+
+// change is one key-level difference between two sides of a comparison.
+type change[K comparable, V any] struct {
+	action string // actionAdded, actionRemoved or actionModified
+	key    K
+	before V // zero for actionAdded
+	after  V // zero for actionRemoved
+}
+
+// current returns the value that describes the element in the report: the
+// before value for removed elements and the after value otherwise.
+func (c change[K, V]) current() V {
+	if c.action == actionRemoved {
+		return c.before
+	}
+	return c.after
+}
+
+// diffMap reports how the keys differ between before and after, visiting keys in
+// the given order. A key present on one side only is added or removed. A key
+// present on both sides is modified when changed reports true; a nil changed
+// means that keys present on both sides never count as modified.
+func diffMap[K comparable, V any](keys []K, before, after orderedMap[K, V], changed func(b, a V) bool) []change[K, V] {
+	var out []change[K, V]
+	for _, k := range keys {
+		b, hasB := before.vals[k]
+		a, hasA := after.vals[k]
+		switch {
+		case !hasB && hasA:
+			out = append(out, change[K, V]{action: actionAdded, key: k, after: a})
+		case hasB && !hasA:
+			out = append(out, change[K, V]{action: actionRemoved, key: k, before: b})
+		case hasB && hasA && changed != nil && changed(b, a):
+			out = append(out, change[K, V]{action: actionModified, key: k, before: b, after: a})
+		}
+	}
+	return out
+}
+
+// diffItems turns the key-level differences into ItemChanges labelled by label.
+func diffItems[K comparable, V any](keys []K, before, after orderedMap[K, V], label func(V) string, changed func(b, a V) bool) []ItemChange {
+	var out []ItemChange
+	for _, c := range diffMap(keys, before, after, changed) {
+		out = append(out, ItemChange{Action: c.action, Label: label(c.current())})
+	}
+	return out
+}
+
+func identityLabel(s string) string {
+	return s
+}
+
+func tableFields(obj *objectfile.ObjectFile) []objectfile.TableField {
+	if obj == nil {
+		return nil
+	}
+	return obj.TableFields
+}
+
 func formatFieldLabel(f objectfile.TableField) string {
 	name := f.Name
 	if strings.ContainsAny(name, " -./") {
@@ -284,49 +402,26 @@ func formatFieldLabel(f objectfile.TableField) string {
 	return fmt.Sprintf("`%d %s`", f.ID, name)
 }
 
+// fieldTriggerDiffs maps a field ID to the sorted names of its triggers that were added, removed or changed.
 func fieldTriggerDiffs(beforeObj, afterObj *objectfile.ObjectFile) map[string][]string {
-	beforeTrigs := make(map[string]string)
-	afterTrigs := make(map[string]string)
-	if beforeObj != nil {
-		for _, tr := range beforeObj.Triggers {
-			if strings.HasPrefix(tr.OwnerKey, "FIELDS:") {
-				beforeTrigs[tr.OwnerKey] = normalizeCodeText(tr.Raw)
-			}
-		}
-	}
-	if afterObj != nil {
-		for _, tr := range afterObj.Triggers {
-			if strings.HasPrefix(tr.OwnerKey, "FIELDS:") {
-				afterTrigs[tr.OwnerKey] = normalizeCodeText(tr.Raw)
-			}
-		}
-	}
-	// Map fieldID -> sorted changed trigger names.
-	changed := make(map[string]map[string]bool)
-	addTrig := func(ownerKey string) {
+	before := fieldTriggers(beforeObj)
+	after := fieldTriggers(afterObj)
+	sets := make(map[string]map[string]bool)
+	changed := func(b, a string) bool { return b != a }
+	for _, c := range diffMap(mergeKeyOrder(after, before), before, after, changed) {
 		// Format: FIELDS:<id>:<triggerName>
-		parts := strings.Split(ownerKey, ":")
+		parts := strings.Split(c.key, ":")
 		if len(parts) < 3 {
-			return
+			continue
 		}
 		fid, tname := parts[1], parts[len(parts)-1]
-		if changed[fid] == nil {
-			changed[fid] = make(map[string]bool)
+		if sets[fid] == nil {
+			sets[fid] = make(map[string]bool)
 		}
-		changed[fid][tname] = true
+		sets[fid][tname] = true
 	}
-	for k, bv := range beforeTrigs {
-		if av, ok := afterTrigs[k]; !ok || av != bv {
-			addTrig(k)
-		}
-	}
-	for k := range afterTrigs {
-		if _, ok := beforeTrigs[k]; !ok {
-			addTrig(k)
-		}
-	}
-	out := make(map[string][]string, len(changed))
-	for fid, set := range changed {
+	out := make(map[string][]string, len(sets))
+	for fid, set := range sets {
 		names := make([]string, 0, len(set))
 		for n := range set {
 			names = append(names, n)
@@ -337,79 +432,59 @@ func fieldTriggerDiffs(beforeObj, afterObj *objectfile.ObjectFile) map[string][]
 	return out
 }
 
-func diffFields(beforeObj, afterObj *objectfile.ObjectFile, beforeSym, afterSym *objectfile.ObjectSymbols, pubFields map[string]bool) []ItemChange {
-	beforeMap := make(map[int]objectfile.TableField)
-	afterMap := make(map[int]objectfile.TableField)
-	if beforeObj != nil {
-		for _, f := range beforeObj.TableFields {
-			beforeMap[f.ID] = f
+// fieldTriggers returns the normalized text of the FIELDS triggers of obj, keyed by owner key.
+func fieldTriggers(obj *objectfile.ObjectFile) orderedMap[string, string] {
+	var m orderedMap[string, string]
+	if obj == nil {
+		return m
+	}
+	for _, tr := range obj.Triggers {
+		if strings.HasPrefix(tr.OwnerKey, "FIELDS:") {
+			m.put(tr.OwnerKey, normalizeCodeText(tr.Raw))
 		}
 	}
-	if afterObj != nil {
-		for _, f := range afterObj.TableFields {
-			afterMap[f.ID] = f
-		}
-	}
-	trigDiffs := fieldTriggerDiffs(beforeObj, afterObj)
+	return m
+}
 
-	var ids []int
-	seen := make(map[int]bool)
-	for id := range beforeMap {
-		seen[id] = true
-		ids = append(ids, id)
+// fieldMetaChanged reports whether a field's declaration, option values or table relation changed.
+func fieldMetaChanged(bf, af objectfile.TableField, beforeSym, afterSym *objectfile.ObjectSymbols) bool {
+	return bf.Name != af.Name ||
+		!strings.EqualFold(bf.DataType, af.DataType) ||
+		!strings.EqualFold(bf.FieldClass, af.FieldClass) ||
+		bf.Enabled != af.Enabled ||
+		!equalStringSlicesFold(beforeSym.FieldOptionValues(bf.Name), afterSym.FieldOptionValues(af.Name)) ||
+		tableRelationKey(bf.TableRelation) != tableRelationKey(af.TableRelation)
+}
+
+func formatTriggerNames(names []string) string {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = codeSpan(n)
 	}
-	for id := range afterMap {
-		if !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
+	return strings.Join(quoted, ", ")
+}
+
+func diffFields(beforeObj, afterObj *objectfile.ObjectFile, beforeSym, afterSym *objectfile.ObjectSymbols, pubFields map[string]bool) []ItemChange {
+	before := indexBy(tableFields(beforeObj), func(f objectfile.TableField) int { return f.ID })
+	after := indexBy(tableFields(afterObj), func(f objectfile.TableField) int { return f.ID })
+	trigDiffs := fieldTriggerDiffs(beforeObj, afterObj)
+	publicField := func(bf, af objectfile.TableField) bool {
+		return pubFields[normIdent(af.Name)] || pubFields[normIdent(bf.Name)]
 	}
-	sort.Ints(ids)
+	changed := func(bf, af objectfile.TableField) bool {
+		return fieldMetaChanged(bf, af, beforeSym, afterSym) ||
+			len(trigDiffs[strconv.Itoa(af.ID)]) > 0 || publicField(bf, af)
+	}
 
 	var out []ItemChange
-	for _, id := range ids {
-		bf, hasB := beforeMap[id]
-		af, hasA := afterMap[id]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{
-				Action:          "added",
-				Label:           formatFieldLabel(af),
-				PublicInterface: pubFields[normIdent(af.Name)],
-			})
-		case hasB && !hasA:
-			out = append(out, ItemChange{
-				Action:          "removed",
-				Label:           formatFieldLabel(bf),
-				PublicInterface: pubFields[normIdent(bf.Name)],
-			})
-		default:
-			pub := pubFields[normIdent(af.Name)] || pubFields[normIdent(bf.Name)]
-			trigs := trigDiffs[fmt.Sprintf("%d", id)]
-			metaChanged := bf.Name != af.Name ||
-				!strings.EqualFold(bf.DataType, af.DataType) ||
-				!strings.EqualFold(bf.FieldClass, af.FieldClass) ||
-				bf.Enabled != af.Enabled ||
-				!equalStringSlicesFold(beforeSym.FieldOptionValues(bf.Name), afterSym.FieldOptionValues(af.Name)) ||
-				tableRelationKey(bf.TableRelation) != tableRelationKey(af.TableRelation)
-			if !metaChanged && len(trigs) == 0 && !pub {
-				continue
-			}
-			detail := ""
-			if len(trigs) > 0 {
-				quoted := make([]string, len(trigs))
-				for i, t := range trigs {
-					quoted[i] = "`" + t + "`"
-				}
-				detail = strings.Join(quoted, ", ")
-			}
-			out = append(out, ItemChange{
-				Action:          "modified",
-				Label:           formatFieldLabel(af),
-				Detail:          detail,
-				PublicInterface: pub,
-			})
+	for _, c := range diffMap(sortedKeyUnion(before, after), before, after, changed) {
+		f := c.current()
+		item := ItemChange{Action: c.action, Label: formatFieldLabel(f), PublicInterface: pubFields[normIdent(f.Name)]}
+		if c.action == actionModified {
+			item.PublicInterface = publicField(c.before, c.after)
+			item.Detail = formatTriggerNames(trigDiffs[strconv.Itoa(f.ID)])
 		}
+		out = append(out, item)
 	}
 	return out
 }
@@ -454,46 +529,20 @@ func keyIdentity(k objectfile.TableKeyInfo) string {
 }
 
 func diffKeys(beforeSym, afterSym *objectfile.ObjectSymbols) []ItemChange {
-	bMap := make(map[string]objectfile.TableKeyInfo)
-	aMap := make(map[string]objectfile.TableKeyInfo)
-	var order []string
-	seen := make(map[string]bool)
-	if beforeSym != nil {
-		for _, k := range beforeSym.Keys {
-			id := keyIdentity(k)
-			bMap[id] = k
-			if !seen[id] {
-				seen[id] = true
-				order = append(order, id)
-			}
-		}
+	before := indexBy(symbolKeys(beforeSym), keyIdentity)
+	after := indexBy(symbolKeys(afterSym), keyIdentity)
+	changed := func(b, a objectfile.TableKeyInfo) bool {
+		return b.Enabled != a.Enabled || b.Clustered != a.Clustered || b.MaintainSQLIndex != a.MaintainSQLIndex
 	}
-	if afterSym != nil {
-		for _, k := range afterSym.Keys {
-			id := keyIdentity(k)
-			aMap[id] = k
-			if !seen[id] {
-				seen[id] = true
-				order = append(order, id)
-			}
-		}
+	label := func(k objectfile.TableKeyInfo) string { return formatKeyFields(k.Fields) }
+	return diffItems(mergeKeyOrder(before, after), before, after, label, changed)
+}
+
+func symbolKeys(sym *objectfile.ObjectSymbols) []objectfile.TableKeyInfo {
+	if sym == nil {
+		return nil
 	}
-	var out []ItemChange
-	for _, id := range order {
-		bk, hasB := bMap[id]
-		ak, hasA := aMap[id]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: formatKeyFields(ak.Fields)})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: formatKeyFields(bk.Fields)})
-		default:
-			if bk.Enabled != ak.Enabled || bk.Clustered != ak.Clustered || bk.MaintainSQLIndex != ak.MaintainSQLIndex {
-				out = append(out, ItemChange{Action: "modified", Label: formatKeyFields(ak.Fields)})
-			}
-		}
-	}
-	return out
+	return sym.Keys
 }
 
 type procSnapshot struct {
@@ -504,24 +553,21 @@ type procSnapshot struct {
 	subInfo  *objectfile.EventSubscriberInfo
 }
 
-func collectProcs(obj *objectfile.ObjectFile, sym *objectfile.ObjectSymbols) (map[string]procSnapshot, []string) {
-	m := make(map[string]procSnapshot)
-	var order []string
+func collectProcs(obj *objectfile.ObjectFile, sym *objectfile.ObjectSymbols) orderedMap[string, procSnapshot] {
+	var m orderedMap[string, procSnapshot]
 	if obj == nil || obj.Code == nil {
-		return m, order
+		return m
 	}
 	cs := obj.CodeSection()
 	if cs == nil {
-		return m, order
+		return m
 	}
 	subs := make(map[string]objectfile.EventSubscriberInfo)
+	pubs := make(map[string]objectfile.EventPublisherInfo)
 	if sym != nil {
 		for _, s := range sym.EventSubscribers {
 			subs[normIdent(s.Name)] = s
 		}
-	}
-	pubs := make(map[string]objectfile.EventPublisherInfo)
-	if sym != nil {
 		for _, p := range sym.EventPublishers {
 			pubs[normIdent(p.Name)] = p
 		}
@@ -550,12 +596,9 @@ func collectProcs(obj *objectfile.ObjectFile, sym *objectfile.ObjectSymbols) (ma
 		} else if p.IsEventSubscriber() {
 			snap.isEvent = true
 		}
-		if _, exists := m[key]; !exists {
-			order = append(order, key)
-		}
-		m[key] = snap
+		m.put(key, snap)
 	}
-	return m, order
+	return m
 }
 
 func formatProcLabel(p *cal.ProcDecl) string {
@@ -585,299 +628,143 @@ func formatEventLabel(snap procSnapshot) string {
 }
 
 func diffCodeProcsAndEvents(beforeObj, afterObj *objectfile.ObjectFile, beforeSym, afterSym *objectfile.ObjectSymbols, pubProcs, pubEvents map[string]bool) (procs, events []ItemChange) {
-	bMap, bOrder := collectProcs(beforeObj, beforeSym)
-	aMap, aOrder := collectProcs(afterObj, afterSym)
-
-	seen := make(map[string]bool)
-	var keys []string
-	for _, k := range aOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
+	before := collectProcs(beforeObj, beforeSym)
+	after := collectProcs(afterObj, afterSym)
+	changed := func(b, a procSnapshot) bool { return b.normText != a.normText }
+	for _, c := range diffMap(mergeKeyOrder(after, before), before, after, changed) {
+		snap := c.current()
+		isEv := c.before.isEvent || c.after.isEvent
+		label := formatProcLabel(snap.decl)
+		pub := pubProcs[c.key]
+		if isEv {
+			label = formatEventLabel(snap)
+			pub = pubEvents[c.key]
 		}
-	}
-	for _, k := range bOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
+		item := ItemChange{Action: c.action, Label: label}
+		if c.action == actionModified {
+			item.PublicSignatureDiff = pub
+		} else {
+			item.PublicInterface = pub
 		}
-	}
-
-	for _, k := range keys {
-		bs, hasB := bMap[k]
-		as, hasA := aMap[k]
-		isEv := (hasA && as.isEvent) || (hasB && bs.isEvent)
-		switch {
-		case !hasB && hasA:
-			if isEv {
-				events = append(events, ItemChange{
-					Action:          "added",
-					Label:           formatEventLabel(as),
-					PublicInterface: pubEvents[k],
-				})
-			} else {
-				procs = append(procs, ItemChange{
-					Action:          "added",
-					Label:           formatProcLabel(as.decl),
-					PublicInterface: pubProcs[k],
-				})
-			}
-		case hasB && !hasA:
-			if isEv {
-				events = append(events, ItemChange{
-					Action:          "removed",
-					Label:           formatEventLabel(bs),
-					PublicInterface: pubEvents[k],
-				})
-			} else {
-				procs = append(procs, ItemChange{
-					Action:          "removed",
-					Label:           formatProcLabel(bs.decl),
-					PublicInterface: pubProcs[k],
-				})
-			}
-		default:
-			if bs.normText == as.normText {
-				continue
-			}
-			if isEv {
-				events = append(events, ItemChange{
-					Action:              "modified",
-					Label:               formatEventLabel(as),
-					PublicSignatureDiff: pubEvents[k],
-				})
-			} else {
-				procs = append(procs, ItemChange{
-					Action:              "modified",
-					Label:               formatProcLabel(as.decl),
-					PublicSignatureDiff: pubProcs[k],
-				})
-			}
+		if isEv {
+			events = append(events, item)
+		} else {
+			procs = append(procs, item)
 		}
 	}
 	return procs, events
 }
 
+// triggersWhere indexes the triggers of obj that satisfy keep by owner key.
+func triggersWhere(obj *objectfile.ObjectFile, keep func(objectfile.TriggerBlock) bool) orderedMap[string, objectfile.TriggerBlock] {
+	var m orderedMap[string, objectfile.TriggerBlock]
+	if obj == nil {
+		return m
+	}
+	for _, tr := range obj.Triggers {
+		if keep(tr) {
+			m.put(tr.OwnerKey, tr)
+		}
+	}
+	return m
+}
+
+func triggerName(tr objectfile.TriggerBlock) string {
+	return codeSpan(tr.Name)
+}
+
+func triggerChanged(b, a objectfile.TriggerBlock) bool {
+	return normalizeCodeText(b.Raw) != normalizeCodeText(a.Raw)
+}
+
+// objectTriggers returns the triggers reported at object level. Field triggers
+// are reported under Fields, and Page control and action triggers under Controls and Actions.
+func objectTriggers(obj *objectfile.ObjectFile) orderedMap[string, objectfile.TriggerBlock] {
+	isPage := obj != nil && strings.EqualFold(obj.ObjectType, "Page")
+	return triggersWhere(obj, func(tr objectfile.TriggerBlock) bool {
+		if strings.HasPrefix(tr.OwnerKey, "FIELDS:") {
+			return false
+		}
+		return !(isPage && (strings.HasPrefix(tr.OwnerKey, "CONTROLS:") || strings.HasPrefix(tr.OwnerKey, "ACTIONS:")))
+	})
+}
+
 func diffObjectTriggers(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	collect := func(obj *objectfile.ObjectFile) (map[string]objectfile.TriggerBlock, []string) {
-		m := make(map[string]objectfile.TriggerBlock)
-		var order []string
-		if obj == nil {
-			return m, order
-		}
-		for _, tr := range obj.Triggers {
-			// Skip field triggers (reported under Fields) and Page control/action triggers
-			// when they belong to CONTROLS/ACTIONS on a Page (reported under Controls/Actions).
-			if strings.HasPrefix(tr.OwnerKey, "FIELDS:") {
-				continue
-			}
-			if strings.EqualFold(obj.ObjectType, "Page") &&
-				(strings.HasPrefix(tr.OwnerKey, "CONTROLS:") || strings.HasPrefix(tr.OwnerKey, "ACTIONS:")) {
-				continue
-			}
-			if _, ok := m[tr.OwnerKey]; !ok {
-				order = append(order, tr.OwnerKey)
-			}
-			m[tr.OwnerKey] = tr
-		}
-		return m, order
-	}
-	bMap, bOrder := collect(beforeObj)
-	aMap, aOrder := collect(afterObj)
-	seen := make(map[string]bool)
-	var keys []string
-	for _, k := range aOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range bOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	var out []ItemChange
-	for _, k := range keys {
-		bt, hasB := bMap[k]
-		at, hasA := aMap[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + at.Name + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + bt.Name + "`"})
-		default:
-			if normalizeCodeText(bt.Raw) != normalizeCodeText(at.Raw) {
-				out = append(out, ItemChange{Action: "modified", Label: "`" + at.Name + "`"})
-			}
-		}
-	}
-	return out
+	before := objectTriggers(beforeObj)
+	after := objectTriggers(afterObj)
+	return diffItems(mergeKeyOrder(after, before), before, after, triggerName, triggerChanged)
+}
+
+func pageControls(obj *objectfile.ObjectFile) orderedMap[string, objectfile.PageControlDecl] {
+	return indexBy(objectfile.ExtractPageControls(obj), func(c objectfile.PageControlDecl) string {
+		return normIdent(c.Name)
+	})
 }
 
 func diffPageControls(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	bMap := make(map[string]objectfile.PageControlDecl)
-	aMap := make(map[string]objectfile.PageControlDecl)
-	var order []string
-	seen := make(map[string]bool)
-	for _, c := range objectfile.ExtractPageControls(afterObj) {
-		k := normIdent(c.Name)
-		aMap[k] = c
-		if !seen[k] {
-			seen[k] = true
-			order = append(order, k)
-		}
+	before := pageControls(beforeObj)
+	after := pageControls(afterObj)
+	changed := func(b, a objectfile.PageControlDecl) bool {
+		return !strings.EqualFold(b.ControlType, a.ControlType) || b.PagePartID != a.PagePartID
 	}
-	for _, c := range objectfile.ExtractPageControls(beforeObj) {
-		k := normIdent(c.Name)
-		bMap[k] = c
-		if !seen[k] {
-			seen[k] = true
-			order = append(order, k)
-		}
-	}
-	var out []ItemChange
-	for _, k := range order {
-		bc, hasB := bMap[k]
-		ac, hasA := aMap[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + ac.Name + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + bc.Name + "`"})
-		default:
-			if !strings.EqualFold(bc.ControlType, ac.ControlType) || bc.PagePartID != ac.PagePartID {
-				out = append(out, ItemChange{Action: "modified", Label: "`" + ac.Name + "`"})
-			}
-		}
-	}
-	// Also capture changed triggers inside CONTROLS if not already listed.
+	label := func(c objectfile.PageControlDecl) string { return codeSpan(c.Name) }
+	out := diffItems(mergeKeyOrder(after, before), before, after, label, changed)
+	// Changed triggers inside CONTROLS are listed only when no control itself changed.
 	if len(out) == 0 {
-		out = append(out, diffSectionTriggers(beforeObj, afterObj, "CONTROLS:")...)
+		out = diffSectionTriggers(beforeObj, afterObj, "CONTROLS:")
 	}
 	return out
 }
 
 var actionNamePropRE = regexp.MustCompile(`(?i)\bName\s*=\s*([^;}\r\n]+)`)
 
-func extractActionNames(obj *objectfile.ObjectFile) map[string]string {
-	res := make(map[string]string)
+func extractActionNames(obj *objectfile.ObjectFile) orderedMap[string, string] {
+	var m orderedMap[string, string]
 	if obj == nil {
-		return res
+		return m
 	}
 	sec, ok := findSection(obj, "PROPERTIES")
 	if !ok {
-		return res
+		return m
 	}
 	body := obj.Raw[sec.BodyStart:sec.BodyEnd]
 	idx := strings.Index(strings.ToUpper(body), "ACTIONLIST=ACTIONS")
 	if idx < 0 {
-		return res
+		return m
 	}
-	sub := body[idx:]
-	for _, m := range actionNamePropRE.FindAllStringSubmatch(sub, -1) {
-		name := strings.TrimSpace(m[1])
+	for _, match := range actionNamePropRE.FindAllStringSubmatch(body[idx:], -1) {
+		name := strings.TrimSpace(match[1])
 		if name != "" {
-			res[normIdent(name)] = name
+			m.put(normIdent(name), name)
 		}
 	}
-	return res
+	return m
 }
 
 func diffPageActions(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	bNames := extractActionNames(beforeObj)
-	aNames := extractActionNames(afterObj)
-	var out []ItemChange
-	var keys []string
-	seen := make(map[string]bool)
-	for k := range aNames {
-		seen[k] = true
-		keys = append(keys, k)
-	}
-	for k := range bNames {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		bn, hasB := bNames[k]
-		an, hasA := aNames[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + an + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + bn + "`"})
-		}
-	}
-	// Check OnAction triggers (PROPERTIES:OnAction or ACTIONS:*).
-	for _, tr := range diffSectionTriggers(beforeObj, afterObj, "ACTIONS:") {
-		out = append(out, tr)
-	}
-	return out
+	before := extractActionNames(beforeObj)
+	after := extractActionNames(afterObj)
+	out := diffItems(sortedKeyUnion(before, after), before, after, codeSpan, nil)
+	return append(out, diffSectionTriggers(beforeObj, afterObj, "ACTIONS:")...)
 }
 
 func diffSectionTriggers(beforeObj, afterObj *objectfile.ObjectFile, ownerPrefix string) []ItemChange {
-	bMap := make(map[string]objectfile.TriggerBlock)
-	aMap := make(map[string]objectfile.TriggerBlock)
-	if beforeObj != nil {
-		for _, tr := range beforeObj.Triggers {
-			if strings.HasPrefix(tr.OwnerKey, ownerPrefix) {
-				bMap[tr.OwnerKey] = tr
-			}
-		}
-	}
-	if afterObj != nil {
-		for _, tr := range afterObj.Triggers {
-			if strings.HasPrefix(tr.OwnerKey, ownerPrefix) {
-				aMap[tr.OwnerKey] = tr
-			}
-		}
-	}
-	var keys []string
-	seen := make(map[string]bool)
-	for k := range aMap {
-		seen[k] = true
-		keys = append(keys, k)
-	}
-	for k := range bMap {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	var out []ItemChange
-	for _, k := range keys {
-		bt, hasB := bMap[k]
-		at, hasA := aMap[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + at.Name + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + bt.Name + "`"})
-		default:
-			if normalizeCodeText(bt.Raw) != normalizeCodeText(at.Raw) {
-				out = append(out, ItemChange{Action: "modified", Label: "`" + at.Name + "`"})
-			}
-		}
-	}
-	return out
+	hasPrefix := func(tr objectfile.TriggerBlock) bool { return strings.HasPrefix(tr.OwnerKey, ownerPrefix) }
+	before := triggersWhere(beforeObj, hasPrefix)
+	after := triggersWhere(afterObj, hasPrefix)
+	return diffItems(sortedKeyUnion(before, after), before, after, triggerName, triggerChanged)
 }
 
 var datasetRowRE = regexp.MustCompile(`(?m)^\s*\{\s*\d+\s*;\s*\d*\s*;\s*(DataItem|Column)\s*;\s*([^;}\r\n]+)`)
 
-func extractDatasetItems(obj *objectfile.ObjectFile) (map[string]string, []string) {
-	m := make(map[string]string)
-	var order []string
+func extractDatasetItems(obj *objectfile.ObjectFile) orderedMap[string, string] {
+	var m orderedMap[string, string]
 	if obj == nil {
-		return m, order
+		return m
 	}
 	sec, ok := findSection(obj, "DATASET")
 	if !ok {
-		return m, order
+		return m
 	}
 	body := obj.Raw[sec.BodyStart:sec.BodyEnd]
 	for _, match := range datasetRowRE.FindAllStringSubmatch(body, -1) {
@@ -886,175 +773,60 @@ func extractDatasetItems(obj *objectfile.ObjectFile) (map[string]string, []strin
 		if name == "" {
 			continue
 		}
-		key := strings.ToLower(kind) + ":" + normIdent(name)
-		if _, exists := m[key]; !exists {
-			order = append(order, key)
-		}
-		m[key] = fmt.Sprintf("`%s` (%s)", name, kind)
+		m.put(strings.ToLower(kind)+":"+normIdent(name), fmt.Sprintf("`%s` (%s)", name, kind))
 	}
-	return m, order
+	return m
 }
 
 func diffReportDataset(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	bMap, bOrder := extractDatasetItems(beforeObj)
-	aMap, aOrder := extractDatasetItems(afterObj)
-	seen := make(map[string]bool)
-	var keys []string
-	for _, k := range aOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range bOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	var out []ItemChange
-	for _, k := range keys {
-		bl, hasB := bMap[k]
-		al, hasA := aMap[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: al})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: bl})
-		}
-	}
-	return out
+	before := extractDatasetItems(beforeObj)
+	after := extractDatasetItems(afterObj)
+	return diffItems(mergeKeyOrder(after, before), before, after, identityLabel, nil)
 }
 
 func diffReportLabels(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	bSet := make(map[string]string)
-	aSet := make(map[string]string)
-	for _, l := range objectfile.ExtractReportLabels(beforeObj) {
-		bSet[normIdent(l)] = l
-	}
-	for _, l := range objectfile.ExtractReportLabels(afterObj) {
-		aSet[normIdent(l)] = l
-	}
-	var keys []string
-	seen := make(map[string]bool)
-	for k := range aSet {
-		seen[k] = true
-		keys = append(keys, k)
-	}
-	for k := range bSet {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	sort.Strings(keys)
-	var out []ItemChange
-	for _, k := range keys {
-		bl, hasB := bSet[k]
-		al, hasA := aSet[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + al + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + bl + "`"})
-		}
-	}
-	return out
+	before := indexBy(objectfile.ExtractReportLabels(beforeObj), normIdent)
+	after := indexBy(objectfile.ExtractReportLabels(afterObj), normIdent)
+	return diffItems(sortedKeyUnion(before, after), before, after, codeSpan, nil)
 }
 
 func diffXMLportElements(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	bMap := make(map[string]objectfile.XMLportElementDecl)
-	aMap := make(map[string]objectfile.XMLportElementDecl)
-	var order []string
-	seen := make(map[string]bool)
-	for _, el := range objectfile.ExtractXMLportElements(afterObj) {
-		k := normIdent(el.Name)
-		aMap[k] = el
-		if !seen[k] {
-			seen[k] = true
-			order = append(order, k)
-		}
+	key := func(el objectfile.XMLportElementDecl) string { return normIdent(el.Name) }
+	before := indexBy(objectfile.ExtractXMLportElements(beforeObj), key)
+	after := indexBy(objectfile.ExtractXMLportElements(afterObj), key)
+	changed := func(b, a objectfile.XMLportElementDecl) bool {
+		return !strings.EqualFold(b.SourceType, a.SourceType) || b.TableID != a.TableID
 	}
-	for _, el := range objectfile.ExtractXMLportElements(beforeObj) {
-		k := normIdent(el.Name)
-		bMap[k] = el
-		if !seen[k] {
-			seen[k] = true
-			order = append(order, k)
-		}
+	label := func(el objectfile.XMLportElementDecl) string { return codeSpan(el.Name) }
+	return diffItems(mergeKeyOrder(after, before), before, after, label, changed)
+}
+
+func globalVars(obj *objectfile.ObjectFile) orderedMap[string, *cal.VarDecl] {
+	var m orderedMap[string, *cal.VarDecl]
+	if obj == nil || obj.Code == nil {
+		return m
 	}
-	var out []ItemChange
-	for _, k := range order {
-		be, hasB := bMap[k]
-		ae, hasA := aMap[k]
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: "`" + ae.Name + "`"})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: "`" + be.Name + "`"})
-		default:
-			if !strings.EqualFold(be.SourceType, ae.SourceType) || be.TableID != ae.TableID {
-				out = append(out, ItemChange{Action: "modified", Label: "`" + ae.Name + "`"})
-			}
-		}
+	cs := obj.CodeSection()
+	if cs == nil || cs.GlobalVars == nil {
+		return m
 	}
-	return out
+	for _, v := range cs.GlobalVars.Decls {
+		m.put(normIdent(v.Name), v)
+	}
+	return m
+}
+
+func globalVarLabel(v *cal.VarDecl) string {
+	if v.IsTextConst {
+		return fmt.Sprintf("`TextConst %s`", v.Name)
+	}
+	return fmt.Sprintf("`%s` (`%s`)", v.Name, strings.TrimSpace(v.TypeText))
 }
 
 func diffGlobalVars(beforeObj, afterObj *objectfile.ObjectFile) []ItemChange {
-	collect := func(obj *objectfile.ObjectFile) (map[string]*cal.VarDecl, []string) {
-		m := make(map[string]*cal.VarDecl)
-		var order []string
-		if obj == nil || obj.Code == nil {
-			return m, order
-		}
-		cs := obj.CodeSection()
-		if cs == nil || cs.GlobalVars == nil {
-			return m, order
-		}
-		for _, v := range cs.GlobalVars.Decls {
-			k := normIdent(v.Name)
-			if _, ok := m[k]; !ok {
-				order = append(order, k)
-			}
-			m[k] = v
-		}
-		return m, order
-	}
-	bMap, bOrder := collect(beforeObj)
-	aMap, aOrder := collect(afterObj)
-	seen := make(map[string]bool)
-	var keys []string
-	for _, k := range aOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range bOrder {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	var out []ItemChange
-	for _, k := range keys {
-		bv, hasB := bMap[k]
-		av, hasA := aMap[k]
-		label := func(v *cal.VarDecl) string {
-			if v.IsTextConst {
-				return fmt.Sprintf("`TextConst %s`", v.Name)
-			}
-			return fmt.Sprintf("`%s` (`%s`)", v.Name, strings.TrimSpace(v.TypeText))
-		}
-		switch {
-		case !hasB && hasA:
-			out = append(out, ItemChange{Action: "added", Label: label(av)})
-		case hasB && !hasA:
-			out = append(out, ItemChange{Action: "removed", Label: label(bv)})
-		}
-	}
-	return out
+	before := globalVars(beforeObj)
+	after := globalVars(afterObj)
+	return diffItems(mergeKeyOrder(after, before), before, after, globalVarLabel, nil)
 }
 
 func findSection(obj *objectfile.ObjectFile, name string) (objectfile.Section, bool) {
@@ -1081,40 +853,39 @@ func sectionChanged(beforeObj, afterObj *objectfile.ObjectFile, name string) boo
 	return strings.TrimSpace(beforeObj.Raw[bs.BodyStart:bs.BodyEnd]) != strings.TrimSpace(afterObj.Raw[as.BodyStart:as.BodyEnd])
 }
 
+// sectionBodies maps the upper-cased section names of obj to their trimmed text.
+func sectionBodies(obj *objectfile.ObjectFile) map[string]string {
+	m := make(map[string]string, len(obj.Sections))
+	for _, s := range obj.Sections {
+		m[strings.ToUpper(s.Name)] = strings.TrimSpace(obj.Raw[s.BodyStart:s.BodyEnd])
+	}
+	return m
+}
+
 func diffChangedSectionNames(beforeObj, afterObj *objectfile.ObjectFile) []string {
-	bSecs := make(map[string]string)
-	aSecs := make(map[string]string)
-	var names []string
-	seen := make(map[string]bool)
-	for _, s := range beforeObj.Sections {
-		key := strings.ToUpper(s.Name)
-		bSecs[key] = strings.TrimSpace(beforeObj.Raw[s.BodyStart:s.BodyEnd])
-		if !seen[key] {
-			seen[key] = true
-			names = append(names, s.Name)
-		}
-	}
-	for _, s := range afterObj.Sections {
-		key := strings.ToUpper(s.Name)
-		aSecs[key] = strings.TrimSpace(afterObj.Raw[s.BodyStart:s.BodyEnd])
-		if !seen[key] {
-			seen[key] = true
-			names = append(names, s.Name)
-		}
-	}
+	before := sectionBodies(beforeObj)
+	after := sectionBodies(afterObj)
 	var changed []string
-	for _, name := range names {
-		key := strings.ToUpper(name)
-		// Ignore noisy OBJECT-PROPERTIES when other sections changed.
-		if bSecs[key] != aSecs[key] {
-			changed = append(changed, name)
+	seen := make(map[string]bool)
+	// Names keep the spelling of their first occurrence, before file first.
+	for _, obj := range []*objectfile.ObjectFile{beforeObj, afterObj} {
+		for _, s := range obj.Sections {
+			key := strings.ToUpper(s.Name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if before[key] != after[key] {
+				changed = append(changed, s.Name)
+			}
 		}
 	}
+	// Ignore noisy OBJECT-PROPERTIES when other sections changed.
 	if len(changed) > 1 {
-		filtered := changed[:0]
-		for _, c := range changed {
-			if !strings.EqualFold(c, "OBJECT-PROPERTIES") {
-				filtered = append(filtered, c)
+		var filtered []string
+		for _, name := range changed {
+			if !strings.EqualFold(name, "OBJECT-PROPERTIES") {
+				filtered = append(filtered, name)
 			}
 		}
 		if len(filtered) > 0 {
