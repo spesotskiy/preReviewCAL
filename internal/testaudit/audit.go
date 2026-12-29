@@ -386,7 +386,12 @@ func computeIssueRole(fr *FileReport, filterKey string) string {
 			return "shared"
 		}
 	}
-	if len(fr.UnattributedCommits) > 0 || len(fr.MissingIssues) > 0 {
+	for _, k := range fr.MissingIssues {
+		if !strings.EqualFold(k, filterKey) {
+			return "shared"
+		}
+	}
+	if len(fr.UnattributedCommits) > 0 {
 		return "shared"
 	}
 	return "clean"

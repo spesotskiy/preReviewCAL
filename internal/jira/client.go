@@ -32,20 +32,25 @@ type ClientOptions struct {
 
 // APIError represents a non-2xx HTTP response from Jira.
 type APIError struct {
+	Method     string
 	URL        string
 	StatusCode int
 	Body       string
 }
 
 func (e *APIError) Error() string {
+	method := strings.TrimSpace(e.Method)
+	if method == "" {
+		method = http.MethodGet
+	}
 	body := strings.TrimSpace(e.Body)
 	if len(body) > 256 {
 		body = body[:256] + "..."
 	}
 	if body == "" {
-		return fmt.Sprintf("jira API GET %s returned HTTP %d", e.URL, e.StatusCode)
+		return fmt.Sprintf("jira API %s %s returned HTTP %d", method, e.URL, e.StatusCode)
 	}
-	return fmt.Sprintf("jira API GET %s returned HTTP %d: %s", e.URL, e.StatusCode, body)
+	return fmt.Sprintf("jira API %s %s returned HTTP %d: %s", method, e.URL, e.StatusCode, body)
 }
 
 // NewClient constructs a Jira REST API v2 client.

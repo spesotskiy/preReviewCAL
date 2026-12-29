@@ -109,6 +109,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, body, out 
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return &APIError{
+			Method:     method,
 			URL:        endpoint,
 			StatusCode: resp.StatusCode,
 			Body:       string(raw),
