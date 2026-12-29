@@ -1633,3 +1633,66 @@ test("extension wires parent local-config forwarding and aligned English NAV Syn
     assert.equal(extensionSource.includes(stale) || navSyncSource.includes(stale) || workspaceSource.includes(stale), false, `stale Russian string remains: ${stale}`);
   }
 });
+
+test("executeRun refreshes immediately without waiting for VS Code notification dismissal", async () => {
+  const cu2 = makeItem("Codeunit", 2, {
+    name: "Company-Initialize",
+    action: "restore",
+    dbModified: true,
+    warning: "DB_MODIFIED",
+  });
+  const events = [];
+
+  for (const scenario of [
+    {
+      name: "success info toast",
+      run: runResult("restoreBase", 1, 0, [{ key: cu2.key, action: "restore", ok: true }]),
+      wantToast: "info",
+    },
+    {
+      name: "partial failure warning toast",
+      run: runResult("restoreBase", 0, 1, [{ key: cu2.key, action: "restore", ok: false, code: "COMPILE_FAILED" }]),
+      wantToast: "warning",
+    },
+  ]) {
+    events.length = 0;
+    const harness = createHarness(
+      {
+        [navSyncMethods.list]: { status: STATUS, mode: "restoreBase", items: [cu2] },
+        [navSyncMethods.run]: scenario.run,
+      },
+      { ui: { warning: () => "Overwrite" } },
+    );
+    const baseInfo = harness.ui.showInformationMessage.bind(harness.ui);
+    const baseWarn = harness.ui.showWarningMessage.bind(harness.ui);
+    // Real VS Code button-less notifications stay pending until manually dismissed.
+    harness.ui.showInformationMessage = (message, ...items) => {
+      baseInfo(message, ...items);
+      events.push("info");
+      return new Promise(() => {});
+    };
+    harness.ui.showWarningMessage = (message, options, ...items) => {
+      if (options?.modal) {
+        return baseWarn(message, options, ...items);
+      }
+      baseWarn(message, options, ...items);
+      events.push("warning");
+      return new Promise(() => {});
+    };
+    const controller = createNavSyncController({
+      sendRequest: async (method, params) => {
+        harness.requests.push({ method, params });
+        return method === navSyncMethods.list
+          ? { status: STATUS, mode: "restoreBase", items: [cu2] }
+          : scenario.run;
+      },
+      getWorkspaceUri: () => WORKSPACE,
+      baseStore: createMemoryBaseStore(),
+      ui: harness.ui,
+      onDidChange: () => { events.push("refresh"); },
+    });
+
+    await controller.restoreBase({ kind: "item", group: "modified", item: cu2, workspaceUri: WORKSPACE });
+    assert.deepEqual(events, ["refresh", scenario.wantToast], scenario.name);
+  }
+});
