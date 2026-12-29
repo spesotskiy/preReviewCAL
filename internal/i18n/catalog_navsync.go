@@ -4,8 +4,9 @@ import "strings"
 
 // Stable machine-readable NAV Sync status / error codes.
 const (
-	NavSyncCodeInvalidRequest  = "INVALID_REQUEST"
-	NavSyncCodeInvalidConfig   = "INVALID_CONFIG"
+	NavSyncCodeInvalidRequest     = "INVALID_REQUEST"
+	NavSyncCodeInvalidConfig      = "INVALID_CONFIG"
+	NavSyncCodeSchemaSyncRequired = "SCHEMA_SYNC_REQUIRED"
 	NavSyncCodeInvalidGit      = "INVALID_GIT"
 	NavSyncCodeBaseRef         = "BASE_REF_UNAVAILABLE"
 	NavSyncCodeAccessDenied    = "ACCESS_DENIED"
@@ -67,6 +68,10 @@ func init() {
 		navSyncMsgPrefix + NavSyncCodeInvalidConfig: {
 			ENU: "Invalid NAV Sync or finsql configuration. Check the connection in .prereviewcal.local.json.",
 			RUS: "Некорректная конфигурация NAV Sync или finsql. Проверьте подключение в .prereviewcal.local.json.",
+		},
+		navSyncMsgPrefix + NavSyncCodeSchemaSyncRequired: {
+			ENU: "Importing, restoring, or compiling Table objects requires finsql.synchronizeschemachanges = \"yes\" in .prereviewcal.local.json.",
+			RUS: "Для импорта, восстановления и компиляции таблиц (Table) укажите finsql.synchronizeschemachanges = \"yes\" в .prereviewcal.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidGit: {
 			ENU: "Workspace is not a valid Git repository.",

@@ -18,13 +18,16 @@ import (
 	"prereviewcal/internal/objectfile"
 )
 
-// schemaSyncYes is the only synchronizeschemachanges value accepted by the
-// snapshot API. The legacy CLI paths keep their configured value.
-const schemaSyncYes = "yes"
+// schemaSyncYes is required for Table objects in the snapshot API; "no" is
+// allowed for non-table objects, while "force" is always rejected.
+const (
+	schemaSyncYes   = "yes"
+	schemaSyncForce = "force"
+)
 
-// ErrSchemaSyncNotYes is returned by the snapshot API when the configured
-// synchronizeschemachanges value is not "yes".
-var ErrSchemaSyncNotYes = errors.New("finsql: snapshot import and compile require synchronizeschemachanges=yes")
+// ErrSchemaSyncNotYes is returned by the snapshot API when synchronizeschemachanges
+// is "force" or is not "yes" for a Table object.
+var ErrSchemaSyncNotYes = errors.New("finsql: snapshot import and compile for Table objects require synchronizeschemachanges=yes (and never allow force)")
 
 // snapshot is an object text that passed every check and is ready for
 // importobjects.
@@ -86,7 +89,7 @@ func (r *Runner) ImportSnapshot(ctx context.Context, key ObjectKey, text string,
 func (r *Runner) CompileExisting(ctx context.Context, key ObjectKey) (Result, error) {
 	canonKey, err := canonicalObjectKey(key)
 	if err == nil {
-		err = r.validateSnapshotConfig()
+		err = r.validateSnapshotConfig(canonKey)
 	}
 	if err != nil {
 		return Result{ObjectType: key.Type, ObjectID: key.ID, Diagnostics: []Diagnostic{}}, err
@@ -119,7 +122,7 @@ func (r *Runner) prepareSnapshot(text string, key ObjectKey, modified bool) (sna
 	if err != nil {
 		return snapshot{}, err
 	}
-	if err := r.validateSnapshotConfig(); err != nil {
+	if err := r.validateSnapshotConfig(canonKey); err != nil {
 		return snapshot{}, err
 	}
 	if !utf8.ValidString(text) {
@@ -283,13 +286,18 @@ func completeNAVObject(text string) bool {
 	return st.closed && st.rawEnd == ""
 }
 
-// validateSnapshotConfig checks the runner configuration and requires
-// synchronizeschemachanges=yes. "no" and "force" are rejected for the snapshot API.
-func (r *Runner) validateSnapshotConfig() error {
+// validateSnapshotConfig checks the runner configuration for key. "force" is
+// always rejected for the snapshot API; "no" is rejected only for Table objects
+// because non-table objects do not alter SQL table schemas.
+func (r *Runner) validateSnapshotConfig(key ObjectKey) error {
 	if err := r.cfg.Validate(); err != nil {
 		return err
 	}
-	if got := r.cfg.EffectiveSynchronizeSchemaChanges(); got != schemaSyncYes {
+	got := r.cfg.EffectiveSynchronizeSchemaChanges()
+	if got == schemaSyncForce {
+		return fmt.Errorf("%w, got %q", ErrSchemaSyncNotYes, got)
+	}
+	if strings.EqualFold(key.Type, "Table") && got != schemaSyncYes {
 		return fmt.Errorf("%w, got %q", ErrSchemaSyncNotYes, got)
 	}
 	return nil
