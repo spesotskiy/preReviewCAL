@@ -101,28 +101,28 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          LDFLAGS="-s -w -X prereviewcal/internal/version.Version=${VERSION} -X prereviewcal/internal/version.Commit=${COMMIT} -X prereviewcal/internal/version.Date=${BUILD_DATE}"
+          LDFLAGS="-s -w -X ripside/internal/version.Version=${VERSION} -X ripside/internal/version.Commit=${COMMIT} -X ripside/internal/version.Date=${BUILD_DATE}"
 
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
             -ldflags "${LDFLAGS}" \
-            -o dist/prereviewcal-linux-amd64 ./cmd/prereviewcal
-          version_output="$(./dist/prereviewcal-linux-amd64 --version)"
+            -o dist/rs-linux-amd64 ./cmd/rs
+          version_output="$(./dist/rs-linux-amd64 --version)"
           echo "$version_output"
           [[ "$version_output" == *"${VERSION}"* ]]
 
           go run github.com/tc-hib/go-winres@v0.3.3 simply \
             --arch amd64 \
-            --out cmd/prereviewcal/rsrc \
+            --out cmd/rs/rsrc \
             --manifest none \
-            --product-name PreReviewCAL \
-            --file-description "PreReviewCAL - C/AL code review tool" \
-            --original-filename prereviewcal.exe \
+            --product-name ripSide \
+            --file-description "ripSide - C/AL tooling for Dynamics NAV" \
+            --original-filename rs.exe \
             --file-version "$VERSION" \
             --product-version "$VERSION"
 
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build \
             -ldflags "${LDFLAGS}" \
-            -o dist/prereviewcal.exe ./cmd/prereviewcal
+            -o dist/rs.exe ./cmd/rs
       - name: Build VS Code extension (.vsix)
         shell: bash
         run: |
@@ -131,7 +131,7 @@ jobs:
             cd editors/vscode
             npm ci
             npm test
-            npm run package -- --out "../../dist/prereviewcal-vscode-${VERSION}.vsix"
+            npm run package -- --out "../../dist/ripside-vscode-${VERSION}.vsix"
           )
       - name: Build Zed extension bundle (.zip + wasm)
         shell: bash
@@ -147,12 +147,12 @@ jobs:
           cp LICENSE editors/zed/extension.toml editors/zed/Cargo.toml editors/zed/README.md dist/zed-stage/
           cp -r editors/zed/src editors/zed/languages editors/zed/scripts dist/zed-stage/
           cp editors/zed/target/wasm32-wasip1/release/zed_cal.wasm dist/zed-stage/extension.wasm
-          (cd dist/zed-stage && zip -r "../prereviewcal-zed-${VERSION}.zip" .)
+          (cd dist/zed-stage && zip -r "../ripside-zed-${VERSION}.zip" .)
           rm -rf dist/zed-stage
       - name: Include license and matching source with binaries
         run: |
           cp LICENSE dist/LICENSE
-          git archive --format=tar.gz --prefix=preReviewCAL/ -o dist/prereviewcal-source.tar.gz HEAD
+          git archive --format=tar.gz --prefix=ripside/ -o dist/ripside-source.tar.gz HEAD
       - name: Generate checksums
         shell: bash
         run: |
@@ -160,24 +160,24 @@ jobs:
           (
             cd dist
             sha256sum \
-              LICENSE prereviewcal-source.tar.gz \
-              prereviewcal.exe \
-              prereviewcal-linux-amd64 \
-              "prereviewcal-vscode-${VERSION}.vsix" \
-              "prereviewcal-zed-${VERSION}.zip" \
+              LICENSE ripside-source.tar.gz \
+              rs.exe \
+              rs-linux-amd64 \
+              "ripside-vscode-${VERSION}.vsix" \
+              "ripside-zed-${VERSION}.zip" \
               > SHA256SUMS
           )
       - name: Upload release artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: prereviewcal-${{ github.sha }}
+          name: ripside-${{ github.sha }}
           path: |
             dist/LICENSE
-            dist/prereviewcal-source.tar.gz
-            dist/prereviewcal.exe
-            dist/prereviewcal-linux-amd64
-            dist/prereviewcal-vscode-*.vsix
-            dist/prereviewcal-zed-*.zip
+            dist/ripside-source.tar.gz
+            dist/rs.exe
+            dist/rs-linux-amd64
+            dist/ripside-vscode-*.vsix
+            dist/ripside-zed-*.zip
             dist/SHA256SUMS
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -186,13 +186,13 @@ jobs:
         run: |
           ASSETS=(
             dist/LICENSE
-            dist/prereviewcal-source.tar.gz
-            dist/prereviewcal.exe
-            dist/prereviewcal-linux-amd64
-            "dist/prereviewcal-vscode-${VERSION}.vsix"
-            "dist/prereviewcal-zed-${VERSION}.zip"
+            dist/ripside-source.tar.gz
+            dist/rs.exe
+            dist/rs-linux-amd64
+            "dist/ripside-vscode-${VERSION}.vsix"
+            "dist/ripside-zed-${VERSION}.zip"
             dist/SHA256SUMS
-            .prereviewcal.json
+            .ripside.json
           )
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             gh release upload "${GITHUB_REF_NAME}" "${ASSETS[@]}" --clobber

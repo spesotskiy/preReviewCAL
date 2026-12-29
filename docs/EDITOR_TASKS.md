@@ -1,11 +1,11 @@
 # Запуск finsql из редактора: `tasks.json`
 
-Этот документ описывает, как вызвать `prereviewcal finsql compile|import|export` из задач редактора. Примеры готовы к копированию для **Zed** (переменная `$ZED_FILE`) и **VS Code** (переменная `${file}`).
+Этот документ описывает, как вызвать `rs finsql compile|import|export` из задач редактора. Примеры готовы к копированию для **Zed** (переменная `$ZED_FILE`) и **VS Code** (переменная `${file}`).
 
 ## Что нужно заранее
 
-1. Бинарник `prereviewcal` (или `prereviewcal.exe`) доступен в `PATH`. Иначе укажите полный путь к нему в поле `command`.
-2. В репозитории с объектами NAV добавьте `.prereviewcal.local.json` в `.gitignore`. Рядом с проектным `.prereviewcal.json` создайте `.prereviewcal.local.json` по [шаблону](../.prereviewcal.local.example.json). Перенесите туда всю секцию `finsql` и, если используется, `navSync.databaseAlias`. Пример личного файла для Windows-аутентификации приведён ниже.
+1. Бинарник `rs` (или `rs.exe`) доступен в `PATH`. Иначе укажите полный путь к нему в поле `command`.
+2. В репозитории с объектами NAV добавьте `.ripside.local.json` в `.gitignore`. Рядом с проектным `.ripside.json` создайте `.ripside.local.json` по [шаблону](../.ripside.local.example.json). Перенесите туда всю секцию `finsql` и, если используется, `navSync.databaseAlias`. Пример личного файла для Windows-аутентификации приведён ниже.
 
    ```json
    {
@@ -25,23 +25,23 @@
    }
    ```
 
-   Путь к `finsql.exe` можно переопределить переменной окружения `PREREVIEWCAL_FINSQL`. Параметры `servername` и `database` обязательны даже при явном выборе программы. Пароль SQL-пользователя (`ntauthentication: false`) читается только из переменной `PREREVIEWCAL_FINSQL_PASSWORD`. **Не записывайте пароль в файлы конфигурации или задач.**
+   Путь к `finsql.exe` можно переопределить переменной окружения `RIPSIDE_FINSQL`. Параметры `servername` и `database` обязательны даже при явном выборе программы. Пароль SQL-пользователя (`ntauthentication: false`) читается только из переменной `RIPSIDE_FINSQL_PASSWORD`. **Не записывайте пароль в файлы конфигурации или задач.**
 
-   Личный файл читается только рядом с проектным `.prereviewcal.json`. Секции `finsql` и `navSync.databaseAlias` из проектного файла игнорируются. В шаблоне есть секция `lsp` с пятью полями (`showFormatDiagnostics`, `hideGetInlayHints`, `fixScope`, `formatOnType`, `formatGroupThreshold`). Эти значения перекрывают проект и настройки редактора. Удалите поля, которые не нужно фиксировать (см. [проверки личного файла](EDITOR_MANUAL_CHECKLIST.md#9-негативные-сценарии-и-личный-конфиг)).
+   Личный файл читается только рядом с проектным `.ripside.json`. Секции `finsql` и `navSync.databaseAlias` из проектного файла игнорируются. В шаблоне есть секция `lsp` с пятью полями (`showFormatDiagnostics`, `hideGetInlayHints`, `fixScope`, `formatOnType`, `formatGroupThreshold`). Эти значения перекрывают проект и настройки редактора. Удалите поля, которые не нужно фиксировать (см. [проверки личного файла](EDITOR_MANUAL_CHECKLIST.md#9-негативные-сценарии-и-личный-конфиг)).
 
 ## Команды CLI
 
 | Команда | Что делает |
 |---|---|
-| `prereviewcal finsql compile <файл>...` | Импортирует объект в базу NAV и компилирует его |
-| `prereviewcal finsql import <файл>...` | Только импорт (без компиляции) |
-| `prereviewcal finsql export --filter "Type=Codeunit;ID=50100"` | Экспортирует объекты, очищает `OBJECT-PROPERTIES` и пишет файлы в `--out-dir` |
+| `rs finsql compile <файл>...` | Импортирует объект в базу NAV и компилирует его |
+| `rs finsql import <файл>...` | Только импорт (без компиляции) |
+| `rs finsql export --filter "Type=Codeunit;ID=50100"` | Экспортирует объекты, очищает `OBJECT-PROPERTIES` и пишет файлы в `--out-dir` |
 
-Полезные флаги: `--config <путь>` (явный `.prereviewcal.json`), `--finsql-path <путь>`, `--timeout <секунды>`, `--language rus|enu`.
+Полезные флаги: `--config <путь>` (явный `.ripside.json`), `--finsql-path <путь>`, `--timeout <секунды>`, `--language rus|enu`.
 
 Команды `compile` и `import` завершаются кодом `1`, если NAV сообщил об ошибке, и кодом `2` при неверных параметрах или сбое запуска.
 
-Результат импорта или компиляции для каждого обработанного объекта записывается в `.prereviewcal/compile/<Type><ID>.json` рядом с `.prereviewcal.json` (например, `.prereviewcal/compile/Codeunit50100.json`). Файл содержит статус, код возврата, текст ответа NAV и список диагностик (сообщение, строка, процедура или триггер).
+Результат импорта или компиляции для каждого обработанного объекта записывается в `.ripside/compile/<Type><ID>.json` рядом с `.ripside.json` (например, `.ripside/compile/Codeunit50100.json`). Файл содержит статус, код возврата, текст ответа NAV и список диагностик (сообщение, строка, процедура или триггер).
 
 ## Zed
 
@@ -51,7 +51,7 @@
 [
   {
     "label": "NAV: compile object",
-    "command": "prereviewcal",
+    "command": "rs",
     "args": ["finsql", "compile", "$ZED_FILE"],
     "reveal": "always",
     "hide": "never",
@@ -59,7 +59,7 @@
   },
   {
     "label": "NAV: import object",
-    "command": "prereviewcal",
+    "command": "rs",
     "args": ["finsql", "import", "$ZED_FILE"],
     "reveal": "always",
     "hide": "never",
@@ -81,7 +81,7 @@
     {
       "label": "NAV: compile object",
       "type": "shell",
-      "command": "prereviewcal",
+      "command": "rs",
       "args": ["finsql", "compile", "${file}"],
       "presentation": { "reveal": "always", "panel": "shared" },
       "problemMatcher": []
@@ -89,7 +89,7 @@
     {
       "label": "NAV: import object",
       "type": "shell",
-      "command": "prereviewcal",
+      "command": "rs",
       "args": ["finsql", "import", "${file}"],
       "presentation": { "reveal": "always", "panel": "shared" },
       "problemMatcher": []
@@ -102,13 +102,13 @@
 
 ## Диагностики в редакторе
 
-- `tasks.json` в Zed и VS Code не превращает вывод в диагностики. Поэтому LSP-сервер PreReviewCAL следит за папкой `.prereviewcal/compile/` и публикует ошибки finsql с источником `finsql`. Это работает и для запусков из задач, и для запусков из редактора.
+- `tasks.json` в Zed и VS Code не превращает вывод в диагностики. Поэтому LSP-сервер ripSide следит за папкой `.ripside/compile/` и публикует ошибки finsql с источником `finsql`. Это работает и для запусков из задач, и для запусков из редактора.
 - Чтобы очистить старые ошибки, выполните задачу ещё раз на исправленном объекте: успешная компиляция удаляет диагностики `finsql` для этого объекта.
 - При `finsql.compileOnSave: true` после успешной компиляции сервер экспортирует сохранённый объект. Если нормализованный текст отличается, а буфер и файл с момента сохранения не менялись, сервер заменяет файл экспортом. Ручная компиляция и чтение результатов внешних задач такую запись не запускают.
 
 ## Обмен с NAV
 
-- [Блокировки](ARCHITECTURE.md#межпроцессные-блокировки-nav) координируют операции с одной базой или рабочей копией. При превышении `timeoutSeconds` PreReviewCAL завершает процесс `finsql.exe`.
+- [Блокировки](ARCHITECTURE.md#межпроцессные-блокировки-nav) координируют операции с одной базой или рабочей копией. При превышении `timeoutSeconds` ripSide завершает процесс `finsql.exe`.
 - Для `finsql import` и `finsql compile` адаптер готовит временную копию с окончаниями строк CRLF в кодировке `finsql.encoding`. В `OBJECT-PROPERTIES` он подставляет текущие дату и время и `Modified=Yes;`. Формат даты задаёт `finsql.dateFormat`, по умолчанию `dd.MM.yy` для `rus` и `MM/dd/yy` для `enu`.
 - При экспорте адаптер сохраняет текст в UTF-8 без BOM, очищает `Date=;` и `Time=;`, удаляет строку `Modified` и сохраняет `Version List`. См. [подготовку свойств](../internal/finsql/properties.go).
 - Для работы с набором объектов из Git см. [NAV Sync](../README.md#синхронизация-с-nav). В отличие от `finsql compile`, команда `nav compile` работает с уже загруженными объектами.
