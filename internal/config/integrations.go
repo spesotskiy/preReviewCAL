@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -29,6 +30,13 @@ type JiraConfig struct {
 	BaseURL string `json:"baseUrl,omitempty"`
 	// Insecure skips TLS verification for self-signed corporate certificates.
 	Insecure bool `json:"insecure,omitempty"`
+	// IssueKeyPattern is an optional regular expression that extracts Jira issue
+	// keys from commit messages. A capturing group, when present, selects the key.
+	// Empty uses the built-in pattern.
+	IssueKeyPattern string `json:"issueKeyPattern,omitempty"`
+	// InactiveStatuses lists Jira status names treated as inactive (for example
+	// "Closed" or "Cancelled") when auditing a branch. Matching is case-insensitive.
+	InactiveStatuses []string `json:"inactiveStatuses,omitempty"`
 }
 
 func normalizeHTTPURL(field, raw string) (string, error) {
@@ -62,14 +70,42 @@ func (c GitLabConfig) normalized() (GitLabConfig, error) {
 	}, nil
 }
 
+// normalizeStatuses trims names, drops empty entries and removes case-insensitive
+// duplicates while keeping the order of first occurrence. It returns nil when nothing remains.
+func normalizeStatuses(statuses []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(statuses))
+	for _, s := range statuses {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			continue
+		}
+		folded := strings.ToLower(trimmed)
+		if seen[folded] {
+			continue
+		}
+		seen[folded] = true
+		out = append(out, trimmed)
+	}
+	return out
+}
+
 func (c JiraConfig) normalized() (JiraConfig, error) {
 	baseURL, err := normalizeHTTPURL("jira.baseUrl", c.BaseURL)
 	if err != nil {
 		return JiraConfig{}, err
 	}
+	pattern := strings.TrimSpace(c.IssueKeyPattern)
+	if pattern != "" {
+		if _, err := regexp.Compile(pattern); err != nil {
+			return JiraConfig{}, fmt.Errorf("jira.issueKeyPattern %q is not a valid regular expression: %w", pattern, err)
+		}
+	}
 	return JiraConfig{
-		BaseURL:  baseURL,
-		Insecure: c.Insecure,
+		BaseURL:          baseURL,
+		Insecure:         c.Insecure,
+		IssueKeyPattern:  pattern,
+		InactiveStatuses: normalizeStatuses(c.InactiveStatuses),
 	}, nil
 }
 
@@ -100,13 +136,16 @@ func MergeGitLab(base GitLabConfig, data []byte) (GitLabConfig, error) {
 }
 
 // MergeJira merges a partial JSON jira object on top of base.
-// Omitted fields keep their base values; an explicit empty string clears BaseURL.
+// Omitted fields keep their base values; an explicit empty string clears BaseURL
+// or IssueKeyPattern, and an explicit empty array clears InactiveStatuses.
 func MergeJira(base JiraConfig, data []byte) (JiraConfig, error) {
 	cfg := base
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && string(trimmed) != "null" {
 		var raw struct {
-			BaseURL  *string `json:"baseUrl"`
-			Insecure *bool   `json:"insecure"`
+			BaseURL          *string   `json:"baseUrl"`
+			Insecure         *bool     `json:"insecure"`
+			IssueKeyPattern  *string   `json:"issueKeyPattern"`
+			InactiveStatuses *[]string `json:"inactiveStatuses"`
 		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return JiraConfig{}, fmt.Errorf("parse jira config: %w", err)
@@ -116,6 +155,12 @@ func MergeJira(base JiraConfig, data []byte) (JiraConfig, error) {
 		}
 		if raw.Insecure != nil {
 			cfg.Insecure = *raw.Insecure
+		}
+		if raw.IssueKeyPattern != nil {
+			cfg.IssueKeyPattern = *raw.IssueKeyPattern
+		}
+		if raw.InactiveStatuses != nil {
+			cfg.InactiveStatuses = *raw.InactiveStatuses
 		}
 	}
 	return cfg.normalized()
