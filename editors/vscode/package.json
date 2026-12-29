@@ -191,6 +191,11 @@
         "icon": "$(checklist)"
       },
       {
+        "command": "prereviewcal.gitlab.createMr",
+        "title": "PreReviewCAL: Create GitLab Merge Request…",
+        "icon": "$(git-pull-request-create)"
+      },
+      {
         "command": "prereviewcal.navSync.refresh",
         "title": "PreReviewCAL: NAV Sync: Refresh",
         "icon": "$(refresh)"
@@ -228,6 +233,11 @@
         },
         {
           "command": "prereviewcal.navSync.checkChanges",
+          "when": "view == prereviewcal.navSync",
+          "group": "navigation"
+        },
+        {
+          "command": "prereviewcal.gitlab.createMr",
           "when": "view == prereviewcal.navSync",
           "group": "navigation"
         },

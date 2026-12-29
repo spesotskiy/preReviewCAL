@@ -38,6 +38,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runCommand(cmd, args[1:], stdout, stderr)
 	case "gitlab-review":
 		return runGitLabReview(args[1:], stdout, stderr)
+	case "gitlab-mr":
+		return runGitLabMR(args[1:], stdout, stderr)
 	case "lsp":
 		return runLSPCommand(args[1:], os.Stdin, stdout, stderr)
 	case "zed":
@@ -65,6 +67,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  prereviewcal fix [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal check [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  prereviewcal gitlab-mr [flags]")
 	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
 	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
