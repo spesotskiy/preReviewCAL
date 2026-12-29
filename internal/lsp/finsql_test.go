@@ -19,9 +19,7 @@ import (
 	"ripside/internal/finsql"
 )
 
-// finsqlPathEnv is the finsql executable override read by internal/finsql. It
-// keeps the legacy PREREVIEWCAL_FINSQL name until that package reads RIPSIDE_FINSQL.
-const finsqlPathEnv = "PREREVIEWCAL_FINSQL"
+const finsqlPathEnv = "RIPSIDE_FINSQL"
 
 const finsqlTestObject = `OBJECT Codeunit 50100 Sales Helper
 {
