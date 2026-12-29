@@ -3,25 +3,45 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { prepareServerOptions } = require("../out/serverOptions.js");
+const { defaultServerCommand, prepareServerOptions, serverCommandFromSettings } = require("../out/serverOptions.js");
+
+test("the server binary defaults to rs when ripside.serverPath is empty", () => {
+  assert.equal(defaultServerCommand, "rs");
+  assert.equal(serverCommandFromSettings(undefined), "rs");
+  assert.equal(serverCommandFromSettings(""), "rs");
+  assert.equal(serverCommandFromSettings("   "), "rs");
+});
+
+test("ripside.serverPath overrides the default binary and is trimmed", () => {
+  assert.equal(serverCommandFromSettings("  C:\\Tools\\rs\\rs.exe  "), "C:\\Tools\\rs\\rs.exe");
+  assert.equal(serverCommandFromSettings("/opt/ripside/rs"), "/opt/ripside/rs");
+  assert.deepEqual(
+    prepareServerOptions({
+      serverCommand: serverCommandFromSettings("C:\\Tools\\rs\\rs.exe"),
+      logPath: "",
+      cwd: os.tmpdir(),
+    }).serverOptions,
+    { command: "C:\\Tools\\rs\\rs.exe", args: ["lsp"] },
+  );
+});
 
 function tempDir(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prereviewcal-server-options-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ripside-server-options-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
 
 function prepare(cwd, logPath, allowCreateDirectories = true) {
-  return prepareServerOptions({ serverCommand: "prereviewcal", logPath, cwd, allowCreateDirectories });
+  return prepareServerOptions({ serverCommand: "rs", logPath, cwd, allowCreateDirectories });
 }
 
 function assertFallback(result) {
-  assert.deepEqual(result.serverOptions, { command: "prereviewcal", args: ["lsp"] });
-  assert.match(result.warning, /PreReviewCAL:.*without --log/);
+  assert.deepEqual(result.serverOptions, { command: "rs", args: ["lsp"] });
+  assert.match(result.warning, /ripSide:.*without --log/);
 }
 
 test("uses default stdio without transport or --stdio and keeps the configured command", () => {
-  const command = "C:\\Tools\\prereviewcal.exe";
+  const command = "C:\\Tools\\rs.exe";
   const result = prepareServerOptions({ serverCommand: command, logPath: "", cwd: process.cwd() });
   assert.deepEqual(result, { serverOptions: { command, args: ["lsp"] } });
 });
@@ -29,7 +49,7 @@ test("uses default stdio without transport or --stdio and keeps the configured c
 test("keeps the PATH command and ignores empty and whitespace-only log paths", () => {
   for (const value of ["", "   ", "\t\r\n "]) {
     assert.deepEqual(prepare(process.cwd(), value), {
-      serverOptions: { command: "prereviewcal", args: ["lsp"] },
+      serverOptions: { command: "rs", args: ["lsp"] },
     });
   }
 });
@@ -42,7 +62,7 @@ test("existing log contents survive whitespace trimming and both settings scopes
   for (const allowCreate of [true, false]) {
     const result = prepare(root, "  " + logPath + "  ", allowCreate);
     assert.deepEqual(result, {
-      serverOptions: { command: "prereviewcal", args: ["lsp", "--log", logPath] },
+      serverOptions: { command: "rs", args: ["lsp", "--log", logPath] },
     });
     assert.equal(fs.readFileSync(logPath, "utf8"), original);
   }
@@ -54,7 +74,7 @@ for (const kind of ["absolute", "relative"]) {
     const logPath = path.join(kind === "absolute" ? cwd : "", "new folder", "logs", "lsp.log");
     const target = path.resolve(cwd, logPath);
     assert.deepEqual(prepare(cwd, logPath), {
-      serverOptions: { command: "prereviewcal", args: ["lsp", "--log", logPath] },
+      serverOptions: { command: "rs", args: ["lsp", "--log", logPath] },
     });
     assert.ok(fs.statSync(path.dirname(target)).isDirectory());
     assert.equal(fs.existsSync(target), false);

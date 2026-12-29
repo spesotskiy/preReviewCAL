@@ -10,52 +10,52 @@ function unexpected() {
 }
 
 test("explicit serverPath and custom commands bypass Windows PATH lookup", async () => {
-  for (const command of ["D:\\My Tools\\prereviewcal.exe", "custom-server"]) {
+  for (const command of ["D:\\My Tools\\rs.exe", "custom-server"]) {
     assert.equal(await resolveWindowsServerCommand(command, "", unexpected, unexpected), command);
   }
 });
 
 test("the first match on the host PATH wins without starting PowerShell", async () => {
   const command = await resolveWindowsServerCommand(
-    "prereviewcal", ';"D:\\My Tools";C:\\Other', unexpected, async () => true,
+    "rs", ';"D:\\My Tools";C:\\Other', unexpected, async () => true,
   );
-  assert.equal(command, "D:\\My Tools\\prereviewcal.exe");
+  assert.equal(command, "D:\\My Tools\\rs.exe");
 });
 
 test("a stale extension host finds the server on the updated Windows PATH", async () => {
   const checked = [];
   const command = await resolveWindowsServerCommand(
-    "prereviewcal.exe", "C:\\Windows", async () => 'c:\\WINDOWS;D:\\Программы\\NAV Tools;E:\\Other',
+    "rs.exe", "C:\\Windows", async () => 'c:\\WINDOWS;D:\\Программы\\NAV Tools;E:\\Other',
     async file => {
       checked.push(file);
-      return file === "D:\\Программы\\NAV Tools\\prereviewcal.exe";
+      return file === "D:\\Программы\\NAV Tools\\rs.exe";
     },
   );
-  assert.equal(command, "D:\\Программы\\NAV Tools\\prereviewcal.exe");
-  assert.deepEqual(checked, ["C:\\Windows\\prereviewcal.exe", command]);
+  assert.equal(command, "D:\\Программы\\NAV Tools\\rs.exe");
+  assert.deepEqual(checked, ["C:\\Windows\\rs.exe", command]);
 });
 
 test("never search the workspace or use relative PATH entries", async () => {
   await assert.rejects(
-    resolveWindowsServerCommand("prereviewcal", ";.;bin;C:tools;\\tools", async () => "..\\tools", unexpected),
-    /Cannot find prereviewcal\.exe.*prereviewcal\.serverPath/,
+    resolveWindowsServerCommand("rs", ";.;bin;C:tools;\\tools", async () => "..\\tools", unexpected),
+    /Cannot find rs\.exe.*ripside\.serverPath/,
   );
 });
 
 test("unavailable PowerShell still gives actionable serverPath guidance", async () => {
   await assert.rejects(
-    resolveWindowsServerCommand("prereviewcal", "", async () => { throw new Error("blocked"); }),
-    /prereviewcal\.serverPath.*User Settings/,
+    resolveWindowsServerCommand("rs", "", async () => { throw new Error("blocked"); }),
+    /ripside\.serverPath.*User Settings/,
   );
 });
 
-test("Windows lookup skips a directory named prereviewcal.exe", { skip: process.platform !== "win32" }, async t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prereviewcal-path-"));
+test("Windows lookup skips a directory named rs.exe", { skip: process.platform !== "win32" }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ripside-path-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(dir, "prereviewcal.exe"));
+  fs.mkdirSync(path.join(dir, "rs.exe"));
   const bin = path.join(dir, "new tools");
   fs.mkdirSync(bin);
-  const exe = path.join(bin, "prereviewcal.exe");
+  const exe = path.join(bin, "rs.exe");
   fs.writeFileSync(exe, "");
-  assert.equal(await resolveWindowsServerCommand("prereviewcal", dir, async () => bin), exe);
+  assert.equal(await resolveWindowsServerCommand("rs", dir, async () => bin), exe);
 });

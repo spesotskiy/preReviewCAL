@@ -528,9 +528,9 @@ test("quick pick menu hides Diff with NAV DB on match/not_in_db and keeps it oth
 });
 
 test("navDbContentProvider builds virtual URIs, emits onDidChange, returns content and clears", () => {
-  assert.equal(navDbScheme, "prereviewcal-navdb");
-  assert.equal(navExportObjectRequestMethod, "prereviewcal/navExportObject");
-  assert.equal(navExportToFileCommand, "prereviewcal.nav.exportToFile");
+  assert.equal(navDbScheme, "ripside-navdb");
+  assert.equal(navExportObjectRequestMethod, "ripside/navExportObject");
+  assert.equal(navExportToFileCommand, "ripside.nav.exportToFile");
 
   const makeUri = (parts) => ({
     ...parts,
@@ -538,7 +538,7 @@ test("navDbContentProvider builds virtual URIs, emits onDidChange, returns conte
   });
   const sourceUri = "file:///C:/work/Codeunit 12.txt";
   const virtualUri = buildNavDbUri(makeUri, "Codeunit", 12, sourceUri);
-  assert.equal(virtualUri.scheme, "prereviewcal-navdb");
+  assert.equal(virtualUri.scheme, "ripside-navdb");
   assert.equal(virtualUri.path, "/Codeunit 12 (NAV DB).txt");
   assert.equal(virtualUri.query, `src=${encodeURIComponent(sourceUri)}`);
 
@@ -599,7 +599,7 @@ test("runDiffWithNav updates content provider and opens vscode.diff, and reports
   assert.equal(commands.length, 1);
   assert.equal(commands[0].command, "vscode.diff");
   const [leftUri, targetRightUri, title] = commands[0].args;
-  assert.equal(leftUri.scheme, "prereviewcal-navdb");
+  assert.equal(leftUri.scheme, "ripside-navdb");
   assert.equal(provider.provideTextDocumentContent(leftUri), "DB TEXT");
   assert.equal(targetRightUri, rightUri);
   assert.equal(title, "Codeunit 12 (NAV DB) ↔ c12.txt");
@@ -622,7 +622,7 @@ test("runDiffWithNav updates content provider and opens vscode.diff, and reports
   assert.equal(failed, false);
   assert.deepEqual(failCommands, []);
   assert.equal(failErrors.length, 1);
-  assert.match(failErrors[0], /PreReviewCAL: Diff with NAV DB failed: DB unreachable/);
+  assert.match(failErrors[0], /ripSide: Diff with NAV DB failed: DB unreachable/);
 });
 
 test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with revert, and errors", async () => {
@@ -687,7 +687,7 @@ test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with rev
     assert.equal(ok, true);
     assert.deepEqual(exported, [uri]);
     assert.deepEqual(commands, []);
-    assert.deepEqual(info, ["PreReviewCAL: Exported Table 18 from NAV DB."]);
+    assert.deepEqual(info, ["ripSide: Exported Table 18 from NAV DB."]);
     assert.deepEqual(errors, []);
   }
 
@@ -720,7 +720,7 @@ test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with rev
     assert.match(warnings[0].message, /unsaved changes/i);
     assert.deepEqual(exported, [uri]);
     assert.deepEqual(commands, ["workbench.action.files.revert"]);
-    assert.deepEqual(info, ["PreReviewCAL: Exported Codeunit 12 from NAV DB."]);
+    assert.deepEqual(info, ["ripSide: Exported Codeunit 12 from NAV DB."]);
   }
 
   // 4. Error on exportToFile shows error message and does NOT revert.
@@ -744,7 +744,7 @@ test("runExportFromNav handles cancel, clean overwrite, dirty overwrite with rev
     assert.equal(ok, false);
     assert.deepEqual(commands, []);
     assert.equal(errors.length, 1);
-    assert.match(errors[0], /PreReviewCAL: Export from NAV failed: write denied/);
+    assert.match(errors[0], /ripSide: Export from NAV failed: write denied/);
   }
 });
 
@@ -754,11 +754,11 @@ test("NAV Sync menu entries append to the existing NAV menu and dispatch their c
   const dispatched = [];
   const ctx = setup({
     activeEditor: editor,
-    quickPickResult: (items) => items.find((entry) => entry.action === "prereviewcal.navSync.importBranch"),
+    quickPickResult: (items) => items.find((entry) => entry.action === "ripside.navSync.importBranch"),
     navSync: {
       entries: [
-        { label: "$(cloud-download) NAV: Import Branch Changes…", command: "prereviewcal.navSync.importBranch" },
-        { label: "$(refresh) NAV Sync: Refresh", command: "prereviewcal.navSync.refresh" },
+        { label: "$(cloud-download) NAV: Import Branch Changes…", command: "ripside.navSync.importBranch" },
+        { label: "$(refresh) NAV Sync: Refresh", command: "ripside.navSync.refresh" },
       ],
       run: (command) => dispatched.push(command),
     },
@@ -776,7 +776,7 @@ test("NAV Sync menu entries append to the existing NAV menu and dispatch their c
       "$(refresh) NAV Sync: Refresh",
     ],
   );
-  assert.deepEqual(dispatched, ["prereviewcal.navSync.importBranch"]);
+  assert.deepEqual(dispatched, ["ripside.navSync.importBranch"]);
   assert.deepEqual(ctx.calls.compile, []);
   assert.deepEqual(ctx.calls.diff, []);
   assert.deepEqual(ctx.calls.export, []);

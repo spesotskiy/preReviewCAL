@@ -1,5 +1,5 @@
 // Builds LSP initializationOptions from explicitly set VS Code settings.
-// The package.json default must not mask .prereviewcal.json values, so only
+// The package.json default must not mask .ripside.json values, so only
 // settings the user actually set are forwarded to the language server.
 
 export function inspectExplicitSetting<T>(

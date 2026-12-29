@@ -48,7 +48,7 @@ export function createDocumentHandler(
       await vscode.languages.setTextDocumentLanguage(doc, "cal");
     } catch (error) {
       if (!doc.isClosed) {
-        console.warn("PreReviewCAL: cannot select C/AL", error);
+        console.warn("ripSide: cannot select C/AL", error);
       }
     }
   };

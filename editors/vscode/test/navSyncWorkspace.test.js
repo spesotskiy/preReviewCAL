@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { createNavSyncWorkspaceSelector, NAV_SYNC_WORKSPACE_URI_KEY } = require("../out/navSyncWorkspace.js");
 
-const KEY = "prereviewcal.navSync.workspaceUri";
+const KEY = "ripside.navSync.workspaceUri";
 const CURRENT_DETAIL = "Текущая папка NAV Sync";
 const DEV = { uri: "file:///C:/DEV/nav", name: "nav", path: "C:\\DEV\\nav" };
 const TEST = { uri: "file:///C:/TEST/nav", name: "nav", path: "C:\\TEST\\nav" };

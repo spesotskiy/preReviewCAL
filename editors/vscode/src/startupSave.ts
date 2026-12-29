@@ -15,7 +15,7 @@ export function createStartupSaveHandler(vscode: typeof import("vscode"), ready:
     const editor = vscode.workspace.getConfiguration("editor", doc);
     const formatter = editor.get<string | null>("defaultFormatter");
     if (!editor.get<boolean>("formatOnSave") || editor.get("formatOnSaveMode", "file") !== "file" ||
-        (formatter && formatter !== "spesotskiy.prereviewcal")) {
+        (formatter && formatter !== "spesotskiy.ripside")) {
       return;
     }
     const version = doc.version;

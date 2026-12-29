@@ -10,7 +10,7 @@ const { configName, loadNaming } = require("../out/projectNaming.js");
 const codeunit = "OBJECT Codeunit 1 ApplicationManagement";
 
 function setup(t, associations = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "prereviewcal-docs-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ripside-docs-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const objects = path.join(root, "objects");
   fs.mkdirSync(objects);

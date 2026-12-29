@@ -1,5 +1,5 @@
 // Workspace state key that stores the URI of the folder selected for NAV Sync.
-export const NAV_SYNC_WORKSPACE_URI_KEY = "prereviewcal.navSync.workspaceUri";
+export const NAV_SYNC_WORKSPACE_URI_KEY = "ripside.navSync.workspaceUri";
 
 // The caller passes only local (file:) workspace folders.
 export interface NavSyncFolder {

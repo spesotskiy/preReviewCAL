@@ -6,13 +6,13 @@ import {
   type NavSyncBaseOverride, type NavSyncBaseRefs, type NavSyncBaseSelection, type NavSyncBaseStore,
 } from "./navSyncBase";
 export const navSyncMethods = {
-  status: "prereviewcal/navSyncStatus",
-  baseRefs: "prereviewcal/navSyncBaseRefs",
-  summary: "prereviewcal/navSyncSummary",
-  list: "prereviewcal/navSyncList",
-  run: "prereviewcal/navSyncRun",
-  diff: "prereviewcal/navSyncDiff",
-  check: "prereviewcal/navSyncCheck",
+  status: "ripside/navSyncStatus",
+  baseRefs: "ripside/navSyncBaseRefs",
+  summary: "ripside/navSyncSummary",
+  list: "ripside/navSyncList",
+  run: "ripside/navSyncRun",
+  diff: "ripside/navSyncDiff",
+  check: "ripside/navSyncCheck",
 } as const;
 export interface NavSyncObjectKey { type: string; id: number; }
 export interface NavSyncStatus {
@@ -228,7 +228,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   const requireWorkspace = () => {
     const { workspaceUri, generation } = snapshotWorkspace();
     if (!workspaceUri) {
-      void ui.showInformationMessage("PreReviewCAL: Open a workspace folder to use NAV Sync.");
+      void ui.showInformationMessage("ripSide: Open a workspace folder to use NAV Sync.");
       return undefined;
     }
     return { workspaceUri, generation };
@@ -244,11 +244,11 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         return deps.sendRequest<NavSyncRunResult>(navSyncMethods.run, params);
       });
     } catch (error) {
-      await ui.showErrorMessage(`PreReviewCAL: NAV Sync failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: NAV Sync failed: ${formatNavSyncError(error)}`);
       return;
     }
     if (result === null) return;
-    const message = `PreReviewCAL: ${formatNavSyncRunSummary(mode, result)}`;
+    const message = `ripSide: ${formatNavSyncRunSummary(mode, result)}`;
     if (result.status === "succeeded" && (result.failed ?? 0) === 0 || result.status === "cancelled") {
       await ui.showInformationMessage(message);
     } else {
@@ -270,17 +270,17 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       });
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return;
-      await ui.showErrorMessage(`PreReviewCAL: NAV Sync list failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: NAV Sync list failed: ${formatNavSyncError(error)}`);
       return;
     }
     if (!isWorkspaceCurrent(snapshot)) return;
     const items = listed.items ?? [];
-    if (items.length === 0) { await ui.showInformationMessage(`PreReviewCAL: ${options.emptyMessage}`); return; }
+    if (items.length === 0) { await ui.showInformationMessage(`ripSide: ${options.emptyMessage}`); return; }
     const selectable = items.filter(isNavSyncItemSelectable);
     const excluded = items.length - selectable.length;
     if (selectable.length === 0) {
       const suffix = excluded ? ` (${excluded} excluded)` : "";
-      await ui.showInformationMessage(`PreReviewCAL: No selectable objects${suffix}.`);
+      await ui.showInformationMessage(`ripSide: No selectable objects${suffix}.`);
       return;
     }
     const byKey = new Map(selectable.map(item => [keyId(item.key), item]));
@@ -299,7 +299,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     const keys = normalizeNavSyncKeys(
       picked.map(item => item.key ?? item.item?.key).filter((key): key is NavSyncObjectKey => Boolean(key)),
     ).filter(key => byKey.has(keyId(key)));
-    if (keys.length === 0) { await ui.showInformationMessage("PreReviewCAL: No objects selected."); return; }
+    if (keys.length === 0) { await ui.showInformationMessage("ripSide: No objects selected."); return; }
     if (options.warningUnpicked) {
       const dbModified = keys.filter(key => byKey.get(keyId(key))?.warning === "DB_MODIFIED").length;
       if (dbModified > 0) {
@@ -326,7 +326,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     });
     if (raw === undefined || !isWorkspaceCurrent(snapshot)) return;
     const parsed = parseNavSyncObjectKeys(raw);
-    if (parsed.error) { await ui.showErrorMessage(`PreReviewCAL: ${parsed.error}`); return; }
+    if (parsed.error) { await ui.showErrorMessage(`ripSide: ${parsed.error}`); return; }
     const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
     await executeRun(
       "exportById",
@@ -347,7 +347,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       });
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return;
-      await ui.showErrorMessage(`PreReviewCAL: NAV Sync base branches failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: NAV Sync base branches failed: ${formatNavSyncError(error)}`);
       return;
     }
     if (!isWorkspaceCurrent(snapshot)) return;
@@ -359,7 +359,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       await deps.baseStore.set(workspaceUri, picked.baseSelection);
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return;
-      await ui.showErrorMessage(`PreReviewCAL: Failed to save NAV Sync base branch: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: Failed to save NAV Sync base branch: ${formatNavSyncError(error)}`);
       return;
     }
     if (!isWorkspaceCurrent(snapshot)) return;
@@ -374,7 +374,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       : undefined;
     const workspaceUri = targetWorkspace ?? snapshot.workspaceUri;
     if (!key || !workspaceUri) {
-      await ui.showInformationMessage("PreReviewCAL: Select a NAV Sync object to show its diff.");
+      await ui.showInformationMessage("ripSide: Select a NAV Sync object to show its diff.");
       return false;
     }
     const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
@@ -383,7 +383,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       diff = await deps.sendRequest<NavSyncDiff>(navSyncMethods.diff, { workspaceUri, ...base, key });
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return false;
-      await ui.showErrorMessage(`PreReviewCAL: NAV Sync diff failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: NAV Sync diff failed: ${formatNavSyncError(error)}`);
       return false;
     }
     if (!isWorkspaceCurrent(snapshot)) return false;
@@ -418,28 +418,28 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       } else if (hasFile) {
         await ui.executeCommand("vscode.open", fileUri ?? virtual("File", diff.file));
       } else {
-        await ui.showInformationMessage(`PreReviewCAL: No diff content for ${label}.`);
+        await ui.showInformationMessage(`ripSide: No diff content for ${label}.`);
         return false;
       }
       return true;
     } catch (error) {
-      await ui.showErrorMessage(`PreReviewCAL: Diff failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: Diff failed: ${formatNavSyncError(error)}`);
       return false;
     }
   };
   const copyFilter = async (keys?: readonly NavSyncObjectKey[]): Promise<void> => {
     const normalized = normalizeNavSyncKeys(keys ?? []);
     if (normalized.length === 0) {
-      await ui.showInformationMessage("PreReviewCAL: Select a NAV Sync group or object to copy its ID filter.");
+      await ui.showInformationMessage("ripSide: Select a NAV Sync group or object to copy its ID filter.");
       return;
     }
     try {
       await ui.writeClipboard(formatNavSyncFilter(normalized));
     } catch (error) {
-      await ui.showErrorMessage(`PreReviewCAL: Copy ID filter failed: ${formatNavSyncError(error)}`);
+      await ui.showErrorMessage(`ripSide: Copy ID filter failed: ${formatNavSyncError(error)}`);
       return;
     }
-    await ui.showInformationMessage(`PreReviewCAL: Copied NAV ID filter for ${normalized.length} object(s).`);
+    await ui.showInformationMessage(`ripSide: Copied NAV ID filter for ${normalized.length} object(s).`);
   };
   const runningChecks = new Set<string>();
   const checkChanges = async (): Promise<void> => {
@@ -455,7 +455,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       });
       if (!isWorkspaceCurrent(snapshot)) return;
       if (typeof result?.message !== "string") {
-        void ui.showErrorMessage("PreReviewCAL: Некорректный ответ сервера при проверке изменений.");
+        void ui.showErrorMessage("ripSide: Некорректный ответ сервера при проверке изменений.");
         return;
       }
       if (result.diagnostics > 0) await ui.executeCommand("workbench.actions.view.problems");
@@ -467,7 +467,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       }
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return;
-      void ui.showErrorMessage(`PreReviewCAL: ${formatNavSyncError(error)}`);
+      void ui.showErrorMessage(`ripSide: ${formatNavSyncError(error)}`);
     } finally {
       runningChecks.delete(workspaceUri);
     }

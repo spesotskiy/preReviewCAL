@@ -1,19 +1,19 @@
-# PreReviewCAL — C/AL (NAV 2017) для VS Code
+# ripSide — C/AL (NAV 2017) для VS Code
 
 **C/AL pre-compiler, linter, formatter & LSP for Dynamics NAV 2017.**
 
-Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `prereviewcal lsp`. Вся логика пред-компилятора, диагностики, форматирования и навигации живёт в языковом сервере `prereviewcal`; расширение подключает его к редактору.
+Тонкое расширение: минимальная TextMate-грамматика для C/AL и клиент [`vscode-languageclient`](https://www.npmjs.com/package/vscode-languageclient), который запускает `rs lsp`. Вся логика пред-компилятора, диагностики, форматирования и навигации живёт в языковом сервере `rs`; расширение подключает его к редактору.
 
 ## Что работает (`v0.3.0`)
 
 - **Язык `cal`** определяется для экспортов NAV по правилам `fileNaming` проекта и заголовку объекта.
 - **Подсветка синтаксиса + Semantic Tokens**. TextMate выделяет заголовок `OBJECT`, секции, свойства, триггеры, комментарии, строки, идентификаторы, атрибуты, числа и якоря `@ID`. LSP уточняет подсветку параметров, переменных, `TextConst`, полей таблиц, значений `Option`, процедур, триггеров и встроенных функций для всего документа и выбранного диапазона.
-- **Быстрый пред-компилятор и диагностики Tier-1 / Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`) и целостность объявлений (`CAL083`) в Tier-1; кросс-файловый пред-компилятор (`CAL072` — контракты событий, `CAL080` — разрешение идентификаторов/полей/опций и 29 виртуальных таблиц, `CAL081` — сигнатуры вызовов и `VAR`, `CAL082` — проверка типов, `CAL084` — ссылки `KEYS`/`TableRelation`/`CalcFormula`) и остальные правила PreReviewCAL с инкрементальным кэшем (`< 30 мс` на 400 процедурах) на несохранённых буферах, а также публикация ошибок компиляции `finsql` (`source = "finsql"`).
+- **Быстрый пред-компилятор и диагностики Tier-1 / Tier-2**: мгновенные синтаксические ошибки (`SYNTAX`) и целостность объявлений (`CAL083`) в Tier-1; кросс-файловый пред-компилятор (`CAL072` — контракты событий, `CAL080` — разрешение идентификаторов/полей/опций и 29 виртуальных таблиц, `CAL081` — сигнатуры вызовов и `VAR`, `CAL082` — проверка типов, `CAL084` — ссылки `KEYS`/`TableRelation`/`CalcFormula`) и остальные правила ripSide с инкрементальным кэшем (`< 30 мс` на 400 процедурах) на несохранённых буферах, а также публикация ошибок компиляции `finsql` (`source = "finsql"`).
 - **Форматирование**: `textDocument/formatting` и `textDocument/rangeFormatting` (`editor.formatOnSave`), не удаляет закомментированный код `CAL035`. Дополнительно `textDocument/onTypeFormatting` (`editor.formatOnType` — включено по умолчанию для `[cal]`): регистр ключевых слов и встроенных функций `CAL033` и идентификаторов `CAL012` на лету, пробелы `CAL032`, `;;` → `;` и отступ строки `CAL030` по `;` и `Enter`, без переноса строк и без удаления кода.
-- **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.prereviewcal`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
+- **Быстрые исправления и действия C/SIDE**: `quickfix`, `source.fixAll.ripside`, назначение свободных `@ID` / `ElementID`, объявление локальной/глобальной переменной с выводом типа, вынос строки в глобальный `TextConst` (`refactor.extract`), `Compile in NAV` на строке заголовка `OBJECT`.
 - **Навигация, подсказки и рефакторинг**: `definition`, `references`, `hover`, безопасный `prepareRename`/`rename` (лимит 30 символов, коллизии, встроенные функции), `completion` (переменные, поля, методы встроенных типов, `Option::`, свойства `FIELDS`/`CONTROLS`, шаблоны объектов и триггеров), `inlayHint` (имена параметров и индексы `Option`), `documentSymbol` и `workspace/symbol`.
 - [Подсказки для `Record.GET`](../../README.md#подсказки-для-recordget) показывают первичный ключ при наведении, активный аргумент при вводе и имена полей рядом с аргументами.
-- **Управление сервером**: перезапуск командой **PreReviewCAL: Restart Language Server** и автоматически при изменении настроек `prereviewcal.*`.
+- **Управление сервером**: перезапуск командой **ripSide: Restart Language Server** и автоматически при изменении настроек `ripside.*`.
 
 ### Подсветка C/AL
 
@@ -48,7 +48,7 @@
 ## Требования
 
 - VS Code 1.85 или новее.
-- Бинарник `prereviewcal` (`prereviewcal.exe` в Windows): в `PATH` или по пути из `prereviewcal.serverPath`. Проверка в терминале: `prereviewcal lsp --help` должен вывести справку.
+- Бинарник `rs` (`rs.exe` в Windows): в `PATH` или по пути из `ripside.serverPath`. Проверка в терминале: `rs lsp --help` должен вывести справку.
 - Для сборки из исходников: Node.js 18+ и npm.
 
 ## Установка
@@ -56,7 +56,7 @@
 Из готового `.vsix`:
 
 ```powershell
-code --install-extension prereviewcal-vscode-0.3.0.vsix
+code --install-extension ripside-vscode-0.3.0.vsix
 ```
 
 Или в VS Code: вкладка Extensions → меню `...` → **Install from VSIX...**.
@@ -68,7 +68,7 @@ code --install-extension prereviewcal-vscode-0.3.0.vsix
 ```powershell
 npm ci
 npm test             # компиляция TypeScript и тесты расширения
-npm run package -- --out prereviewcal-vscode-0.3.0.vsix
+npm run package -- --out ripside-vscode-0.3.0.vsix
 ```
 
 - `npm run package` проверяет типы и собирает клиент вместе с `vscode-languageclient` в один файл через esbuild. Модуль `vscode` предоставляет редактор. В VSIX входят тексты лицензий зависимостей (`out/ThirdPartyNotices.txt`), грамматика и настройки языка. Папка `node_modules` для запуска расширения не нужна.
@@ -83,7 +83,7 @@ editors/vscode/
   tsconfig.json
   language-configuration.json   комментарии, скобки, автозакрытие
   syntaxes/cal.tmLanguage.json  TextMate-грамматика (source.cal)
-  src/extension.ts              запуск prereviewcal lsp через vscode-languageclient
+  src/extension.ts              запуск rs lsp через vscode-languageclient
   package-lock.json             версии зависимостей для воспроизводимой сборки
 ```
 
@@ -105,13 +105,13 @@ VS Code запоминает выбор для этой рабочей обла�
 
 ## Настройки
 
-В `.prereviewcal.json` храните правила команды. Личные настройки редактора задавайте в секции `lsp` файла `.prereviewcal.local.json` рядом с ним. Добавьте этот файл в `.gitignore` проекта. VS Code сообщает серверу о создании, изменении и удалении обоих файлов.
+В `.ripside.json` храните правила команды. Личные настройки редактора задавайте в секции `lsp` файла `.ripside.local.json` рядом с ним. Добавьте этот файл в `.gitignore` проекта. VS Code сообщает серверу о создании, изменении и удалении обоих файлов.
 
-Путь к серверу PreReviewCAL и путь к журналу удобнее задавать в пользовательских настройках VS Code. Параметры подключения к NAV и путь к `finsql.exe` перенесите в [личный файл](../../README.md#настройки-проекта-и-разработчика).
+Путь к серверу ripSide и путь к журналу удобнее задавать в пользовательских настройках VS Code. Параметры подключения к NAV и путь к `finsql.exe` перенесите в [личный файл](../../README.md#настройки-проекта-и-разработчика).
 
-При первом открытии репозитория без `.prereviewcal.local.json` анализ и форматирование работают по настройкам проекта. Статус NAV скрыт, в панели NAV Sync отображается `NAV database is not configured`.
+При первом открытии репозитория без `.ripside.local.json` анализ и форматирование работают по настройкам проекта. Статус NAV скрыт, в панели NAV Sync отображается `NAV database is not configured`.
 
-Для подключения откройте **Управление версиями → NAV Sync** и нажмите **Create .prereviewcal.local.json** (значок нового файла в заголовке). Расширение создаст файл рядом с `.prereviewcal.json` из встроенного [шаблона](../../.prereviewcal.local.example.json) и откроет его в редакторе. Укажите сервер, базу и путь к `finsql.exe`, затем сохраните файл. Панель обновится автоматически.
+Для подключения откройте **Управление версиями → NAV Sync** и нажмите **Create .ripside.local.json** (значок нового файла в заголовке). Расширение создаст файл рядом с `.ripside.json` из встроенного [шаблона](../../.ripside.local.example.json) и откроет его в редакторе. Если в проекте уже есть `.prereviewcal.local.json`, он считается личным файлом: новый файл не создаётся, кнопка скрыта. Укажите сервер, базу и путь к `finsql.exe`, затем сохраните файл. Панель обновится автоматически.
 
 Кнопка видна только при отсутствии личного файла. Даже пустой или повреждённый файл расширение не перезаписывает. После удаления файла кнопка появится снова.
 
@@ -133,58 +133,58 @@ VS Code запоминает выбор для этой рабочей обла�
 
 | Настройка | По умолчанию | Описание |
 | --- | --- | --- |
-| `prereviewcal.serverPath` | `""` | Путь к `prereviewcal` или `prereviewcal.exe`. Пусто: `prereviewcal` из `PATH`. Область `machine`: задаётся в пользовательских настройках, рабочая папка переопределить её не может. |
-| `prereviewcal.logPath` | `""` | Путь к журналу сервера. Для пути из пользовательских настроек расширение создаёт недостающие каталоги. Для пути из настроек проекта каталог должен существовать. При ошибке проверки пути расширение предупреждает и запускает сервер без `--log`. Пустое значение отключает запись в файл. |
-| `prereviewcal.showFormatDiagnostics` | `false` | Видимость диагностик форматирования, если в личном файле отсутствует `lsp.showFormatDiagnostics`. |
-| `prereviewcal.formatGroupThreshold` | `5` | Порог группировки в окне **Проблемы**, если в личном файле отсутствует `lsp.formatGroupThreshold`. В группе доступны список мест и два Quick Fix для изменённых процедур и для всего файла. |
+| `ripside.serverPath` | `""` | Путь к `rs` или `rs.exe`. Пусто: `rs` из `PATH`. Область `machine`: задаётся в пользовательских настройках, рабочая папка переопределить её не может. |
+| `ripside.logPath` | `""` | Путь к журналу сервера. Для пути из пользовательских настроек расширение создаёт недостающие каталоги. Для пути из настроек проекта каталог должен существовать. При ошибке проверки пути расширение предупреждает и запускает сервер без `--log`. Пустое значение отключает запись в файл. |
+| `ripside.showFormatDiagnostics` | `false` | Видимость диагностик форматирования, если в личном файле отсутствует `lsp.showFormatDiagnostics`. |
+| `ripside.formatGroupThreshold` | `5` | Порог группировки в окне **Проблемы**, если в личном файле отсутствует `lsp.formatGroupThreshold`. В группе доступны список мест и два Quick Fix для изменённых процедур и для всего файла. |
 
 Пример `settings.json` (Ctrl+Shift+P → **Preferences: Open User Settings (JSON)**):
 
 ```json
 {
-  "prereviewcal.serverPath": "C:\\Tools\\prereviewcal\\prereviewcal.exe",
-  "prereviewcal.logPath": "C:\\Temp\\prereviewcal-lsp.log",
-  "prereviewcal.showFormatDiagnostics": true,
+  "ripside.serverPath": "C:\\Tools\\rs\\rs.exe",
+  "ripside.logPath": "C:\\Temp\\ripside-lsp.log",
+  "ripside.showFormatDiagnostics": true,
   "[cal]": {
-    "editor.defaultFormatter": "spesotskiy.prereviewcal",
+    "editor.defaultFormatter": "spesotskiy.ripside",
     "editor.formatOnSave": true,
     "editor.codeActionsOnSave": {
-      "source.fixAll.prereviewcal": "explicit"
+      "source.fixAll.ripside": "explicit"
     }
   }
 }
 ```
 
-- `editor.formatOnSave` и `source.fixAll.prereviewcal` работают с сервером `prereviewcal` `v0.2.0+`.
-- On-type форматирование (`textDocument/onTypeFormatting`) включено по умолчанию для `[cal]` (`editor.formatOnType: true`). При необходимости отключить его можно в VS Code через `"[cal]": { "editor.formatOnType": false }` или в `.prereviewcal.local.json` через `"lsp": { "formatOnType": false }`.
-- За перенос операторов после `THEN` и `ELSE` отвечает форматирование (CAL031). Настройка `prereviewcal.showFormatDiagnostics` управляет только видимостью сообщений. При первом ручном сохранении после запуска расширение дополнительно запрашивает форматирование, если включён `editor.formatOnSave` в режиме `file` и не выбран другой форматтер.
+- `editor.formatOnSave` и `source.fixAll.ripside` работают с сервером `rs` `v0.2.0+`.
+- On-type форматирование (`textDocument/onTypeFormatting`) включено по умолчанию для `[cal]` (`editor.formatOnType: true`). При необходимости отключить его можно в VS Code через `"[cal]": { "editor.formatOnType": false }` или в `.ripside.local.json` через `"lsp": { "formatOnType": false }`.
+- За перенос операторов после `THEN` и `ELSE` отвечает форматирование (CAL031). Настройка `ripside.showFormatDiagnostics` управляет только видимостью сообщений. При первом ручном сохранении после запуска расширение дополнительно запрашивает форматирование, если включён `editor.formatOnSave` в режиме `file` и не выбран другой форматтер.
 - По умолчанию [Fix All и форматирование документа](../../README.md#область-исправлений-при-сохранении) затрагивают только процедуры и триггеры, изменённые с открытия или последнего сохранения.
 - Для включения `inlayHint` и `semanticTokens` в VS Code обычно достаточно настроек по умолчанию (`editor.semanticHighlighting.enabled: true`, `editor.inlayHints.enabled: "on"`).
 - Настройки задаются в блоке `[cal]`, чтобы не затрагивать другие языки.
-- Чтобы перезапустить сервер вручную: Ctrl+Shift+P → **PreReviewCAL: Restart Language Server**. Изменение любой настройки `prereviewcal.*` перезапускает сервер автоматически.
+- Чтобы перезапустить сервер вручную: Ctrl+Shift+P → **ripSide: Restart Language Server**. Изменение любой настройки `ripside.*` перезапускает сервер автоматически.
 
-### Ошибка `spawn prereviewcal ENOENT` в Windows
+### Ошибка `spawn rs ENOENT` в Windows
 
-VSIX содержит клиент. Для запуска сервера нужен отдельный файл `prereviewcal.exe`.
+VSIX содержит клиент. Для запуска сервера нужен отдельный файл `rs.exe`.
 Если путь к нему добавили после запуска VS Code, терминал и расширение могут видеть разный `PATH`.
-При пустом `prereviewcal.serverPath` расширение сначала проверяет `PATH` процесса VS Code.
+При пустом `ripside.serverPath` расширение сначала проверяет `PATH` процесса VS Code.
 Если файл не найден, оно через Windows PowerShell читает сохранённые системный и пользовательский `PATH`.
-Повторить поиск можно командой **PreReviewCAL: Restart Language Server**.
+Повторить поиск можно командой **ripSide: Restart Language Server**.
 
 Если поиск не помог или PowerShell заблокирован, выполните в PowerShell
-`(Get-Command prereviewcal.exe -CommandType Application).Source`.
-Укажите полученный полный путь в пользовательской настройке `prereviewcal.serverPath`.
+`(Get-Command rs.exe -CommandType Application).Source`.
+Укажите полученный полный путь в пользовательской настройке `ripside.serverPath`.
 В окне Remote SSH, WSL или контейнера сервер должен быть доступен там, где запущено расширение.
 
 ### Распознавание экспортов NAV
 
-При открытии локального файла в режиме Plain Text расширение ищет `.prereviewcal.json` сначала от корня рабочей папки вверх, затем от папки документа вверх. Если конфигурации нет или JSON повреждён, используются стандартные правила именования NAV.
+При открытии локального файла в режиме Plain Text расширение ищет `.ripside.json` сначала от корня рабочей папки вверх, затем от папки документа вверх. Если конфигурации нет или JSON повреждён, используются стандартные правила именования NAV. Проекты, созданные до переименования, могут содержать `.prereviewcal.json`: он читается, если рядом нет `.ripside.json`. Если `.ripside.json` и `.prereviewcal.json` лежат в одной папке, приоритет у `.ripside.json`.
 
 1. Расширение файла должно совпасть с последним расширением в `fileNaming.template` без учёта регистра. По умолчанию шаблон `{prefix}{id} - {name}.txt` задаёт `.txt`.
 2. При совпадении имени с шаблоном и префиксом из `typePrefixes` выбирается C/AL. Так можно создать пустой `c50000 - New Codeunit.txt` и сразу вызвать автодополнение.
 3. Для остальных имён с тем же расширением проверяется первая строка `OBJECT <Type> <id> <name>`. Например, `copy.txt` с заголовком `OBJECT Table 18 Customer` получит режим C/AL, а обычный `notes.txt` останется в Plain Text.
 
-Пример настройки в `.prereviewcal.json` для файлов вида `CU_1_ApplicationManagement.navobj`:
+Пример настройки в `.ripside.json` для файлов вида `CU_1_ApplicationManagement.navobj`:
 
 ```json
 {
@@ -195,22 +195,22 @@ VSIX содержит клиент. Для запуска сервера нуж�
 }
 ```
 
-Изменения применяются при следующем открытии файла. Выбранный вручную язык и явная ассоциация с `plaintext` сохраняются. Идентификатор языка PreReviewCAL для ручного выбора — `cal`.
+Изменения применяются при следующем открытии файла. Выбранный вручную язык и явная ассоциация с `plaintext` сохраняются. Идентификатор языка ripSide для ручного выбора — `cal`.
 
 Для индексации закрытых файлов с нестандартным расширением используйте сервер 0.2.2. В нём поиск схем, анализ Git и индекс LSP читают расширение из того же `fileNaming.template`.
 
 ## Задачи (`tasks.json`)
 
-Пример `.vscode/tasks.json` в корне проекта. Задача компилирует текущий объект через `finsql.exe` с подключением из `.prereviewcal.local.json`.
+Пример `.vscode/tasks.json` в корне проекта. Задача компилирует текущий объект через `finsql.exe` с подключением из `.ripside.local.json`.
 
 ```json
 {
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "PreReviewCAL: compile current object",
+      "label": "ripSide: compile current object",
       "type": "process",
-      "command": "prereviewcal",
+      "command": "rs",
       "args": ["finsql", "compile", "${file}"],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -225,8 +225,8 @@ VSIX содержит клиент. Для запуска сервера нуж�
 }
 ```
 
-- Запуск: Ctrl+Shift+P → **Tasks: Run Task** → нужная задача. Если `prereviewcal` нет в `PATH`, укажите полный путь в `command`.
-- Поле `problemMatcher` оставлено пустым намеренно: результаты пишутся в `.prereviewcal/compile/<Type><ID>.json`, за которыми следит LSP-сервер и публикует их во вкладке **Problems** с источником `finsql`. Подробнее — в [docs/EDITOR_TASKS.md](../../docs/EDITOR_TASKS.md).
+- Запуск: Ctrl+Shift+P → **Tasks: Run Task** → нужная задача. Если `rs` нет в `PATH`, укажите полный путь в `command`.
+- Поле `problemMatcher` оставлено пустым намеренно: результаты пишутся в `.ripside/compile/<Type><ID>.json`, за которыми следит LSP-сервер и публикует их во вкладке **Problems** с источником `finsql`. Подробнее — в [docs/EDITOR_TASKS.md](../../docs/EDITOR_TASKS.md).
 
 ## Ручная проверка
 
