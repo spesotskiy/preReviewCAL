@@ -7,6 +7,7 @@ import (
 
 	"prereviewcal/internal/config"
 	"prereviewcal/internal/objectfile"
+	"prereviewcal/internal/semantic"
 )
 
 type mdCall struct {
@@ -159,6 +160,40 @@ func mdAssertCalls(t *testing.T, got []mdCall, want ...mdCall) {
 		if got[i] != want[i] {
 			t.Errorf("call %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+// TestRecordArgumentOwnersFieldNo maps the bare field argument of FIELDNO to
+// the table of its Record receiver, and leaves a non-Record receiver unmapped.
+func TestRecordArgumentOwnersFieldNo(t *testing.T) {
+	ws := mdWorkspace(t)
+	const src = "OBJECT Codeunit 50030 FieldNo Probe\n" +
+		"{\n" +
+		"  CODE\n" +
+		"  {\n" +
+		"    PROCEDURE Check@1();\n" +
+		"    VAR\n" +
+		"      Cust@1000 : Record 50101;\n" +
+		"      Vend@1001 : Record 50102;\n" +
+		"      Helper@1002 : Codeunit 50010;\n" +
+		"    BEGIN\n" +
+		"      Cust.FIELDNO(Name);\n" +
+		"      Vend.FIELDNO(\"Name\");\n" +
+		"      Helper.FIELDNO(Name);\n" +
+		"    END;\n\n" +
+		"    BEGIN\n" +
+		"    END.\n" +
+		"  }\n" +
+		"}\n"
+	owners := RecordArgumentOwners(semantic.Bind(mdParse(t, src), ws))
+	cust := strings.Index(src, "Cust.FIELDNO(Name)") + len("Cust.FIELDNO(")
+	vend := strings.Index(src, `Vend.FIELDNO("Name")`) + len("Vend.FIELDNO(")
+	helper := strings.Index(src, "Helper.FIELDNO(Name)") + len("Helper.FIELDNO(")
+	if owners[cust] != 50101 || owners[vend] != 50102 {
+		t.Fatalf("FIELDNO owners = %v, want %d at %d and %d at %d", owners, 50101, cust, 50102, vend)
+	}
+	if _, ok := owners[helper]; ok {
+		t.Fatalf("non-Record FIELDNO argument mapped to %d", owners[helper])
 	}
 }
 

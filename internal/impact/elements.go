@@ -100,7 +100,7 @@ func surfaceOf(s *objectfile.ObjectSymbols) surface {
 				continue
 			}
 			name := normName(f.Name)
-			fields.add(name, fmt.Sprintf("%d|%q|%q", f.ID, typeKey(f.DataType), options[name]))
+			fields.add(name, fmt.Sprintf("%d|%q|%q|%q|%t", f.ID, typeKey(f.DataType), options[name], fieldClassKey(f.FieldClass), f.Enabled))
 		}
 	}
 
@@ -146,8 +146,22 @@ func procKey(ret string, params []objectfile.ParamSignature) string {
 
 // eventKey is the contract of an event publisher: kind, visibility, return
 // type and parameter names (CAL072 matches subscriber parameters by name).
+// LOCAL publishers are absent from PublicProcs, so ret is only a fallback.
 func eventKey(pub objectfile.EventPublisherInfo, ret string) string {
+	if pub.ReturnType != "" {
+		ret = pub.ReturnType
+	}
 	return fmt.Sprintf("%q|%t|%q(%s)", pub.Kind, pub.IsLocal, typeKey(ret), paramsKey(pub.Params, true))
+}
+
+// fieldClassKey normalizes FieldClass. The parser defaults to "Normal", so an
+// omitted FieldClass and an explicit Normal compare equal.
+func fieldClassKey(class string) string {
+	c := strings.ToLower(strings.TrimSpace(class))
+	if c == "" {
+		return "normal"
+	}
+	return c
 }
 
 func paramsKey(params []objectfile.ParamSignature, withNames bool) string {

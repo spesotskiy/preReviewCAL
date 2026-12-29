@@ -232,3 +232,74 @@ func TestNavCheckDependentFieldAndSubscriber(t *testing.T) {
 	}
 	shutdownNavTestClient(t, c)
 }
+
+// A FieldClass change alone changes the field's interface: a closed caller that
+// writes the field directly must be selected and report CAL062.
+func TestNavCheckFieldClassChangeSelectsFlowFilterAssigner(t *testing.T) {
+	balance := func(fieldClass string) string {
+		return fmt.Sprintf(`OBJECT Table 51100 Balance
+{
+  FIELDS
+  {
+    { 1   ;   ;Total               ;Decimal        %s}
+    { 2   ;   ;Remaining           ;Decimal        }
+  }
+  CODE
+  {
+    BEGIN
+    END.
+  }
+}
+`, fieldClass)
+	}
+	const reader = `OBJECT Codeunit 51001 Reader
+{
+  CODE
+  {
+    PROCEDURE Assign@1();
+    VAR
+      Bal@1000 : Record 51100;
+    BEGIN
+      Bal.Total := 1;
+    END;
+
+    BEGIN
+    END.
+  }
+}
+`
+	root := impactRepo(t, map[string]string{
+		"t51100 - Balance.txt":   balance(""),
+		"c51001 - Reader.txt":    reader,
+		"c51002 - Unrelated.txt": strings.NewReplacer("51001 Reader", "51002 Unrelated", "Bal.Total", "Bal.Remaining").Replace(reader),
+	})
+	if err := os.WriteFile(filepath.Join(root, "t51100 - Balance.txt"), []byte(balance(";FieldClass=FlowFilter ")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := startServer(t, func(s *Server) {
+		s.SetConfigLoader(onlyRulesConfigLoader(config.RuleFlowFilterAssign))
+	})
+	initNavTestClient(t, c, root, false)
+	raw, side, rerr := navSyncCall(t, c, 2, RequestNavSyncCheck, NavSyncStatusParams{BaseRef: "main"})
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	var result navCheckResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Changed != 1 || result.Elements != 1 || result.Dependents != 1 || result.Checked != 2 || result.Diagnostics != 1 || result.Errors != 0 {
+		t.Fatalf("unexpected result: %s", raw)
+	}
+	pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, "c51001 - Reader.txt")))
+	if len(pubs) != 1 || len(pubs[0].Diagnostics) != 1 {
+		t.Fatalf("reader publications: %+v", pubs)
+	}
+	if _, ok := findDiagnosticOnLine(pubs[0].Diagnostics, "CAL062", 8); !ok {
+		t.Fatalf("missing CAL062 on the assignment: %+v", pubs)
+	}
+	if pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, "c51002 - Unrelated.txt"))); len(pubs) != 0 {
+		t.Fatalf("unrelated caller published: %+v", pubs)
+	}
+	shutdownNavTestClient(t, c)
+}

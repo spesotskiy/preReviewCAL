@@ -92,12 +92,7 @@ func (s *Server) handleNavSyncCheck(ctx context.Context, params json.RawMessage)
 			if err := ctx.Err(); err != nil {
 				return nil, navSyncResponseError(err)
 			}
-			file, err := input.analyze(plan.Index, enc)
-			if err != nil {
-				s.log.Debug("navSync check failed", "path", input.snap.Path, "err", err)
-				return nil, &ResponseError{Code: CodeInternalError, Message: i18n.Format(lang, "navsync.check.failed", input.rel)}
-			}
-			files = append(files, file)
+			files = append(files, input.analyze(plan.Index, enc))
 		}
 	}
 	counts.Dependents = len(files) - counts.Changed
@@ -304,7 +299,9 @@ func (s *Server) forgetNavChecks(removed map[string]bool, changes []FileEvent) {
 
 // Run all enabled rules in one read-only pass. Never insert disk documents
 // into the editor's incremental caches or trigger save/compile handlers.
-func (input navCheckInput) analyze(ws *objectfile.WorkspaceIndex, enc PositionEncoding) (navCheckFile, error) {
+// An unparseable file keeps its syntax diagnostics and does not fail the batch,
+// as in analyzeSnapshot: a new empty object file is not an error of the check.
+func (input navCheckInput) analyze(ws *objectfile.WorkspaceIndex, enc PositionEncoding) navCheckFile {
 	snap, loaded := input.snap, input.loaded
 	f := navCheckFile{uri: snap.URI}
 	if input.open {
@@ -318,13 +315,10 @@ func (input navCheckInput) analyze(ws *objectfile.WorkspaceIndex, enc PositionEn
 		Mode: rules.ModeAnalyze, FilePath: MatchPathForFile(snap.Path, loaded.ConfigDir),
 	})
 	if err != nil {
-		if len(f.diags) > 0 {
-			return f, nil
-		}
-		return f, err
+		return f
 	}
 	diags := convertDiagnosticsForURI(f.uri, snap.Text, res.Diagnostics, &cfg, enc,
 		loaded.LSP.ShowFormatDiagnostics, loaded.LSP.EffectiveFormatGroupThreshold(), true)
 	f.diags = append(f.diags, diags...)
-	return f, nil
+	return f
 }
