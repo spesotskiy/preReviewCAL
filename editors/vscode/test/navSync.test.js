@@ -825,7 +825,7 @@ test("checkChanges sends one check request with the stored base selection and wo
   assert.equal(project.requests.length, 1);
   assert.equal(project.requests[0].method, navSyncMethods.check);
   assert.deepEqual(project.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.deepEqual(project.ui.calls.progress, ["Проверка изменений…"]);
+  assert.deepEqual(project.ui.calls.progress, ["Checking changes…"]);
 
   const auto = createHarness({ [navSyncMethods.check]: response });
   await auto.baseStore.set(WORKSPACE, { kind: "auto" });
@@ -872,6 +872,24 @@ test("checkChanges treats check errors as a warning, never as success", async ()
   assert.deepEqual(warned.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
 });
 
+test("checkChanges accepts the full server payload with changed, elements and dependents", async () => {
+  const message = "Changed 2 object(s), 5 element(s), 1 dependent(s); checked 3 object(s): 1 diagnostics.";
+  const harness = createHarness({
+    [navSyncMethods.check]: {
+      changed: 2, elements: 5, dependents: 1, checked: 3, diagnostics: 1, errors: 0, message,
+    },
+  });
+  await harness.controller.checkChanges();
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.requests[0].method, navSyncMethods.check);
+  assert.deepEqual(harness.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.deepEqual(harness.ui.calls.progress, ["Checking changes…"]);
+  assert.deepEqual(harness.ui.calls.infos.map(info => info.message), [message]);
+  assert.deepEqual(harness.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
+  assert.equal(harness.ui.calls.warnings.length, 0);
+  assert.equal(harness.ui.calls.errors.length, 0);
+});
+
 test("checkChanges reports an empty selection as a clean result without opening Problems", async () => {
   const empty = createHarness({
     [navSyncMethods.check]: { checked: 0, diagnostics: 0, errors: 0, message: "No changes to check." },
@@ -902,7 +920,7 @@ test("checkChanges reports request failures and invalid responses without a succ
   const invalid = createHarness({ [navSyncMethods.check]: { checked: 1, diagnostics: 0, errors: 0 } });
   await invalid.controller.checkChanges();
   assert.equal(invalid.ui.calls.errors.length, 1);
-  assert.match(invalid.ui.calls.errors[0], /Некорректный ответ сервера/);
+  assert.equal(invalid.ui.calls.errors[0], "PreReviewCAL: Invalid server response while checking changes.");
   assert.equal(invalid.ui.calls.infos.length, 0);
 });
 
@@ -1049,7 +1067,7 @@ test("folder change before withProgress callback aborts run and check requests",
     assert.deepEqual(harness.requests, check ? [] : [{
       method: navSyncMethods.list, params: { workspaceUri: WORKSPACE, mode: action },
     }]);
-    assert.deepEqual(harness.ui.calls.progress, [check ? "Проверка изменений…" : "Export Modified Objects..."]);
+    assert.deepEqual(harness.ui.calls.progress, [check ? "Checking changes…" : "Export Modified Objects..."]);
     assertNoCompletion(harness);
   }
 });
@@ -1175,7 +1193,7 @@ test("checkChanges suppresses stale Problems and messages after folder changes",
     });
     await stale.controller.checkChanges();
     assert.deepEqual(stale.requests, [{ method: navSyncMethods.check, params: { workspaceUri: WORKSPACE } }]);
-    assert.deepEqual(stale.ui.calls.progress, ["Проверка изменений…"]);
+    assert.deepEqual(stale.ui.calls.progress, ["Checking changes…"]);
     assertNoCompletion(stale);
   }
 });
@@ -1230,8 +1248,8 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "prereviewcal.navSync.compileExisting": "PreReviewCAL: NAV: Compile Uncompiled Objects…",
     "prereviewcal.navSync.createLocalConfig": "PreReviewCAL: NAV Sync: Create .prereviewcal.local.json",
     "prereviewcal.navSync.selectBase": "PreReviewCAL: NAV: Select Base Branch…",
-    "prereviewcal.navSync.selectWorkspace": "Выбрать рабочую папку",
-    "prereviewcal.navSync.checkChanges": "Проверить изменения",
+    "prereviewcal.navSync.selectWorkspace": "PreReviewCAL: NAV Sync: Select Workspace Folder…",
+    "prereviewcal.navSync.checkChanges": "PreReviewCAL: NAV Sync: Check Changes",
     "prereviewcal.navSync.refresh": "PreReviewCAL: NAV Sync: Refresh",
     "prereviewcal.navSync.diff": "PreReviewCAL: NAV Sync: Show Diff",
     "prereviewcal.navSync.copyFilter": "PreReviewCAL: NAV: Copy ID Filter",
@@ -1339,5 +1357,54 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "baseSelectionToParams",
   ]) {
     assert.ok(extensionSource.includes(symbol), `extension.ts missing ${symbol}`);
+  }
+
+  const selectWorkspace = navSyncCommands.find(c => c.command === "prereviewcal.navSync.selectWorkspace");
+  assert.equal(selectWorkspace.category, undefined);
+  assert.equal(selectWorkspace.icon, "$(folder-opened)");
+  const checkChangesCmd = navSyncCommands.find(c => c.command === "prereviewcal.navSync.checkChanges");
+  assert.equal(checkChangesCmd.category, undefined);
+  assert.equal(checkChangesCmd.icon, "$(checklist)");
+});
+
+test("extension wires parent local-config forwarding and aligned English NAV Sync strings", () => {
+  const read = name => fs.readFileSync(path.join(__dirname, "..", "src", name), "utf8");
+  const extensionSource = read("extension.ts");
+  const navSyncSource = read("navSync.ts");
+  const workspaceSource = read("navSyncWorkspace.ts");
+
+  for (const exact of [
+    'title: "NAV Sync · Select Workspace Folder"',
+    'placeHolder: "Select the workspace folder for NAV Sync check and synchronization"',
+    "`PreReviewCAL: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`",
+    '"NAV Sync workspace folder changed. Retry the command."',
+    '"PreReviewCAL: Open a local workspace folder to use NAV Sync."',
+    "forwardLocalConfigFileEvent",
+    "localConfigFileChangeTypes.created",
+    "localConfigFileChangeTypes.changed",
+    "localConfigFileChangeTypes.deleted",
+    "localWatcher = undefined;",
+    "client?.isRunning()",
+  ]) {
+    assert.ok(extensionSource.includes(exact), `extension.ts missing exact string: ${exact}`);
+  }
+  assert.ok(workspaceSource.includes('"workspace/didChangeWatchedFiles"'));
+  assert.ok(workspaceSource.includes('"Current NAV Sync folder"'));
+  assert.ok(navSyncSource.includes('"Checking changes…"'));
+  assert.ok(navSyncSource.includes('"PreReviewCAL: Invalid server response while checking changes."'));
+  assert.ok(navSyncSource.includes("changed?: number;"));
+  assert.ok(navSyncSource.includes("elements?: number;"));
+  assert.ok(navSyncSource.includes("dependents?: number;"));
+
+  for (const stale of [
+    "Проверка изменений…",
+    "Некорректный ответ сервера",
+    "Выбрать рабочую папку",
+    "Текущая папка NAV Sync",
+    "Откройте локальную папку",
+    "не удалось сохранить выбор папки",
+    "Рабочая папка NAV Sync изменилась",
+  ]) {
+    assert.equal(extensionSource.includes(stale) || navSyncSource.includes(stale) || workspaceSource.includes(stale), false, `stale Russian string remains: ${stale}`);
   }
 });

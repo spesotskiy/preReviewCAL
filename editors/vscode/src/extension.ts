@@ -40,7 +40,12 @@ import {
   type NavSyncTreeNode,
   type NavSyncViewProvider,
 } from "./navSyncView";
-import { createNavSyncWorkspaceSelector } from "./navSyncWorkspace";
+import {
+  createNavSyncWorkspaceSelector,
+  forwardLocalConfigFileEvent,
+  localConfigFileChangeTypes,
+  type LocalConfigFileChangeType,
+} from "./navSyncWorkspace";
 import {
   createOnTypeCursorMiddleware,
   type OnTypeCursorMiddleware,
@@ -222,8 +227,8 @@ export function activate(context: vscode.ExtensionContext): void {
     state: context.workspaceState,
     getFolders: navFolders,
     pick: items => vscode.window.showQuickPick(items, {
-      title: "NAV Sync · Выбрать рабочую папку",
-      placeHolder: "Выберите папку для проверки и синхронизации с NAV",
+      title: "NAV Sync · Select Workspace Folder",
+      placeHolder: "Select the workspace folder for NAV Sync check and synchronization",
       matchOnDescription: true, matchOnDetail: true,
     }),
     onChange: () => {
@@ -231,7 +236,7 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncViewProvider.refresh();
     },
     onError: (error: unknown) => {
-      void vscode.window.showErrorMessage(`NAV Sync: не удалось сохранить выбор папки. ${errorMessage(error)}`);
+      void vscode.window.showErrorMessage(`PreReviewCAL: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`);
     },
   });
   const getWorkspaceUri = () => navWorkspace.current()?.uri;
@@ -239,7 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const generation = navWorkspace.generation();
     await ensureStarted();
     if (generation !== navWorkspace.generation()) {
-      throw new Error("Рабочая папка NAV Sync изменилась. Повторите команду.");
+      throw new Error("NAV Sync workspace folder changed. Retry the command.");
     }
     const active = client;
     if (!active?.isRunning()) {
@@ -343,15 +348,28 @@ export function activate(context: vscode.ExtensionContext): void {
     // The project can be above the open workspace, outside its glob watchers.
     if (watchedLocalFile !== state?.target) {
       localWatcher?.dispose();
+      localWatcher = undefined;
       watchedLocalFile = state?.target;
       if (watchedLocalFile) {
         localWatcher = vscode.workspace.createFileSystemWatcher(
           new vscode.RelativePattern(path.dirname(watchedLocalFile), localConfigName),
         );
-        const refresh = () => navSyncViewProvider.refresh();
-        localWatcher.onDidCreate(refresh);
-        localWatcher.onDidChange(refresh);
-        localWatcher.onDidDelete(refresh);
+        const onEvent = (type: LocalConfigFileChangeType) => (uri: vscode.Uri) => {
+          forwardLocalConfigFileEvent({
+            uri: uri.toString(),
+            filePath: uri.fsPath,
+            folderPaths: navFolders().map(folder => folder.path),
+            type,
+            isRunning: () => client?.isRunning() === true,
+            sendNotification: (method, params) => {
+              void client?.sendNotification(method, params);
+            },
+            refresh: () => navSyncViewProvider.refresh(),
+          });
+        };
+        localWatcher.onDidCreate(onEvent(localConfigFileChangeTypes.created));
+        localWatcher.onDidChange(onEvent(localConfigFileChangeTypes.changed));
+        localWatcher.onDidDelete(onEvent(localConfigFileChangeTypes.deleted));
       }
     }
     await vscode.commands.executeCommand("setContext", "prereviewcal.navSync.localConfigMissing", !!state?.missing);
@@ -376,7 +394,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new vscode.Disposable(() => navSyncViewProvider.dispose()),
     vscode.commands.registerCommand("prereviewcal.navSync.selectWorkspace", async () => {
       if (!navWorkspace.current()) {
-        void vscode.window.showInformationMessage("Откройте локальную папку для работы с NAV Sync.");
+        void vscode.window.showInformationMessage("PreReviewCAL: Open a local workspace folder to use NAV Sync.");
         return;
       }
       await navWorkspace.select();

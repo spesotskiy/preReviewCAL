@@ -31,7 +31,15 @@ export interface NavSyncSummaryResult {
 export interface NavSyncStep { key: NavSyncObjectKey; path?: string; action: string; ok: boolean; code?: string; message?: string; }
 export interface NavSyncRunResult { status: string; mode: string; branch: string; succeeded: number; failed: number; steps: NavSyncStep[]; }
 export interface NavSyncDiff { key: NavSyncObjectKey; path?: string; file: string; db: string; base: string; }
-export interface NavSyncCheckResult { checked: number; diagnostics: number; errors: number; message: string; }
+export interface NavSyncCheckResult {
+  changed?: number;
+  elements?: number;
+  dependents?: number;
+  checked: number;
+  diagnostics: number;
+  errors: number;
+  message: string;
+}
 export interface NavSyncQuickPickItem {
   label: string; description?: string; detail?: string; picked?: boolean;
   baseSelection?: NavSyncBaseSelection; key?: NavSyncObjectKey; item?: NavSyncItem;
@@ -449,13 +457,13 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     runningChecks.add(workspaceUri);
     try {
       const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
-      const result = await ui.withProgress<NavSyncCheckResult | null>("Проверка изменений…", () => {
+      const result = await ui.withProgress<NavSyncCheckResult | null>("Checking changes…", () => {
         if (!isWorkspaceCurrent(snapshot)) return Promise.resolve(null);
         return deps.sendRequest<NavSyncCheckResult>(navSyncMethods.check, { workspaceUri, ...base });
       });
       if (!isWorkspaceCurrent(snapshot)) return;
       if (typeof result?.message !== "string") {
-        void ui.showErrorMessage("PreReviewCAL: Некорректный ответ сервера при проверке изменений.");
+        void ui.showErrorMessage("PreReviewCAL: Invalid server response while checking changes.");
         return;
       }
       if (result.diagnostics > 0) await ui.executeCommand("workbench.actions.view.problems");
