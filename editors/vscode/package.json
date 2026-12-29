@@ -178,8 +178,7 @@
       },
       {
         "command": "ripside.navSync.selectWorkspace",
-        "title": "Выбрать рабочую папку",
-        "category": "NAV Sync",
+        "title": "ripSide: NAV Sync: Select Workspace Folder…",
         "icon": "$(folder-opened)"
       },
       {
@@ -189,8 +188,13 @@
       },
       {
         "command": "ripside.navSync.checkChanges",
-        "title": "Проверить изменения",
+        "title": "ripSide: NAV Sync: Check Changes",
         "icon": "$(checklist)"
+      },
+      {
+        "command": "ripside.gitlab.createMr",
+        "title": "ripSide: Create GitLab Merge Request…",
+        "icon": "$(git-pull-request-create)"
       },
       {
         "command": "ripside.navSync.refresh",
@@ -230,6 +234,11 @@
         },
         {
           "command": "ripside.navSync.checkChanges",
+          "when": "view == ripside.navSync",
+          "group": "navigation"
+        },
+        {
+          "command": "ripside.gitlab.createMr",
           "when": "view == ripside.navSync",
           "group": "navigation"
         },

@@ -27,10 +27,14 @@ import { buildInitializationOptions, inspectExplicitSetting } from "./initOption
 import {
   collectNavSyncKeys,
   createNavSyncController,
+  navSyncUpdatedNotificationMethod,
+  shouldRefreshNavSyncForUpdate,
   type NavSyncQuickPickItem,
   type NavSyncQuickPickOptions,
   type NavSyncUi,
+  type NavSyncUpdatedNotification,
 } from "./navSync";
+import { createGitLabMrController } from "./gitlabMr";
 import {
   baseSelectionToParams,
   createWorkspaceStateBaseStore,
@@ -40,7 +44,12 @@ import {
   type NavSyncTreeNode,
   type NavSyncViewProvider,
 } from "./navSyncView";
-import { createNavSyncWorkspaceSelector } from "./navSyncWorkspace";
+import {
+  createNavSyncWorkspaceSelector,
+  forwardLocalConfigFileEvent,
+  localConfigFileChangeTypes,
+  type LocalConfigFileChangeType,
+} from "./navSyncWorkspace";
 import {
   createOnTypeCursorMiddleware,
   type OnTypeCursorMiddleware,
@@ -68,6 +77,7 @@ let navStatus: NavStatusController | undefined;
 let navDbProvider: NavDbContentProvider<vscode.Uri> | undefined;
 let onTypeCursor: OnTypeCursorMiddleware | undefined;
 let navSyncView: NavSyncViewProvider | undefined;
+let currentNavSyncWorkspaceUri: (() => string | undefined) | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -226,8 +236,8 @@ export function activate(context: vscode.ExtensionContext): void {
     state: context.workspaceState,
     getFolders: navFolders,
     pick: items => vscode.window.showQuickPick(items, {
-      title: "NAV Sync · Выбрать рабочую папку",
-      placeHolder: "Выберите папку для проверки и синхронизации с NAV",
+      title: "NAV Sync · Select Workspace Folder",
+      placeHolder: "Select the workspace folder for NAV Sync check and synchronization",
       matchOnDescription: true, matchOnDetail: true,
     }),
     onChange: () => {
@@ -235,15 +245,16 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncViewProvider.refresh();
     },
     onError: (error: unknown) => {
-      void vscode.window.showErrorMessage(`NAV Sync: не удалось сохранить выбор папки. ${errorMessage(error)}`);
+      void vscode.window.showErrorMessage(`ripSide: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`);
     },
   });
   const getWorkspaceUri = () => navWorkspace.current()?.uri;
+  currentNavSyncWorkspaceUri = getWorkspaceUri;
   const sendNavSyncRequest = async <T>(method: string, params: unknown): Promise<T> => {
     const generation = navWorkspace.generation();
     await ensureStarted();
     if (generation !== navWorkspace.generation()) {
-      throw new Error("Рабочая папка NAV Sync изменилась. Повторите команду.");
+      throw new Error("NAV Sync workspace folder changed. Retry the command.");
     }
     const active = client;
     if (!active?.isRunning()) {
@@ -255,6 +266,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const navSyncViewProvider = createNavSyncViewProvider({
     sendRequest: sendNavSyncRequest,
     getWorkspaceUri,
+    getWorkspaceInfo: () => {
+      const folder = navWorkspace.current();
+      if (!folder) return undefined;
+      return { name: folder.name, path: folder.path, multiRoot: navFolders().length > 1 };
+    },
     getBaseParams: (workspaceUri) => baseSelectionToParams(baseStore.get(workspaceUri)),
   });
   navSyncView = navSyncViewProvider;
@@ -299,6 +315,36 @@ export function activate(context: vscode.ExtensionContext): void {
     ui: navSyncUi,
     onDidChange: () => navSyncViewProvider.refresh(),
   });
+  const gitlabMrController = createGitLabMrController({
+    sendRequest: sendNavSyncRequest,
+    getWorkspaceUri,
+    baseStore,
+    ui: {
+      showInputBox: (options) => vscode.window.showInputBox(options),
+      showQuickPick: (items, options) =>
+        vscode.window.showQuickPick(items, options),
+      openMarkdownPreview: async (content) => {
+        const doc = await vscode.workspace.openTextDocument({
+          language: "markdown",
+          content,
+        });
+        await vscode.window.showTextDocument(doc, { preview: false });
+        return { getText: () => doc.getText() };
+      },
+      showInformationMessage: (message, ...items) =>
+        vscode.window.showInformationMessage(message, ...items),
+      showWarningMessage: (message, ...items) =>
+        vscode.window.showWarningMessage(message, ...items),
+      showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+      withProgress: (title, task) =>
+        vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+          () => task(),
+        ),
+      openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url)),
+      writeClipboard: (text) => vscode.env.clipboard.writeText(text),
+    },
+  });
   const navSyncTreeDataProvider: vscode.TreeDataProvider<NavSyncTreeNode> = {
     onDidChangeTreeData: navSyncViewProvider.onDidChangeTreeData as vscode.Event<NavSyncTreeNode | undefined>,
     getChildren: (element) => navSyncViewProvider.getChildren(element),
@@ -314,6 +360,9 @@ export function activate(context: vscode.ExtensionContext): void {
       treeItem.contextValue = item.contextValue;
       if (item.command) {
         treeItem.command = item.command as vscode.Command;
+      }
+      if (item.icon) {
+        treeItem.iconPath = new vscode.ThemeIcon(item.icon);
       }
       return treeItem;
     },
@@ -347,15 +396,28 @@ export function activate(context: vscode.ExtensionContext): void {
     // The project can be above the open workspace, outside its glob watchers.
     if (watchedLocalFile !== state?.target) {
       localWatcher?.dispose();
+      localWatcher = undefined;
       watchedLocalFile = state?.target;
       if (watchedLocalFile) {
         localWatcher = vscode.workspace.createFileSystemWatcher(
           new vscode.RelativePattern(path.dirname(watchedLocalFile), path.basename(watchedLocalFile)),
         );
-        const refresh = () => navSyncViewProvider.refresh();
-        localWatcher.onDidCreate(refresh);
-        localWatcher.onDidChange(refresh);
-        localWatcher.onDidDelete(refresh);
+        const onEvent = (type: LocalConfigFileChangeType) => (uri: vscode.Uri) => {
+          forwardLocalConfigFileEvent({
+            uri: uri.toString(),
+            filePath: uri.fsPath,
+            folderPaths: navFolders().map(folder => folder.path),
+            type,
+            isRunning: () => client?.isRunning() === true,
+            sendNotification: (method, params) => {
+              void client?.sendNotification(method, params);
+            },
+            refresh: () => navSyncViewProvider.refresh(),
+          });
+        };
+        localWatcher.onDidCreate(onEvent(localConfigFileChangeTypes.created));
+        localWatcher.onDidChange(onEvent(localConfigFileChangeTypes.changed));
+        localWatcher.onDidDelete(onEvent(localConfigFileChangeTypes.deleted));
       }
     }
     await vscode.commands.executeCommand("setContext", "ripside.navSync.localConfigMissing", !!state?.missing);
@@ -380,7 +442,7 @@ export function activate(context: vscode.ExtensionContext): void {
     new vscode.Disposable(() => navSyncViewProvider.dispose()),
     vscode.commands.registerCommand("ripside.navSync.selectWorkspace", async () => {
       if (!navWorkspace.current()) {
-        void vscode.window.showInformationMessage("Откройте локальную папку для работы с NAV Sync.");
+        void vscode.window.showInformationMessage("ripSide: Open a local workspace folder to use NAV Sync.");
         return;
       }
       await navWorkspace.select();
@@ -395,6 +457,8 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncController.selectBase()),
     vscode.commands.registerCommand("ripside.navSync.checkChanges", () =>
       navSyncController.checkChanges()),
+    vscode.commands.registerCommand("ripside.gitlab.createMr", () =>
+      gitlabMrController.createMergeRequest()),
     vscode.commands.registerCommand("ripside.navSync.refresh", () =>
       navSyncController.refresh()),
     vscode.commands.registerCommand("ripside.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
@@ -403,6 +467,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       navWorkspace.sync();
       updateNavTitle();
+      // sync() does not fire onChange when the current folder stays the same, but the folder count may change.
+      navSyncViewProvider.refresh();
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration(configSection)) {
@@ -512,6 +578,14 @@ async function startClient(): Promise<void> {
     nextClient.onNotification(
       navStatusNotificationMethod,
       (status: NavObjectStatusNotification) => navStatus?.handleStatus(status),
+    );
+    nextClient.onNotification(
+      navSyncUpdatedNotificationMethod,
+      (payload: NavSyncUpdatedNotification | undefined) => {
+        if (shouldRefreshNavSyncForUpdate(currentNavSyncWorkspaceUri?.(), payload?.workspaceUri)) {
+          navSyncView?.refresh();
+        }
+      },
     );
     await nextClient.start();
     navStatus?.notifyCurrentFocus();

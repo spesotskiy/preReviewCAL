@@ -2,7 +2,7 @@
 // imports, so it can be tested directly under Node.
 import {
   formatNavSyncError, formatNavSyncItemDescription, formatNavSyncItemLabel,
-  navSyncErrorCode, navSyncMethods,
+  navSyncChangedLines, navSyncErrorCode, navSyncMethods,
   type NavSyncItem, type NavSyncStatus, type NavSyncSummaryResult,
 } from "./navSync";
 import { formatNavSyncBaseName, type NavSyncBaseOverride } from "./navSyncBase";
@@ -16,7 +16,15 @@ export const navSyncGroups: readonly NavSyncGroupDefinition[] = [
 export interface NavSyncTreeCommand { command: string; title: string; arguments?: unknown[]; }
 interface NavSyncTreeNodeBase {
   id: string; label: string; description?: string; tooltip?: string;
-  contextValue: string; command?: NavSyncTreeCommand;
+  contextValue: string; command?: NavSyncTreeCommand; icon?: string;
+}
+export interface NavSyncWorkspaceInfo {
+  name: string;
+  path?: string;
+  multiRoot: boolean;
+}
+export interface NavSyncWorkspaceNode extends NavSyncTreeNodeBase {
+  kind: "workspace"; workspaceUri: string; status?: NavSyncStatus;
 }
 export interface NavSyncHeaderNode extends NavSyncTreeNodeBase { kind: "header"; status?: NavSyncStatus; errorCode?: string; }
 export interface NavSyncInfoNode extends NavSyncTreeNodeBase { kind: "info"; errorCode?: string; }
@@ -26,14 +34,15 @@ export interface NavSyncGroupNode extends NavSyncTreeNodeBase {
 export interface NavSyncItemNode extends NavSyncTreeNodeBase {
   kind: "item"; group: NavSyncGroupId; item: NavSyncItem; workspaceUri: string;
 }
-export type NavSyncTreeNode = NavSyncHeaderNode | NavSyncInfoNode | NavSyncGroupNode | NavSyncItemNode;
+export type NavSyncTreeNode = NavSyncWorkspaceNode | NavSyncHeaderNode | NavSyncInfoNode | NavSyncGroupNode | NavSyncItemNode;
 export interface NavSyncTreeItem {
   id: string; label: string; description?: string; tooltip?: string; contextValue: string;
-  collapsibleState: number; command?: NavSyncTreeCommand;
+  collapsibleState: number; command?: NavSyncTreeCommand; icon?: string;
 }
 export interface NavSyncViewDeps {
   sendRequest<T>(method: string, params: Record<string, unknown>): Promise<T>;
   getWorkspaceUri(): string | undefined;
+  getWorkspaceInfo?(): NavSyncWorkspaceInfo | undefined;
   getBaseParams?(workspaceUri: string): NavSyncBaseOverride;
   onError?(error: unknown): void;
 }
@@ -62,6 +71,14 @@ export function formatNavSyncHeaderTooltip(status: NavSyncStatus): string {
     status.headSHA ? `HEAD: ${status.headSHA}` : "",
   ].filter(Boolean).join("\n");
 }
+export function formatNavSyncWorkspaceTooltip(folder: NavSyncWorkspaceInfo, status?: NavSyncStatus): string {
+  return [
+    `Folder: ${folder.name}`, folder.path ? `Path: ${folder.path}` : "",
+    status?.server ? `Server: ${status.server}` : "",
+    status?.database ? `Database: ${status.database}` : "",
+    "Click to switch workspace folder / NAV database",
+  ].filter(Boolean).join("\n");
+}
 export function formatNavSyncItemTooltip(item: NavSyncItem): string {
   const lines = [formatNavSyncItemLabel(item)];
   if (item.path) lines.push(`Path: ${item.path}`);
@@ -69,6 +86,12 @@ export function formatNavSyncItemTooltip(item: NavSyncItem): string {
   lines.push(`Compiled: ${item.compiled ? "Yes" : "No"}`);
   lines.push(`Modified in DB: ${item.dbModified ? "Yes" : "No"}`);
   lines.push(`Locked: ${item.locked ? (item.lockedBy ? `Yes (${item.lockedBy})` : "Yes") : "No"}`);
+  const changed = navSyncChangedLines(item);
+  if (changed !== undefined) {
+    lines.push(changed === 0 && item.dbModified
+      ? "Changed lines: 0 (Modified=Yes in NAV only)"
+      : `Changed lines: ${changed}`);
+  }
   if (item.message) lines.push(item.message);
   return lines.join("\n");
 }
@@ -98,6 +121,9 @@ export function describeNavSyncError(error: unknown): NavSyncErrorPresentation {
 function selectBaseCommand(): NavSyncTreeCommand {
   return { command: "ripside.navSync.selectBase", title: "Select Base Branch", arguments: [] };
 }
+function selectWorkspaceCommand(): NavSyncTreeCommand {
+  return { command: "ripside.navSync.selectWorkspace", title: "Select Workspace Folder", arguments: [] };
+}
 export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewProvider {
   const listeners = new Set<{ listener: (node?: NavSyncTreeNode) => unknown; thisArgs?: unknown }>();
   let rootPromise: Promise<NavSyncTreeNode[]> | undefined;
@@ -118,27 +144,34 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
     label: extra.label ?? formatNavSyncHeader(status),
     description: extra.description ?? (status?.database ? `DB: ${status.database}` : undefined),
     tooltip: extra.tooltip ?? (status ? formatNavSyncHeaderTooltip(status) : undefined),
-    contextValue: "navSyncHeader", status, errorCode: extra.errorCode,
+    contextValue: "navSyncHeader", status, errorCode: extra.errorCode, icon: "git-branch",
     command: status || extra.errorCode === "BASE_REF_UNAVAILABLE" ? selectBaseCommand() : undefined,
   });
-  const errorRoot = (error: unknown): NavSyncTreeNode[] => {
+  const workspaceNode = (
+    workspaceUri: string,
+    folder: NavSyncWorkspaceInfo,
+    status: NavSyncStatus | undefined,
+    description: string,
+  ): NavSyncWorkspaceNode => ({
+    kind: "workspace", id: "workspace",
+    label: folder.name ? `Folder: ${folder.name}` : "Folder",
+    description, tooltip: formatNavSyncWorkspaceTooltip(folder, status),
+    contextValue: "navSyncWorkspace", icon: "folder-opened", workspaceUri, status,
+    command: selectWorkspaceCommand(),
+  });
+  const errorRoot = (error: unknown, workspace?: NavSyncWorkspaceNode): NavSyncTreeNode[] => {
     deps.onError?.(error);
     const presentation = describeNavSyncError(error);
     const code = navSyncErrorCode(error);
     const command = presentation.command ? selectBaseCommand() : undefined;
-    if (code === "BASE_REF_UNAVAILABLE") {
-      return [
-        headerNode(undefined, {
-          label: "Base branch unavailable", description: "Click to select a base branch",
-          tooltip: presentation.description, errorCode: code,
-        }),
-        infoNode(`info:error:${code}`, presentation, code, command),
-      ];
-    }
-    return [
-      headerNode(undefined, { description: "unavailable", errorCode: code }),
-      infoNode(`info:error:${code ?? "unknown"}`, presentation, code, command),
-    ];
+    const header = code === "BASE_REF_UNAVAILABLE"
+      ? headerNode(undefined, {
+        label: "Base branch unavailable", description: "Click to select a base branch",
+        tooltip: presentation.description, errorCode: code,
+      })
+      : headerNode(undefined, { description: "unavailable", errorCode: code });
+    const info = infoNode(`info:error:${code ?? "unknown"}`, presentation, code, command);
+    return workspace ? [workspace, header, info] : [header, info];
   };
   const buildRoot = async (): Promise<NavSyncTreeNode[]> => {
     const workspaceUri = deps.getWorkspaceUri();
@@ -148,6 +181,9 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
         infoNode("info:workspace", { label: "Open a workspace folder to use NAV Sync", description: "" }),
       ];
     }
+    // A folder node is shown only in multi-root workspaces; single-root keeps the one-row header.
+    const wsInfo = deps.getWorkspaceInfo?.();
+    const folder = wsInfo?.multiRoot ? wsInfo : undefined;
     const params: Record<string, unknown> = {
       workspaceUri, ...(deps.getBaseParams?.(workspaceUri) ?? {}),
     };
@@ -161,9 +197,23 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
           contextValue: group.contextValue, group: group.id, items, workspaceUri,
         };
       });
+      if (folder) {
+        return [
+          workspaceNode(
+            workspaceUri, folder, summary.status,
+            summary.status?.database ? `DB: ${summary.status.database}` : "Switch folder",
+          ),
+          // The database is already shown on the folder row; repeating it here would be misleading.
+          { ...headerNode(summary.status), description: undefined },
+          ...groups,
+        ];
+      }
       return [headerNode(summary.status), ...groups];
     } catch (error) {
-      return errorRoot(error);
+      return errorRoot(
+        error,
+        folder ? workspaceNode(workspaceUri, folder, undefined, "Click to switch folder") : undefined,
+      );
     }
   };
   const itemNodes = (group: NavSyncGroupNode): NavSyncItemNode[] =>
@@ -208,7 +258,7 @@ export function createNavSyncViewProvider(deps: NavSyncViewDeps): NavSyncViewPro
       return {
         id: node.id, label: node.label, description: node.description, tooltip: node.tooltip,
         contextValue: node.contextValue, collapsibleState: node.kind === "group" ? 1 : 0,
-        command: node.command,
+        command: node.command, icon: node.icon,
       };
     },
     refresh() {

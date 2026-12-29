@@ -1,9 +1,17 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createNavSyncWorkspaceSelector, NAV_SYNC_WORKSPACE_URI_KEY } = require("../out/navSyncWorkspace.js");
+const {
+  buildDidChangeWatchedFilesParams,
+  createNavSyncWorkspaceSelector,
+  forwardLocalConfigFileEvent,
+  isPathInsideWorkspaceFolders,
+  isPathOutsideWorkspaceFolders,
+  localConfigFileChangeTypes,
+  NAV_SYNC_WORKSPACE_URI_KEY,
+} = require("../out/navSyncWorkspace.js");
 
 const KEY = "ripside.navSync.workspaceUri";
-const CURRENT_DETAIL = "Текущая папка NAV Sync";
+const CURRENT_DETAIL = "Current NAV Sync folder";
 const DEV = { uri: "file:///C:/DEV/nav", name: "nav", path: "C:\\DEV\\nav" };
 const TEST = { uri: "file:///C:/TEST/nav", name: "nav", path: "C:\\TEST\\nav" };
 const OTHER = { uri: "file:///C:/DEV/other", name: "other", path: "C:\\DEV\\other" };
@@ -382,4 +390,99 @@ test("a synchronous throw from state.update is reported and later saves still ru
 
 test("the exported state key matches the documented workspaceState key", () => {
   assert.equal(NAV_SYNC_WORKSPACE_URI_KEY, KEY);
+});
+
+function forwardHarness({ uri, filePath, folderPaths, type, running = true }) {
+  const sent = [];
+  let refreshes = 0;
+  const result = forwardLocalConfigFileEvent({
+    uri,
+    filePath,
+    folderPaths,
+    type,
+    isRunning: () => running,
+    sendNotification: (method, params) => sent.push({ method, params }),
+    refresh: () => { refreshes += 1; },
+  });
+  return { result, sent, refreshes: () => refreshes };
+}
+
+test("parent .ripside.local.json outside workspace folders forwards exact LSP change types", () => {
+  assert.deepEqual(localConfigFileChangeTypes, { created: 1, changed: 2, deleted: 3 });
+  const folderPaths = ["C:\\repo\\STR"];
+  for (const [type, label] of [[1, "created"], [2, "changed"], [3, "deleted"]]) {
+    const uri = "file:///C:/repo/.ripside.local.json";
+    const filePath = "C:\\repo\\.ripside.local.json";
+    assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), true, label);
+    assert.deepEqual(buildDidChangeWatchedFilesParams(uri, filePath, type, folderPaths), {
+      changes: [{ uri, type }],
+    });
+    const { result, sent, refreshes } = forwardHarness({ uri, filePath, folderPaths, type });
+    assert.equal(result, true, label);
+    assert.equal(refreshes(), 1, label);
+    assert.deepEqual(sent, [{
+      method: "workspace/didChangeWatchedFiles",
+      params: { changes: [{ uri, type }] },
+    }], label);
+  }
+});
+
+test(".ripside.local.json inside a workspace folder does not emit a duplicate forwarding", () => {
+  const folderPaths = ["C:\\repo\\STR"];
+  for (const filePath of [
+    "C:\\repo\\STR\\.ripside.local.json",
+    "C:\\repo\\STR\\sub\\.ripside.local.json",
+    "c:\\REPO\\str\\.ripside.local.json",
+  ]) {
+    assert.equal(isPathInsideWorkspaceFolders(filePath, folderPaths), true, filePath);
+    assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), false, filePath);
+    assert.equal(
+      buildDidChangeWatchedFilesParams("file:///C:/repo/STR/.ripside.local.json", filePath, 2, folderPaths),
+      undefined,
+      filePath,
+    );
+    const { result, sent, refreshes } = forwardHarness({
+      uri: "file:///C:/repo/STR/.ripside.local.json",
+      filePath,
+      folderPaths,
+      type: localConfigFileChangeTypes.changed,
+    });
+    assert.equal(result, false, filePath);
+    assert.deepEqual(sent, [], filePath);
+    // The view still refreshes; only the duplicate LSP notification is suppressed.
+    assert.equal(refreshes(), 1, filePath);
+  }
+});
+
+test("sibling directory sharing a path prefix is outside, not inside, the workspace folder", () => {
+  const folderPaths = ["C:\\repo\\STR"];
+  const filePath = "C:\\repo\\STR2\\.ripside.local.json";
+  assert.equal(isPathInsideWorkspaceFolders(filePath, folderPaths), false);
+  assert.equal(isPathOutsideWorkspaceFolders(filePath, folderPaths), true);
+  const uri = "file:///C:/repo/STR2/.ripside.local.json";
+  assert.deepEqual(buildDidChangeWatchedFilesParams(uri, filePath, 1, folderPaths), {
+    changes: [{ uri, type: 1 }],
+  });
+  const { result, sent, refreshes } = forwardHarness({
+    uri, filePath, folderPaths, type: localConfigFileChangeTypes.created,
+  });
+  assert.equal(result, true);
+  assert.equal(refreshes(), 1);
+  assert.deepEqual(sent, [{
+    method: "workspace/didChangeWatchedFiles",
+    params: { changes: [{ uri, type: 1 }] },
+  }]);
+});
+
+test("forwarding refreshes but sends nothing when the language client is not running", () => {
+  const { result, sent, refreshes } = forwardHarness({
+    uri: "file:///C:/repo/.ripside.local.json",
+    filePath: "C:\\repo\\.ripside.local.json",
+    folderPaths: ["C:\\repo\\STR"],
+    type: localConfigFileChangeTypes.deleted,
+    running: false,
+  });
+  assert.equal(result, false);
+  assert.deepEqual(sent, []);
+  assert.equal(refreshes(), 1);
 });

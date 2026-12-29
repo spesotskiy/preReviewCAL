@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,26 +145,31 @@ func requireModifiedFlag(t *testing.T, text, want string) {
 
 func TestSchemaSyncRequirementForSnapshotAPI(t *testing.T) {
 	cases := []struct {
+		key   ObjectKey
 		value string
 		ok    bool
 	}{
-		{"", true},
-		{"yes", true},
-		{"YES", true},
-		{"1", true},
-		{"no", false},
-		{"0", false},
-		{"force", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "yes", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "YES", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "1", true},
+		{ObjectKey{Type: "Table", ID: 50100}, "no", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "0", false},
+		{ObjectKey{Type: "Table", ID: 50100}, "force", false},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "yes", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "no", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "0", true},
+		{ObjectKey{Type: "Codeunit", ID: 50100}, "force", false},
 	}
 	for _, tc := range cases {
 		cfg := config.DefaultFinsql()
 		cfg.SynchronizeSchemaChanges = tc.value
-		err := NewRunner(cfg).validateSnapshotConfig()
+		err := NewRunner(cfg).validateSnapshotConfig(tc.key)
 		if tc.ok && err != nil {
-			t.Fatalf("synchronizeschemachanges=%q must be accepted: %v", tc.value, err)
+			t.Fatalf("%s synchronizeschemachanges=%q must be accepted: %v", tc.key.Type, tc.value, err)
 		}
 		if !tc.ok && !errors.Is(err, ErrSchemaSyncNotYes) {
-			t.Fatalf("synchronizeschemachanges=%q must be rejected with ErrSchemaSyncNotYes, got %v", tc.value, err)
+			t.Fatalf("%s synchronizeschemachanges=%q must be rejected with ErrSchemaSyncNotYes, got %v", tc.key.Type, tc.value, err)
 		}
 	}
 }
@@ -309,7 +315,7 @@ func TestSnapshotRejectsInvalidInputWithoutSideEffects(t *testing.T) {
 		{name: "not_an_object", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: "plain text\r\n", wantErr: "parse snapshot"},
 		{name: "invalid_utf8", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: "OBJECT Codeunit 50100 Sales Helper\n{\n\xff\n}\n", wantErr: "not valid UTF-8"},
 		{name: "unrepresentable_in_cp866", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: unrepresentable, wantErr: "cannot be encoded"},
-		{name: "schema_sync_no", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: okText, tweak: noSync("no"), wantSync: true},
+		{name: "schema_sync_no_table", key: ObjectKey{Type: "Table", ID: 50100}, text: "OBJECT Table 50100 Test Table\r\n{\r\n  PROPERTIES {}\r\n  FIELDS {}\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n", tweak: noSync("no"), wantSync: true},
 		{name: "schema_sync_force", key: ObjectKey{Type: "Codeunit", ID: 50100}, text: okText, tweak: noSync("force"), wantSync: true},
 	}
 
@@ -362,7 +368,7 @@ func TestCompileExistingRejectsInvalidRequestsWithoutSideEffects(t *testing.T) {
 	}{
 		{name: "zero_id", key: ObjectKey{Type: "Codeunit", ID: 0}, wantErr: "must be > 0"},
 		{name: "unknown_type", key: ObjectKey{Type: "Unknown", ID: 50100}, wantErr: "invalid NAV object type"},
-		{name: "schema_sync_no", key: ObjectKey{Type: "Codeunit", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "no" }, wantSync: true},
+		{name: "schema_sync_no_table", key: ObjectKey{Type: "Table", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "no" }, wantSync: true},
 		{name: "schema_sync_force", key: ObjectKey{Type: "Codeunit", ID: 50100}, tweak: func(c *config.FinsqlConfig) { c.SynchronizeSchemaChanges = "force" }, wantSync: true},
 	}
 	for _, tc := range cases {
@@ -439,6 +445,161 @@ func TestSnapshotFinsqlFailuresAreNotTrusted(t *testing.T) {
 		}
 		env.requireNoSideEffects(t, before)
 	})
+}
+
+func objectWithBlockHeaderLine(id int, name, marker string) string {
+	text := strings.ReplaceAll(snapshotObjectText(id, name), "\r\n", "\n")
+	return strings.Replace(text, "\n  CODE\n  {\n", "\n  CODE\n  {\n    /*\n"+marker+"\n    */\n", 1)
+}
+
+func objectWithRawSectionHeaderLine(id int, name, section, marker string) string {
+	text := strings.TrimRight(strings.ReplaceAll(snapshotObjectText(id, name), "\r\n", "\n"), "\n")
+	closeIdx := strings.LastIndex(text, "\n}")
+	if closeIdx < 0 {
+		panic("sample object has no closing brace")
+	}
+	insert := "\n  " + section + "\n  {\n" + marker + "\n    END_OF_" + section + "\n  }"
+	return text[:closeIdx] + insert + text[closeIdx:] + "\n"
+}
+
+func expectedBatchExportText(t *testing.T, text string) string {
+	t.Helper()
+	cleaned, err := CleanForExport(text)
+	if err != nil {
+		t.Fatalf("CleanForExport: %v", err)
+	}
+	cleaned = strings.TrimLeft(cleaned, "\r\n")
+	if strings.TrimSpace(cleaned) != "" {
+		cleaned = strings.TrimRight(cleaned, " \t\r\n") + "\r\n"
+	}
+	return cleaned
+}
+
+func TestExportObjectsBatchKeepsHeaderTextInsideBlocks(t *testing.T) {
+	fakeExe := buildFakeFinsql(t)
+	second := snapshotObjectText(50101, "CU Two")
+	cases := []struct {
+		name  string
+		first string
+	}{
+		{"block_comment", objectWithBlockHeaderLine(50100, "CU One", "OBJECT Table 18 Customer")},
+		{"rdldata", objectWithRawSectionHeaderLine(50100, "CU One", "RDLDATA", "OBJECT Table 18 Customer")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			combined := tc.first + "\r\n" + second
+			exportSrc := filepath.Join(t.TempDir(), "batch.txt")
+			if err := os.WriteFile(exportSrc, []byte(combined), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := newSnapshotEnv(t, fakeExe, fakeScenario{ExportSourcePath: exportSrc}, func(c *config.FinsqlConfig) {
+				c.Encoding = "utf-8"
+			})
+			keys := []ObjectKey{{Type: "Codeunit", ID: 50100}, {Type: "Codeunit", ID: 50101}}
+			got, err := env.runner.ExportObjectsBatch(context.Background(), keys)
+			if err != nil {
+				t.Fatalf("ExportObjectsBatch: %v", err)
+			}
+			if len(got) != 2 {
+				t.Fatalf("exported count = %d, want 2: %+v", len(got), got)
+			}
+			for key, wantText := range map[ObjectKey]string{
+				{Type: "Codeunit", ID: 50100}: tc.first,
+				{Type: "Codeunit", ID: 50101}: second,
+			} {
+				want := expectedBatchExportText(t, wantText)
+				if got[key] != want {
+					t.Fatalf("object %v was truncated or changed:\ngot:\n%s\nwant:\n%s", key, got[key], want)
+				}
+			}
+			invs := env.invocations(t)
+			if len(invs) != 1 || invs[0].Command != "exportobjects" ||
+				invs[0].Params["filter"] != "Type=Codeunit;ID=50100|50101" {
+				t.Fatalf("invocations = %+v, want one batch exportobjects without fallback", invs)
+			}
+		})
+	}
+}
+
+func TestSplitExportObjectsBoundaries(t *testing.T) {
+	t.Run("three_normal_objects", func(t *testing.T) {
+		objects := []string{
+			snapshotObjectText(50100, "CU One"),
+			snapshotObjectText(50101, "CU Two"),
+			snapshotObjectText(50102, "CU Three"),
+		}
+		combined := strings.Join(objects, "\r\n")
+		chunks := splitExportObjects(combined)
+		if len(chunks) != 3 {
+			t.Fatalf("chunks = %d, want 3", len(chunks))
+		}
+		for i, objText := range objects {
+			want := strings.TrimRight(objText, " \t\r\n") + "\r\n"
+			if chunks[i] != want {
+				t.Fatalf("chunk %d:\ngot:\n%s\nwant:\n%s", i, chunks[i], want)
+			}
+		}
+	})
+
+	t.Run("object_text_inside_wordlayout", func(t *testing.T) {
+		objText := objectWithRawSectionHeaderLine(50102, "Custom Report", "WORDLAYOUT", "OBJECT Table 18 Customer")
+		if !singleNAVObject(objText) {
+			t.Fatal("singleNAVObject rejected OBJECT text inside WORDLAYOUT")
+		}
+		chunks := splitExportObjects(objText)
+		if len(chunks) != 1 {
+			t.Fatalf("chunks = %d, want 1: %#v", len(chunks), chunks)
+		}
+		want := strings.TrimRight(objText, " \t\r\n") + "\r\n"
+		if chunks[0] != want {
+			t.Fatalf("chunk changed:\ngot:\n%s\nwant:\n%s", chunks[0], want)
+		}
+		if !completeNAVObject(chunks[0]) {
+			t.Fatal("completeNAVObject rejected object with OBJECT text inside WORDLAYOUT")
+		}
+	})
+}
+
+// cancelAfterChecksContext returns nil from Err for a fixed number of checks
+// and then reports err, simulating cancellation that happens mid-operation.
+type cancelAfterChecksContext struct {
+	remaining atomic.Int32
+	err       error
+}
+
+func (c *cancelAfterChecksContext) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *cancelAfterChecksContext) Done() <-chan struct{}       { return nil }
+func (c *cancelAfterChecksContext) Value(key any) any           { return context.Background().Value(key) }
+func (c *cancelAfterChecksContext) Err() error {
+	if c.remaining.Add(-1) < 0 {
+		return c.err
+	}
+	return nil
+}
+
+func TestExportObjectsBatchCancellationStopsFallbackLoop(t *testing.T) {
+	fakeExe := buildFakeFinsql(t)
+	exportSrc := filepath.Join(t.TempDir(), "batch.txt")
+	if err := os.WriteFile(exportSrc, []byte(snapshotObjectText(50100, "CU One")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := newSnapshotEnv(t, fakeExe, fakeScenario{ExportSourcePath: exportSrc}, nil)
+
+	ctx := &cancelAfterChecksContext{err: context.Canceled}
+	ctx.remaining.Store(2)
+	keys := []ObjectKey{{Type: "Codeunit", ID: 50100}, {Type: "Codeunit", ID: 50101}}
+	got, err := env.runner.ExportObjectsBatch(ctx, keys)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ExportObjectsBatch error = %v, want context.Canceled (result=%+v)", err, got)
+	}
+	if _, ok := got[ObjectKey{Type: "Codeunit", ID: 50101}]; ok {
+		t.Fatalf("cancelled batch must not export missing key: %+v", got)
+	}
+	invs := env.invocations(t)
+	if len(invs) != 1 || invs[0].Command != "exportobjects" ||
+		invs[0].Params["filter"] != "Type=Codeunit;ID=50100|50101" {
+		t.Fatalf("invocations = %+v, want only the batch export (no single fallback)", invs)
+	}
 }
 
 func TestExportObjectsBatchGroupsByType(t *testing.T) {

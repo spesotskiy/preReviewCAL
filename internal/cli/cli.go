@@ -38,6 +38,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runCommand(cmd, args[1:], stdout, stderr)
 	case "gitlab-review":
 		return runGitLabReview(args[1:], stdout, stderr)
+	case "gitlab-mr":
+		return runGitLabMR(args[1:], stdout, stderr)
+	case "test-audit":
+		return runTestAudit(args[1:], stdout, stderr)
 	case "lsp":
 		return runLSPCommand(args[1:], os.Stdin, stdout, stderr)
 	case "zed":
@@ -65,6 +69,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  rs fix [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  rs check [flags] [file-or-dir ...]")
 	fmt.Fprintln(w, "  rs gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  rs gitlab-mr [flags]")
+	fmt.Fprintln(w, "  rs test-audit [flags] [path ...]")
 	fmt.Fprintln(w, "  rs lsp [flags]")
 	fmt.Fprintln(w, "  rs zed [--write] [project-directory]")
 	fmt.Fprintln(w, "  rs finsql <import|compile|export> [flags] [args ...]")

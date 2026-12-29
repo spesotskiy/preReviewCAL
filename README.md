@@ -55,10 +55,10 @@ ripSide проверяет текстовые экспорты без запус
 
 | Где хранить | Какие настройки |
 | --- | --- |
-| В Git, в `.ripside.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language` и общий относительный путь `symbolsDir` |
+| В Git, в `.ripside.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language`, общий относительный путь `symbolsDir`, а также общие адреса `gitlab` (`baseUrl`, `projectId`) и `jira` (`baseUrl`) |
 | Только в `.ripside.local.json` | Вся секция `finsql`, включая путь, сервер, базу, авторизацию, параметры NAV Server, кодировку обмена, тайм-аут и `compileOnSave`. Сюда же относится `navSync.databaseAlias` |
-| В личном файле или как общие значения по умолчанию | Настройки редактора `lsp`, ветка сравнения `navSync.baseRef` и каталог экспорта `navSync.exportDir`. Общий каталог экспорта лучше оставить в проекте, если от него зависит структура репозитория |
-| В окружении или параметрах запуска | Пароль SQL только в `RIPSIDE_FINSQL_PASSWORD`. Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
+| В личном файле или как общие значения по умолчанию | Настройки редактора `lsp`, ветка сравнения `navSync.baseRef`, каталог экспорта `navSync.exportDir`, а также локальные переопределения `gitlab` и `jira` (например, на локальный стенд). Общий каталог экспорта лучше оставить в проекте, если от него зависит структура репозитория |
+| В окружении или параметрах запуска | Пароль SQL (`RIPSIDE_FINSQL_PASSWORD`), токены GitLab (`GITLAB_TOKEN` для `gitlab-mr`, `RIPSIDE_GITLAB_TOKEN` в CI для `gitlab-review`) и Jira (`JIRA_TOKEN`). Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
 
 **Переход со старой конфигурации.** Добавьте `.ripside.local.json` в `.gitignore` репозитория с объектами NAV. Скопируйте [шаблон](.ripside.local.example.json) под этим именем рядом с `.ripside.json` и перенесите в него `finsql` и `navSync.databaseAlias`. Удалите их из общего файла. Эти поля в проектной конфигурации теперь игнорируются. Перед запуском укажите сервер и базу, а путь задайте в `finsql.path` или через `RIPSIDE_FINSQL`. См. [пример подключения](docs/EDITOR_TASKS.md#что-нужно-заранее).
 
@@ -135,7 +135,7 @@ go build -o rs.exe ./cmd/rs
 
 ### Синхронизация с NAV
 
-В VS Code откройте **Управление версиями → NAV Sync**. Кнопка [Проверить изменения](editors/vscode/README.md#проверка-изменений-в-nav-sync) запускает анализ изменённых объектов без подключения к NAV. Git определяет список файлов, а для открытых объектов сервер учитывает несохранённые правки.
+В VS Code откройте **Управление версиями → NAV Sync**. Кнопка [Проверить изменения](editors/vscode/README.md#проверка-изменений-в-nav-sync) проверяет изменённые объекты и тех, кто обращается к изменённым процедурам, полям и событиям. Подключение к NAV не требуется. Git определяет исходный список файлов, а для открытых объектов сервер учитывает несохранённые правки.
 
 Из CLI запускайте `nav` в корне Git-репозитория с [настроенным подключением](#настройки-проекта-и-разработчика). Для просмотра ветки, сравнения версий и проверки списка импорта без записи используйте следующие команды.
 
@@ -155,7 +155,7 @@ go build -o rs.exe ./cmd/rs
 | `nav export` | Записывает в рабочую копию объекты с признаком `Modified` в БД. С `--by-id` выгружает указанные объекты независимо от этого признака. |
 | `nav compile` | Компилирует объекты в БД без импорта файлов. Команда `finsql compile` сначала импортирует файл. |
 
-Для записи укажите один или несколько `--key Тип:ID` либо `--all`. Для `export --by-id` нужны явные ключи. Импорт и восстановление по умолчанию включают компиляцию, её можно пропустить флагом `--no-compile`. Для импорта, восстановления и компиляции требуется `finsql.synchronizeschemachanges = "yes"` (значение по умолчанию).
+Для записи укажите один или несколько `--key Тип:ID` либо `--all`. Для `export --by-id` нужны явные ключи. Импорт и восстановление по умолчанию включают компиляцию, её можно пропустить флагом `--no-compile`. Для импорта, восстановления и компиляции таблиц (`Table`) требуется `finsql.synchronizeschemachanges = "yes"` (значение по умолчанию); для остальных типов объектов (`Codeunit`, `Page`, `Report` и др.) допускается `"no"`.
 
 **Перед записью сохраните изменения и проверьте список объектов.** Предпросмотр показывает кандидатов. При запуске список строится заново, возможен частичный успех без автоматического отката. Подробнее о [выборе версий и блокировках](docs/ARCHITECTURE.md#синхронизация-объектов-nav).
 
@@ -302,5 +302,49 @@ ripside:
 ```
 
 Для локальной проверки без изменения MR используйте `--dry-run`.
+
+### Создание Merge Request из ветки (`gitlab-mr`)
+
+Когда изменения в ветке готовы, `rs gitlab-mr` формирует краткое описание по затронутым C/AL-объектам (поля, ключи, процедуры, события, триггеры, контролы, действия, dataset, RDLC и пометки об изменении публичного интерфейса) и создаёт или обновляет Merge Request через GitLab REST API v4.
+
+- **Заголовок MR:** для веток `feature/<JiraTaskNo>` (например `feature/NAV-45678`) команда запрашивает название задачи из Jira Server / Data Center (`GET /rest/api/2/issue/<KEY>?fields=summary` с `Authorization: Bearer $JIRA_TOKEN`) и формирует:
+  - `[<navSync.databaseAlias>] <JiraTaskNo> : <JiraTaskName>` — если задан `navSync.databaseAlias` в `.ripside.local.json`;
+  - `<JiraTaskNo> : <JiraTaskName>` — если `databaseAlias` не задан.
+  - Если ветка не подходит под шаблон или Jira недоступна / `JIRA_TOKEN` не задан, выполняется мягкий fallback на имя ветки с предупреждением.
+- **Адреса GitLab и Jira:** задаются в секциях `gitlab` (`baseUrl`, `projectId`, `insecure`) и `jira` (`baseUrl`, `insecure`) в `.ripside.json` и могут переопределяться в `.ripside.local.json` (например, для локального стенда). Если `gitlab.baseUrl` / `gitlab.projectId` не указаны, они автоматически определяются из `git remote origin`. Токены передаются только через `GITLAB_TOKEN` и `JIRA_TOKEN` (или флаги `--token` / `--jira-token`).
+- **VS Code:** в заголовке панели **NAV Sync** и в палитре команд доступна команда **ripSide: Create GitLab Merge Request…** с выбором режима (создать сразу, создать как Draft, открыть предпросмотр и редактирование Markdown перед отправкой или обновить существующий MR).
+- **Локальный стенд (mock Jira):** см. [tools/jira-mock/README.md](tools/jira-mock/README.md).
+
+```powershell
+# Предпросмотр заголовка и описания без обращения к GitLab
+.\rs.exe gitlab-mr --dry-run
+
+# Создать MR (целевая ветка берётся из navSync.baseRef или определяется автоматически)
+.\rs.exe gitlab-mr --push
+
+# Создать Draft MR или обновить уже открытый MR этой ветки
+.\rs.exe gitlab-mr --draft --target master
+.\rs.exe gitlab-mr --update
+```
+
+### Аудит ветки `TEST` по статусам Jira (`test-audit`)
+
+Команда `rs test-audit` сравнивает `origin/master` и `origin/TEST`, для каждого отличающегося файла находит коммиты **после последнего совпадения `blob` файла с `origin/master`**, запрашивает статусы упомянутых задач в Jira Server / Data Center (REST API v2, `Bearer $JIRA_TOKEN`) и раскладывает файлы по 5 корзинам:
+
+- `behind_master` — файл менялся только в `master` (0 коммитов в `TEST` после границы); безопасен для обновления из `master`;
+- `safe_to_reset` — все упомянутые задачи найдены в Jira и неактивны (`Closed`, `Done`, `Cancelled`, `Rejected` и русские аналоги); кандидат на перезапись из `master` или удаление (для новых файлов);
+- `in_progress` — все задачи файла активны; не трогать;
+- `mixed` — есть и активные, и неактивные задачи; не трогать автоматически;
+- `unknown` — есть коммиты без ключа Jira или ключи, не найденные в Jira; требуется ручная проверка.
+
+В секции `jira` файла `.ripside.json` (или `.ripside.local.json`) можно дополнительно задать `issueKeyPattern` (кастомный regex ключа задачи) и `inactiveStatuses` (список статусов, считающихся неактивными).
+
+```powershell
+# Общий отчёт по 5 корзинам (text / markdown / json)
+.\rs.exe test-audit --master origin/master --test origin/TEST --format markdown objects
+
+# Точечный отчёт по одной задаче (разделение на чистые и пересекающиеся файлы)
+.\rs.exe test-audit --master origin/master --test origin/TEST --issue NAV-12345 objects
+```
 
 Created in [T3 Code](https://t3.codes).

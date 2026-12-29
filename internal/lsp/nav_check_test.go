@@ -69,7 +69,7 @@ func TestNavCheckClosedFilesMultiRootAndBaseChange(t *testing.T) {
 		if rerr != nil {
 			t.Fatal(rerr)
 		}
-		requireNavSyncResult(t, raw, navCheckResult{1, 4, 4, "Проверено объектов: 1. Сообщений: 4. Ошибок: 4."})
+		requireNavSyncResult(t, raw, navCheckResult{Changed: 1, Elements: 2, Checked: 1, Diagnostics: 4, Errors: 4, Message: "Изменено объектов: 1. Изменено элементов: 2. Зависимых объектов: 0. Проверено объектов: 1. Сообщений: 4. Ошибок: 4."})
 		pubs := navSyncPublishes(t, side, uri)
 		if len(pubs) != 1 || pubs[0].Version != nil || len(pubs[0].Diagnostics) != 4 || len(navSyncPublishes(t, side, PathToFileURI(devPath))) != 0 {
 			t.Fatalf("unexpected publications: %+v", pubs)
@@ -110,6 +110,55 @@ func TestNavCheckClosedFilesMultiRootAndBaseChange(t *testing.T) {
 	shutdownNavTestClient(t, c)
 }
 
+// TestNavCheckUnparseableObjectFileDoesNotAbortBatch runs a branch that adds an
+// object with errors together with a file matching the naming template that is
+// not an object yet. The check must complete and publish only the object's findings.
+func TestNavCheckUnparseableObjectFileDoesNotAbortBatch(t *testing.T) {
+	const probe = "c50990 - Merge Probe.txt"
+	for _, tc := range []struct{ name, file, text string }{
+		{"empty new file", "c50999 - Empty.txt", ""},
+		{"comment only", "c50998 - Notes.txt", "// Placeholder for the next object\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := initNavSyncRepo(t)
+			runGitInDir(t, root, "checkout", "-q", "feature")
+			for name, text := range map[string]string{probe: navCheckSample, tc.file: tc.text} {
+				if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			runGitInDir(t, root, "add", ".")
+			runGitInDir(t, root, "commit", "-qm", "add probe and unparseable file")
+			c := startServer(t, func(s *Server) {
+				s.SetConfigLoader(onlyRulesConfigLoader(config.RuleDeclIntegrity, config.RuleUnresolvedIdent))
+			})
+			initNavTestClient(t, c, root, false)
+			raw, side, rerr := navSyncCall(t, c, 2, RequestNavSyncCheck, NavSyncStatusParams{BaseRef: "main"})
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			var result navCheckResult
+			if err := json.Unmarshal(raw, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Changed != 2 || result.Elements != 2 || result.Checked != 2 || result.Diagnostics != 4 || result.Errors != 4 {
+				t.Fatalf("unexpected result: %s", raw)
+			}
+			pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, probe)))
+			if len(pubs) != 1 || len(pubs[0].Diagnostics) != 4 {
+				t.Fatalf("probe publications: %+v", pubs)
+			}
+			if d, ok := findDiagnosticOnLine(pubs[0].Diagnostics, "CAL080", 10); !ok || !strings.Contains(d.Message, "MissingCount") {
+				t.Fatalf("missing CAL080 for MissingCount: %+v", pubs[0].Diagnostics)
+			}
+			if pubs := navSyncPublishes(t, side, PathToFileURI(filepath.Join(root, tc.file))); len(pubs) != 0 {
+				t.Fatalf("unparseable file published: %+v", pubs)
+			}
+			shutdownNavTestClient(t, c)
+		})
+	}
+}
+
 func findDiagnosticOnLine(diags []LSPDiagnostic, code string, line int) (LSPDiagnostic, bool) {
 	for _, d := range diags {
 		if d.Code == code && d.Range.Start.Line == line {
@@ -138,7 +187,7 @@ func TestNavCheckUnsavedBufferPreservesCompilerDiagnostics(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{Checked: 1, Message: "Проверено объектов: 1. Сообщений: 0. Ошибок: 0."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 1, Elements: 2, Checked: 1, Message: "Изменено объектов: 1. Изменено элементов: 2. Зависимых объектов: 0. Проверено объектов: 1. Сообщений: 0. Ошибок: 0."})
 	pubs := navSyncPublishes(t, side, uri)
 	if len(pubs) != 1 || pubs[0].Version == nil || *pubs[0].Version != 2 || len(pubs[0].Diagnostics) != 1 || pubs[0].Diagnostics[0].Source != finsqlSource {
 		t.Fatalf("unexpected published diagnostics: %+v", pubs)
@@ -162,12 +211,12 @@ func TestNavCheckRejectsStaleAndCancelledBatches(t *testing.T) {
 		ctx   context.Context
 		batch *navCheckState
 	}{{ctx, run}, {context.Background(), &navCheckState{}}} {
-		if _, err := s.publishNavCheck(tc.ctx, "root", tc.batch, "enu", files, nil); err == nil {
+		if _, err := s.publishNavCheck(tc.ctx, "root", tc.batch, "enu", files, nil, navCheckResult{}); err == nil {
 			t.Fatal("expected cancelled check")
 		}
 	}
 	s.documents.Open(uri, "cal", 1, navCheckSample)
-	if _, err := s.publishNavCheck(context.Background(), "root", run, "enu", files, nil); err == nil || !strings.Contains(err.Error(), "workspace changed") {
+	if _, err := s.publishNavCheck(context.Background(), "root", run, "enu", files, nil, navCheckResult{}); err == nil || !strings.Contains(err.Error(), "workspace changed") {
 		t.Fatalf("stale result: %v", err)
 	}
 	if buf.Len() != 0 || !run.closed[uri] {
@@ -253,7 +302,7 @@ func TestNavCheckClosedCallerUsesWorkspaceAndClearsFixedFile(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{2, 2, 1, "Objects checked: 2. Diagnostics: 2. Errors: 1."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 2, Elements: 2, Checked: 2, Diagnostics: 2, Errors: 1, Message: "Changed objects: 2. Changed members: 2. Dependents: 0. Objects checked: 2. Diagnostics: 2. Errors: 1."})
 	pubs := navSyncPublishes(t, side, PathToFileURI(path))
 	if len(pubs) != 1 || len(pubs[0].Diagnostics) != 2 {
 		t.Fatalf("unexpected publications: %+v", pubs)
@@ -275,7 +324,7 @@ func TestNavCheckClosedCallerUsesWorkspaceAndClearsFixedFile(t *testing.T) {
 	if rerr != nil {
 		t.Fatal(rerr)
 	}
-	requireNavSyncResult(t, raw, navCheckResult{Checked: 2, Message: "Objects checked: 2. Diagnostics: 0. Errors: 0."})
+	requireNavSyncResult(t, raw, navCheckResult{Changed: 2, Elements: 2, Checked: 2, Message: "Changed objects: 2. Changed members: 2. Dependents: 0. Objects checked: 2. Diagnostics: 0. Errors: 0."})
 	pubs = navSyncPublishes(t, side, PathToFileURI(path))
 	if len(pubs) != 1 || len(pubs[0].Diagnostics) != 0 {
 		t.Fatalf("fixed file retained diagnostics: %+v", pubs)

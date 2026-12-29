@@ -12,7 +12,9 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ripside/internal/config"
 	"ripside/internal/finsql"
@@ -46,6 +48,44 @@ type navSyncStub struct {
 	listRes navsync.ListResult
 	diffRes navsync.Diff
 	runRes  navsync.RunResult
+
+	// warmMu guards the warm fields: WarmModifiedCache runs on its own goroutine.
+	warmMu       sync.Mutex
+	warmCalls    int
+	warmCanceled bool
+	warmRes      int
+	warmErr      error
+	// warmStarted, when set, receives one value per WarmModifiedCache call.
+	warmStarted chan struct{}
+	// warmRelease, when set, holds WarmModifiedCache until it is closed or its ctx ends.
+	warmRelease chan struct{}
+}
+
+func (n *navSyncStub) WarmModifiedCache(ctx context.Context, _ navsync.Base, _ int) (int, error) {
+	n.warmMu.Lock()
+	n.warmCalls++
+	started, release, res, err := n.warmStarted, n.warmRelease, n.warmRes, n.warmErr
+	n.warmMu.Unlock()
+	if started != nil {
+		started <- struct{}{}
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			n.warmMu.Lock()
+			n.warmCanceled = true
+			n.warmMu.Unlock()
+			return 0, ctx.Err()
+		}
+	}
+	return res, err
+}
+
+func (n *navSyncStub) warmCount() int {
+	n.warmMu.Lock()
+	defer n.warmMu.Unlock()
+	return n.warmCalls
 }
 
 func (n *navSyncStub) Status(_ context.Context, base navsync.Base) (navsync.Status, error) {
@@ -543,4 +583,258 @@ func TestNavSyncRunRefreshesFinsqlDiagnosticsOfOpenDocuments(t *testing.T) {
 		t.Fatalf("stale finsql diagnostics not cleared: %+v", pubs)
 	}
 	shutdownNavTestClient(t, c)
+}
+
+// shutdownNavSyncDrain shuts the server down and returns the messages sent
+// before exit. Serve returns only after background warms finish, so the result
+// includes any navSyncUpdated notification they sent.
+func shutdownNavSyncDrain(t *testing.T, c *testClient) []clientMessage {
+	t.Helper()
+	c.request(9999, "shutdown", nil)
+	var side []clientMessage
+	for {
+		m := c.recv()
+		if string(m.ID) == "9999" {
+			break
+		}
+		side = append(side, m)
+	}
+	c.notify("exit", nil)
+	if code := c.waitExit(); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	for m := range c.msgs {
+		side = append(side, m)
+	}
+	return side
+}
+
+func navSyncUpdates(t *testing.T, side []clientMessage) []NavSyncUpdatedNotification {
+	t.Helper()
+	var out []NavSyncUpdatedNotification
+	for _, m := range side {
+		if m.Method != NotificationNavSyncUpdated {
+			continue
+		}
+		var p NavSyncUpdatedNotification
+		if err := json.Unmarshal(m.Params, &p); err != nil {
+			t.Fatalf("decode navSyncUpdated: %v", err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func waitNavSyncSignal(t *testing.T, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(waitTimeout):
+		t.Fatal("timed out waiting for the background warm")
+	}
+}
+
+func navSyncIntPtr(v int) *int { return &v }
+
+// uncachedNavSyncItems returns n modified existing objects without a cached
+// changed-line count.
+func uncachedNavSyncItems(n int) []navsync.Item {
+	items := make([]navsync.Item, 0, n)
+	for i := 0; i < n; i++ {
+		id := 50 + i
+		items = append(items, navsync.Item{
+			Key:        finsql.ObjectKey{Type: "Codeunit", ID: id},
+			Name:       fmt.Sprintf("Sample%d", id),
+			Path:       fmt.Sprintf("Codeunit%d.txt", id),
+			Action:     "export",
+			Selectable: true,
+		})
+	}
+	return items
+}
+
+func TestNavSyncRequestsShareExportCache(t *testing.T) {
+	root := t.TempDir()
+	stub := &navSyncStub{}
+	c, srv := startNavSyncServer(t, stub, config.DefaultNavSync())
+	initNavTestClient(t, c, root, false)
+
+	if _, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil); rerr != nil {
+		t.Fatalf("first summary error: %+v", rerr)
+	}
+	first := stub.opts.Cache
+	if _, _, rerr := navSyncCall(t, c, 3, RequestNavSyncDiff, map[string]any{
+		"key": map[string]any{"type": "Table", "id": 18},
+	}); rerr != nil {
+		t.Fatalf("diff error: %+v", rerr)
+	}
+	second := stub.opts.Cache
+	if first == nil || first != second || first != srv.navSyncCache {
+		t.Fatalf("export cache = %p then %p, want one shared server cache %p", first, second, srv.navSyncCache)
+	}
+	shutdownNavTestClient(t, c)
+}
+
+func TestNavSyncSummaryReturnsBeforeWarmAndNotifies(t *testing.T) {
+	root := t.TempDir()
+	stub := &navSyncStub{
+		summary:     navsync.SummaryResult{Modified: uncachedNavSyncItems(2)},
+		warmRes:     2,
+		warmStarted: make(chan struct{}, 1),
+		warmRelease: make(chan struct{}),
+	}
+	c, _ := startNavSyncServer(t, stub, config.DefaultNavSync())
+	initNavTestClient(t, c, root, false)
+
+	raw, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil)
+	if rerr != nil {
+		t.Fatalf("summary error: %+v", rerr)
+	}
+	requireNavSyncResult(t, raw, stub.summary)
+	waitNavSyncSignal(t, stub.warmStarted)
+
+	close(stub.warmRelease)
+	m := c.recv()
+	if m.Method != NotificationNavSyncUpdated {
+		t.Fatalf("message method = %q, want %q", m.Method, NotificationNavSyncUpdated)
+	}
+	var p NavSyncUpdatedNotification
+	if err := json.Unmarshal(m.Params, &p); err != nil {
+		t.Fatalf("decode navSyncUpdated: %v", err)
+	}
+	if p.WorkspaceURI != PathToFileURI(root) {
+		t.Fatalf("workspaceUri = %q, want %q", p.WorkspaceURI, PathToFileURI(root))
+	}
+
+	side := shutdownNavSyncDrain(t, c)
+	if updates := navSyncUpdates(t, side); len(updates) != 0 {
+		t.Fatalf("extra navSyncUpdated notifications: %+v", updates)
+	}
+	if n := stub.warmCount(); n != 1 {
+		t.Fatalf("WarmModifiedCache calls = %d, want 1", n)
+	}
+}
+
+func TestNavSyncWarmIsDeduplicatedPerRoot(t *testing.T) {
+	root := t.TempDir()
+	stub := &navSyncStub{
+		summary:     navsync.SummaryResult{Modified: uncachedNavSyncItems(1)},
+		warmRes:     2,
+		warmStarted: make(chan struct{}, 4),
+		warmRelease: make(chan struct{}),
+	}
+	c, _ := startNavSyncServer(t, stub, config.DefaultNavSync())
+	initNavTestClient(t, c, root, false)
+
+	if _, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil); rerr != nil {
+		t.Fatalf("first summary error: %+v", rerr)
+	}
+	waitNavSyncSignal(t, stub.warmStarted)
+	if _, _, rerr := navSyncCall(t, c, 3, RequestNavSyncSummary, nil); rerr != nil {
+		t.Fatalf("second summary error: %+v", rerr)
+	}
+
+	close(stub.warmRelease)
+	side := shutdownNavSyncDrain(t, c)
+	if updates := navSyncUpdates(t, side); len(updates) != 1 {
+		t.Fatalf("navSyncUpdated notifications = %d, want 1", len(updates))
+	}
+	if n := stub.warmCount(); n != 1 {
+		t.Fatalf("WarmModifiedCache calls = %d, want 1 for one root", n)
+	}
+}
+
+func TestNavSyncWarmNotScheduledWithoutUncachedItems(t *testing.T) {
+	cases := []struct {
+		name     string
+		modified []navsync.Item
+	}{
+		{"all changed lines cached", []navsync.Item{
+			{Key: finsql.ObjectKey{Type: "Codeunit", ID: 50}, Path: "Codeunit50.txt", ChangedLines: navSyncIntPtr(3)},
+		}},
+		{"new objects only", []navsync.Item{
+			{Key: finsql.ObjectKey{Type: "Codeunit", ID: 51}, Path: "Codeunit51.txt", Warning: i18n.NavSyncCodeNewObject},
+		}},
+		{"no path", []navsync.Item{
+			{Key: finsql.ObjectKey{Type: "Codeunit", ID: 52}},
+		}},
+		{"over the warm limit", uncachedNavSyncItems(DefaultNavSyncWarmLimit + 1)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &navSyncStub{summary: navsync.SummaryResult{Modified: tc.modified}, warmRes: 2}
+			c, _ := startNavSyncServer(t, stub, config.DefaultNavSync())
+			initNavTestClient(t, c, t.TempDir(), false)
+			if _, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil); rerr != nil {
+				t.Fatalf("summary error: %+v", rerr)
+			}
+			side := shutdownNavSyncDrain(t, c)
+			if updates := navSyncUpdates(t, side); len(updates) != 0 {
+				t.Fatalf("navSyncUpdated notifications = %+v, want none", updates)
+			}
+			if n := stub.warmCount(); n != 0 {
+				t.Fatalf("WarmModifiedCache calls = %d, want 0", n)
+			}
+		})
+	}
+}
+
+func TestNavSyncWarmFailureSendsNoNotification(t *testing.T) {
+	cases := []struct {
+		name string
+		res  int
+		err  error
+	}{
+		{"nothing warmed", 0, nil},
+		{"export failed", 0, errors.New("export failed")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &navSyncStub{
+				summary: navsync.SummaryResult{Modified: uncachedNavSyncItems(1)},
+				warmRes: tc.res,
+				warmErr: tc.err,
+			}
+			c, _ := startNavSyncServer(t, stub, config.DefaultNavSync())
+			initNavTestClient(t, c, t.TempDir(), false)
+			if _, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil); rerr != nil {
+				t.Fatalf("summary error: %+v", rerr)
+			}
+			side := shutdownNavSyncDrain(t, c)
+			if updates := navSyncUpdates(t, side); len(updates) != 0 {
+				t.Fatalf("navSyncUpdated notifications = %+v, want none", updates)
+			}
+			if n := stub.warmCount(); n != 1 {
+				t.Fatalf("WarmModifiedCache calls = %d, want 1", n)
+			}
+		})
+	}
+}
+
+func TestNavSyncWarmStopsOnShutdown(t *testing.T) {
+	root := t.TempDir()
+	stub := &navSyncStub{
+		summary:     navsync.SummaryResult{Modified: uncachedNavSyncItems(1)},
+		warmRes:     2,
+		warmStarted: make(chan struct{}, 1),
+		warmRelease: make(chan struct{}),
+	}
+	c, _ := startNavSyncServer(t, stub, config.DefaultNavSync())
+	initNavTestClient(t, c, root, false)
+
+	if _, _, rerr := navSyncCall(t, c, 2, RequestNavSyncSummary, nil); rerr != nil {
+		t.Fatalf("summary error: %+v", rerr)
+	}
+	waitNavSyncSignal(t, stub.warmStarted)
+
+	side := shutdownNavSyncDrain(t, c)
+	if updates := navSyncUpdates(t, side); len(updates) != 0 {
+		t.Fatalf("navSyncUpdated notifications = %+v, want none after shutdown", updates)
+	}
+	stub.warmMu.Lock()
+	canceled := stub.warmCanceled
+	stub.warmMu.Unlock()
+	if !canceled {
+		t.Fatal("blocked warm was not cancelled by shutdown")
+	}
 }

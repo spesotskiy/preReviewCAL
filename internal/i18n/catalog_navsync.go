@@ -4,8 +4,9 @@ import "strings"
 
 // Stable machine-readable NAV Sync status / error codes.
 const (
-	NavSyncCodeInvalidRequest  = "INVALID_REQUEST"
-	NavSyncCodeInvalidConfig   = "INVALID_CONFIG"
+	NavSyncCodeInvalidRequest     = "INVALID_REQUEST"
+	NavSyncCodeInvalidConfig      = "INVALID_CONFIG"
+	NavSyncCodeSchemaSyncRequired = "SCHEMA_SYNC_REQUIRED"
 	NavSyncCodeInvalidGit      = "INVALID_GIT"
 	NavSyncCodeBaseRef         = "BASE_REF_UNAVAILABLE"
 	NavSyncCodeAccessDenied    = "ACCESS_DENIED"
@@ -41,8 +42,8 @@ func NavSyncMessage(lang, code string) string {
 func init() {
 	registerCatalog(map[string]Entry{
 		"navsync.check.summary": {
-			ENU: "Objects checked: %d. Diagnostics: %d. Errors: %d.",
-			RUS: "Проверено объектов: %d. Сообщений: %d. Ошибок: %d.",
+			ENU: "Changed objects: %d. Changed members: %d. Dependents: %d. Objects checked: %d. Diagnostics: %d. Errors: %d.",
+			RUS: "Изменено объектов: %d. Изменено элементов: %d. Зависимых объектов: %d. Проверено объектов: %d. Сообщений: %d. Ошибок: %d.",
 		},
 		"navsync.check.empty": {
 			ENU: "No changed objects to check.",
@@ -67,6 +68,10 @@ func init() {
 		navSyncMsgPrefix + NavSyncCodeInvalidConfig: {
 			ENU: "Invalid NAV Sync or finsql configuration. Check the connection in .ripside.local.json.",
 			RUS: "Некорректная конфигурация NAV Sync или finsql. Проверьте подключение в .ripside.local.json.",
+		},
+		navSyncMsgPrefix + NavSyncCodeSchemaSyncRequired: {
+			ENU: "Importing, restoring, or compiling Table objects requires finsql.synchronizeschemachanges = \"yes\" in .ripside.local.json.",
+			RUS: "Для импорта, восстановления и компиляции таблиц (Table) укажите finsql.synchronizeschemachanges = \"yes\" в .ripside.local.json.",
 		},
 		navSyncMsgPrefix + NavSyncCodeInvalidGit: {
 			ENU: "Workspace is not a valid Git repository.",

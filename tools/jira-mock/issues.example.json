@@ -1,0 +1,17 @@
+{
+  "NAV-45678": {
+    "summary": "Проверка кредитного лимита при проведении заказа",
+    "status": "In Progress",
+    "resolution": ""
+  },
+  "NAV-10001": {
+    "summary": "Тестовая задача для отладки ripSide MR",
+    "status": "Closed",
+    "resolution": "Done"
+  },
+  "NAV-20400": {
+    "summary": "Оптимизация расчёта остатков по складам",
+    "status": "Cancelled",
+    "resolution": "Won't Do"
+  }
+}

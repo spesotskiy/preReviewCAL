@@ -6,10 +6,14 @@ const {
   collectNavSyncKeys,
   createNavSyncController,
   formatNavSyncFilter,
+  formatNavSyncItemLabel,
   formatNavSyncRunSummary,
+  isSingleNavSyncItemTarget,
   navSyncErrorCode,
   navSyncMethods,
+  navSyncUpdatedNotificationMethod,
   parseNavSyncObjectKeys,
+  shouldRefreshNavSyncForUpdate,
 } = require("../out/navSync.js");
 const { createMemoryBaseStore } = require("../out/navSyncBase.js");
 const { navDbScheme } = require("../out/navDbContentProvider.js");
@@ -825,7 +829,7 @@ test("checkChanges sends one check request with the stored base selection and wo
   assert.equal(project.requests.length, 1);
   assert.equal(project.requests[0].method, navSyncMethods.check);
   assert.deepEqual(project.requests[0].params, { workspaceUri: WORKSPACE });
-  assert.deepEqual(project.ui.calls.progress, ["Проверка изменений…"]);
+  assert.deepEqual(project.ui.calls.progress, ["Checking changes…"]);
 
   const auto = createHarness({ [navSyncMethods.check]: response });
   await auto.baseStore.set(WORKSPACE, { kind: "auto" });
@@ -872,6 +876,24 @@ test("checkChanges treats check errors as a warning, never as success", async ()
   assert.deepEqual(warned.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
 });
 
+test("checkChanges accepts the full server payload with changed, elements and dependents", async () => {
+  const message = "Changed 2 object(s), 5 element(s), 1 dependent(s); checked 3 object(s): 1 diagnostics.";
+  const harness = createHarness({
+    [navSyncMethods.check]: {
+      changed: 2, elements: 5, dependents: 1, checked: 3, diagnostics: 1, errors: 0, message,
+    },
+  });
+  await harness.controller.checkChanges();
+  assert.equal(harness.requests.length, 1);
+  assert.equal(harness.requests[0].method, navSyncMethods.check);
+  assert.deepEqual(harness.requests[0].params, { workspaceUri: WORKSPACE });
+  assert.deepEqual(harness.ui.calls.progress, ["Checking changes…"]);
+  assert.deepEqual(harness.ui.calls.infos.map(info => info.message), [message]);
+  assert.deepEqual(harness.ui.calls.executed, [{ command: "workbench.actions.view.problems", args: [] }]);
+  assert.equal(harness.ui.calls.warnings.length, 0);
+  assert.equal(harness.ui.calls.errors.length, 0);
+});
+
 test("checkChanges reports an empty selection as a clean result without opening Problems", async () => {
   const empty = createHarness({
     [navSyncMethods.check]: { checked: 0, diagnostics: 0, errors: 0, message: "No changes to check." },
@@ -902,7 +924,7 @@ test("checkChanges reports request failures and invalid responses without a succ
   const invalid = createHarness({ [navSyncMethods.check]: { checked: 1, diagnostics: 0, errors: 0 } });
   await invalid.controller.checkChanges();
   assert.equal(invalid.ui.calls.errors.length, 1);
-  assert.match(invalid.ui.calls.errors[0], /Некорректный ответ сервера/);
+  assert.equal(invalid.ui.calls.errors[0], "ripSide: Invalid server response while checking changes.");
   assert.equal(invalid.ui.calls.infos.length, 0);
 });
 
@@ -1049,7 +1071,7 @@ test("folder change before withProgress callback aborts run and check requests",
     assert.deepEqual(harness.requests, check ? [] : [{
       method: navSyncMethods.list, params: { workspaceUri: WORKSPACE, mode: action },
     }]);
-    assert.deepEqual(harness.ui.calls.progress, [check ? "Проверка изменений…" : "Export Modified Objects..."]);
+    assert.deepEqual(harness.ui.calls.progress, [check ? "Checking changes…" : "Export Modified Objects..."]);
     assertNoCompletion(harness);
   }
 });
@@ -1175,7 +1197,7 @@ test("checkChanges suppresses stale Problems and messages after folder changes",
     });
     await stale.controller.checkChanges();
     assert.deepEqual(stale.requests, [{ method: navSyncMethods.check, params: { workspaceUri: WORKSPACE } }]);
-    assert.deepEqual(stale.ui.calls.progress, ["Проверка изменений…"]);
+    assert.deepEqual(stale.ui.calls.progress, ["Checking changes…"]);
     assertNoCompletion(stale);
   }
 });
@@ -1201,6 +1223,227 @@ test("controller remains compatible without optional getWorkspaceGeneration", as
   assert.equal(harness.ui.calls.infos.length, 1);
   assert.match(harness.ui.calls.infos[0].message, /Exported 1\/1 objects/);
   assert.equal(harness.refreshes.length, 1);
+});
+
+test("context-menu restoreBase on one DB_MODIFIED object skips the picker and confirms overwrite", async () => {
+  const codeunit = makeItem("Codeunit", 2, {
+    name: "Company-Initialize", action: "restore", warning: "DB_MODIFIED", dbModified: true,
+  });
+  const target = { kind: "item", id: "item:modified:Codeunit:2", group: "modified", item: codeunit, workspaceUri: WORKSPACE };
+  const responses = () => ({
+    [navSyncMethods.list]: { status: STATUS, mode: "restoreBase", items: [codeunit] },
+    [navSyncMethods.run]: runResult("restoreBase", 1),
+  });
+  const expectedRun = {
+    workspaceUri: WORKSPACE, mode: "restoreBase", keys: [{ type: "Codeunit", id: 2 }], modified: false,
+  };
+
+  const cancelled = createHarness(responses(), { ui: { pick: items => items, warning: () => undefined } });
+  await cancelled.controller.restoreBase(target);
+  assert.deepEqual(cancelled.requests, [{
+    method: navSyncMethods.list,
+    params: { workspaceUri: WORKSPACE, mode: "restoreBase", keys: [{ type: "Codeunit", id: 2 }] },
+  }]);
+  assert.deepEqual(cancelled.ui.calls.quickPicks, []);
+  assert.equal(cancelled.ui.calls.warnings.length, 1);
+  assert.equal(cancelled.ui.calls.warnings[0].message, "Codeunit 2 is Modified in NAV DB. Overwrite?");
+  assert.deepEqual(cancelled.ui.calls.warnings[0].options, { modal: true });
+  assert.deepEqual(cancelled.ui.calls.warnings[0].items, ["Overwrite"]);
+  assert.deepEqual(cancelled.ui.calls.infos, []);
+  assert.deepEqual(cancelled.refreshes, []);
+
+  const confirmed = createHarness(responses(), { ui: { pick: items => items, warning: () => "Overwrite" } });
+  await confirmed.controller.restoreBase(target);
+  assert.deepEqual(confirmed.ui.calls.quickPicks, []);
+  assert.equal(confirmed.requests.length, 2);
+  assert.deepEqual(confirmed.requests[1], { method: navSyncMethods.run, params: expectedRun });
+  assert.match(confirmed.ui.calls.infos[0].message, /Restored 1\/1 objects/);
+  assert.equal(confirmed.refreshes.length, 1);
+  assert.equal(confirmed.ui.calls.errors.length, 0);
+});
+
+test("context-menu single blocked object warns without picker or run", async () => {
+  const cases = [
+    {
+      item: makeItem("Codeunit", 2, {
+        warning: "OBJECT_LOCKED", locked: true, lockedBy: "ADMIN", selectable: false, action: "restore",
+      }),
+      message: "ripSide: Codeunit 2: OBJECT_LOCKED",
+    },
+    {
+      item: makeItem("Codeunit", 2, {
+        warning: "NO_BASE_OBJECT", existsInDB: false, selectable: false, action: "restore",
+      }),
+      message: "ripSide: Codeunit 2: NO_BASE_OBJECT",
+    },
+  ];
+  for (const { item, message } of cases) {
+    const harness = createHarness({
+      [navSyncMethods.list]: { status: STATUS, mode: "restoreBase", items: [item] },
+      [navSyncMethods.run]: runResult("restoreBase", 1),
+    }, { ui: { pick: items => items } });
+    await harness.controller.restoreBase({ kind: "item", item, workspaceUri: WORKSPACE });
+    assert.deepEqual(harness.requests.map(request => request.method), [navSyncMethods.list]);
+    assert.deepEqual(harness.ui.calls.quickPicks, []);
+    assert.equal(harness.ui.calls.warnings.length, 1);
+    assert.equal(harness.ui.calls.warnings[0].message, message);
+    assert.deepEqual(harness.ui.calls.infos, []);
+    assert.deepEqual(harness.refreshes, []);
+  }
+});
+
+test("context-menu group restoreBase lists group keys and leaves DB_MODIFIED unpicked", async () => {
+  const clean = makeItem("Table", 1, { name: "Customer", action: "restore" });
+  const dbModified = makeItem("Codeunit", 2, {
+    name: "Company-Initialize", action: "restore", warning: "DB_MODIFIED", dbModified: true,
+  });
+  const group = {
+    kind: "group", id: "group:modified", label: "Modified in NAV", group: "modified",
+    items: [clean, dbModified], workspaceUri: WORKSPACE,
+  };
+  const harness = createHarness({
+    [navSyncMethods.list]: { status: STATUS, mode: "restoreBase", items: [clean, dbModified] },
+    [navSyncMethods.run]: runResult("restoreBase", 1),
+  }, { ui: { pick: items => items.filter(item => item.picked) } });
+  await harness.controller.restoreBase(group);
+
+  assert.deepEqual(harness.requests[0].params, {
+    workspaceUri: WORKSPACE,
+    mode: "restoreBase",
+    keys: [{ type: "Table", id: 1 }, { type: "Codeunit", id: 2 }],
+  });
+  assert.deepEqual(harness.ui.calls.quickPicks[0].items.map(item => item.picked), [true, false]);
+  assert.equal(harness.ui.calls.warnings.length, 0);
+  assert.deepEqual(harness.requests[1].params, {
+    workspaceUri: WORKSPACE,
+    mode: "restoreBase",
+    keys: [{ type: "Table", id: 1 }],
+    modified: false,
+  });
+});
+
+test("context-menu single clean object runs importBranch, exportModified and compileExisting directly", async () => {
+  const cases = [
+    { mode: "importBranch", extra: { modified: true }, message: /Imported 1\/1 objects/ },
+    { mode: "exportModified", extra: {}, message: /Exported 1\/1 objects/ },
+    { mode: "compileExisting", extra: {}, message: /Compiled 1\/1 objects/ },
+  ];
+  for (const testCase of cases) {
+    const item = makeItem("Codeunit", 50000, { name: "Helper", action: testCase.mode });
+    const target = { kind: "item", item, workspaceUri: WORKSPACE };
+    const harness = createHarness({
+      [navSyncMethods.list]: { status: STATUS, mode: testCase.mode, items: [item] },
+      [navSyncMethods.run]: runResult(testCase.mode, 1),
+    }, { ui: { pick: items => items } });
+    const controller = harness.controller;
+    await controller[testCase.mode](target);
+
+    assert.deepEqual(harness.requests[0].params, {
+      workspaceUri: WORKSPACE,
+      mode: testCase.mode,
+      keys: [{ type: "Codeunit", id: 50000 }],
+    });
+    assert.deepEqual(harness.ui.calls.quickPicks, []);
+    assert.deepEqual(harness.requests[1], {
+      method: navSyncMethods.run,
+      params: {
+        workspaceUri: WORKSPACE,
+        mode: testCase.mode,
+        keys: [{ type: "Codeunit", id: 50000 }],
+        ...testCase.extra,
+      },
+    });
+    assert.equal(harness.ui.calls.warnings.length, 0);
+    assert.match(harness.ui.calls.infos[0].message, testCase.message);
+    assert.equal(harness.refreshes.length, 1);
+  }
+});
+
+test("isSingleNavSyncItemTarget accepts one object node only, never groups or empty targets", () => {
+  const item = makeItem("Codeunit", 2);
+  assert.equal(isSingleNavSyncItemTarget({ kind: "item", item }), true);
+  assert.equal(isSingleNavSyncItemTarget(item), true);
+  assert.equal(isSingleNavSyncItemTarget(item.key), true);
+  assert.equal(isSingleNavSyncItemTarget({ kind: "group", items: [item] }), false);
+  assert.equal(isSingleNavSyncItemTarget({ kind: "group", items: [] }), false);
+  assert.equal(isSingleNavSyncItemTarget([item]), false);
+  assert.equal(isSingleNavSyncItemTarget(undefined), false);
+  assert.equal(isSingleNavSyncItemTarget(null), false);
+});
+
+test("formatNavSyncItemLabel appends changed-line counts only for non-negative integers", () => {
+  assert.equal(
+    formatNavSyncItemLabel(makeItem("Codeunit", 2, { name: "Company-Initialize", changedLines: 0 })),
+    "Codeunit 2 Company-Initialize (0)",
+  );
+  assert.equal(
+    formatNavSyncItemLabel(makeItem("Codeunit", 11, { name: "Gen. Jnl.-Check Line", changedLines: 7 })),
+    "Codeunit 11 Gen. Jnl.-Check Line (7)",
+  );
+  assert.equal(formatNavSyncItemLabel(makeItem("Page", 18, { changedLines: 3 })), "Page 18 (3)");
+  assert.equal(
+    formatNavSyncItemLabel(makeItem("Codeunit", 2, { name: "Company-Initialize" })),
+    "Codeunit 2 Company-Initialize",
+  );
+  for (const changedLines of [-1, 1.5, Number.NaN, "3", null]) {
+    assert.equal(
+      formatNavSyncItemLabel(makeItem("Page", 18, { changedLines })),
+      "Page 18",
+      `changedLines=${String(changedLines)}`,
+    );
+  }
+});
+
+test("showDiff announces identical DB and worktree text and stays silent for real differences", async () => {
+  const item = makeItem("Codeunit", 2, { name: "Company-Initialize" });
+  const same = createHarness({
+    [navSyncMethods.diff]: {
+      key: item.key, path: "src/codeunit2.txt", file: "OBJECT A\r\nLINE\r\n", db: "OBJECT A\nLINE\n", base: "",
+    },
+  });
+  assert.equal(await same.controller.showDiff(item), true);
+  assert.equal(same.ui.calls.executed[0].command, "vscode.diff");
+  assert.deepEqual(same.ui.calls.infos.map(info => info.message), [
+    "ripSide: Codeunit 2 matches the worktree file (no text differences).",
+  ]);
+  assert.equal(same.ui.calls.errors.length, 0);
+
+  const different = createHarness({
+    [navSyncMethods.diff]: {
+      key: item.key, path: "src/codeunit2.txt", file: "OBJECT A", db: "OBJECT B", base: "",
+    },
+  });
+  assert.equal(await different.controller.showDiff(item), true);
+  assert.equal(different.ui.calls.executed[0].command, "vscode.diff");
+  assert.deepEqual(different.ui.calls.infos, []);
+});
+
+test("shouldRefreshNavSyncForUpdate refreshes only for the current or an unscoped workspace", () => {
+  const current = "file:///c%3A/work/TEST";
+  assert.equal(shouldRefreshNavSyncForUpdate(current, "file:///c%3A/work/TEST"), true);
+  assert.equal(shouldRefreshNavSyncForUpdate("file:///C:/work/TEST", "file:///c:/work/TEST"), true);
+  assert.equal(shouldRefreshNavSyncForUpdate("file:///C:/work/TEST", "file:///c%3A/work/TEST"), true);
+  assert.equal(shouldRefreshNavSyncForUpdate(current, undefined), true);
+  assert.equal(shouldRefreshNavSyncForUpdate(current, ""), true);
+  assert.equal(shouldRefreshNavSyncForUpdate(undefined, undefined), true);
+  assert.equal(shouldRefreshNavSyncForUpdate("file:///C:/work/TEST", "file:///C:/work/DEV"), false);
+  assert.equal(shouldRefreshNavSyncForUpdate(undefined, "file:///C:/work/DEV"), false);
+  assert.equal(navSyncUpdatedNotificationMethod, "ripside/navSyncUpdated");
+});
+
+test("extension.ts refreshes the NAV Sync tree on ripside/navSyncUpdated", () => {
+  const extensionSource = fs.readFileSync(
+    path.join(__dirname, "..", "src", "extension.ts"),
+    "utf8",
+  );
+  assert.match(
+    extensionSource,
+    /nextClient\.onNotification\(\s*navSyncUpdatedNotificationMethod/,
+  );
+  assert.match(
+    extensionSource,
+    /shouldRefreshNavSyncForUpdate\(currentNavSyncWorkspaceUri\?\.\(\), payload\?\.workspaceUri\)/,
+  );
 });
 
 test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires them", () => {
@@ -1230,8 +1473,8 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "ripside.navSync.compileExisting": "ripSide: NAV: Compile Uncompiled Objects…",
     "ripside.navSync.createLocalConfig": "ripSide: NAV Sync: Create .ripside.local.json",
     "ripside.navSync.selectBase": "ripSide: NAV: Select Base Branch…",
-    "ripside.navSync.selectWorkspace": "Выбрать рабочую папку",
-    "ripside.navSync.checkChanges": "Проверить изменения",
+    "ripside.navSync.selectWorkspace": "ripSide: NAV Sync: Select Workspace Folder…",
+    "ripside.navSync.checkChanges": "ripSide: NAV Sync: Check Changes",
     "ripside.navSync.refresh": "ripSide: NAV Sync: Refresh",
     "ripside.navSync.diff": "ripSide: NAV Sync: Show Diff",
     "ripside.navSync.copyFilter": "ripSide: NAV: Copy ID Filter",
@@ -1339,5 +1582,117 @@ test("package.json exposes only lean v2 NAV Sync commands and extension.ts wires
     "baseSelectionToParams",
   ]) {
     assert.ok(extensionSource.includes(symbol), `extension.ts missing ${symbol}`);
+  }
+
+  const selectWorkspace = navSyncCommands.find(c => c.command === "ripside.navSync.selectWorkspace");
+  assert.equal(selectWorkspace.category, undefined);
+  assert.equal(selectWorkspace.icon, "$(folder-opened)");
+  const checkChangesCmd = navSyncCommands.find(c => c.command === "ripside.navSync.checkChanges");
+  assert.equal(checkChangesCmd.category, undefined);
+  assert.equal(checkChangesCmd.icon, "$(checklist)");
+});
+
+test("extension wires parent local-config forwarding and aligned English NAV Sync strings", () => {
+  const read = name => fs.readFileSync(path.join(__dirname, "..", "src", name), "utf8");
+  const extensionSource = read("extension.ts");
+  const navSyncSource = read("navSync.ts");
+  const workspaceSource = read("navSyncWorkspace.ts");
+
+  for (const exact of [
+    'title: "NAV Sync · Select Workspace Folder"',
+    'placeHolder: "Select the workspace folder for NAV Sync check and synchronization"',
+    "`ripSide: Failed to save NAV Sync workspace folder: ${errorMessage(error)}`",
+    '"NAV Sync workspace folder changed. Retry the command."',
+    '"ripSide: Open a local workspace folder to use NAV Sync."',
+    "forwardLocalConfigFileEvent",
+    "localConfigFileChangeTypes.created",
+    "localConfigFileChangeTypes.changed",
+    "localConfigFileChangeTypes.deleted",
+    "localWatcher = undefined;",
+    "client?.isRunning()",
+  ]) {
+    assert.ok(extensionSource.includes(exact), `extension.ts missing exact string: ${exact}`);
+  }
+  assert.ok(workspaceSource.includes('"workspace/didChangeWatchedFiles"'));
+  assert.ok(workspaceSource.includes('"Current NAV Sync folder"'));
+  assert.ok(navSyncSource.includes('"Checking changes…"'));
+  assert.ok(navSyncSource.includes('"ripSide: Invalid server response while checking changes."'));
+  assert.ok(navSyncSource.includes("changed?: number;"));
+  assert.ok(navSyncSource.includes("elements?: number;"));
+  assert.ok(navSyncSource.includes("dependents?: number;"));
+
+  for (const stale of [
+    "Проверка изменений…",
+    "Некорректный ответ сервера",
+    "Выбрать рабочую папку",
+    "Текущая папка NAV Sync",
+    "Откройте локальную папку",
+    "не удалось сохранить выбор папки",
+    "Рабочая папка NAV Sync изменилась",
+  ]) {
+    assert.equal(extensionSource.includes(stale) || navSyncSource.includes(stale) || workspaceSource.includes(stale), false, `stale Russian string remains: ${stale}`);
+  }
+});
+
+test("executeRun refreshes immediately without waiting for VS Code notification dismissal", async () => {
+  const cu2 = makeItem("Codeunit", 2, {
+    name: "Company-Initialize",
+    action: "restore",
+    dbModified: true,
+    warning: "DB_MODIFIED",
+  });
+  const events = [];
+
+  for (const scenario of [
+    {
+      name: "success info toast",
+      run: runResult("restoreBase", 1, 0, [{ key: cu2.key, action: "restore", ok: true }]),
+      wantToast: "info",
+    },
+    {
+      name: "partial failure warning toast",
+      run: runResult("restoreBase", 0, 1, [{ key: cu2.key, action: "restore", ok: false, code: "COMPILE_FAILED" }]),
+      wantToast: "warning",
+    },
+  ]) {
+    events.length = 0;
+    const harness = createHarness(
+      {
+        [navSyncMethods.list]: { status: STATUS, mode: "restoreBase", items: [cu2] },
+        [navSyncMethods.run]: scenario.run,
+      },
+      { ui: { warning: () => "Overwrite" } },
+    );
+    const baseInfo = harness.ui.showInformationMessage.bind(harness.ui);
+    const baseWarn = harness.ui.showWarningMessage.bind(harness.ui);
+    // Real VS Code button-less notifications stay pending until manually dismissed.
+    harness.ui.showInformationMessage = (message, ...items) => {
+      baseInfo(message, ...items);
+      events.push("info");
+      return new Promise(() => {});
+    };
+    harness.ui.showWarningMessage = (message, options, ...items) => {
+      if (options?.modal) {
+        return baseWarn(message, options, ...items);
+      }
+      baseWarn(message, options, ...items);
+      events.push("warning");
+      return new Promise(() => {});
+    };
+    const controller = createNavSyncController({
+      sendRequest: async (method, params) => {
+        harness.requests.push({ method, params });
+        return method === navSyncMethods.list
+          ? { status: STATUS, mode: "restoreBase", items: [cu2] }
+          : scenario.run;
+      },
+      getWorkspaceUri: () => WORKSPACE,
+      baseStore: createMemoryBaseStore(),
+      ui: harness.ui,
+      onDidChange: () => { events.push("refresh"); },
+    });
+
+    await controller.restoreBase({ kind: "item", group: "modified", item: cu2, workspaceUri: WORKSPACE });
+    assert.deepEqual(events, ["refresh", scenario.wantToast], scenario.name);
   }
 });

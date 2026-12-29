@@ -298,10 +298,25 @@ func TestNavDiff(t *testing.T) {
 			side    string
 			present []string
 			absent  []string
+			want    string
 		}{
-			{"db", []string{"file-body", "db-body"}, []string{"base-body"}},
-			{"base", []string{"file-body", "base-body"}, []string{"db-body"}},
-			{"both", []string{"file-body", "db-body", "base-body"}, nil},
+			{
+				side:    "db",
+				present: []string{"file-body", "db-body"},
+				absent:  []string{"base-body"},
+				want:    "Codeunit 50000 c50000.txt\n--- file\nfile-body\n+++ db\ndb-body\n",
+			},
+			{
+				side:    "base",
+				present: []string{"file-body", "base-body"},
+				absent:  []string{"db-body"},
+				want:    "Codeunit 50000 c50000.txt\n--- file\nfile-body\n+++ base\nbase-body\n",
+			},
+			{
+				side:    "both",
+				present: []string{"file-body", "db-body", "base-body"},
+				want:    "Codeunit 50000 c50000.txt\n--- file\nfile-body\n+++ db\ndb-body\n+++ base\nbase-body\n",
+			},
 		} {
 			fake := &fakeNavService{diff: sample}
 			args := []string{"diff", "--workspace", ws, "--key", "Codeunit:50000"}
@@ -312,6 +327,9 @@ func TestNavDiff(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("side %s: exit = %d out=%s", tc.side, code, out)
 			}
+			if out != tc.want {
+				t.Fatalf("side %s: output =\n%q\nwant:\n%q", tc.side, out, tc.want)
+			}
 			for _, want := range tc.present {
 				if !strings.Contains(out, want) {
 					t.Fatalf("side %s: output missing %q:\n%s", tc.side, want, out)
@@ -321,6 +339,9 @@ func TestNavDiff(t *testing.T) {
 				if strings.Contains(out, bad) {
 					t.Fatalf("side %s: output must not contain %q:\n%s", tc.side, bad, out)
 				}
+			}
+			if strings.Contains(out, "+++ db\n--- db") || strings.Contains(out, "+++ base\n--- base") {
+				t.Fatalf("side %s: duplicated diff headers:\n%s", tc.side, out)
 			}
 		}
 	})

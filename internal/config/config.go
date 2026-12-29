@@ -522,6 +522,8 @@ type Config struct {
 	Diff          DiffConfig            `json:"diff"`
 	Uniqueness    UniquenessConfig      `json:"uniqueness"`
 	Review        ReviewConfig          `json:"review"`
+	GitLab        GitLabConfig          `json:"gitlab,omitempty"`
+	Jira          JiraConfig            `json:"jira,omitempty"`
 	Finsql        FinsqlConfig          `json:"-"` // Local only.
 	LSP           LSPConfig             `json:"lsp"`
 	NavSync       NavSyncConfig         `json:"navSync"`
@@ -662,6 +664,8 @@ func Parse(data []byte) (*Config, error) {
 			FailOn               string `json:"failOn"`
 			WarnExitCode         *int   `json:"warnExitCode"`
 		} `json:"review"`
+		GitLab  json.RawMessage          `json:"gitlab"`
+		Jira    json.RawMessage          `json:"jira"`
 		LSP     json.RawMessage          `json:"lsp"`
 		NavSync *NavSyncConfig           `json:"navSync"`
 		Rules   map[string]rawRuleConfig `json:"rules"`
@@ -804,6 +808,20 @@ func Parse(data []byte) (*Config, error) {
 			}
 			cfg.Review.WarnExitCode = *raw.Review.WarnExitCode
 		}
+	}
+	if trimmed := strings.TrimSpace(string(raw.GitLab)); trimmed != "" && trimmed != "null" {
+		gitlabCfg, err := MergeGitLab(cfg.GitLab, raw.GitLab)
+		if err != nil {
+			return nil, err
+		}
+		cfg.GitLab = gitlabCfg
+	}
+	if trimmed := strings.TrimSpace(string(raw.Jira)); trimmed != "" && trimmed != "null" {
+		jiraCfg, err := MergeJira(cfg.Jira, raw.Jira)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Jira = jiraCfg
 	}
 	if trimmed := strings.TrimSpace(string(raw.LSP)); trimmed != "" && trimmed != "null" {
 		lspCfg, err := MergeLSP(cfg.LSP, raw.LSP)

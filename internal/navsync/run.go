@@ -27,10 +27,14 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	if !validKeys(req.Keys) {
 		return RunResult{}, s.fail(i18n.NavSyncCodeInvalidRequest)
 	}
-	switch req.Mode {
-	case ModeImport, ModeRestore, ModeCompile:
-		if s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges() != "yes" {
+	writeMode := req.Mode == ModeImport || req.Mode == ModeRestore || req.Mode == ModeCompile
+	schemaSync := s.opts.Config.Finsql.EffectiveSynchronizeSchemaChanges()
+	if writeMode {
+		if schemaSync == "force" {
 			return RunResult{}, s.fail(i18n.NavSyncCodeInvalidConfig)
+		}
+		if schemaSync != "yes" && hasTableKey(req.Keys) {
+			return RunResult{}, s.fail(i18n.NavSyncCodeSchemaSyncRequired)
 		}
 	}
 
@@ -57,6 +61,9 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		return RunResult{}, err
 	}
 	selected := sortedResolved(candidates)
+	if writeMode && schemaSync != "yes" && hasTableResolved(selected) {
+		return RunResult{}, s.fail(i18n.NavSyncCodeSchemaSyncRequired)
+	}
 
 	var result RunResult
 	switch req.Mode {
@@ -97,6 +104,24 @@ func (s *Service) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 
 func isContextDone(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+func hasTableKey(keys []finsql.ObjectKey) bool {
+	for _, k := range keys {
+		if strings.EqualFold(k.Type, "Table") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTableResolved(items []*resolvedItem) bool {
+	for _, it := range items {
+		if it != nil && strings.EqualFold(it.Item.Key.Type, "Table") {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) runImportRestore(ctx context.Context, ic *itemContext, selected []*resolvedItem, req RunRequest) (RunResult, error) {

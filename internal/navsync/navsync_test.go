@@ -961,38 +961,102 @@ func TestSchemaSyncRequirementOnlyForWrites(t *testing.T) {
 	cfg := testConfig()
 	cfg.Finsql.SynchronizeSchemaChanges = "no"
 	naming := cfg.FileNaming
-	path := naming.FormatFilename("Codeunit", 55000, "ExportOnly")
-	writeRepoFile(t, repo, path, "OLD\r\n")
-	commitAll(t, repo, "add export object")
-	svc, db := newService(t, repo, cfg, nil)
-	k := finsql.ObjectKey{Type: "Codeunit", ID: 55000}
-	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
-		k: statusOf(k, "ExportOnly", true, true, false, ""),
-	}
-	db.exportObjects = map[finsql.ObjectKey]string{k: "UPDATED\r\n"}
+
+	cuPath := naming.FormatFilename("Codeunit", 55000, "NonTableObj")
+	tblPath := naming.FormatFilename("Table", 55001, "SchemaTable")
+	writeRepoFile(t, repo, cuPath, objectText("Codeunit", 55000, "NonTableObj", "base"))
+	writeRepoFile(t, repo, tblPath, objectText("Table", 55001, "SchemaTable", "base"))
+	commitAll(t, repo, "add base objects")
+
+	runGit(t, repo, "checkout", "-b", "feature")
+	writeRepoFile(t, repo, cuPath, objectText("Codeunit", 55000, "NonTableObj", "branch"))
+	commitAll(t, repo, "modify codeunit only")
+
+	cuKey := finsql.ObjectKey{Type: "Codeunit", ID: 55000}
+	tblKey := finsql.ObjectKey{Type: "Table", ID: 55001}
 	ctx := context.Background()
 
+	// 1. With synchronizeschemachanges="no", non-Table objects (Codeunit) are
+	// allowed in Import, Restore, Compile, and Export.
+	svc, db := newService(t, repo, cfg, nil)
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		cuKey:  statusOf(cuKey, "NonTableObj", false, true, false, ""),
+		tblKey: statusOf(tblKey, "SchemaTable", true, true, false, ""),
+	}
+	db.exportObjects = map[finsql.ObjectKey]string{
+		cuKey:  "UPDATED_CU\r\n",
+		tblKey: "UPDATED_TBL\r\n",
+	}
+
+	for _, req := range []RunRequest{
+		{Mode: ModeImport, Keys: []finsql.ObjectKey{cuKey}},
+		{Mode: ModeRestore, Keys: []finsql.ObjectKey{cuKey}},
+		{Mode: ModeCompile, Keys: []finsql.ObjectKey{cuKey}},
+	} {
+		res, err := svc.Run(ctx, req)
+		if err != nil {
+			t.Fatalf("non-table %s with schemaSync=no failed: %v", req.Mode, err)
+		}
+		if res.Status != "succeeded" || res.Succeeded != 1 {
+			t.Fatalf("non-table %s result = %+v", req.Mode, res)
+		}
+	}
+
+	// 2. Explicit Table key fails fast with SCHEMA_SYNC_REQUIRED without touching DB.
+	svcTbl, dbTbl := newService(t, repo, cfg, nil)
+	dbTbl.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		tblKey: statusOf(tblKey, "SchemaTable", false, true, false, ""),
+	}
+	for _, req := range []RunRequest{
+		{Mode: ModeImport, Keys: []finsql.ObjectKey{tblKey}},
+		{Mode: ModeRestore, Keys: []finsql.ObjectKey{tblKey}},
+		{Mode: ModeCompile, Keys: []finsql.ObjectKey{tblKey}},
+	} {
+		_, err := svcTbl.Run(ctx, req)
+		requireCode(t, err, i18n.NavSyncCodeSchemaSyncRequired)
+		if !strings.Contains(err.Error(), "synchronizeschemachanges") {
+			t.Fatalf("expected actionable message mentioning synchronizeschemachanges, got %q", err.Error())
+		}
+	}
+	if dbTbl.statusCalls != 0 || len(dbTbl.importCalls) != 0 || len(dbTbl.compileCalls) != 0 || dbTbl.batchCalls != 0 {
+		t.Fatalf("explicit table key with schemaSync=no touched DB: %+v", dbTbl)
+	}
+
+	// 3. Export still works for Table objects even when schemaSync=no.
+	dbTbl.exportObjects = map[finsql.ObjectKey]string{tblKey: "UPDATED_TBL\r\n"}
+	resExp, err := svcTbl.Run(ctx, RunRequest{Mode: ModeExport, Keys: []finsql.ObjectKey{tblKey}})
+	if err != nil || resExp.Status != "succeeded" || resExp.Succeeded != 1 {
+		t.Fatalf("export Table with schemaSync=no: res=%+v err=%v", resExp, err)
+	}
+
+	// 4. All=true rejects when resolved candidates include a Table, before any writes.
+	writeRepoFile(t, repo, tblPath, objectText("Table", 55001, "SchemaTable", "branch"))
+	commitAll(t, repo, "modify table")
+	svcAll, dbAll := newService(t, repo, cfg, nil)
+	dbAll.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		cuKey:  statusOf(cuKey, "NonTableObj", false, false, false, ""),
+		tblKey: statusOf(tblKey, "SchemaTable", false, false, false, ""),
+	}
 	for _, req := range []RunRequest{
 		{Mode: ModeImport, All: true},
 		{Mode: ModeRestore, All: true},
 		{Mode: ModeCompile, All: true},
 	} {
-		_, err := svc.Run(ctx, req)
-		requireCode(t, err, i18n.NavSyncCodeInvalidConfig)
+		_, err := svcAll.Run(ctx, req)
+		requireCode(t, err, i18n.NavSyncCodeSchemaSyncRequired)
 	}
-	if db.statusCalls != 0 || len(db.importCalls) != 0 || len(db.compileCalls) != 0 || db.batchCalls != 0 {
-		t.Fatalf("invalid schemaSync touched DB: %+v", db)
+	if len(dbAll.importCalls) != 0 || len(dbAll.compileCalls) != 0 {
+		t.Fatalf("All=true with Table and schemaSync=no wrote to DB: %+v", dbAll)
 	}
 
-	res, err := svc.Run(ctx, RunRequest{Mode: ModeExport, All: true})
-	if err != nil {
-		t.Fatalf("exportModified with schemaSync=no: %v", err)
-	}
-	if res.Status != "succeeded" || res.Succeeded != 1 || db.batchCalls != 1 || db.exportCalls != 0 {
-		t.Fatalf("exportModified result=%+v batch=%d single=%d", res, db.batchCalls, db.exportCalls)
-	}
-	if got := readFile(t, filepath.Join(repo, path)); got != "UPDATED\r\n" {
-		t.Fatalf("exported content = %q", got)
+	// 5. synchronizeschemachanges="force" is always rejected with INVALID_CONFIG even for Codeunit.
+	forceCfg := testConfig()
+	forceCfg.Finsql.SynchronizeSchemaChanges = "force"
+	svcForce, dbForce := newService(t, repo, forceCfg, nil)
+	_, err = svcForce.Run(ctx, RunRequest{Mode: ModeRestore, Keys: []finsql.ObjectKey{cuKey}})
+	requireCode(t, err, i18n.NavSyncCodeInvalidConfig)
+	if dbForce.statusCalls != 0 || len(dbForce.importCalls) != 0 || len(dbForce.compileCalls) != 0 {
+		t.Fatalf("schemaSync=force touched DB: %+v", dbForce)
 	}
 }
 
@@ -1232,6 +1296,281 @@ func TestPartialCompileFailureWithDiagnostics(t *testing.T) {
 	}
 }
 
+func TestBranchRenameExistingFileWins(t *testing.T) {
+	cases := []struct {
+		name    string
+		typ     string
+		id      int
+		oldName string
+		newName string
+		oldDir  string
+		newDir  string
+	}{
+		{
+			name:    "moved_between_dirs",
+			typ:     "Codeunit",
+			id:      50000,
+			oldName: "Old",
+			newName: "New",
+			oldDir:  "A_Old",
+			newDir:  "Z_New",
+		},
+		{
+			name:    "renamed_same_dir",
+			typ:     "Table",
+			id:      50000,
+			oldName: "Alpha",
+			newName: "Beta",
+			oldDir:  ".",
+			newDir:  ".",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newRepo(t)
+			naming := testConfig().FileNaming
+			oldBase := naming.FormatFilename(tc.typ, tc.id, tc.oldName)
+			newBase := naming.FormatFilename(tc.typ, tc.id, tc.newName)
+			oldRel := filepath.ToSlash(filepath.Join(tc.oldDir, oldBase))
+			newRel := filepath.ToSlash(filepath.Join(tc.newDir, newBase))
+			writeRepoFile(t, repo, oldRel, objectText(tc.typ, tc.id, tc.oldName, "base body"))
+			runGit(t, repo, "add", "-A")
+			runGit(t, repo, "commit", "-m", "add old object")
+			runGit(t, repo, "checkout", "-b", "feature")
+			if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+				t.Fatal(err)
+			}
+			featureText := objectText(tc.typ, tc.id, tc.newName, "feature body")
+			writeRepoFile(t, repo, newRel, featureText)
+			commitAll(t, repo, "rename object")
+
+			svc, db := newService(t, repo, nil, nil)
+			key := finsql.ObjectKey{Type: tc.typ, ID: tc.id}
+			db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+				key: statusOf(key, tc.newName, true, false, false, ""),
+			}
+			ctx := context.Background()
+
+			summary, err := svc.Summary(ctx, Base{})
+			if err != nil {
+				t.Fatalf("Summary: %v", err)
+			}
+			if len(summary.BranchChanges) != 1 {
+				t.Fatalf("branch changes = %+v, want one", summary.BranchChanges)
+			}
+			branchItem := summary.BranchChanges[0]
+			if branchItem.Key != key || branchItem.Path != newRel || branchItem.Name != tc.newName ||
+				!branchItem.Selectable || branchItem.Warning == i18n.NavSyncCodeDeleted || branchItem.Warning != "" {
+				t.Fatalf("branch item = %+v, want path %q selectable without warning", branchItem, newRel)
+			}
+
+			list, err := svc.List(ctx, ListRequest{Mode: ModeImport})
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(list.Items) != 1 {
+				t.Fatalf("list items = %+v, want one", list.Items)
+			}
+			item := list.Items[0]
+			if item.Key != key || item.Path != newRel || item.Name != tc.newName ||
+				!item.Selectable || item.Warning != "" || item.Warning == i18n.NavSyncCodeDeleted {
+				t.Fatalf("list item = %+v, want path %q selectable without DELETED", item, newRel)
+			}
+
+			run, err := svc.Run(ctx, RunRequest{Mode: ModeImport, All: true})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if run.Status != "succeeded" || run.Succeeded != 1 || run.Failed != 0 || len(run.Steps) != 1 {
+				t.Fatalf("run result = %+v", run)
+			}
+			if !run.Steps[0].OK || run.Steps[0].Key != key || run.Steps[0].Path != newRel {
+				t.Fatalf("run step = %+v, want OK with path %q", run.Steps[0], newRel)
+			}
+			if len(db.importCalls) != 1 || db.importCalls[0].key != key || db.importCalls[0].text != featureText {
+				t.Fatalf("import calls = %+v, want one import of %q", db.importCalls, newRel)
+			}
+		})
+	}
+}
+
+func TestDiffObjectRenamedFallsBackToBaseIndex(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	oldRel := "A_Old/" + naming.FormatFilename("Codeunit", 50100, "Old")
+	newRel := "Z_New/" + naming.FormatFilename("Codeunit", 50100, "New")
+	baseText := objectText("Codeunit", 50100, "Old", "base body")
+	featureText := objectText("Codeunit", 50100, "New", "feature body")
+	writeRepoFile(t, repo, oldRel, baseText)
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "add base object")
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+		t.Fatal(err)
+	}
+	writeRepoFile(t, repo, newRel, featureText)
+	commitAll(t, repo, "rename object")
+
+	svc, db := newService(t, repo, nil, nil)
+	diff, err := svc.DiffObject(context.Background(), finsql.ObjectKey{Type: "Codeunit", ID: 50100}, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject: %v", err)
+	}
+	if diff.Path != newRel || diff.File != featureText || diff.Base != baseText || diff.DB != "" {
+		t.Fatalf("diff = %+v, want path=%q file=new base=old", diff, newRel)
+	}
+	if db.oneCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("diff DB calls = %+v", db)
+	}
+}
+
+func TestExportFindsWorktreeFileWithNonTemplateName(t *testing.T) {
+	repo := newRepo(t)
+	cfg := testConfig()
+	naming := cfg.FileNaming
+	customRel := "custom_name.txt"
+	worktreeText := objectText("Codeunit", 50200, "CustomName", "custom worktree body")
+	writeRepoFile(t, repo, customRel, worktreeText)
+	commitAll(t, repo, "add custom named object")
+
+	ctx := context.Background()
+	idx, err := loadWorktreeIndex(ctx, repo, naming, true)
+	if err != nil {
+		t.Fatalf("loadWorktreeIndex: %v", err)
+	}
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 50200}
+	entry, ok := idx[key]
+	if !ok || entry.path != customRel || entry.name != "CustomName" || len(idx) != 1 {
+		t.Fatalf("worktree index = %+v (entry %+v ok=%v), want %q", idx, entry, ok, customRel)
+	}
+
+	svc, db := newService(t, repo, cfg, nil)
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		key: statusOf(key, "CustomName", true, true, false, ""),
+	}
+	exportText := objectText("Codeunit", 50200, "CustomName", "db export body")
+	db.exportObjects = map[finsql.ObjectKey]string{key: exportText}
+
+	list, err := svc.List(ctx, ListRequest{Mode: ModeExport})
+	if err != nil {
+		t.Fatalf("List export: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("list items = %+v, want one", list.Items)
+	}
+	item := list.Items[0]
+	if item.Key != key || item.Path != customRel || !item.Selectable || item.Warning != "" || item.Warning == i18n.NavSyncCodeNewObject {
+		t.Fatalf("export list item = %+v, want existing %q without NEW_OBJECT", item, customRel)
+	}
+
+	svc.db = newFakeDB(nil)
+	diff, err := svc.DiffObject(ctx, key, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject custom file: %v", err)
+	}
+	if diff.Path != customRel || diff.File != worktreeText || diff.DB != "" {
+		t.Fatalf("diff = %+v, want worktree file %q", diff, customRel)
+	}
+	svc.db = db
+
+	run, err := svc.Run(ctx, RunRequest{Mode: ModeExport, All: true})
+	if err != nil {
+		t.Fatalf("Run export: %v", err)
+	}
+	if run.Status != "succeeded" || run.Succeeded != 1 || run.Failed != 0 || len(run.Steps) != 1 {
+		t.Fatalf("export result = %+v", run)
+	}
+	if !run.Steps[0].OK || run.Steps[0].Path != customRel || run.Steps[0].Key != key {
+		t.Fatalf("export step = %+v, want in-place update of %q", run.Steps[0], customRel)
+	}
+	if got := readFile(t, filepath.Join(repo, filepath.FromSlash(customRel))); got != exportText {
+		t.Fatalf("custom file content = %q, want %q", got, exportText)
+	}
+	duplicate := filepath.Join(repo, "export", naming.FormatFilename("Codeunit", 50200, "CustomName"))
+	if _, err := os.Stat(duplicate); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("duplicate export file %q must not be created (stat err = %v)", duplicate, err)
+	}
+}
+
+func TestGenuineDeletedObjectRemainsDeleted(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	oldRel := naming.FormatFilename("Codeunit", 50300, "Gone")
+	writeRepoFile(t, repo, oldRel, objectText("Codeunit", 50300, "Gone", "base body"))
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-m", "add base object")
+	runGit(t, repo, "checkout", "-b", "feature")
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(oldRel))); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "delete object")
+
+	svc, db := newService(t, repo, nil, nil)
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 50300}
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		key: statusOf(key, "Gone", true, false, false, ""),
+	}
+	ctx := context.Background()
+	list, err := svc.List(ctx, ListRequest{Mode: ModeImport})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list.Items) != 1 {
+		t.Fatalf("list items = %+v, want one", list.Items)
+	}
+	item := list.Items[0]
+	if item.Path != oldRel || item.Warning != i18n.NavSyncCodeDeleted || item.Selectable {
+		t.Fatalf("deleted item = %+v, want DELETED and not selectable", item)
+	}
+	run, err := svc.Run(ctx, RunRequest{Mode: ModeImport, All: true})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if run.Status != "failed" || len(run.Steps) != 1 || run.Steps[0].OK || run.Steps[0].Code != i18n.NavSyncCodeDeleted {
+		t.Fatalf("deleted run = %+v", run)
+	}
+	if len(db.importCalls) != 0 {
+		t.Fatalf("deleted object must not be imported: %+v", db.importCalls)
+	}
+}
+
+func TestLoadWorktreeIndexIgnoresNonNavTxt(t *testing.T) {
+	repo := newRepo(t)
+	writeRepoFile(t, repo, "notes.txt", "plain notes without an object header\r\n")
+	commitAll(t, repo, "add notes")
+	writeRepoFile(t, repo, "untracked_notes.txt", "more plain notes\r\n")
+
+	idx, err := loadWorktreeIndex(context.Background(), repo, testConfig().FileNaming, true)
+	if err != nil {
+		t.Fatalf("loadWorktreeIndex: %v", err)
+	}
+	if len(idx) != 0 {
+		t.Fatalf("non-NAV txt files must be ignored, got %+v", idx)
+	}
+}
+
+func TestDiffObjectNewBranchObjectHasEmptyBase(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	rel := naming.FormatFilename("Codeunit", 50400, "BrandNew")
+	branchText := objectText("Codeunit", 50400, "BrandNew", "branch new body")
+	runGit(t, repo, "checkout", "-b", "feature")
+	writeRepoFile(t, repo, rel, branchText)
+	commitAll(t, repo, "add new object")
+
+	svc, db := newService(t, repo, nil, nil)
+	diff, err := svc.DiffObject(context.Background(), finsql.ObjectKey{Type: "Codeunit", ID: 50400}, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject: %v", err)
+	}
+	if diff.Path != rel || diff.File != branchText || diff.Base != "" || diff.DB != "" {
+		t.Fatalf("diff = %+v, want new file without base", diff)
+	}
+	if db.oneCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("diff DB calls = %+v", db)
+	}
+}
+
 func TestListBaseRefs(t *testing.T) {
 	repo := newRepo(t)
 	runGit(t, repo, "branch", "alpha")
@@ -1253,5 +1592,401 @@ func TestListBaseRefs(t *testing.T) {
 	}
 	if !refs.Branches[2].Remote || refs.Branches[2].Name != "origin/main" {
 		t.Fatalf("remote branch = %+v", refs.Branches[2])
+	}
+}
+
+func TestCountChangedLines(t *testing.T) {
+	cases := []struct {
+		name string
+		a    string
+		b    string
+		want int
+	}{
+		{"identical", "a\nb\nc\n", "a\nb\nc\n", 0},
+		{"crlf vs lf", "a\r\nb\r\nc\r\n", "a\nb\nc\n", 0},
+		{"cr vs lf", "a\rb\rc\r", "a\nb\nc\n", 0},
+		{"modify one line", "a\nb\nc\n", "a\nB\nc\n", 1},
+		{"insert five lines", "a\nb\n", "a\n1\n2\n3\n4\n5\nb\n", 5},
+		{"delete three lines", "a\nb\nc\nd\n", "a\n", 3},
+		{"replace two with four", "a\nb\nc\nd\n", "a\nB\nC\nD\nE\nd\n", 4},
+		{"multi hunk sum", "a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\nG\nH\n", 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CountChangedLines(tc.a, tc.b); got != tc.want {
+				t.Fatalf("CountChangedLines(%q, %q) = %d, want %d", tc.a, tc.b, got, tc.want)
+			}
+			if got := CountChangedLines(tc.b, tc.a); got != tc.want {
+				t.Fatalf("CountChangedLines reverse(%q, %q) = %d, want %d", tc.b, tc.a, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExportCache(t *testing.T) {
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 100}
+	const dbKey = "db1"
+	cache := NewExportCache(2)
+	if text, ok := cache.Get(dbKey, key, "RV1"); ok || text != "" {
+		t.Fatalf("initial Get = %q, %v; want miss", text, ok)
+	}
+	cache.Put(dbKey, key, "RV1", "first")
+	if text, ok := cache.Get(dbKey, key, "RV1"); !ok || text != "first" {
+		t.Fatalf("Get after Put = %q, %v; want hit", text, ok)
+	}
+	cache.Put(dbKey, key, "RV1", "updated")
+	if text, ok := cache.Get(dbKey, key, "RV1"); !ok || text != "updated" {
+		t.Fatalf("Get after update = %q, %v; want updated", text, ok)
+	}
+	if text, ok := cache.Get(dbKey, key, "RV2"); ok || text != "" {
+		t.Fatalf("different rowVersion = %q, %v; want miss", text, ok)
+	}
+	if text, ok := cache.Get("otherdb", key, "RV1"); ok || text != "" {
+		t.Fatalf("different database = %q, %v; want miss", text, ok)
+	}
+	cache.Put(dbKey, key, "", "ignored")
+	if _, ok := cache.Get(dbKey, key, ""); ok {
+		t.Fatal("empty rowVersion must never be cached")
+	}
+
+	k2 := finsql.ObjectKey{Type: "Codeunit", ID: 101}
+	cache.Put(dbKey, k2, "RV1", "second")
+	if text, ok := cache.Get(dbKey, k2, "RV1"); !ok || text != "second" {
+		t.Fatalf("second entry = %q, %v; want hit", text, ok)
+	}
+	k3 := finsql.ObjectKey{Type: "Codeunit", ID: 102}
+	cache.Put(dbKey, k3, "RV1", "third")
+	if _, ok := cache.Get(dbKey, key, "RV1"); ok {
+		t.Fatal("oldest entry should have been evicted at capacity")
+	}
+	if text, ok := cache.Get(dbKey, k2, "RV1"); !ok || text != "second" {
+		t.Fatalf("second entry after eviction = %q, %v; want hit", text, ok)
+	}
+	if text, ok := cache.Get(dbKey, k3, "RV1"); !ok || text != "third" {
+		t.Fatalf("third entry = %q, %v; want hit", text, ok)
+	}
+
+	var nilCache *ExportCache
+	if _, ok := nilCache.Get(dbKey, key, "RV1"); ok {
+		t.Fatal("nil cache Get should miss")
+	}
+	nilCache.Put(dbKey, key, "RV1", "ignored")
+	if c := NewExportCache(0); c.max != defaultExportCacheEntries {
+		t.Fatalf("default capacity = %d, want %d", c.max, defaultExportCacheEntries)
+	}
+}
+
+func TestRestoreFromBaseIncludesModifiedObjectsOnMain(t *testing.T) {
+	repo := newRepo(t)
+	naming := testConfig().FileNaming
+	k1 := finsql.ObjectKey{Type: "Codeunit", ID: 53000}
+	k2 := finsql.ObjectKey{Type: "Codeunit", ID: 53001}
+	k3 := finsql.ObjectKey{Type: "Codeunit", ID: 53002}
+	k4 := finsql.ObjectKey{Type: "Codeunit", ID: 53003}
+	p1 := naming.FormatFilename("Codeunit", 53000, "BaseModified")
+	p2 := naming.FormatFilename("Codeunit", 53001, "BaseModified2")
+	p4 := naming.FormatFilename("Codeunit", 53003, "Clean")
+	text1 := objectText("Codeunit", 53000, "BaseModified", "base one")
+	text2 := objectText("Codeunit", 53001, "BaseModified2", "base two")
+	text4 := objectText("Codeunit", 53003, "Clean", "base four")
+	writeRepoFile(t, repo, p1, text1)
+	writeRepoFile(t, repo, p2, text2)
+	writeRepoFile(t, repo, p4, text4)
+	commitAll(t, repo, "base objects")
+
+	svc, db := newService(t, repo, nil, nil)
+	withRV := func(k finsql.ObjectKey, name string, modified bool, rv string) finsql.ObjectStatus {
+		st := statusOf(k, name, true, modified, false, "")
+		st.RowVersion = rv
+		return st
+	}
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		k1: withRV(k1, "BaseModified", true, "RV-1"),
+		k2: withRV(k2, "BaseModified2", true, "RV-2"),
+		k3: withRV(k3, "NotInBase", true, "RV-3"),
+		k4: withRV(k4, "Clean", false, "RV-4"),
+	}
+
+	ctx := context.Background()
+	list, err := svc.List(ctx, ListRequest{Mode: ModeRestore})
+	if err != nil {
+		t.Fatalf("List restore: %v", err)
+	}
+	if len(list.Items) != 2 {
+		t.Fatalf("restore items = %d, want 2: %+v", len(list.Items), list.Items)
+	}
+	if list.Items[0].Key != k1 || list.Items[1].Key != k2 ||
+		list.Items[0].Action != "restore" || list.Items[1].Action != "restore" ||
+		list.Items[0].Path != p1 || list.Items[1].Path != p2 {
+		t.Fatalf("restore items = %+v, want base modified objects %v and %v", list.Items, k1, k2)
+	}
+
+	run, err := svc.Run(ctx, RunRequest{Mode: ModeRestore, All: true})
+	if err != nil {
+		t.Fatalf("Run restore: %v", err)
+	}
+	if run.Status != "succeeded" || run.Succeeded != 2 || run.Failed != 0 || len(run.Steps) != 2 {
+		t.Fatalf("restore result = %+v", run)
+	}
+	if len(db.importCalls) != 2 || len(db.validateCalls) != 2 || len(db.compileCalls) != 2 {
+		t.Fatalf("restore calls: import=%d validate=%d compile=%d", len(db.importCalls), len(db.validateCalls), len(db.compileCalls))
+	}
+	wantKeys := []finsql.ObjectKey{k1, k2}
+	wantTexts := []string{text1, text2}
+	for i, call := range db.importCalls {
+		if call.key != wantKeys[i] || call.text != wantTexts[i] || call.modified {
+			t.Fatalf("import call %d = %+v, want key=%v modified=false", i, call, wantKeys[i])
+		}
+	}
+	for i, call := range db.validateCalls {
+		if call.key != wantKeys[i] || call.modified {
+			t.Fatalf("validate call %d = %+v, want key=%v modified=false", i, call, wantKeys[i])
+		}
+	}
+}
+
+func findItemByKey(t *testing.T, items []Item, key finsql.ObjectKey) Item {
+	t.Helper()
+	for _, it := range items {
+		if it.Key == key {
+			return it
+		}
+	}
+	t.Fatalf("item %v not found in %+v", key, items)
+	return Item{}
+}
+
+func TestSummaryChangedLines(t *testing.T) {
+	repo := newRepo(t)
+	cfg := testConfig()
+	naming := cfg.FileNaming
+	k1 := finsql.ObjectKey{Type: "Codeunit", ID: 51000}
+	k2 := finsql.ObjectKey{Type: "Codeunit", ID: 51001}
+	k3 := finsql.ObjectKey{Type: "Codeunit", ID: 51002}
+	k4 := finsql.ObjectKey{Type: "Table", ID: 51004}
+	p1 := naming.FormatFilename("Codeunit", 51000, "Same")
+	p2 := naming.FormatFilename("Codeunit", 51001, "Diff")
+	p3 := naming.FormatFilename("Codeunit", 51002, "Deleted")
+	p4 := naming.FormatFilename("Table", 51004, "New")
+
+	base1 := objectText("Codeunit", 51000, "Same", "base line")
+	work1 := objectText("Codeunit", 51000, "Same", "worktree body")
+	base2 := "OBJECT Codeunit 51001 Diff\r\n{\r\n  line1\r\n  line2\r\n  line3\r\n  line4\r\n}\r\n"
+	work2 := "OBJECT Codeunit 51001 Diff\r\n{\r\n  line1\r\n  line2\r\n  line3\r\n  line4\r\n  line5\r\n  line6\r\n}\r\n"
+	base3 := objectText("Codeunit", 51002, "Deleted", "base line")
+	new4 := objectText("Table", 51004, "New", "new table")
+	writeRepoFile(t, repo, p1, base1)
+	writeRepoFile(t, repo, p2, base2)
+	writeRepoFile(t, repo, p3, base3)
+	commitAll(t, repo, "base objects")
+
+	runGit(t, repo, "checkout", "-b", "feature")
+	writeRepoFile(t, repo, p1, work1)
+	writeRepoFile(t, repo, p2, work2)
+	if err := os.Remove(filepath.Join(repo, filepath.FromSlash(p3))); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "feature changes")
+	writeRepoFile(t, repo, p4, new4)
+
+	cache := NewExportCache(16)
+	svc, db := newService(t, repo, cfg, func(o *Options) { o.Cache = cache })
+	status1 := statusOf(k1, "Same", true, true, false, "")
+	status1.RowVersion = "RV-1"
+	status2 := statusOf(k2, "Diff", true, true, false, "")
+	status2.RowVersion = "RV-2"
+	status3 := statusOf(k3, "Deleted", true, false, false, "")
+	status3.RowVersion = "RV-3"
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{
+		k1: status1,
+		k2: status2,
+		k3: status3,
+	}
+	dbText2 := "OBJECT Codeunit 51001 Diff\r\n{\r\n  line1\r\n  line2\r\n  line3\r\n  line4\r\n  line5\r\n  line6\r\n  line7\r\n  line8\r\n  line9\r\n}\r\n"
+	db.exportObjects = map[finsql.ObjectKey]string{
+		k1: work1,
+		k2: dbText2,
+	}
+
+	ctx := context.Background()
+	summary, err := svc.Summary(ctx, Base{})
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	changed1 := findItemByKey(t, summary.BranchChanges, k1)
+	if changed1.ChangedLines == nil || *changed1.ChangedLines != 1 {
+		t.Fatalf("branch k1 ChangedLines = %v, want 1", changed1.ChangedLines)
+	}
+	changed2 := findItemByKey(t, summary.BranchChanges, k2)
+	if changed2.ChangedLines == nil || *changed2.ChangedLines != 2 {
+		t.Fatalf("branch k2 ChangedLines = %v, want 2", changed2.ChangedLines)
+	}
+	deleted3 := findItemByKey(t, summary.BranchChanges, k3)
+	if deleted3.ChangedLines != nil {
+		t.Fatalf("deleted item ChangedLines = %d, want nil", *deleted3.ChangedLines)
+	}
+	newFile4 := findItemByKey(t, summary.BranchChanges, k4)
+	if newFile4.ChangedLines != nil {
+		t.Fatalf("new untracked item ChangedLines = %d, want nil", *newFile4.ChangedLines)
+	}
+	for _, k := range []finsql.ObjectKey{k1, k2} {
+		it := findItemByKey(t, summary.Modified, k)
+		if it.ChangedLines != nil {
+			t.Fatalf("modified %v before warm ChangedLines = %d, want nil", k, *it.ChangedLines)
+		}
+	}
+	if db.exportCalls != 0 || db.batchCalls != 0 {
+		t.Fatalf("Summary before warm called exports: exportCalls=%d batchCalls=%d", db.exportCalls, db.batchCalls)
+	}
+
+	warmed, err := svc.WarmModifiedCache(ctx, Base{}, 30)
+	if err != nil {
+		t.Fatalf("WarmModifiedCache: %v", err)
+	}
+	if warmed != 2 || db.batchCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("warm result=%d batchCalls=%d exportCalls=%d, want 2, 1, 0", warmed, db.batchCalls, db.exportCalls)
+	}
+	if want := [][]finsql.ObjectKey{{k1, k2}}; !reflect.DeepEqual(db.batchKeys, want) {
+		t.Fatalf("batch keys = %v, want %v", db.batchKeys, want)
+	}
+
+	summary, err = svc.Summary(ctx, Base{})
+	if err != nil {
+		t.Fatalf("Summary after warm: %v", err)
+	}
+	mod1 := findItemByKey(t, summary.Modified, k1)
+	if mod1.ChangedLines == nil || *mod1.ChangedLines != 0 {
+		t.Fatalf("modified k1 ChangedLines = %v, want 0", mod1.ChangedLines)
+	}
+	mod2 := findItemByKey(t, summary.Modified, k2)
+	if mod2.ChangedLines == nil || *mod2.ChangedLines != 3 {
+		t.Fatalf("modified k2 ChangedLines = %v, want 3", mod2.ChangedLines)
+	}
+	if db.batchCalls != 1 || db.exportCalls != 0 {
+		t.Fatalf("Summary after warm called exports: batchCalls=%d exportCalls=%d", db.batchCalls, db.exportCalls)
+	}
+
+	// Changing one object's RowVersion invalidates only that cached entry.
+	status2.RowVersion = "RV-2B"
+	db.statuses[k2] = status2
+	summary, err = svc.Summary(ctx, Base{})
+	if err != nil {
+		t.Fatalf("Summary after RowVersion change: %v", err)
+	}
+	mod1 = findItemByKey(t, summary.Modified, k1)
+	if mod1.ChangedLines == nil || *mod1.ChangedLines != 0 {
+		t.Fatalf("modified k1 ChangedLines after k2 change = %v, want 0", mod1.ChangedLines)
+	}
+	mod2 = findItemByKey(t, summary.Modified, k2)
+	if mod2.ChangedLines != nil {
+		t.Fatalf("modified k2 ChangedLines after RowVersion change = %d, want nil", *mod2.ChangedLines)
+	}
+	warmed, err = svc.WarmModifiedCache(ctx, Base{}, 30)
+	if err != nil {
+		t.Fatalf("WarmModifiedCache after RowVersion change: %v", err)
+	}
+	if warmed != 1 || db.batchCalls != 2 {
+		t.Fatalf("re-warm result=%d batchCalls=%d, want 1 and 2", warmed, db.batchCalls)
+	}
+	if want := [][]finsql.ObjectKey{{k1, k2}, {k2}}; !reflect.DeepEqual(db.batchKeys, want) {
+		t.Fatalf("batch keys = %v, want %v", db.batchKeys, want)
+	}
+	summary, err = svc.Summary(ctx, Base{})
+	if err != nil {
+		t.Fatalf("Summary after re-warm: %v", err)
+	}
+	mod2 = findItemByKey(t, summary.Modified, k2)
+	if mod2.ChangedLines == nil || *mod2.ChangedLines != 3 {
+		t.Fatalf("modified k2 ChangedLines after re-warm = %v, want 3", mod2.ChangedLines)
+	}
+	if db.batchCalls != 2 || db.exportCalls != 0 {
+		t.Fatalf("Summary after re-warm called exports: batchCalls=%d exportCalls=%d", db.batchCalls, db.exportCalls)
+	}
+}
+
+func TestWarmModifiedCacheSafetyCap(t *testing.T) {
+	repo := newRepo(t)
+	k1 := finsql.ObjectKey{Type: "Codeunit", ID: 51400}
+	k2 := finsql.ObjectKey{Type: "Codeunit", ID: 51401}
+	cache := NewExportCache(8)
+	svc, db := newService(t, repo, nil, func(o *Options) { o.Cache = cache })
+	s1 := statusOf(k1, "One", true, true, false, "")
+	s1.RowVersion = "RV1"
+	s2 := statusOf(k2, "Two", true, true, false, "")
+	s2.RowVersion = "RV2"
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{k1: s1, k2: s2}
+	db.exportObjects = map[finsql.ObjectKey]string{k1: "one", k2: "two"}
+	ctx := context.Background()
+
+	warmed, err := svc.WarmModifiedCache(ctx, Base{}, 1)
+	if err != nil || warmed != 0 || db.batchCalls != 0 || db.exportCalls != 0 {
+		t.Fatalf("capped warm = %d, %v, batchCalls=%d exportCalls=%d", warmed, err, db.batchCalls, db.exportCalls)
+	}
+	warmed, err = svc.WarmModifiedCache(ctx, Base{}, 0)
+	if err != nil || warmed != 0 || db.batchCalls != 0 {
+		t.Fatalf("zero cap warm = %d, %v, batchCalls=%d", warmed, err, db.batchCalls)
+	}
+
+	svcNoCache, dbNoCache := newService(t, repo, nil, nil)
+	warmed, err = svcNoCache.WarmModifiedCache(ctx, Base{}, 10)
+	if err != nil || warmed != 0 || dbNoCache.batchCalls != 0 || dbNoCache.statusCalls != 0 {
+		t.Fatalf("disabled cache warm = %d, %v, batchCalls=%d statusCalls=%d", warmed, err, dbNoCache.batchCalls, dbNoCache.statusCalls)
+	}
+
+	warmed, err = svc.WarmModifiedCache(ctx, Base{}, 2)
+	if err != nil || warmed != 2 || db.batchCalls != 1 {
+		t.Fatalf("full warm = %d, %v, batchCalls=%d", warmed, err, db.batchCalls)
+	}
+	warmed, err = svc.WarmModifiedCache(ctx, Base{}, 2)
+	if err != nil || warmed != 0 || db.batchCalls != 1 {
+		t.Fatalf("already warm = %d, %v, batchCalls=%d", warmed, err, db.batchCalls)
+	}
+}
+
+func TestDiffObjectExportCache(t *testing.T) {
+	repo := newRepo(t)
+	cfg := testConfig()
+	naming := cfg.FileNaming
+	key := finsql.ObjectKey{Type: "Codeunit", ID: 52000}
+	rel := naming.FormatFilename("Codeunit", 52000, "Cached")
+	writeRepoFile(t, repo, rel, "worktree text\r\n")
+	commitAll(t, repo, "add cached object")
+
+	cache := NewExportCache(8)
+	svc, db := newService(t, repo, cfg, func(o *Options) { o.Cache = cache })
+	st := statusOf(key, "Cached", true, true, false, "")
+	st.RowVersion = "RV-A"
+	db.statuses = map[finsql.ObjectKey]finsql.ObjectStatus{key: st}
+	db.exportObjects = map[finsql.ObjectKey]string{key: "DB TEXT A\r\n"}
+	ctx := context.Background()
+
+	d, err := svc.DiffObject(ctx, key, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject first: %v", err)
+	}
+	if d.DB != "DB TEXT A\r\n" || db.exportCalls != 1 || db.oneCalls != 1 {
+		t.Fatalf("first diff = %+v exportCalls=%d oneCalls=%d", d, db.exportCalls, db.oneCalls)
+	}
+	if text, ok := cache.Get(svc.dbCacheKey(), key, "RV-A"); !ok || text != "DB TEXT A\r\n" {
+		t.Fatalf("cache after first diff = %q, %v", text, ok)
+	}
+
+	d, err = svc.DiffObject(ctx, key, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject second: %v", err)
+	}
+	if d.DB != "DB TEXT A\r\n" || db.exportCalls != 1 || db.oneCalls != 2 {
+		t.Fatalf("second diff = %+v exportCalls=%d oneCalls=%d", d, db.exportCalls, db.oneCalls)
+	}
+
+	st.RowVersion = "RV-B"
+	db.statuses[key] = st
+	db.exportObjects[key] = "DB TEXT B\r\n"
+	d, err = svc.DiffObject(ctx, key, Base{})
+	if err != nil {
+		t.Fatalf("DiffObject third: %v", err)
+	}
+	if d.DB != "DB TEXT B\r\n" || db.exportCalls != 2 || db.oneCalls != 3 {
+		t.Fatalf("third diff = %+v exportCalls=%d oneCalls=%d", d, db.exportCalls, db.oneCalls)
 	}
 }

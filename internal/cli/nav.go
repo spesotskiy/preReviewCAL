@@ -71,7 +71,7 @@ compile: --all, --key <Type:ID>, --dry-run
 
 func navExitForCode(code string) int {
 	switch code {
-	case i18n.NavSyncCodeInvalidRequest, i18n.NavSyncCodeInvalidConfig, i18n.NavSyncCodeInvalidGit:
+	case i18n.NavSyncCodeInvalidRequest, i18n.NavSyncCodeInvalidConfig, i18n.NavSyncCodeSchemaSyncRequired, i18n.NavSyncCodeInvalidGit:
 		return 2
 	default:
 		return 1
@@ -173,8 +173,8 @@ func printNavRunText(w io.Writer, res navsync.RunResult) {
 
 func printNavDiffText(w io.Writer, d navsync.Diff, side string) {
 	fmt.Fprintf(w, "%s %d %s\n", d.Key.Type, d.Key.ID, d.Path)
-	section := func(label, text string) {
-		fmt.Fprintf(w, "--- %s\n", label)
+	section := func(header, text string) {
+		fmt.Fprintln(w, header)
 		if strings.TrimSpace(text) == "" {
 			fmt.Fprintln(w, "(empty)")
 		} else {
@@ -185,16 +185,14 @@ func printNavDiffText(w io.Writer, d navsync.Diff, side string) {
 		}
 	}
 	if side == "db" || side == "both" {
-		section("file", d.File)
-		fmt.Fprintln(w, "+++ db")
-		section("db", d.DB)
+		section("--- file", d.File)
+		section("+++ db", d.DB)
 	}
 	if side == "base" || side == "both" {
 		if side != "both" {
-			section("file", d.File)
+			section("--- file", d.File)
 		}
-		fmt.Fprintln(w, "+++ base")
-		section("base", d.Base)
+		section("+++ base", d.Base)
 	}
 }
 

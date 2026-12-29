@@ -521,8 +521,38 @@ func (r *Runner) ExportObjects(ctx context.Context, filter, outDir string, namin
 
 var exportHeaderRe = regexp.MustCompile(`(?im)^OBJECT[ \t]+(?:Table|Form|Report|Dataport|Codeunit|XMLport|MenuSuite|Page|Query)[ \t]+\d+\b`)
 
+// topLevelExportObjectStarts returns byte offsets of OBJECT headers found at
+// the top level of a multi-object export, ignoring headers inside braces or
+// RDLDATA/WORDLAYOUT raw blocks.
+func topLevelExportObjectStarts(text string) []int {
+	var starts []int
+	var st navBlockState
+	pos := 0
+	for pos <= len(text) {
+		end := pos
+		for end < len(text) && text[end] != '\n' && text[end] != '\r' {
+			end++
+		}
+		line := text[pos:end]
+		if st.rawEnd == "" && st.depth == 0 && (!st.opened || st.closed) && exportHeaderRe.MatchString(line) {
+			starts = append(starts, pos)
+			st = navBlockState{}
+		}
+		st.advance(line)
+		if end >= len(text) {
+			break
+		}
+		if text[end] == '\r' && end+1 < len(text) && text[end+1] == '\n' {
+			pos = end + 2
+		} else {
+			pos = end + 1
+		}
+	}
+	return starts
+}
+
 func splitExportObjects(text string) []string {
-	locs := exportHeaderRe.FindAllStringIndex(text, -1)
+	locs := topLevelExportObjectStarts(text)
 	if len(locs) == 0 {
 		if strings.TrimSpace(text) == "" {
 			return nil
@@ -530,11 +560,10 @@ func splitExportObjects(text string) []string {
 		return []string{strings.TrimRight(text, " \t\r\n") + "\r\n"}
 	}
 	chunks := make([]string, 0, len(locs))
-	for i, loc := range locs {
-		start := loc[0]
+	for i, start := range locs {
 		end := len(text)
 		if i+1 < len(locs) {
-			end = locs[i+1][0]
+			end = locs[i+1]
 		}
 		chunk := strings.TrimLeft(text[start:end], "\r\n")
 		chunk = strings.TrimRight(chunk, " \t\r\n") + "\r\n"

@@ -52,6 +52,8 @@ func (c *Config) applyLocal(data []byte) error {
 		Finsql  json.RawMessage `json:"finsql"`
 		NavSync json.RawMessage `json:"navSync"`
 		LSP     json.RawMessage `json:"lsp"`
+		GitLab  json.RawMessage `json:"gitlab"`
+		Jira    json.RawMessage `json:"jira"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
@@ -63,6 +65,12 @@ func (c *Config) applyLocal(data []byte) error {
 	if c.NavSync, err = MergeNavSync(c.NavSync, raw.NavSync); err != nil {
 		return err
 	}
-	c.LSP, err = MergeLSP(c.LSP, raw.LSP)
+	if c.LSP, err = MergeLSP(c.LSP, raw.LSP); err != nil {
+		return err
+	}
+	if c.GitLab, err = MergeGitLab(c.GitLab, raw.GitLab); err != nil {
+		return err
+	}
+	c.Jira, err = MergeJira(c.Jira, raw.Jira)
 	return err
 }
