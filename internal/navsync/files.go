@@ -279,6 +279,7 @@ func loadWorktreeIndex(ctx context.Context, root string, naming config.FileNamin
 		return nil, err
 	}
 	idx := make(map[finsql.ObjectKey]fileEntry, len(paths))
+	var checker *pathChecker
 	for _, rel := range paths {
 		base := pathpkg.Base(filepath.ToSlash(rel))
 		full := filepath.Join(root, filepath.FromSlash(rel))
@@ -300,7 +301,10 @@ func loadWorktreeIndex(ctx context.Context, root string, naming config.FileNamin
 		}
 		// The filename does not match fileNaming, but the object header may
 		// still identify the file. Never read links or non-regular files.
-		if !safePath(root, rel) {
+		if checker == nil {
+			checker = newPathChecker(root)
+		}
+		if !checker.safePath(rel) {
 			continue
 		}
 		info, statErr := os.Stat(full)
