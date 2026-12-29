@@ -58,7 +58,7 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		base += "/api/v4"
 	}
 	if strings.TrimSpace(opts.Token) == "" {
-		return nil, fmt.Errorf("gitlab API token is required (set GITLAB_TOKEN / PREREVIEWCAL_GITLAB_TOKEN or --token)")
+		return nil, fmt.Errorf("gitlab API token is required (set GITLAB_TOKEN / RIPSIDE_GITLAB_TOKEN or --token)")
 	}
 	hc := opts.HTTPClient
 	if hc == nil {

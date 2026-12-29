@@ -13,7 +13,7 @@ func TestVersionCommand(t *testing.T) {
 			if code := Run([]string{arg}, &stdout, &stderr); code != 0 {
 				t.Fatalf("Run() = %d, want 0", code)
 			}
-			if !strings.HasPrefix(stdout.String(), "prereviewcal ") || !strings.HasSuffix(stdout.String(), "\n") {
+			if !strings.HasPrefix(stdout.String(), "rs ") || !strings.HasSuffix(stdout.String(), "\n") {
 				t.Fatalf("unexpected version output %q", stdout.String())
 			}
 			if stderr.Len() != 0 {
@@ -28,7 +28,7 @@ func TestHelpMentionsVersion(t *testing.T) {
 	if code := Run([]string{"--help"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("Run() = %d, want 0", code)
 	}
-	if !strings.Contains(stdout.String(), "prereviewcal version") || stderr.Len() != 0 {
+	if !strings.Contains(stdout.String(), "rs version") || stderr.Len() != 0 {
 		t.Fatalf("help output missing version command: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }

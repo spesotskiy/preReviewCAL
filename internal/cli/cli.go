@@ -59,21 +59,21 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "PreReviewCAL - C/AL (NAV 2017) code cleaner & formatter")
+	fmt.Fprintln(w, "ripSide - C/AL (NAV 2017) code cleaner & formatter")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  prereviewcal fix [flags] [file-or-dir ...]")
-	fmt.Fprintln(w, "  prereviewcal check [flags] [file-or-dir ...]")
-	fmt.Fprintln(w, "  prereviewcal gitlab-review [flags] [file-or-dir ...]")
-	fmt.Fprintln(w, "  prereviewcal lsp [flags]")
-	fmt.Fprintln(w, "  prereviewcal zed [--write] [project-directory]")
-	fmt.Fprintln(w, "  prereviewcal finsql <import|compile|export> [flags] [args ...]")
-	fmt.Fprintln(w, "  prereviewcal nav <status|list|diff|import|restore|export|compile> [flags]")
-	fmt.Fprintln(w, "  prereviewcal rule-stats [flags] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
-	fmt.Fprintln(w, "  prereviewcal version (or --version)")
+	fmt.Fprintln(w, "  rs fix [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  rs check [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  rs gitlab-review [flags] [file-or-dir ...]")
+	fmt.Fprintln(w, "  rs lsp [flags]")
+	fmt.Fprintln(w, "  rs zed [--write] [project-directory]")
+	fmt.Fprintln(w, "  rs finsql <import|compile|export> [flags] [args ...]")
+	fmt.Fprintln(w, "  rs nav <status|list|diff|import|restore|export|compile> [flags]")
+	fmt.Fprintln(w, "  rs rule-stats [flags] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
+	fmt.Fprintln(w, "  rs version (or --version)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  --config <path>             Path to .prereviewcal.json configuration file")
+	fmt.Fprintln(w, "  --config <path>             Path to .ripside.json configuration file")
 	fmt.Fprintln(w, "  --diff                      Print unified diff (with 'fix', dry-run without writing files)")
 	fmt.Fprintln(w, "  --format <fmt>              Output format for 'check': text (default), json, codequality")
 	fmt.Fprintln(w, "  --output <path>             Write 'check' output to file instead of stdout")
@@ -96,10 +96,10 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --max-old-func-lines <N>    Max body lines of modified old function/trigger to refactor as a whole (0 = unlimited)")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "GitLab Review:")
-	fmt.Fprintln(w, "  Run 'prereviewcal gitlab-review --help' for GitLab MR review & sync options.")
+	fmt.Fprintln(w, "  Run 'rs gitlab-review --help' for GitLab MR review & sync options.")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Rule Stats:")
-	fmt.Fprintln(w, "  Run 'prereviewcal rule-stats --help' for MR rule usefulness statistics from check JSON reports.")
+	fmt.Fprintln(w, "  Run 'rs rule-stats --help' for MR rule usefulness statistics from check JSON reports.")
 }
 
 func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
@@ -210,7 +210,7 @@ func runCommand(cmd string, args []string, stdout, stderr io.Writer) int {
 		symDir = cfg.SymbolsDir
 	}
 	if cfg.IsRuleEnabled(config.RuleNoWith) && symDir == "" {
-		fmt.Fprintf(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object %s files (or set \"symbolsDir\" in .prereviewcal.json, or disable CAL005).\n", cfg.FileNaming.Extension())
+		fmt.Fprintf(stderr, "error: --symbols-dir is required when rule CAL005 (no-with) is enabled: WITH elimination needs trusted table/object schemas. Pass --symbols-dir <dir> with NAV object %s files (or set \"symbolsDir\" in .ripside.json, or disable CAL005).\n", cfg.FileNaming.Extension())
 		return 2
 	}
 	if info, statErr := os.Stat(symDir); symDir != "" && !isGitMode && (statErr != nil || !info.IsDir()) {
@@ -731,10 +731,11 @@ func loadConfigFile(explicit string, firstTarget string) (*config.Config, string
 		path = projectConfigPath(firstTarget)
 	}
 	if path == "" {
-		if _, err := os.Stat(".prereviewcal.json"); err != nil {
+		found, ok := config.FindProjectConfigInDir(".")
+		if !ok {
 			return config.Default(), "", "", nil
 		}
-		path = ".prereviewcal.json"
+		path = found
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -755,8 +756,7 @@ func projectConfigPath(firstTarget string) string {
 	if abs, err := filepath.Abs(searchDir); err == nil {
 		dir := abs
 		for {
-			candidate := filepath.Join(dir, ".prereviewcal.json")
-			if _, err := os.Stat(candidate); err == nil {
+			if candidate, ok := config.FindProjectConfigInDir(dir); ok {
 				return candidate
 			}
 			parent := filepath.Dir(dir)

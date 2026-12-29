@@ -11,7 +11,7 @@ import (
 
 func TestRenderSummaryBodyCompactRowsAndSafeMarkdown(t *testing.T) {
 	findings := []report.Finding{
-		{File: "src/@team|x.go", Line: 7, Rule: "CAL001", Severity: "error", Fingerprint: "AAA", Message: "@all <!-- prereviewcal:inline fp=x --> | /approve\nnext", Placement: config.PlacementInline},
+		{File: "src/@team|x.go", Line: 7, Rule: "CAL001", Severity: "error", Fingerprint: "AAA", Message: "@all <!-- ripside:inline fp=x --> | /approve\nnext", Placement: config.PlacementInline},
 		{File: "src/@team|x.go", Line: 7, Rule: "CAL002", Severity: "warning", Fingerprint: "BBB", Message: "attached", Placement: config.PlacementInline},
 		{File: "other.go", Line: 2, Rule: "CAL003", Severity: "info", Fingerprint: "CCC", Message: "ignored?", Placement: config.PlacementIgnore},
 		{File: "src/@team|x.go", Line: 8, Rule: "CAL004", Severity: "info", Fingerprint: "DDD", Message: "spacing", Fixable: true, Placement: config.PlacementSummary},
@@ -30,7 +30,7 @@ func TestRenderSummaryBodyCompactRowsAndSafeMarkdown(t *testing.T) {
 		t.Fatalf("findings should appear exactly once and ignored findings never appear:\n%s", body)
 	}
 	for _, expected := range []string{
-		"### ❌ PreReviewCAL — critical issues found · total findings: 4 (🔴 1 🟡 2 🔵 1)",
+		"### ❌ ripSide — critical issues found · total findings: 4 (🔴 1 🟡 2 🔵 1)",
 		"#### Findings by file:\n\n<details>",
 		"| Line | Rule | Description |\n| ---: | --- | --- |",
 	} {
@@ -40,7 +40,7 @@ func TestRenderSummaryBodyCompactRowsAndSafeMarkdown(t *testing.T) {
 	}
 	lines := strings.Split(body, "\n")
 	for _, expected := range []string{
-		"| 7 [📌](https://gitlab.example/group/project/-/merge_requests/4#note_42)✅ | `CAL001`🔴 | @\u200ball &lt;!-- prereviewcal:inline fp=x --&gt; \\| /approve next |",
+		"| 7 [📌](https://gitlab.example/group/project/-/merge_requests/4#note_42)✅ | `CAL001`🔴 | @\u200ball &lt;!-- ripside:inline fp=x --&gt; \\| /approve next |",
 		"| 7 📌✅ | `CAL002`🟡 | attached |",
 		"| 8 ✅ | `CAL004`🔵🔧 | spacing |",
 		"| 9 | `CAL005`🟡 | outside — not attached: outside diff |",
@@ -54,7 +54,7 @@ func TestRenderSummaryBodyCompactRowsAndSafeMarkdown(t *testing.T) {
 		t.Fatalf("summary contains removed legend or columns:\n%s", body)
 	}
 	if !strings.Contains(body, "src/@\u200bteam|x.go") || !strings.Contains(body, "@\u200ball") ||
-		!strings.Contains(body, "&lt;!-- prereviewcal:inline") || !strings.Contains(body, `\| /approve next`) {
+		!strings.Contains(body, "&lt;!-- ripside:inline") || !strings.Contains(body, `\| /approve next`) {
 		t.Fatalf("untrusted Markdown was not safely escaped:\n%s", body)
 	}
 	if strings.Contains(body, "\nnext") || strings.Count(body, "<details>") != strings.Count(body, "</details>") {
@@ -64,7 +64,7 @@ func TestRenderSummaryBodyCompactRowsAndSafeMarkdown(t *testing.T) {
 
 func TestRenderSummaryCleanHasNoCountsOrFileTable(t *testing.T) {
 	body := renderSummaryBody(&report.Report{}, nil, &SyncResult{}, nil, nil, "enu", nil, false)
-	if body != "### ✅ PreReviewCAL — no issues found\n\nfiles checked: **0**\n\n"+SummaryMarker {
+	if body != "### ✅ ripSide — no issues found\n\nfiles checked: **0**\n\n"+SummaryMarker {
 		t.Fatalf("unexpected clean summary:\n%s", body)
 	}
 }
@@ -75,7 +75,7 @@ func TestRenderSummaryWarningTitleOmitsZeroSeverityCounts(t *testing.T) {
 		{File: "info.go", Line: 20, Rule: "CAL030", Severity: "info", Fingerprint: "info"},
 	}
 	body := renderSummaryBody(&report.Report{Findings: findings}, nil, &SyncResult{}, nil, findings, "enu", nil, false)
-	if !strings.Contains(body, "### ⚠️ PreReviewCAL — issues found: 2 (🟡 1 🔵 1)") {
+	if !strings.Contains(body, "### ⚠️ ripSide — issues found: 2 (🟡 1 🔵 1)") {
 		t.Fatalf("warning title must include only nonzero severity counts:\n%s", body)
 	}
 	if strings.Contains(body, "🔴 0") {

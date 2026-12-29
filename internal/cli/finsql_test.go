@@ -136,7 +136,7 @@ func readCLICaptures(t *testing.T, path string) []cliCaptured {
 
 func writeCLIConfig(t *testing.T, dir, extra string) string {
 	t.Helper()
-	cfgPath := filepath.Join(dir, ".prereviewcal.json")
+	cfgPath := filepath.Join(dir, ".ripside.json")
 	writeFile(t, cfgPath, `{
   "language": "rus",
   "fileNaming": {
@@ -205,7 +205,7 @@ func TestFinsqlCLI(t *testing.T) {
 		first := filepath.Join(tmp, "c1 - One.NAVOBJ")
 		writeFile(t, first, cliSampleObject)
 		capture := filepath.Join(tmp, "capture.jsonl")
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capture)
 		for _, sub := range []string{"import", "compile"} {
 			for _, bad := range []string{"two.cal", "two.txt", "two.navobj.bak"} {
@@ -233,7 +233,7 @@ func TestFinsqlCLI(t *testing.T) {
 		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		var stdout, stderr bytes.Buffer
 		code := runFinsqlCommand([]string{"compile", "--language", "enu", workFile}, &stdout, &stderr)
@@ -243,7 +243,7 @@ func TestFinsqlCLI(t *testing.T) {
 		if !strings.Contains(stdout.String(), "OK Codeunit 50100") {
 			t.Fatalf("stdout = %q", stdout.String())
 		}
-		resultPath := filepath.Join(tmp, ".prereviewcal", "compile", "Codeunit50100.json")
+		resultPath := filepath.Join(tmp, ".ripside", "compile", "Codeunit50100.json")
 		data, err := os.ReadFile(resultPath)
 		if err != nil {
 			t.Fatalf("read result JSON: %v", err)
@@ -303,7 +303,7 @@ func TestFinsqlCLI(t *testing.T) {
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		var stdout, stderr bytes.Buffer
 		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
@@ -316,7 +316,7 @@ func TestFinsqlCLI(t *testing.T) {
 		if !strings.Contains(stderr.String(), "error:") || !strings.Contains(stderr.String(), "Undefined variable 'ItemNo'") {
 			t.Fatalf("stderr = %q", stderr.String())
 		}
-		resultPath := filepath.Join(tmp, ".prereviewcal", "compile", "Codeunit50100.json")
+		resultPath := filepath.Join(tmp, ".ripside", "compile", "Codeunit50100.json")
 		data, _ := os.ReadFile(resultPath)
 		var result struct {
 			OK          bool  `json:"ok"`
@@ -359,7 +359,7 @@ func TestFinsqlCLI(t *testing.T) {
 		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		var stdout, stderr bytes.Buffer
 		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, workFile}, &stdout, &stderr)
@@ -403,7 +403,7 @@ func TestFinsqlCLI(t *testing.T) {
 		writeCLIScenario(t, scenarioPath, cliFakeScenario{ExportSourcePath: exportSrc})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		outDir := filepath.Join(tmp, "out")
 		var stdout, stderr bytes.Buffer
@@ -445,7 +445,7 @@ func TestFinsqlCLI(t *testing.T) {
 		writeCLIScenario(t, scenarioPath, cliFakeScenario{})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", "")
+		t.Setenv("RIPSIDE_FINSQL", "")
 
 		var stdout, stderr bytes.Buffer
 		code := runFinsqlCommand([]string{"compile", "--config", cfgPath, "--finsql-path", fakeExe, "--timeout", "20", workFile}, &stdout, &stderr)
@@ -473,11 +473,11 @@ func TestFinsqlCLI(t *testing.T) {
 
 	t.Run("project_connection_cannot_start_finsql", func(t *testing.T) {
 		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"finsql":{"servername":"shared","database":"shared"}}`)
+		writeFile(t, filepath.Join(dir, ".ripside.json"), `{"finsql":{"servername":"shared","database":"shared"}}`)
 		file := filepath.Join(dir, "c50100 - Sales Helper.txt")
 		writeFile(t, file, cliSampleObject)
 		capture := filepath.Join(dir, "capture.jsonl")
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capture)
 		var out, stderr bytes.Buffer
 		code := runFinsqlCommand([]string{"import", file}, &out, &stderr)

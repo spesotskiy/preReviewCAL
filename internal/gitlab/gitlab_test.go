@@ -499,17 +499,17 @@ func TestSyncMRFirstRunCapDemotionAndFallback(t *testing.T) {
 	if !strings.Contains(res.SummaryBody, SummaryMarker) {
 		t.Fatal("summary missing sticky marker")
 	}
-	if !strings.Contains(res.SummaryBody, "### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 6 (🔴 1 🟡 4 🔵 1)") {
+	if !strings.Contains(res.SummaryBody, "### ❌ ripSide — найдены критические замечания · всего замечаний: 6 (🔴 1 🟡 4 🔵 1)") {
 		t.Fatalf("summary missing compact title with severity counts, got:\n%s", res.SummaryBody)
 	}
 	if strings.Contains(res.SummaryBody, "🔴 ошибок:") || strings.Contains(res.SummaryBody, "📌 Перейти") {
 		t.Fatalf("summary contains separate severity line or legend:\n%s", res.SummaryBody)
 	}
-	if strings.Index(res.SummaryBody, "prereviewcal fix --git-base origin/main") < strings.LastIndex(res.SummaryBody, "</details>") ||
-		strings.Index(res.SummaryBody, "prereviewcal fix --git-base origin/main") > strings.Index(res.SummaryBody, SummaryMarker) {
+	if strings.Index(res.SummaryBody, "rs fix --git-base origin/main") < strings.LastIndex(res.SummaryBody, "</details>") ||
+		strings.Index(res.SummaryBody, "rs fix --git-base origin/main") > strings.Index(res.SummaryBody, SummaryMarker) {
 		t.Fatalf("fix instructions must follow file details and precede hidden markers:\n%s", res.SummaryBody)
 	}
-	if !strings.Contains(res.SummaryBody, "prereviewcal fix --git-base origin/main") {
+	if !strings.Contains(res.SummaryBody, "rs fix --git-base origin/main") {
 		t.Fatal("summary missing auto-fix command")
 	}
 	if !strings.Contains(res.SummaryBody, "CAL053") || !strings.Contains(res.SummaryBody, "CAL060") || !strings.Contains(res.SummaryBody, "CAL052") {
@@ -538,14 +538,14 @@ func TestSyncMRIdempotentUpdateResolveAndHumanSuppression(t *testing.T) {
 			// Still active & open -> must be kept untouched (no duplicate)
 			ID: "disc-keep",
 			Notes: []Note{
-				{ID: 10, Body: "issue A\n<!-- prereviewcal:inline fp=1111111111111111 -->", Resolvable: true, Resolved: false},
+				{ID: 10, Body: "issue A\n<!-- ripside:inline fp=1111111111111111 -->", Resolvable: true, Resolved: false},
 			},
 		},
 		{
 			// Still active in code, but manually resolved by developer -> must NOT reopen
 			ID: "disc-suppressed",
 			Notes: []Note{
-				{ID: 20, Body: "issue B\n<!-- prereviewcal:inline fp=2222222222222222 -->", Resolvable: true, Resolved: true},
+				{ID: 20, Body: "issue B\n<!-- ripside:inline fp=2222222222222222 -->", Resolvable: true, Resolved: true},
 				{ID: 21, Body: "Intentional here, safe.", Resolved: true},
 			},
 		},
@@ -553,14 +553,14 @@ func TestSyncMRIdempotentUpdateResolveAndHumanSuppression(t *testing.T) {
 			// Fixed in code, no human replies -> auto-resolved (or deleted in delete-empty)
 			ID: "disc-fixed-empty",
 			Notes: []Note{
-				{ID: 30, Body: "issue C\n<!-- prereviewcal:inline fp=3333333333333333 -->", Resolvable: true, Resolved: false},
+				{ID: 30, Body: "issue C\n<!-- ripside:inline fp=3333333333333333 -->", Resolvable: true, Resolved: false},
 			},
 		},
 		{
 			// Fixed in code, has human reply -> always resolved (never deleted!)
 			ID: "disc-fixed-with-reply",
 			Notes: []Note{
-				{ID: 40, Body: "issue D\n<!-- prereviewcal:inline fp=4444444444444444 -->", Resolvable: true, Resolved: false},
+				{ID: 40, Body: "issue D\n<!-- ripside:inline fp=4444444444444444 -->", Resolvable: true, Resolved: false},
 				{ID: 41, Body: "Good catch, fixing now!"},
 			},
 		},
@@ -786,42 +786,42 @@ func TestSyncMRLanguageRUSAndENU(t *testing.T) {
 
 	// Russian output.
 	for _, want := range []string{
-		"### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 4 (🔴 1 🟡 2 🔵 1)",
+		"### ❌ ripSide — найдены критические замечания · всего замечаний: 4 (🔴 1 🟡 2 🔵 1)",
 		"#### Замечания по файлам:\n\n<details>",
 		"| Строка | Правило | Описание |\n| ---: | --- | --- |",
 		"| 3 | `CAL053`🟡 |",
 		"вне diff", "лимит inline", "🔧",
 		inlineRUS, styleRUS,
 		"проверено файлов: **1**",
-		"prereviewcal fix --git-base origin/main",
+		"rs fix --git-base origin/main",
 	} {
 		if !strings.Contains(rusRes.SummaryBody, want) {
 			t.Fatalf("rus summary missing %q:\n%s", want, rusRes.SummaryBody)
 		}
 	}
 	if !strings.Contains(rusInline[0], inlineRUS) ||
-		!strings.Contains(rusInline[0], "_Может быть исправлено автоматически через `prereviewcal fix`._") ||
+		!strings.Contains(rusInline[0], "_Может быть исправлено автоматически через `rs fix`._") ||
 		!strings.Contains(rusInline[0], "ошибка") {
 		t.Fatalf("rus inline body not localized: %q", rusInline[0])
 	}
 
 	// English output.
 	for _, want := range []string{
-		"### ❌ PreReviewCAL — critical issues found · total findings: 4 (🔴 1 🟡 2 🔵 1)",
+		"### ❌ ripSide — critical issues found · total findings: 4 (🔴 1 🟡 2 🔵 1)",
 		"#### Findings by file:\n\n<details>",
 		"| Line | Rule | Description |\n| ---: | --- | --- |",
 		"| 3 | `CAL053`🟡 |",
 		"outside diff", "inline limit", "🔧",
 		inlineENU, styleENU,
 		"files checked: **1**",
-		"prereviewcal fix --git-base origin/main",
+		"rs fix --git-base origin/main",
 	} {
 		if !strings.Contains(enuRes.SummaryBody, want) {
 			t.Fatalf("enu summary missing %q:\n%s", want, enuRes.SummaryBody)
 		}
 	}
 	if !strings.Contains(enuInline[0], inlineENU) ||
-		!strings.Contains(enuInline[0], "_Can be fixed automatically with `prereviewcal fix`._") ||
+		!strings.Contains(enuInline[0], "_Can be fixed automatically with `rs fix`._") ||
 		!strings.Contains(enuInline[0], "error") {
 		t.Fatalf("enu inline body not localized: %q", enuInline[0])
 	}
@@ -863,14 +863,14 @@ func TestRenderSummaryStyleSeverityCounts(t *testing.T) {
 	}
 	want := map[string][]string{
 		"rus": {
-			"### ❌ PreReviewCAL — найдены критические замечания · всего замечаний: 7 (🔴 2 🟡 2 🔵 3)",
+			"### ❌ ripSide — найдены критические замечания · всего замечаний: 7 (🔴 2 🟡 2 🔵 3)",
 			"#### Замечания по файлам:\n\n<details>",
 			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
 			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
 			"<summary><code>c.txt</code> (🔵 1)</summary>",
 		},
 		"enu": {
-			"### ❌ PreReviewCAL — critical issues found · total findings: 7 (🔴 2 🟡 2 🔵 3)",
+			"### ❌ ripSide — critical issues found · total findings: 7 (🔴 2 🟡 2 🔵 3)",
 			"#### Findings by file:\n\n<details>",
 			"<summary><code>a.txt</code> (🔴 1 🟡 1 🔵 1)</summary>",
 			"<summary><code>b.txt</code> (🟡 1 🔵 1)</summary>",
@@ -931,7 +931,7 @@ func relocMRDiff() []MRDiff {
 func relocThread(id string, noteID int, fp, newPath string, newLine int, headSHA string, resolved bool, replies ...Note) Discussion {
 	root := Note{
 		ID:         noteID,
-		Body:       fmt.Sprintf("issue\n<!-- prereviewcal:inline fp=%s -->", fp),
+		Body:       fmt.Sprintf("issue\n<!-- ripside:inline fp=%s -->", fp),
 		Resolvable: true,
 		Resolved:   resolved,
 		Position: &NotePosition{
@@ -1197,7 +1197,7 @@ func TestSyncMRUpToDateAndPositionlessThreadsUntouched(t *testing.T) {
 		{
 			ID: "disc-legacy",
 			Notes: []Note{
-				{ID: 31, Body: "issue\n<!-- prereviewcal:inline fp=7777777777777706 -->", Resolvable: true, Resolved: false},
+				{ID: 31, Body: "issue\n<!-- ripside:inline fp=7777777777777706 -->", Resolvable: true, Resolved: false},
 			},
 		},
 	}
@@ -1230,7 +1230,7 @@ func TestSyncMRDryRunRelocationPerformsNoMutatingCalls(t *testing.T) {
 	}
 	// Leftover bot drafts must also stay untouched in dry-run (no probe).
 	mock.draftNotes = []DraftNote{
-		{ID: 901, Note: "pending bot draft\n<!-- prereviewcal:inline fp=77777777777777ZZ sev=warning -->"},
+		{ID: 901, Note: "pending bot draft\n<!-- ripside:inline fp=77777777777777ZZ sev=warning -->"},
 	}
 	client := relocClient(t, srv)
 
@@ -1418,7 +1418,7 @@ func TestSyncMRSeverityEscalationReopensResolvedFreshThread(t *testing.T) {
 			Notes: []Note{
 				{
 					ID:         10,
-					Body:       "🟡 **[CAL063]** `warning` — GET() expects 1 arg\n\n<!-- prereviewcal:inline fp=8888888888888801 -->",
+					Body:       "🟡 **[CAL063]** `warning` — GET() expects 1 arg\n\n<!-- ripside:inline fp=8888888888888801 -->",
 					Resolvable: true,
 					Resolved:   true,
 					Position: &NotePosition{
@@ -1496,7 +1496,7 @@ func TestSyncMRSeverityEscalationOnStaleResolvedThreadCreatesFresh(t *testing.T)
 			Notes: []Note{
 				{
 					ID:         10,
-					Body:       "🟡 **[CAL063]** `warning` — old\n\n<!-- prereviewcal:inline fp=8888888888888802 sev=warning -->",
+					Body:       "🟡 **[CAL063]** `warning` — old\n\n<!-- ripside:inline fp=8888888888888802 sev=warning -->",
 					Resolvable: true,
 					Resolved:   true,
 					Position: &NotePosition{
@@ -1539,7 +1539,7 @@ func TestSyncMRSeverityDowngradeUpdatesResolvedBodyWithoutReopening(t *testing.T
 			Notes: []Note{
 				{
 					ID:         10,
-					Body:       "🔴 **[CAL063]** `error` — old\n\n<!-- prereviewcal:inline fp=8888888888888803 sev=error -->",
+					Body:       "🔴 **[CAL063]** `error` — old\n\n<!-- ripside:inline fp=8888888888888803 sev=error -->",
 					Resolvable: true,
 					Resolved:   true,
 					Position: &NotePosition{
@@ -1580,7 +1580,7 @@ func TestSyncMRSeverityChangeUpdatesOpenThreadInPlace(t *testing.T) {
 			Notes: []Note{
 				{
 					ID:         10,
-					Body:       "🟡 **[CAL053]** `warning` — old\n\n<!-- prereviewcal:inline fp=8888888888888804 sev=warning -->",
+					Body:       "🟡 **[CAL053]** `warning` — old\n\n<!-- ripside:inline fp=8888888888888804 sev=warning -->",
 					Resolvable: true,
 					Resolved:   false,
 					Position: &NotePosition{
@@ -1703,7 +1703,7 @@ func TestSyncMRBatchPublishesInlineThreadsAsDraftNotes(t *testing.T) {
 		t.Fatalf("materialized inline threads=%d, want 4", len(mock.createdDiscussions))
 	}
 	for i, cd := range mock.createdDiscussions {
-		if !strings.Contains(cd.Body, "prereviewcal:inline") {
+		if !strings.Contains(cd.Body, "ripside:inline") {
 			t.Fatalf("materialized thread %d lost the inline marker: %q", i, cd.Body)
 		}
 		if cd.Position.HeadSHA != mock.mr.DiffRefs.HeadSHA || cd.Position.NewLine < 2 || cd.Position.NewLine > 5 {
@@ -1730,7 +1730,7 @@ func TestSyncMRDraftCleanupDeletesOnlyBotDrafts(t *testing.T) {
 	mock, srv := newMockGitLabServer(t)
 	mock.diffs = relocMRDiff()
 	mock.draftNotes = []DraftNote{
-		{ID: 901, Note: "old bot draft\n<!-- prereviewcal:inline fp=cafe000000000001 sev=warning -->",
+		{ID: 901, Note: "old bot draft\n<!-- ripside:inline fp=cafe000000000001 sev=warning -->",
 			Position: &NotePosition{NewPath: relocFile, NewLine: 3, PositionType: "text"}},
 		{ID: 902, Note: "old bot summary draft\n" + SummaryMarker},
 		{ID: 903, Note: "colleague WIP draft — do not touch me"},
@@ -2038,7 +2038,7 @@ func TestSyncMRSummaryResolveNeverSuppressesErrors(t *testing.T) {
 			Notes: []Note{
 				{ID: 77, Resolvable: true, Resolved: true,
 					Body: "stale summary\n" + SummaryMarker +
-						"\n<!-- prereviewcal:summary-ack fps=dd44000000000001,dd44000000000002 -->"},
+						"\n<!-- ripside:summary-ack fps=dd44000000000001,dd44000000000002 -->"},
 			},
 		},
 	}

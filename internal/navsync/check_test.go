@@ -67,7 +67,7 @@ func TestCheckPathsChangedAndNewObjectsNoDB(t *testing.T) {
 	writeRepoFile(t, repo, otherPath, objectText("Codeunit", 61000, "Other", "independent"))
 
 	dataDir := filepath.Join(t.TempDir(), "navdata")
-	t.Setenv("PREREVIEWCAL_NAV_DATA_DIR", dataDir)
+	t.Setenv("RIPSIDE_NAV_DATA_DIR", dataDir)
 
 	paths, err := CheckPaths(context.Background(), repo, cfg, Base{})
 	if err != nil {

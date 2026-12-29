@@ -697,7 +697,7 @@ func TestNavTopLevelHelpStillWorks(t *testing.T) {
 	if code := Run([]string{"--help"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("top-level --help exit = %d", code)
 	}
-	if !strings.Contains(stdout.String(), "prereviewcal nav") {
+	if !strings.Contains(stdout.String(), "rs nav") {
 		t.Fatalf("top-level usage missing nav:\n%s", stdout.String())
 	}
 	// Dispatch through Run reaches the nav handler (fake service avoids a real DB).

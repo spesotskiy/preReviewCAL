@@ -42,7 +42,7 @@ func runRuleStatsCommand(args []string, stdout, stderr io.Writer) int {
 	var mrSpecs repeatedFlag
 	flags.Var(&mrSpecs, "mr", "comma-separated report paths of one MR in chronological order; repeat for several MRs")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: prereviewcal rule-stats [--format md|json] [--output <path>] [--language rus|enu] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
+		fmt.Fprintln(stderr, "Usage: rs rule-stats [--format md|json] [--output <path>] [--language rus|enu] (--mr <a.json,b.json> ... | <report-or-dir> ...)")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {

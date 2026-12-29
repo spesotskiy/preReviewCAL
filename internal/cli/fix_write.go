@@ -30,7 +30,7 @@ func writeFileSafely(path string, data []byte, replace bool) error {
 		return fmt.Errorf("refusing to replace missing file")
 	}
 
-	f, err := os.CreateTemp(dir, ".prereviewcal-*")
+	f, err := os.CreateTemp(dir, ".ripside-*")
 	if err != nil {
 		return err
 	}

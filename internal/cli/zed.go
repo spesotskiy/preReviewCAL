@@ -25,7 +25,7 @@ func runZedCommand(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	write := flags.Bool("write", false, "update only file_types.C/AL in the project's .zed/settings.json")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: prereviewcal zed [--write] [project-directory]")
+		fmt.Fprintln(stderr, "Usage: rs zed [--write] [project-directory]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -153,7 +153,7 @@ func zedPatterns(root string, naming config.FileNamingConfig) ([]string, error) 
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", ".zed", ".prereviewcal":
+			case ".git", ".zed", ".ripside", ".prereviewcal":
 				return filepath.SkipDir
 			}
 			return nil

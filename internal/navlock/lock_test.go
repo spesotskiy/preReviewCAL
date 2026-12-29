@@ -239,11 +239,12 @@ func TestDataDir(t *testing.T) {
 		t.Setenv("APPDATA", filepath.Join(tmp, "appdata"))
 		t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "xdg"))
 		t.Setenv(dataDirOverrideEnv, "")
+		t.Setenv(legacyDataDirOverrideEnv, "")
 		base, err := os.UserConfigDir()
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := filepath.Join(base, "prereviewcal", "navsync", "v1")
+		want := filepath.Join(base, "ripside", "navsync", "v1")
 		got, err := DataDir()
 		if err != nil {
 			t.Fatalf("DataDir() error: %v", err)
@@ -263,6 +264,7 @@ func TestDataDir(t *testing.T) {
 	t.Run("override", func(t *testing.T) {
 		want := filepath.Join(t.TempDir(), "custom", "data")
 		t.Setenv(dataDirOverrideEnv, want)
+		t.Setenv(legacyDataDirOverrideEnv, "")
 		got, err := DataDir()
 		if err != nil {
 			t.Fatalf("DataDir() error: %v", err)
@@ -279,12 +281,48 @@ func TestDataDir(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy_override_fallback", func(t *testing.T) {
+		want := filepath.Join(t.TempDir(), "legacy", "data")
+		t.Setenv(dataDirOverrideEnv, "")
+		t.Setenv(legacyDataDirOverrideEnv, want)
+		got, err := DataDir()
+		if err != nil {
+			t.Fatalf("DataDir() error: %v", err)
+		}
+		absWant, err := filepath.Abs(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != filepath.Clean(absWant) {
+			t.Fatalf("DataDir() = %q, want legacy override %q", got, filepath.Clean(absWant))
+		}
+	})
+
+	t.Run("primary_override_wins_over_legacy", func(t *testing.T) {
+		primary := filepath.Join(t.TempDir(), "primary", "data")
+		legacy := filepath.Join(t.TempDir(), "legacy", "data")
+		t.Setenv(dataDirOverrideEnv, primary)
+		t.Setenv(legacyDataDirOverrideEnv, legacy)
+		got, err := DataDir()
+		if err != nil {
+			t.Fatalf("DataDir() error: %v", err)
+		}
+		absPrimary, err := filepath.Abs(primary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != filepath.Clean(absPrimary) {
+			t.Fatalf("DataDir() = %q, want primary override %q", got, filepath.Clean(absPrimary))
+		}
+	})
+
 	t.Run("not_a_directory", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), "plain-file")
 		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(dataDirOverrideEnv, file)
+		t.Setenv(legacyDataDirOverrideEnv, "")
 		abs, err := filepath.Abs(file)
 		if err != nil {
 			t.Fatal(err)

@@ -80,7 +80,7 @@ type ReportSummary struct {
 	Ignored      int `json:"ignored"`
 }
 
-// Report is the top-level structured output for `prereviewcal check --format json`.
+// Report is the top-level structured output for `rs check --format json`.
 type Report struct {
 	Version  string `json:"version"`
 	Language string `json:"language,omitempty"`

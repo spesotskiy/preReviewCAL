@@ -20,7 +20,7 @@ func TestCAL015InfoAndProjectAutoFix(t *testing.T) {
 	const src = "OBJECT Codeunit 50140 Order\n{\n  CODE\n  {\n    PROCEDURE Demo@1();\n    VAR\n" +
 		scalar + record + "    BEGIN\n    END;\n  }\n}\n"
 	writeFile(t, obj, src)
-	defaults := filepath.Join(dir, ".prereviewcal.json")
+	defaults := filepath.Join(dir, ".ripside.json")
 	writeFile(t, defaults, "{}")
 	run := func(cmd, cfg string, wantExit int, flags ...string) string {
 		t.Helper()
@@ -38,7 +38,7 @@ func TestCAL015InfoAndProjectAutoFix(t *testing.T) {
 	if got := run("fix", defaults, 0, "--language", "rus"); !strings.Contains(got, "строка 7: [CAL015] (инфо)") {
 		t.Errorf("fix without opt-in must report CAL015 as info: %s", got)
 	}
-	project := filepath.Join("..", "..", ".prereviewcal.json")
+	project := filepath.Join("..", "..", ".ripside.json")
 	for _, cfg := range []string{defaults, project} {
 		var rep report.Report
 		if err := json.Unmarshal([]byte(run("check", cfg, 1, "--format", "json")), &rep); err != nil {
@@ -65,7 +65,7 @@ func TestCLIDispatchLSPAndFinsqlHelp(t *testing.T) {
 	if code := Run([]string{"lsp", "--help"}, &out, &errBuf); code != 0 {
 		t.Fatalf("Run(lsp --help) = %d, want 0; stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "prereviewcal lsp") {
+	if !strings.Contains(out.String(), "rs lsp") {
 		t.Errorf("lsp help missing usage, got %q", out.String())
 	}
 
@@ -74,7 +74,7 @@ func TestCLIDispatchLSPAndFinsqlHelp(t *testing.T) {
 	if code := Run([]string{"finsql", "--help"}, &out, &errBuf); code != 0 {
 		t.Fatalf("Run(finsql --help) = %d, want 0; stderr=%s", code, errBuf.String())
 	}
-	if !strings.Contains(out.String(), "prereviewcal finsql import") {
+	if !strings.Contains(out.String(), "rs finsql import") {
 		t.Errorf("finsql help missing usage, got %q", out.String())
 	}
 
@@ -83,7 +83,7 @@ func TestCLIDispatchLSPAndFinsqlHelp(t *testing.T) {
 	if code := Run([]string{"--help"}, &out, &errBuf); code != 0 {
 		t.Fatalf("Run(--help) = %d, want 0", code)
 	}
-	for _, sub := range []string{"prereviewcal lsp", "prereviewcal finsql"} {
+	for _, sub := range []string{"rs lsp", "rs finsql"} {
 		if !strings.Contains(out.String(), sub) {
 			t.Errorf("main help missing %q", sub)
 		}
@@ -168,7 +168,7 @@ func TestCLIOnlySkipCAL015CAL050CAL070(t *testing.T) {
 	}
 
 	// NAV commands combine the project configuration and the local connection.
-	writeFile(t, filepath.Join(dir, ".prereviewcal.json"), `{"language":"rus"}`)
+	writeFile(t, filepath.Join(dir, ".ripside.json"), `{"language":"rus"}`)
 	writeFile(t, filepath.Join(dir, config.LocalFileName), `{"finsql":{"servername":"SQL01","database":"NAV2017","dateFormat":"dd.MM.yy","timeoutSeconds":90}}`)
 	cfg, err := loadNavConfig(dir, "")
 	if err != nil {

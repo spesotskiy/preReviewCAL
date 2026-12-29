@@ -10,7 +10,7 @@ import (
 // The rule pipeline must see names after CAL010, text after CAL006, and
 // explicit calls after CAL020. Check against the project configuration.
 func TestCombinedRecordFixes(t *testing.T) {
-	cfg, err := config.Load(repoRoot(t) + "/.prereviewcal.json")
+	cfg, err := config.Load(repoRoot(t) + "/.ripside.json")
 	if err != nil {
 		t.Fatal(err)
 	}

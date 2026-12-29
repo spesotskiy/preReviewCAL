@@ -18,17 +18,33 @@ import (
 )
 
 const (
-	// SummaryMarker identifies the single sticky summary note maintained by PreReviewCAL.
-	SummaryMarker = "<!-- prereviewcal:summary -->"
+	// SummaryMarker identifies the single sticky summary note maintained by ripSide.
+	SummaryMarker = "<!-- ripside:summary -->"
+	// legacySummaryMarker is the marker written by PreReviewCAL before the rename;
+	// it is still recognized when reading existing MR state.
+	legacySummaryMarker = "<!-- prereviewcal:summary -->"
 	// summaryAckMarkerPrefix opens the hidden machine-readable list of warning
 	// fingerprints a human acknowledged by resolving the summary discussion
 	// ("Resolve thread" on the summary). Such warnings are not recreated as
 	// inline threads on later pushes until they disappear or change identity.
-	summaryAckMarkerPrefix = "<!-- prereviewcal:summary-ack fps="
+	summaryAckMarkerPrefix       = "<!-- ripside:summary-ack fps="
+	legacySummaryAckMarkerPrefix = "<!-- prereviewcal:summary-ack fps="
 )
 
-var inlineMarkerRE = regexp.MustCompile(`<!--\s*prereviewcal:inline\s+fp=([0-9a-fA-F]+)(?:\s+sev=(error|warning|info))?\s*-->`)
-var summaryAckRE = regexp.MustCompile(`<!--\s*prereviewcal:summary-ack\s+fps=([0-9a-fA-F,]+)\s*-->`)
+var inlineMarkerRE = regexp.MustCompile(`<!--\s*(?:ripside|prereviewcal):inline\s+fp=([0-9a-fA-F]+)(?:\s+sev=(error|warning|info))?\s*-->`)
+var summaryAckRE = regexp.MustCompile(`<!--\s*(?:ripside|prereviewcal):summary-ack\s+fps=([0-9a-fA-F,]+)\s*-->`)
+
+// isBotInlineNote reports whether body carries an inline finding marker written
+// by ripSide or by legacy PreReviewCAL.
+func isBotInlineNote(body string) bool {
+	return strings.Contains(body, "ripside:inline") || strings.Contains(body, "prereviewcal:inline")
+}
+
+// hasSummaryMarker reports whether body carries the ripSide or legacy
+// PreReviewCAL sticky-summary marker.
+func hasSummaryMarker(body string) bool {
+	return strings.Contains(body, SummaryMarker) || strings.Contains(body, legacySummaryMarker)
+}
 
 // SyncOptions controls how a report is synchronized to a GitLab Merge Request.
 type SyncOptions struct {
@@ -122,7 +138,7 @@ func findExistingSummary(discussions []Discussion, notes []Note) *existingSummar
 			continue
 		}
 		root := d.Notes[0]
-		if root.System || !strings.Contains(root.Body, SummaryMarker) {
+		if root.System || !hasSummaryMarker(root.Body) {
 			continue
 		}
 		return &existingSummary{
@@ -134,7 +150,7 @@ func findExistingSummary(discussions []Discussion, notes []Note) *existingSummar
 		}
 	}
 	for i := range notes {
-		if notes[i].System || !strings.Contains(notes[i].Body, SummaryMarker) {
+		if notes[i].System || !hasSummaryMarker(notes[i].Body) {
 			continue
 		}
 		return &existingSummary{isDiscussion: false, noteID: notes[i].ID, body: notes[i].Body}
@@ -854,7 +870,7 @@ func (b *inlineBatcher) probe(ctx context.Context) error {
 		return fmt.Errorf("list draft notes: %w", err)
 	}
 	for _, d := range drafts {
-		if !strings.Contains(d.Note, "prereviewcal:inline") && !strings.Contains(d.Note, SummaryMarker) {
+		if !isBotInlineNote(d.Note) && !hasSummaryMarker(d.Note) {
 			continue
 		}
 		if err := b.client.DeleteDraftNote(ctx, b.opts.ProjectID, b.opts.MRIID, d.ID); err != nil {
@@ -1155,7 +1171,7 @@ func renderInlineBody(f report.Finding, lang string) string {
 	if f.Fixable {
 		fmt.Fprintf(&b, "\n%s\n", i18n.Format(lang, i18n.UIGitLabInlineFixHint))
 	}
-	fmt.Fprintf(&b, "\n<!-- prereviewcal:inline fp=%s sev=%s -->", f.Fingerprint, normalizeFindingSeverity(f.Severity))
+	fmt.Fprintf(&b, "\n<!-- ripside:inline fp=%s sev=%s -->", f.Fingerprint, normalizeFindingSeverity(f.Severity))
 	return b.String()
 }
 
@@ -1294,7 +1310,7 @@ func renderSummaryBody(rep *report.Report, mr *MergeRequest, res *SyncResult, de
 		if mr != nil && mr.TargetBranch != "" {
 			target = mr.TargetBranch
 		}
-		fmt.Fprintf(&b, "%s\n> ```bash\n> prereviewcal fix --git-base origin/%s\n> ```\n\n",
+		fmt.Fprintf(&b, "%s\n> ```bash\n> rs fix --git-base origin/%s\n> ```\n\n",
 			i18n.Format(lang, i18n.UIGitLabFixCallout, fixableCount), target)
 	}
 	if fixableCount > 0 || summaryHasNonErrors {

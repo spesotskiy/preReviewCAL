@@ -98,7 +98,7 @@ func TestHiddenDirectoriesInsideSubfolderDoNotShadowObjects(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, filepath.Join(root, "Store", ".git", holdingDivisionFile),
 				hiddenDirTable(50070, "Holding Division", "Code,Name"))
-			writeFile(t, filepath.Join(root, "Store", ".prereviewcal", holdingDivisionFile),
+			writeFile(t, filepath.Join(root, "Store", ".ripside", holdingDivisionFile),
 				hiddenDirTable(50070, "Holding Division", "Code,Name"))
 			winner := filepath.Join(root, "Store", "NAV", holdingDivisionFile)
 			writeFile(t, winner, hiddenDirTable(50070, "Holding Division", "Code"))

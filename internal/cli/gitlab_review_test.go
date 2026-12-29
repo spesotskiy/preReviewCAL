@@ -44,7 +44,7 @@ func TestCLICheckFormatJSONAndCodeQuality(t *testing.T) {
 		"}",
 	}, "\r\n") + "\r\n"
 
-	cfgPath := filepath.Join(tmp, ".prereviewcal.json")
+	cfgPath := filepath.Join(tmp, ".ripside.json")
 	if err := os.WriteFile(cfgPath, []byte(`{
 		"rules": {
 			"CAL005": { "enabled": false },
@@ -126,6 +126,7 @@ func TestCLICheckFormatJSONAndCodeQuality(t *testing.T) {
 }
 
 func TestCLIGitLabReviewFromReport(t *testing.T) {
+	t.Setenv("RIPSIDE_NOTIFY_USER", "")
 	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	tmp := t.TempDir()
 
@@ -335,6 +336,7 @@ func TestCLIGitLabReviewRuleFilterValidation(t *testing.T) {
 }
 
 func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
+	t.Setenv("RIPSIDE_NOTIFY_USER", "")
 	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	repo := t.TempDir()
 	runGitCmd(t, repo, "init", "-b", "main")
@@ -342,7 +344,7 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
 
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
 		"rules": {
 			"CAL005": { "enabled": false }
 		}
@@ -485,6 +487,7 @@ func TestCLIGitLabReviewLiveGitDiff(t *testing.T) {
 // --codequality-out descriptions — including when --report was pre-generated
 // with the OTHER language.
 func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
+	t.Setenv("RIPSIDE_NOTIFY_USER", "")
 	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	repo := t.TempDir()
 	runGitCmd(t, repo, "init", "-b", "main")
@@ -492,7 +495,7 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 	runGitCmd(t, repo, "config", "user.name", "NAV Dev")
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
 
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{
 		"rules": {
 			"CAL005": { "enabled": false }
 		}
@@ -703,6 +706,7 @@ func TestCLIGitLabReviewLanguageRUSAndENU(t *testing.T) {
 }
 
 func TestCLIGitLabReviewBatchPublishAndSuppressExitCode(t *testing.T) {
+	t.Setenv("RIPSIDE_NOTIFY_USER", "")
 	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	tmp := t.TempDir()
 
@@ -985,7 +989,7 @@ func TestCLIGitLabReviewOnlyAndSkipRuleFilters(t *testing.T) {
 	runGitCmd(t, repo, "config", "core.autocrlf", "false")
 
 	// Default config keeps CAL005 enabled (normally requires --symbols-dir).
-	writeFile(t, filepath.Join(repo, ".prereviewcal.json"), `{}`)
+	writeFile(t, filepath.Join(repo, ".ripside.json"), `{}`)
 	objName := "c50940 - Filter Review.txt"
 	baseObj := strings.Join([]string{
 		"OBJECT Codeunit 50940 Filter Review",

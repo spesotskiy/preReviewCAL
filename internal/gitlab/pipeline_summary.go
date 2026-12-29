@@ -11,12 +11,15 @@ import (
 	"ripside/internal/report"
 )
 
-const pipelineSummaryMarkerPrefix = "<!-- prereviewcal:pipeline id="
+const (
+	pipelineSummaryMarkerPrefix       = "<!-- ripside:pipeline id="
+	legacyPipelineSummaryMarkerPrefix = "<!-- prereviewcal:pipeline id="
+)
 
 var gitLabLoginRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$`)
-var pipelineMarkerRE = regexp.MustCompile(`<!-- prereviewcal:pipeline id=([0-9]+) -->`)
-var pipelineServiceLineRE = regexp.MustCompile("^@([A-Za-z0-9_.-]+) · PreReviewCAL · `pipeline #[0-9]+` · \\*\\*[^\\r\\n@]+\\*\\*")
-var legacyPipelineRE = regexp.MustCompile("^@[A-Za-z0-9_.-]+ PreReviewCAL — [^\\r\\n]+ · `pipeline #([0-9]+)`")
+var pipelineMarkerRE = regexp.MustCompile(`<!--\s*(?:ripside|prereviewcal):pipeline id=([0-9]+)\s*-->`)
+var pipelineServiceLineRE = regexp.MustCompile("^@([A-Za-z0-9_.-]+) · (?:ripSide|PreReviewCAL) · `pipeline #[0-9]+` · \\*\\*[^\\r\\n@]+\\*\\*")
+var legacyPipelineRE = regexp.MustCompile("^@[A-Za-z0-9_.-]+ (?:PreReviewCAL|ripSide) — [^\\r\\n]+ · `pipeline #([0-9]+)`")
 
 func validatePipelineNotification(user, pipelineID string) (string, error) {
 	if user == "" {
@@ -39,6 +42,18 @@ func pipelineSummaryMarker(id string) string {
 	return pipelineSummaryMarkerPrefix + id + " -->"
 }
 
+func legacyPipelineSummaryMarker(id string) string {
+	return legacyPipelineSummaryMarkerPrefix + id + " -->"
+}
+
+// hasPipelineSummaryMarkerSuffix reports whether body ends with the pipeline
+// marker in either the current or legacy format.
+func hasPipelineSummaryMarkerSuffix(body, id string) bool {
+	trimmed := strings.TrimSpace(body)
+	return strings.HasSuffix(trimmed, pipelineSummaryMarker(id)) ||
+		strings.HasSuffix(trimmed, legacyPipelineSummaryMarker(id))
+}
+
 // prepareSummaryNotification adds a pipeline notification to the sticky summary
 // while keeping notification markers from prior edits and legacy standalone notes.
 func prepareSummaryNotification(body string, existing *existingSummary, notes []Note, opts SyncOptions, pipelineID string, rep *report.Report, res *SyncResult) (finalBody, resetBody string) {
@@ -56,7 +71,7 @@ func prepareSummaryNotification(body string, existing *existingSummary, notes []
 		if note.System || !strings.HasPrefix(note.Body, "@") {
 			continue
 		}
-		if m := legacyPipelineRE.FindStringSubmatch(note.Body); m != nil && strings.HasSuffix(strings.TrimSpace(note.Body), pipelineSummaryMarker(m[1])) {
+		if m := legacyPipelineRE.FindStringSubmatch(note.Body); m != nil && hasPipelineSummaryMarkerSuffix(note.Body, m[1]) {
 			ids[m[1]] = true
 		}
 	}
@@ -96,7 +111,7 @@ func renderNotificationLine(user, id, lang string, rep *report.Report, review co
 	case 1:
 		statusKey = i18n.UIGitLabPipelineSummaryStatusFailed
 	}
-	return fmt.Sprintf("@%s · PreReviewCAL · `pipeline #%s` · **%s**",
+	return fmt.Sprintf("@%s · ripSide · `pipeline #%s` · **%s**",
 		user, id, i18n.Format(lang, statusKey))
 }
 

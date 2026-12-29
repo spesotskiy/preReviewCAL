@@ -360,7 +360,7 @@ func TestRunnerExportObject(t *testing.T) {
 		writeScenario(t, scenarioPath, fakeScenario{ExportSourcePath: exportSource})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", capturePath)
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		got, err := runner.ExportObject(context.Background(), "codeunit", 50100)
@@ -402,7 +402,7 @@ func TestRunnerExportObject(t *testing.T) {
 		})
 		t.Setenv("FINSQL_FAKE_SCENARIO", scenarioPath)
 		t.Setenv("FINSQL_FAKE_CAPTURE", filepath.Join(tmp, "capture.jsonl"))
-		t.Setenv("PREREVIEWCAL_FINSQL", fakeExe)
+		t.Setenv("RIPSIDE_FINSQL", fakeExe)
 
 		runner := NewRunner(testFinsqlConfig(), WithResultDir(filepath.Join(tmp, "results")), WithWorkingDir(tmp))
 		_, err := runner.ExportObject(context.Background(), "Codeunit", 50100)

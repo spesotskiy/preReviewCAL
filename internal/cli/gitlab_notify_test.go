@@ -58,7 +58,8 @@ func TestGitLabReviewPipelineMention(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "ivanov")
+	t.Setenv("RIPSIDE_NOTIFY_USER", "ivanov")
+	t.Setenv("PREREVIEWCAL_NOTIFY_USER", "")
 	run := func(id string, count, exit int, flags ...string) string {
 		t.Helper()
 		t.Setenv("CI_PIPELINE_ID", id)
@@ -88,7 +89,7 @@ func TestGitLabReviewPipelineMention(t *testing.T) {
 		"message":"fallback","messages":{"enu":"Adjust spacing"},"fixable":true,"fingerprint":"abcd"}]}`)
 	out := run("70", 0, 10, "--dry-run", "--warn-exit-code", "10")
 	if strings.Count(out, "@ivanov") != 1 || strings.Count(out, gitlab.SummaryMarker) != 1 ||
-		!strings.Contains(out, "### ⚠️ PreReviewCAL — issues found: 1 (🔵 1)\n") ||
+		!strings.Contains(out, "### ⚠️ ripSide — issues found: 1 (🔵 1)\n") ||
 		!strings.Contains(out, "<summary><code>objects/a.txt</code> (🔵 1)") ||
 		!strings.Contains(out, "| Line | Rule | Description |") ||
 		!strings.Contains(out, "| 42 | `CAL030`🔵🔧 | Adjust spacing |") {

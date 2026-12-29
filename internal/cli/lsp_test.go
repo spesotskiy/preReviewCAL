@@ -20,7 +20,7 @@ func TestRunLSPCommandHelp(t *testing.T) {
 			if code := runLSPCommand([]string{arg}, strings.NewReader(""), &stdout, &stderr); code != 0 {
 				t.Fatalf("exit code = %d, want 0", code)
 			}
-			if !strings.Contains(stdout.String(), "prereviewcal lsp") {
+			if !strings.Contains(stdout.String(), "rs lsp") {
 				t.Fatalf("stdout does not contain usage: %q", stdout.String())
 			}
 			if stderr.Len() != 0 {

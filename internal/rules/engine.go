@@ -790,7 +790,7 @@ func filterCoveredCAL052CountDiags(ds []Diagnostic, fixedSpans [][2]int) []Diagn
 }
 
 // CollectFixAllEdits selects fix-all proposals from diagnostics for the
-// source.fixAll.prereviewcal code action:
+// source.fixAll.ripside code action:
 //   - only diagnostics with at least one Fix are considered;
 //   - manual-only proposals (Fix.ManualOnly) are never selected;
 //   - formatting, refactoring and removal of globals (CAL002) are excluded;

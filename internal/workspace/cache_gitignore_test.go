@@ -10,14 +10,14 @@ import (
 	"ripside/internal/config"
 )
 
-func TestLoadDirsCachedCreatesGitIgnoreInPreReviewCALDir(t *testing.T) {
+func TestLoadDirsCachedCreatesGitIgnoreInRipSideDir(t *testing.T) {
 	root := t.TempDir()
 	objPath := filepath.Join(root, "c50100 - Demo.txt")
 	if err := os.WriteFile(objPath, []byte("OBJECT Codeunit 50100 Demo\r\n{\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	cacheDir := filepath.Join(root, ".prereviewcal", "cache")
+	cacheDir := filepath.Join(root, ".ripside", "cache")
 	st := NewStore(config.Default().FileNaming)
 	if _, err := st.LoadDirsCached(cacheDir, root); err != nil {
 		t.Fatalf("LoadDirsCached failed: %v", err)
@@ -26,16 +26,16 @@ func TestLoadDirsCachedCreatesGitIgnoreInPreReviewCALDir(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cacheDir, indexCacheFileName)); err != nil {
 		t.Fatalf("expected index.gob to exist: %v", err)
 	}
-	giPath := filepath.Join(root, ".prereviewcal", ".gitignore")
+	giPath := filepath.Join(root, ".ripside", ".gitignore")
 	data, err := os.ReadFile(giPath)
 	if err != nil {
 		t.Fatalf("expected %s to exist: %v", giPath, err)
 	}
-	if !strings.Contains(string(data), "\n*\n") {
-		t.Fatalf("unexpected .gitignore content: %q", string(data))
+	if got, want := string(data), "# Created by ripSide automatically.\n*\n"; got != want {
+		t.Fatalf(".gitignore content = %q, want %q", got, want)
 	}
 
-	// Verify with real git that .prereviewcal/cache/index.gob and .prereviewcal/.gitignore are ignored.
+	// Verify with real git that .ripside/cache/index.gob and .ripside/.gitignore are ignored.
 	if gitExe, err := exec.LookPath("git"); err == nil {
 		runGit := func(args ...string) string {
 			t.Helper()
@@ -49,8 +49,8 @@ func TestLoadDirsCachedCreatesGitIgnoreInPreReviewCALDir(t *testing.T) {
 		}
 		runGit("init", "-q")
 		status := runGit("status", "--porcelain", "--untracked-files=all")
-		if strings.Contains(status, ".prereviewcal") {
-			t.Fatalf("git status still reports .prereviewcal entries:\n%s", status)
+		if strings.Contains(status, ".ripside") {
+			t.Fatalf("git status still reports .ripside entries:\n%s", status)
 		}
 		if !strings.Contains(status, "c50100 - Demo.txt") {
 			t.Fatalf("expected source object to remain visible in git status:\n%s", status)
@@ -65,14 +65,14 @@ func TestLoadDirsCachedBackfillsGitIgnoreOnWarmHit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cacheDir := filepath.Join(root, ".prereviewcal", "cache")
+	cacheDir := filepath.Join(root, ".ripside", "cache")
 	st := NewStore(config.Default().FileNaming)
 	if _, err := st.LoadDirsCached(cacheDir, root); err != nil {
 		t.Fatalf("first LoadDirsCached failed: %v", err)
 	}
 
 	// Simulate an existing index.gob created before auto-.gitignore existed.
-	giPath := filepath.Join(root, ".prereviewcal", ".gitignore")
+	giPath := filepath.Join(root, ".ripside", ".gitignore")
 	if err := os.Remove(giPath); err != nil {
 		t.Fatalf("remove .gitignore: %v", err)
 	}

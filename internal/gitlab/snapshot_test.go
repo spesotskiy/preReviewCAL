@@ -181,7 +181,7 @@ func TestSyncMRSnapshotRecheckStopsAllMutations(t *testing.T) {
 	mock.changeRefsOnMRGet = 2 // initial MR read matches; post-acquisition recheck sees a push.
 	mock.discussions = []Discussion{{
 		ID:    "old-bot-thread",
-		Notes: []Note{{ID: 10, Body: "old finding\n<!-- prereviewcal:inline fp=bbbbbbbbbbbbbbbb -->"}},
+		Notes: []Note{{ID: 10, Body: "old finding\n<!-- ripside:inline fp=bbbbbbbbbbbbbbbb -->"}},
 	}}
 	mock.notes = []Note{{ID: 77, Body: "old summary\n" + SummaryMarker}}
 	client, err := NewClient(ClientOptions{BaseURL: srv.URL, Token: "test-secret-token"})

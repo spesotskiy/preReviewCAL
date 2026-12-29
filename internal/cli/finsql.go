@@ -14,7 +14,7 @@ import (
 	"ripside/internal/navlock"
 )
 
-// runFinsqlCommand implements `prereviewcal finsql import|compile|export`.
+// runFinsqlCommand implements `rs finsql import|compile|export`.
 // It is kept in its own file so cli.go can wire the subcommand separately.
 func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
@@ -43,11 +43,11 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 
 	fs := flag.NewFlagSet("finsql "+sub, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	configPath := fs.String("config", "", "path to .prereviewcal.json")
+	configPath := fs.String("config", "", "path to .ripside.json")
 	filterFlag := fs.String("filter", "", "NAV object filter (export: e.g. Type=Codeunit;ID=50100)")
 	outDir := fs.String("out-dir", ".", "output directory for exported object files")
 	timeoutSeconds := fs.Int("timeout", 0, "operation timeout in seconds (0 = config/default)")
-	finsqlPath := fs.String("finsql-path", "", "path to finsql.exe (overrides finsql.path; PREREVIEWCAL_FINSQL overrides both)")
+	finsqlPath := fs.String("finsql-path", "", "path to finsql.exe (overrides finsql.path; RIPSIDE_FINSQL (or legacy PREREVIEWCAL_FINSQL) overrides both)")
 	langFlag := fs.String("language", "", "language for dateFormat defaults: rus or enu")
 	if err := fs.Parse(subArgs); err != nil {
 		if err == flag.ErrHelp {
@@ -131,7 +131,7 @@ func runFinsqlCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	defer release()
 
-	resultDir := filepath.Join(baseDir, ".prereviewcal", "compile")
+	resultDir := filepath.Join(baseDir, config.RuntimeDirName, "compile")
 	runner := finsql.NewRunner(finCfg,
 		finsql.WithLanguage(lang),
 		finsql.WithResultDir(resultDir),
@@ -208,16 +208,16 @@ func printFinsqlDiagnostic(w io.Writer, fallbackFile string, d finsql.Diagnostic
 
 func printFinsqlUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage:")
-	fmt.Fprintln(w, "  prereviewcal finsql import [flags] <object-file ...>")
-	fmt.Fprintln(w, "  prereviewcal finsql compile [flags] <object-file ...>")
-	fmt.Fprintln(w, "  prereviewcal finsql export [flags] <filter>")
+	fmt.Fprintln(w, "  rs finsql import [flags] <object-file ...>")
+	fmt.Fprintln(w, "  rs finsql compile [flags] <object-file ...>")
+	fmt.Fprintln(w, "  rs finsql export [flags] <filter>")
 	fmt.Fprintln(w, "")
 	fmt.Fprintln(w, "Flags:")
-	fmt.Fprintln(w, "  --config <path>        Path to .prereviewcal.json (default: auto-discover upward)")
+	fmt.Fprintln(w, "  --config <path>        Path to .ripside.json (default: auto-discover upward)")
 	fmt.Fprintln(w, "  --filter <filter>      NAV object filter for export (also accepted as positional)")
 	fmt.Fprintln(w, "  --out-dir <dir>        Output directory for exported objects (default: .)")
 	fmt.Fprintln(w, "  --timeout <seconds>    Operation timeout override (0 = finsql.timeoutSeconds/default 300)")
-	fmt.Fprintln(w, "  --finsql-path <path>   Path to finsql.exe (PREREVIEWCAL_FINSQL overrides it)")
+	fmt.Fprintln(w, "  --finsql-path <path>   Path to finsql.exe (RIPSIDE_FINSQL, legacy PREREVIEWCAL_FINSQL, overrides it)")
 	fmt.Fprintln(w, "  --language <lang>      Language for dateFormat defaults: rus or enu")
 }
 
@@ -258,8 +258,7 @@ func discoverConfigFile(target string) string {
 	if abs, err := filepath.Abs(searchDir); err == nil {
 		dir := abs
 		for {
-			candidate := filepath.Join(dir, ".prereviewcal.json")
-			if _, err := os.Stat(candidate); err == nil {
+			if candidate, ok := config.FindProjectConfigInDir(dir); ok {
 				return candidate
 			}
 			parent := filepath.Dir(dir)
@@ -269,8 +268,8 @@ func discoverConfigFile(target string) string {
 			dir = parent
 		}
 	}
-	if _, err := os.Stat(".prereviewcal.json"); err == nil {
-		return ".prereviewcal.json"
+	if candidate, ok := config.FindProjectConfigInDir("."); ok {
+		return candidate
 	}
 	return ""
 }

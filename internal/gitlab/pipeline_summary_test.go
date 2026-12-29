@@ -27,9 +27,9 @@ func TestPrepareSummaryNotificationNewAndLocalized(t *testing.T) {
 				res.ActiveErrors = 0
 				res.ActiveWarnings = 1
 			}
-			final, reset := prepareSummaryNotification("summary\n"+SummaryMarker+"\n<!-- prereviewcal:summary-ack fps=abc -->",
+			final, reset := prepareSummaryNotification("summary\n"+SummaryMarker+"\n<!-- ripside:summary-ack fps=abc -->",
 				nil, nil, SyncOptions{NotifyUser: "Reviewer", Language: tc.lang, Review: tc.review}, "123", rep, res)
-			if reset != "" || res.PipelineSummary == "" || !strings.Contains(final, "@Reviewer · PreReviewCAL · `pipeline #123`") ||
+			if reset != "" || res.PipelineSummary == "" || !strings.Contains(final, "@Reviewer · ripSide · `pipeline #123`") ||
 				!strings.Contains(final, tc.want) || !strings.Contains(final, SummaryMarker) ||
 				!strings.Contains(final, "summary-ack fps=abc") || !strings.Contains(final, pipelineSummaryMarker("123")) {
 				t.Fatalf("unexpected notification result:\nfinal=%s\nreset=%s\nresult=%+v", final, reset, res)
@@ -39,7 +39,7 @@ func TestPrepareSummaryNotificationNewAndLocalized(t *testing.T) {
 }
 
 func TestPrepareSummaryNotificationSameAndDifferentUser(t *testing.T) {
-	old := "@ReviewER · PreReviewCAL · `pipeline #4` · **review passed**\n\nold summary\n" +
+	old := "@ReviewER · ripSide · `pipeline #4` · **review passed**\n\nold summary\n" +
 		SummaryMarker + "\n" + pipelineSummaryMarker("4")
 	rep := &report.Report{}
 	t.Run("same login resets old active mention", func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestPrepareSummaryNotificationDedupRetryAndLegacyMarkers(t *testing.T) {
 
 	res = &SyncResult{}
 	legacy, reset := prepareSummaryNotification("summary\n"+SummaryMarker, nil,
-		[]Note{{Body: "@reviewer PreReviewCAL — **review passed** · `pipeline #9`\n\nFiles checked: 1\n\n" + pipelineSummaryMarker("9")}}, opts, "9", rep, res)
+		[]Note{{Body: "@reviewer ripSide — **review passed** · `pipeline #9`\n\nFiles checked: 1\n\n" + pipelineSummaryMarker("9")}}, opts, "9", rep, res)
 	if reset != "" || res.PipelineSummary != "" || !strings.Contains(legacy, pipelineSummaryMarker("9")) {
 		t.Fatalf("legacy note ID was not deduplicated: %q, result=%+v", legacy, res)
 	}
@@ -102,7 +102,7 @@ func TestPrepareSummaryNotificationDedupRetryAndLegacyMarkers(t *testing.T) {
 
 func TestPrepareSummaryNotificationDisabledAndInterruptedReset(t *testing.T) {
 	rep := &report.Report{}
-	old := "@reviewer · PreReviewCAL · `pipeline #1` · **review passed**\n\nold summary\n" +
+	old := "@reviewer · ripSide · `pipeline #1` · **review passed**\n\nold summary\n" +
 		SummaryMarker + "\n" + pipelineSummaryMarker("1")
 	t.Run("disabled retains IDs without adding mention", func(t *testing.T) {
 		res := &SyncResult{PipelineSummary: "stale"}
