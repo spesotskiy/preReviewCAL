@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/gitdiff"
+	"ripside/internal/objectfile"
 )
 
 // pathChecker validates relative worktree paths once and caches the resolved

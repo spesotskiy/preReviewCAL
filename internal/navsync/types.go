@@ -5,8 +5,8 @@ package navsync
 import (
 	"fmt"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
 )
 
 const (

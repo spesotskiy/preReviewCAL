@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 type getKey struct {

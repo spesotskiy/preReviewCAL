@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/report"
 )
 
 const snapshotCaller = `OBJECT Codeunit 50100 Snapshot Caller

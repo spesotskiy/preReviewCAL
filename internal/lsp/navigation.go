@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/workspace"
 )
 
 // navObjKey identifies a NAV object by canonical type and numeric ID.

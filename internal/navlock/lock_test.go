@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func testConfig(server, database string) config.FinsqlConfig {

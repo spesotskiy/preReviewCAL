@@ -5,10 +5,10 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
+	"ripside/internal/textpos"
 )
 
 // maxFormatGroupRelatedInfo caps the number of child locations attached to a

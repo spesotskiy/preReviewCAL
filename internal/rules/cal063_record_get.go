@@ -6,11 +6,11 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // CAL063 (AL LC0075 port, check-only): Record.GET(...) must receive exactly the

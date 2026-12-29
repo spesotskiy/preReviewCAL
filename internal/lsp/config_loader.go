@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // pathWithinDir reports whether target is base itself or lies inside it.

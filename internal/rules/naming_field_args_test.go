@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const namingRecordFieldArgsObject = `OBJECT Table 50100 Naming Field Args

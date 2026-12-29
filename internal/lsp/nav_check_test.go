@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 const navCheckSample = `OBJECT Codeunit 50990 Merge Probe

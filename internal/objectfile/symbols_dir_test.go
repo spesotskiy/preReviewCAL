@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Task 1.3: WorkspaceIndex must index not only table fields but also public

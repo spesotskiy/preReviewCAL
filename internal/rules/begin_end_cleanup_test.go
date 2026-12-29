@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func runBeginEndCleanup(body string, changed map[int]bool) (string, []Diagnostic) {

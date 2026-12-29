@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 // formatSpanTestConfig enables only the formatting rules (CAL030-CAL035) so

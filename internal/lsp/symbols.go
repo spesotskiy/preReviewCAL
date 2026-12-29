@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // SymbolKind is an LSP DocumentSymbol kind (SymbolKind enum).

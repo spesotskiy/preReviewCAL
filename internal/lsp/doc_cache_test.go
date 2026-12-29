@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/workspace"
 )
 
 const docCacheTestCodeunit = "OBJECT Codeunit 50150 Cache Document\r\n" +

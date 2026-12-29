@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // dataDirOverrideEnv overrides the shared data directory. It exists for tests

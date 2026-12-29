@@ -12,14 +12,14 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/report"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/uniqueness"
-	"prereviewcal/internal/version"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/report"
+	"ripside/internal/rules"
+	"ripside/internal/uniqueness"
+	"ripside/internal/version"
 )
 
 // Run executes the CLI with the given arguments and returns a process exit code.

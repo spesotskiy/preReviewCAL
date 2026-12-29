@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
+	"ripside/internal/cal"
+	"ripside/internal/config"
 )
 
 // paramHeaderPos describes where offset lies inside a PROCEDURE / LOCAL

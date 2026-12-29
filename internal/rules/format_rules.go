@@ -3,11 +3,11 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // runFormatRules executes CAL033 (keyword-casing), CAL034 (blank-lines-and-semicolons),

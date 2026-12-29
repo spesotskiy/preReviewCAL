@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Exercise declaration lookup across consecutive edits and on the immutable

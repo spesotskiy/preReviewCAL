@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
 )
 
 // CheckPaths returns sorted unique slash-relative paths of existing regular

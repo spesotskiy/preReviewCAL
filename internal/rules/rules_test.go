@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func repoRoot(t *testing.T) string {

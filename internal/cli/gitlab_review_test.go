@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitlab"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/gitlab"
+	"ripside/internal/report"
 )
 
 func TestCLICheckFormatJSONAndCodeQuality(t *testing.T) {

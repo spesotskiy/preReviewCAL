@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const defaultSQLStatusTimeout = 15 * time.Second

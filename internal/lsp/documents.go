@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/textpos"
+	"ripside/internal/textpos"
 )
 
 // DocumentSnapshot is an immutable view of one open document.

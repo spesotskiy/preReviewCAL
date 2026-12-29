@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 func requireCheckError(t *testing.T, err error, lang, code string, forbidden ...string) {

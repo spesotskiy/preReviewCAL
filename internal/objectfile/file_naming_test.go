@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func objectNaming(template string) config.FileNamingConfig {

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func BenchmarkProcessTestdataCases(b *testing.B) {

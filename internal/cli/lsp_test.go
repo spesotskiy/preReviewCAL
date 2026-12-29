@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/lsp"
+	"ripside/internal/lsp"
 )
 
 func TestRunLSPCommandHelp(t *testing.T) {

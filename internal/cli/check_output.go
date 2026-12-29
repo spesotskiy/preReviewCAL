@@ -9,7 +9,7 @@ import (
 	"runtime"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // checkOutput is the destination of 'check --output'. Report bytes stream into

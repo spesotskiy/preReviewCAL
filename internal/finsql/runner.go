@@ -11,10 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/codec"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/textpos"
 )
 
 // Runner executes finsql.exe operations strictly one at a time because the

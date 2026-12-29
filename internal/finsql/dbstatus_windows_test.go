@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestEncodePowerShellUTF16LE(t *testing.T) {

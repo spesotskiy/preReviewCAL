@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 func TestObjectTypeMapping(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 
 func TestLocalSettingsAreIsolatedFromProject(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, ".prereviewcal.json")
+	path := filepath.Join(dir, ".ripside.json")
 	local := filepath.Join(dir, LocalFileName)
 	write := func(name, data string) {
 		t.Helper()

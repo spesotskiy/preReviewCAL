@@ -3,8 +3,8 @@ package rules
 import (
 	"testing"
 
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 func TestRecordBodyCacheSeparatesDeclarationScopes(t *testing.T) {

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/workspace"
 )
 
 const inlayOwnSrc = `OBJECT Codeunit 50130 Inlay Own

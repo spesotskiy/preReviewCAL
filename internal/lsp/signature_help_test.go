@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/workspace"
+	"ripside/internal/workspace"
 )
 
 const sigURI = "untitled:SignatureHelp"

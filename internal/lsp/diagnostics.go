@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/syntax"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/config"
+	"ripside/internal/rules"
+	"ripside/internal/syntax"
+	"ripside/internal/textpos"
 )
 
 // registerDocumentSync wires the default textDocument document sync handlers.

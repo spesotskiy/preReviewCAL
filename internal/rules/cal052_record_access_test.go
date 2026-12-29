@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
 )
 
 func cal052CodeunitSrc(procs string) string {

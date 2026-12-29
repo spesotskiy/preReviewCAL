@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 // DefaultTier2Debounce is the idle delay before running workspace-scoped

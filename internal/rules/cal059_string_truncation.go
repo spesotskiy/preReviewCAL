@@ -5,10 +5,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL059 (AL AA0139 port, check-only): a Text/Code value whose static maximum

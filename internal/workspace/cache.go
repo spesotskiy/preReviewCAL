@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // indexCacheVersion is the on-disk gob cache schema version. Caches with any

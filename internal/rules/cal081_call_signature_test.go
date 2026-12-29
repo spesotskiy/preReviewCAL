@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 const cal081OtherSrc = `OBJECT Codeunit 50200 CAL081 Other

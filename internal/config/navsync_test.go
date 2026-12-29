@@ -107,7 +107,7 @@ func TestNavSyncParseRoundTripAndLoad(t *testing.T) {
 	}
 
 	// Load round-trip through a real file.
-	path := filepath.Join(t.TempDir(), ".prereviewcal.json")
+	path := filepath.Join(t.TempDir(), ".ripside.json")
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}

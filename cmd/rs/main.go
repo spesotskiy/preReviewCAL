@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"prereviewcal/internal/cli"
+	"ripside/internal/cli"
 )
 
 func main() {

@@ -3,7 +3,7 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 // recordFieldArgumentTokens marks only bare field names, never value expressions.

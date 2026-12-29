@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Task 7: a comment-only trigger in PROPERTIES is kept but warned about.

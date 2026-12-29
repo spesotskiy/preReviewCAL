@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/gitlab"
+	"ripside/internal/gitlab"
 )
 
 // Even when postSummaryWhenClean is off, an opt-in mention uses the same

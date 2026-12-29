@@ -8,9 +8,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 // parsedDoc is the layer-1 parse result for one document version or text.

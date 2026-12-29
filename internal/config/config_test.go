@@ -309,9 +309,9 @@ func TestConfigLanguage(t *testing.T) {
 }
 
 func TestRepoConfigFileParsesCleanly(t *testing.T) {
-	cfg, err := Load("../../.prereviewcal.json")
+	cfg, err := Load("../../.ripside.json")
 	if err != nil {
-		t.Fatalf("Load(.prereviewcal.json) failed: %v", err)
+		t.Fatalf("Load(.ripside.json) failed: %v", err)
 	}
 	if cfg.Review.MaxInlineComments != 7 {
 		t.Fatalf("repo config maxInlineComments = %d, want 7", cfg.Review.MaxInlineComments)

@@ -3,11 +3,11 @@ package rules
 import (
 	"bytes"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/syntax"
 )
 
 var cal085BOM = []byte{0xEF, 0xBB, 0xBF}

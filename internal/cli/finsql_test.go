@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 func buildFakeFinsqlCLI(t *testing.T) string {

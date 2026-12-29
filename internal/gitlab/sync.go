@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/report"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/report"
+	"ripside/internal/rules"
 )
 
 const (

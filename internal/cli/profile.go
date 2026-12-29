@@ -7,8 +7,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
 )
 
 // profileSummary sums per-file rules.PipelineProfile values for one run. It is

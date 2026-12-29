@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func schemaTable(id int, field string) []byte {

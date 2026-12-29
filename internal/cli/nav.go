@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navsync"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
+	"ripside/internal/navsync"
 )
 
 // navService is the stateless NAV Sync surface used by the nav CLI.

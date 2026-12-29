@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 var idPropertySections = map[string]bool{

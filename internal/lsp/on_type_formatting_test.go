@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // onTypeUnit is a codeunit whose TestProc body is supplied by the caller. The

@@ -4,11 +4,11 @@ import (
 	"regexp"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL056 (AL LC0002 adapted for NAV 2017 C/AL): every unqualified built-in

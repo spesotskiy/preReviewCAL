@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
 )
 
 const finsqlTestObject = `OBJECT Codeunit 50100 Sales Helper

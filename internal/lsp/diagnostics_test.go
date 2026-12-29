@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 func repoRoot(t *testing.T) string {

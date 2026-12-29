@@ -4,12 +4,12 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // recordFieldArgMethods are Record methods whose arguments may name fields or

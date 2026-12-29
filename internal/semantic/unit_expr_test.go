@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 const unitExprOuterTableSrc = `OBJECT Table 50182 Unit Expr Outer

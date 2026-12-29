@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // ObjectSymbols is the immutable object-level symbol table built from an

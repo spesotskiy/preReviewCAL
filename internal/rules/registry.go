@@ -1,6 +1,6 @@
 package rules
 
-import "prereviewcal/internal/config"
+import "ripside/internal/config"
 
 // RuleMeta is the canonical metadata of a built-in rule. The data lives in
 // internal/config (registry.go); this package re-exports it so rule code and

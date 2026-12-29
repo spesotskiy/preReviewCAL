@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/report"
 )
 
 type mockGitLabServer struct {

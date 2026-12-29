@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func TestSymbolsDirSourcesPinsCommitRangeAndExcludesUntracked(t *testing.T) {

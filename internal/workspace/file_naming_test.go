@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const navobjTemplate = "{prefix}{id} - {name}.navobj"

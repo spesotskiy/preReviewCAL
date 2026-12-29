@@ -4,8 +4,8 @@ import (
 	"sort"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/cal"
+	"ripside/internal/syntax"
 )
 
 // TokenizeCode uses the canonical C/AL scanner for bodies without a CST,

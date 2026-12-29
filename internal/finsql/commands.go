@@ -13,9 +13,9 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/codec"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
 )
 
 // Microsoft Dynamics NAV 2017 Development Environment command line:

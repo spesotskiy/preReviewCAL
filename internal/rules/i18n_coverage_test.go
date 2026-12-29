@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // Wave 3 coverage guard: every diagnostic emitted by the golden testdata cases

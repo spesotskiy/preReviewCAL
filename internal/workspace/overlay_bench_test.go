@@ -3,7 +3,7 @@ package workspace
 import (
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Isolate snapshot publication from LSP transport and rule execution.

@@ -14,8 +14,8 @@ import (
 	"strings"
 	"unicode"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 // Zed chooses a language before starting an extension's WASM or LSP. Materialize

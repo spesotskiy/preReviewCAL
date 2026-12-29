@@ -3,9 +3,9 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // tempWithRefs indexes unqualified uses by name once per unit. A nil map

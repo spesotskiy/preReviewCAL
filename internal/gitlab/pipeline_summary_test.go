@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/report"
 )
 
 func TestPrepareSummaryNotificationNewAndLocalized(t *testing.T) {

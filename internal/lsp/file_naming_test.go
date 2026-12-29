@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/finsql"
+	"ripside/internal/finsql"
 )
 
 func lspNavobjTableSource(id int, name string) string {

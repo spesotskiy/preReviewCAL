@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/workspace"
 )
 
 func paramCompleteMarked(

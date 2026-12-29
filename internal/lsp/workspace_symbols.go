@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/workspace"
+	"ripside/internal/workspace"
 )
 
 // WorkspaceSymbolParams is the params of the workspace/symbol request.

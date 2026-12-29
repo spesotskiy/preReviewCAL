@@ -3,10 +3,10 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // Task 5C (bugs #3, item 12): remove unnecessary BEGIN ... END; wrappers that

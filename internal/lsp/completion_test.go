@@ -10,8 +10,8 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/workspace"
 )
 
 const compTestTable18 = `OBJECT Table 18 Customer

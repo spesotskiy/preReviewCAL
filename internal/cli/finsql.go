@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/navlock"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/navlock"
 )
 
 // runFinsqlCommand implements `prereviewcal finsql import|compile|export`.

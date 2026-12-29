@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 func analyzeCold(t *testing.T, src string, cfg *config.Config, ws *objectfile.WorkspaceIndex) *Result {

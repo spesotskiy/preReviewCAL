@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 // DefaultTier1Debounce is the default debounce delay for didChange Tier-1
@@ -268,7 +268,7 @@ func (s *Server) runTier1(ctx context.Context, key string, snap DocumentSnapshot
 	}
 	var progress *Progress
 	if s.WorkDoneProgressSupported() {
-		token := fmt.Sprintf("prereviewcal/tier1/%s@%d#%d", snap.URI, snap.Version, gen)
+		token := fmt.Sprintf("ripside/tier1/%s@%d#%d", snap.URI, snap.Version, gen)
 		title := "PreReviewCAL: analyzing document"
 		if snap.Path != "" {
 			title = "PreReviewCAL: analyzing " + filepath.Base(snap.Path)

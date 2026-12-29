@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/navsync"
+	"ripside/internal/finsql"
+	"ripside/internal/navsync"
 )
 
 type fakeNavService struct {

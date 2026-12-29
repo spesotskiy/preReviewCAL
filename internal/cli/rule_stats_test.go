@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/report"
+	"ripside/internal/report"
 )
 
 // rsWriteReport writes a check-style JSON report with the given findings and

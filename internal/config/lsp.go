@@ -30,7 +30,7 @@ type LSPConfig struct {
 	// formatting: "diff" (default when empty) or "file".
 	FixScope string `json:"fixScope,omitempty"`
 	// FormatOnType enables textDocument/onTypeFormatting edits when true or nil
-	// (default enabled). Set explicitly to false in .prereviewcal.json to disable.
+	// (default enabled). Set explicitly to false in .ripside.json to disable.
 	FormatOnType *bool `json:"formatOnType,omitempty"`
 	// FormatGroupThreshold groups auto-fixable CategoryFormat diagnostics of one
 	// rule in a file into a single diagnostic with relatedInformation once there

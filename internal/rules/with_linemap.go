@@ -3,7 +3,7 @@ package rules
 import (
 	"sort"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 type withBodyEdit struct {

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 func TestDebouncedDidChangeCoalescesRapidBurst(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 // ParamSignature is the immutable symbol for one procedure/event parameter.

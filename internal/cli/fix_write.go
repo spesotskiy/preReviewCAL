@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/gitdiff"
+	"ripside/internal/gitdiff"
 )
 
 // writeFileSafely replaces an existing regular file using a temporary file, or

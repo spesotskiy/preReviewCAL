@@ -5,10 +5,10 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL061 (AL LC0044, check-only): TRANSFERFIELDS copies values field-ID by

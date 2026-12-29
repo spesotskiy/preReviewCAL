@@ -3,10 +3,10 @@ package rules
 import (
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
 )
 
 // CAL054 (AL AA0224): every OptionCaptionML language entry of a field/control/

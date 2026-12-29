@@ -42,9 +42,9 @@ func format(info BuildInfo) string {
 		details = append(details, info.Date)
 	}
 	if len(details) == 0 {
-		return fmt.Sprintf("prereviewcal %s", info.Version)
+		return fmt.Sprintf("rs %s", info.Version)
 	}
-	return fmt.Sprintf("prereviewcal %s (%s)", info.Version, strings.Join(details, ", "))
+	return fmt.Sprintf("rs %s (%s)", info.Version, strings.Join(details, ", "))
 }
 
 func resolve(version, commit, date string, build *debug.BuildInfo) BuildInfo {

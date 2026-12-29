@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func waitPublishForURI(t *testing.T, c *testClient, uri string) PublishDiagnosticsParams {

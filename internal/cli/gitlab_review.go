@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitlab"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/gitlab"
+	"ripside/internal/i18n"
+	"ripside/internal/report"
 )
 
 func runGitLabReview(args []string, stdout, stderr io.Writer) int {

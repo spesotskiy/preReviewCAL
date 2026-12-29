@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/report"
+	"ripside/internal/config"
+	"ripside/internal/report"
 )
 
 func TestSyncMRSnapshotGuardRejectsMismatchesAndIncompleteIdentity(t *testing.T) {

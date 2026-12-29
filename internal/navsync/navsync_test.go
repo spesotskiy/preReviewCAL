@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
 )
 
 type validateCall struct {

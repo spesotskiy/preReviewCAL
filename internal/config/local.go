@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 )
 
-const LocalFileName = ".prereviewcal.local.json"
-
 // LoadWithLocal reads the optional developer settings beside the selected
 // project. Never search ancestors separately for a database connection.
 // On a local error, return the unmodified project alongside the error so the
@@ -22,14 +20,23 @@ func LoadWithLocal(projectPath string) (*Config, error) {
 }
 
 // WithLocal applies developer settings last, after any editor overrides.
-// On failure the original settings are returned without partial changes.
+// It reads .ripside.local.json first and falls back to .prereviewcal.local.json
+// when the primary file does not exist. On failure the original settings are
+// returned without partial changes.
 func (cfg *Config) WithLocal(dir string) (*Config, error) {
 	path := filepath.Join(dir, LocalFileName)
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return cfg, nil
-	}
-	if err != nil {
+		legacyPath := filepath.Join(dir, LegacyLocalFileName)
+		data, err = os.ReadFile(legacyPath)
+		if os.IsNotExist(err) {
+			return cfg, nil
+		}
+		if err != nil {
+			return cfg, err
+		}
+		path = legacyPath
+	} else if err != nil {
 		return cfg, err
 	}
 	merged := *cfg

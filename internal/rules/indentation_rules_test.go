@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // Task 2.1 (real fragment NAV-46641): an outer ELSE before nested "IF ... THEN BEGIN"

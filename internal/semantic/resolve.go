@@ -3,8 +3,8 @@ package semantic
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // resolution is the internal result of resolving one identifier.

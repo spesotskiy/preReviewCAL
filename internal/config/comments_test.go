@@ -143,7 +143,7 @@ func TestParseCommentedCodePatternValidation(t *testing.T) {
 }
 
 func TestRepoConfigOmitsCommentedCodePattern(t *testing.T) {
-	data, err := os.ReadFile("../../.prereviewcal.json")
+	data, err := os.ReadFile("../../.ripside.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,9 +154,9 @@ func TestRepoConfigOmitsCommentedCodePattern(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, ok := raw.Comments["commentedCodePattern"]; ok {
-		t.Error("repo .prereviewcal.json must not ship commentedCodePattern; the parser is the default")
+		t.Error("repo .ripside.json must not ship commentedCodePattern; the parser is the default")
 	}
-	cfg, err := Load("../../.prereviewcal.json")
+	cfg, err := Load("../../.ripside.json")
 	if err != nil {
 		t.Fatal(err)
 	}

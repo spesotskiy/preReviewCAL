@@ -11,17 +11,17 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/navlock"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/navlock"
 )
 
 const (
 	CommandNavRefreshStatus     = "prereviewcal.nav.refreshStatus"
 	CommandNavExportToFile      = "prereviewcal.nav.exportToFile"
-	RequestNavExportObject      = "prereviewcal/navExportObject"
-	NotificationNavObjectStatus = "prereviewcal/navObjectStatus"
-	NotificationNavFocus        = "prereviewcal/navFocus"
+	RequestNavExportObject      = "ripside/navExportObject"
+	NotificationNavObjectStatus = "ripside/navObjectStatus"
+	NotificationNavFocus        = "ripside/navFocus"
 
 	DefaultNavStatusTTL      = 15 * time.Second
 	DefaultNavOfflineBackoff = 60 * time.Second

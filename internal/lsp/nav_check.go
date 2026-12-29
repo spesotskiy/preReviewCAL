@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navsync"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/i18n"
+	"ripside/internal/navsync"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 type navCheckResult struct {

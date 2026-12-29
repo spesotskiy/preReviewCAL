@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/navlock"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/navlock"
+	"ripside/internal/textpos"
 )
 
 // CommandFinsqlCompile is the workspace/executeCommand identifier that

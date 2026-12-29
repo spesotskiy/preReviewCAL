@@ -1,8 +1,8 @@
 package semantic
 
 import (
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // VariableUses is a per-pass, demand-driven view of one immutable object.

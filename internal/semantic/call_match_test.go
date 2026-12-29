@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 func TestCallArgSpans(t *testing.T) {

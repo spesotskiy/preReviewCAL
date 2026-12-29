@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/version"
+	"ripside/internal/version"
 )
 
 const waitTimeout = 10 * time.Second

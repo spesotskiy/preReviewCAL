@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
 )
 
 const csideIDCodeunitMissing = `OBJECT Codeunit 50100 CSide IDs

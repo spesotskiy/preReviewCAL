@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/textpos"
+	"ripside/internal/cal"
+	"ripside/internal/textpos"
 )
 
 // Section represents a top-level section inside a NAV 2017 .txt object.

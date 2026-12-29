@@ -3,8 +3,8 @@ package rules
 import (
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 // Task 1.2: DotNet / Automation / OCX members are case-sensitive and may be

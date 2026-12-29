@@ -1,7 +1,9 @@
 # Personal NAV connection and editor settings
+.ripside.local.json
 .prereviewcal.local.json
 
 # Runtime cache and finsql compilation results
+.ripside/
 .prereviewcal/
 
 # Release build artifacts

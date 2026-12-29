@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 
-	"prereviewcal/internal/lsp"
+	"ripside/internal/lsp"
 )
 
 // runLSPCommand serves the LSP protocol on stdin/stdout and returns the

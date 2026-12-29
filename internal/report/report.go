@@ -10,10 +10,10 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
+	"ripside/internal/uniqueness"
 )
 
 // SchemaVersion identifies the JSON output format produced by --format json.

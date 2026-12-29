@@ -20,9 +20,9 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/version"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/version"
+	"ripside/internal/workspace"
 )
 
 const serverName = "prereviewcal"

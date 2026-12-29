@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 func entryKeys(snap *Snapshot) []ObjectKey {

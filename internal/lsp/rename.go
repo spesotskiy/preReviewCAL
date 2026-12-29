@@ -9,10 +9,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/workspace"
 )
 
 // renameMaxNameLen is the NAV 2017 identifier length limit (CAL013/CAL014).

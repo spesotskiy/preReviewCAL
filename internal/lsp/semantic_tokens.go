@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/semantic"
+	"ripside/internal/semantic"
 )
 
 // DefaultSemanticTokensLegend returns the legend advertised by the server.

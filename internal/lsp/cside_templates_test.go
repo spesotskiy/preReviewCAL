@@ -6,9 +6,9 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/syntax"
 )
 
 // csideTplExpandSnippet expands ${N:default} to its default and $N/$0 to "".

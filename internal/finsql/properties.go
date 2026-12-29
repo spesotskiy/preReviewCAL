@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // PrepareForImport returns a copy of a UTF-8 NAV object text normalized to

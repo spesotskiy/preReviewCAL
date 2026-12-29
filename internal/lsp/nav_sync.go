@@ -10,22 +10,22 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navsync"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/i18n"
+	"ripside/internal/navsync"
 )
 
 // JSON-RPC methods of the stateless NAV Sync v2 protocol. Each request is
 // self-contained: no plan or backup is kept between calls.
 const (
-	RequestNavSyncStatus   = "prereviewcal/navSyncStatus"
-	RequestNavSyncBaseRefs = "prereviewcal/navSyncBaseRefs"
-	RequestNavSyncSummary  = "prereviewcal/navSyncSummary"
-	RequestNavSyncCheck    = "prereviewcal/navSyncCheck"
-	RequestNavSyncList     = "prereviewcal/navSyncList"
-	RequestNavSyncRun      = "prereviewcal/navSyncRun"
-	RequestNavSyncDiff     = "prereviewcal/navSyncDiff"
+	RequestNavSyncStatus   = "ripside/navSyncStatus"
+	RequestNavSyncBaseRefs = "ripside/navSyncBaseRefs"
+	RequestNavSyncSummary  = "ripside/navSyncSummary"
+	RequestNavSyncCheck    = "ripside/navSyncCheck"
+	RequestNavSyncList     = "ripside/navSyncList"
+	RequestNavSyncRun      = "ripside/navSyncRun"
+	RequestNavSyncDiff     = "ripside/navSyncDiff"
 )
 
 // NavSyncStatusParams are the parameters of RequestNavSyncStatus.

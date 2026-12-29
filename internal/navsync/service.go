@@ -8,11 +8,11 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/navlock"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
+	"ripside/internal/gitdiff"
+	"ripside/internal/i18n"
+	"ripside/internal/navlock"
 )
 
 type database interface {

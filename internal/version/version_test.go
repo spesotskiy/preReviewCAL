@@ -9,13 +9,13 @@ func TestResolveVersionAndMetadata(t *testing.T) {
 	tests := []struct {
 		name, version, commit, date, want string
 	}{
-		{name: "default", version: "", want: "prereviewcal dev"},
-		{name: "dev", version: "dev", want: "prereviewcal dev"},
-		{name: "semantic version", version: "1.2.3", want: "prereviewcal 1.2.3"},
-		{name: "version with v prefix", version: "v1.2.3", want: "prereviewcal v1.2.3"},
-		{name: "commit only", version: "1.2.3", commit: "abc1234", want: "prereviewcal 1.2.3 (abc1234)"},
-		{name: "date only", version: "1.2.3", date: "2026-12-15T00:00:00Z", want: "prereviewcal 1.2.3 (2026-12-15T00:00:00Z)"},
-		{name: "both", version: "1.2.3", commit: "abc1234", date: "2026-12-15T00:00:00Z", want: "prereviewcal 1.2.3 (abc1234, 2026-12-15T00:00:00Z)"},
+		{name: "default", version: "", want: "rs dev"},
+		{name: "dev", version: "dev", want: "rs dev"},
+		{name: "semantic version", version: "1.2.3", want: "rs 1.2.3"},
+		{name: "version with v prefix", version: "v1.2.3", want: "rs v1.2.3"},
+		{name: "commit only", version: "1.2.3", commit: "abc1234", want: "rs 1.2.3 (abc1234)"},
+		{name: "date only", version: "1.2.3", date: "2026-12-15T00:00:00Z", want: "rs 1.2.3 (2026-12-15T00:00:00Z)"},
+		{name: "both", version: "1.2.3", commit: "abc1234", date: "2026-12-15T00:00:00Z", want: "rs 1.2.3 (abc1234, 2026-12-15T00:00:00Z)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,7 +40,7 @@ func TestResolveBuildInfoFallback(t *testing.T) {
 	if got != want {
 		t.Fatalf("resolve() = %#v, want %#v", got, want)
 	}
-	if text := format(got); text != "prereviewcal v2.3.4 (0123456789ab, 2026-12-15T00:00:00Z)" {
+	if text := format(got); text != "rs v2.3.4 (0123456789ab, 2026-12-15T00:00:00Z)" {
 		t.Fatalf("format() = %q, want no extra separators", text)
 	}
 }

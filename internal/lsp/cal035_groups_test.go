@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 const cal035BlockGroup = `      {// LCG AL CMN2125 30.05.2016 <<

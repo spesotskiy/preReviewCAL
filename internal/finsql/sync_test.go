@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/codec"
-	"prereviewcal/internal/config"
+	"ripside/internal/codec"
+	"ripside/internal/config"
 )
 
 var snapshotFixedNow = time.Date(2026, 12, 19, 14, 5, 6, 0, time.UTC)

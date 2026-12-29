@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/rules"
 )
 
 const fixAllTitle = "Fix all auto-fixable PreReviewCAL issues"

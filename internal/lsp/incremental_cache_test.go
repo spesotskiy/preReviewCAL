@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/workspace"
+	"ripside/internal/config"
+	"ripside/internal/rules"
+	"ripside/internal/workspace"
 )
 
 func incScaleWriteln(sb *strings.Builder, line string) {

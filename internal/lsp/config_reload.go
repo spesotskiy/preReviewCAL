@@ -5,7 +5,7 @@ import (
 	"maps"
 	"path/filepath"
 
-	"prereviewcal/internal/workspace"
+	"ripside/internal/workspace"
 )
 
 const configFileName = ".prereviewcal.json"

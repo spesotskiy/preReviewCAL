@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // This file provides permanent, reproducible offline benchmarks for the

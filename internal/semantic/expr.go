@@ -3,7 +3,7 @@ package semantic
 import (
 	"strings"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 type exprValue struct {

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
 )
 
 // Measure CAL082 on the model shared with CAL080 and CAL081, excluding Bind.

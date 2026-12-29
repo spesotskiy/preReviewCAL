@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/rules"
 )
 
 var formattingEncodings = []PositionEncoding{PositionEncodingUTF16, PositionEncodingUTF8}

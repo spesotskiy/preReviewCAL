@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/objectfile"
 )
 
 // propertyObjectRef is an object reference written in a metadata property

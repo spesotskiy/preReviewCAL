@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/rules"
+	"ripside/internal/config"
+	"ripside/internal/i18n"
+	"ripside/internal/rules"
 )
 
 func formatGroupSpacingProc(name string, id int, value string) string {

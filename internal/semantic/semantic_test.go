@@ -5,10 +5,10 @@ import (
 	"sync"
 	"testing"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/syntax"
+	"ripside/internal/cal"
+	"ripside/internal/config"
+	"ripside/internal/objectfile"
+	"ripside/internal/syntax"
 )
 
 const semanticTableSrc = `OBJECT Table 50100 Semantic Item

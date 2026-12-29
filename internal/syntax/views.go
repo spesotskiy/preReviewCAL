@@ -4,8 +4,8 @@ import (
 	"strings"
 	"sync"
 
-	"prereviewcal/internal/cal"
-	"prereviewcal/internal/objectfile"
+	"ripside/internal/cal"
+	"ripside/internal/objectfile"
 )
 
 type treeViews struct {

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"prereviewcal/internal/cal"
+	"ripside/internal/cal"
 )
 
 func getArgCursor(t *testing.T, src string) (string, int) {

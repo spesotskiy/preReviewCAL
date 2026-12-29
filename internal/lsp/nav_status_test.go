@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/finsql"
+	"ripside/internal/config"
+	"ripside/internal/finsql"
 )
 
 const navTestCU12 = `OBJECT Codeunit 12 Gen. Jnl.-Post Line

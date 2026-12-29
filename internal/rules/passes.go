@@ -5,12 +5,12 @@ import (
 	"strings"
 	"time"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/diffscope"
-	"prereviewcal/internal/i18n"
-	"prereviewcal/internal/objectfile"
-	"prereviewcal/internal/semantic"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/diffscope"
+	"ripside/internal/i18n"
+	"ripside/internal/objectfile"
+	"ripside/internal/semantic"
+	"ripside/internal/uniqueness"
 )
 
 // passKind distinguishes passes that may rewrite the buffer (in ModeFix) from

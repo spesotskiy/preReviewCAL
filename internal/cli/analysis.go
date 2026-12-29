@@ -6,11 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"prereviewcal/internal/config"
-	"prereviewcal/internal/gitdiff"
-	"prereviewcal/internal/report"
-	"prereviewcal/internal/rules"
-	"prereviewcal/internal/uniqueness"
+	"ripside/internal/config"
+	"ripside/internal/gitdiff"
+	"ripside/internal/report"
+	"ripside/internal/rules"
+	"ripside/internal/uniqueness"
 )
 
 type gitAnalysis struct {

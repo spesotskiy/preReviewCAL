@@ -11,7 +11,7 @@ import (
 	"sort"
 	"strings"
 
-	"prereviewcal/internal/config"
+	"ripside/internal/config"
 )
 
 // NavGitIdentity pins the repository metadata and revisions for a NAV Sync call.
