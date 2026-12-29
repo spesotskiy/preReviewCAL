@@ -258,6 +258,28 @@ func (s *Service) progress(done, total int, key finsql.ObjectKey, step string) {
 	}
 }
 
+// dbCacheKey returns a canonical cache key for the configured NAV database.
+func (s *Service) dbCacheKey() string {
+	server, database := "", ""
+	if s.opts.Config != nil {
+		server = s.opts.Config.Finsql.ServerName
+		database = s.opts.Config.Finsql.Database
+	}
+	if strings.TrimSpace(s.lockConfig.ServerName) != "" {
+		server = s.lockConfig.ServerName
+	}
+	if strings.TrimSpace(s.lockConfig.Database) != "" {
+		database = s.lockConfig.Database
+	}
+	alias := ""
+	if s.opts.Config != nil {
+		alias = s.opts.Config.NavSync.DatabaseAlias
+	}
+	return strings.ToLower(strings.TrimSpace(server)) + "\x00" +
+		strings.ToLower(strings.TrimSpace(database)) + "\x00" +
+		strings.ToLower(strings.TrimSpace(alias))
+}
+
 func validKeys(keys []finsql.ObjectKey) bool {
 	seen := make(map[finsql.ObjectKey]bool, len(keys))
 	for _, k := range keys {
@@ -327,10 +349,14 @@ func (s *Service) Summary(ctx context.Context, base Base) (SummaryResult, error)
 	if err != nil {
 		return SummaryResult{}, err
 	}
+	if err := s.populateBranchChangedLines(ctx, id, branch); err != nil {
+		return SummaryResult{}, err
+	}
 	modified, err := ic.build(ModeExport, nil, false)
 	if err != nil {
 		return SummaryResult{}, err
 	}
+	s.populateModifiedChangedLines(modified, db)
 	uncompiled, err := ic.build(ModeCompile, nil, false)
 	if err != nil {
 		return SummaryResult{}, err
@@ -396,7 +422,7 @@ func (s *Service) DiffObject(ctx context.Context, key finsql.ObjectKey, base Bas
 		}
 	}
 
-	_, exists, err := s.db.OneStatus(ctx, k)
+	meta, exists, err := s.db.OneStatus(ctx, k)
 	if err != nil {
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return Diff{}, s.fail(i18n.NavSyncCodeCancelled)
@@ -404,25 +430,165 @@ func (s *Service) DiffObject(ctx context.Context, key finsql.ObjectKey, base Bas
 		return Diff{}, s.fail(i18n.NavSyncCodeDBUnavailable)
 	}
 	if exists {
-		release, err := s.lock(ctx, "")
-		if err != nil {
-			return Diff{}, err
-		}
-		text, exportErr := s.db.ExportObject(ctx, k.Type, k.ID)
-		release()
-		if exportErr != nil {
-			if ctx.Err() != nil || errors.Is(exportErr, context.Canceled) || errors.Is(exportErr, context.DeadlineExceeded) {
-				return Diff{}, s.fail(i18n.NavSyncCodeCancelled)
+		cacheKey := s.dbCacheKey()
+		cached := false
+		if s.opts.Cache != nil && meta.RowVersion != "" {
+			if text, ok := s.opts.Cache.Get(cacheKey, k, meta.RowVersion); ok {
+				d.DB = text
+				hasDB = true
+				cached = true
 			}
-			return Diff{}, s.fail(i18n.NavSyncCodeExportFailed)
 		}
-		d.DB = text
-		hasDB = true
+		if !cached {
+			release, err := s.lock(ctx, "")
+			if err != nil {
+				return Diff{}, err
+			}
+			text, exportErr := s.db.ExportObject(ctx, k.Type, k.ID)
+			release()
+			if exportErr != nil {
+				if ctx.Err() != nil || errors.Is(exportErr, context.Canceled) || errors.Is(exportErr, context.DeadlineExceeded) {
+					return Diff{}, s.fail(i18n.NavSyncCodeCancelled)
+				}
+				return Diff{}, s.fail(i18n.NavSyncCodeExportFailed)
+			}
+			d.DB = text
+			hasDB = true
+			if s.opts.Cache != nil && meta.RowVersion != "" {
+				s.opts.Cache.Put(cacheKey, k, meta.RowVersion, text)
+			}
+		}
 	}
 	if !hasFile && !hasBase && !hasDB {
 		return Diff{}, s.fail(i18n.NavSyncCodeNotFound)
 	}
 	return d, nil
+}
+
+// WarmModifiedCache exports modified NAV objects whose RowVersion is missing
+// from the configured cache in one batched call. It is a no-op when the cache
+// is disabled or when more than maxObjects entries need warming.
+func (s *Service) WarmModifiedCache(ctx context.Context, base Base, maxObjects int) (int, error) {
+	ctx = normalizeContext(ctx)
+	if s.opts.Cache == nil || maxObjects <= 0 {
+		return 0, nil
+	}
+	db, err := s.loadStatuses(ctx)
+	if err != nil {
+		return 0, err
+	}
+	cacheKey := s.dbCacheKey()
+	var missing []finsql.ObjectKey
+	for k, meta := range db {
+		if !meta.Modified || meta.RowVersion == "" {
+			continue
+		}
+		if _, cached := s.opts.Cache.Get(cacheKey, k, meta.RowVersion); cached {
+			continue
+		}
+		missing = append(missing, k)
+	}
+	sort.SliceStable(missing, func(i, j int) bool {
+		if missing[i].Type != missing[j].Type {
+			return missing[i].Type < missing[j].Type
+		}
+		return missing[i].ID < missing[j].ID
+	})
+	if len(missing) == 0 || len(missing) > maxObjects {
+		return 0, nil
+	}
+	release, err := s.lock(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	exported, err := s.db.ExportObjectsBatch(ctx, missing)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, s.fail(i18n.NavSyncCodeCancelled)
+		}
+		return 0, s.fail(i18n.NavSyncCodeExportFailed)
+	}
+	for k, text := range exported {
+		meta, ok := db[k]
+		if !ok || meta.RowVersion == "" {
+			continue
+		}
+		s.opts.Cache.Put(cacheKey, k, meta.RowVersion, text)
+	}
+	return len(exported), nil
+}
+
+func (s *Service) populateBranchChangedLines(ctx context.Context, id gitdiff.NavGitIdentity, items map[finsql.ObjectKey]*resolvedItem) error {
+	paths := make([]string, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	for _, it := range items {
+		if !it.fileExists || it.Item.Path == "" {
+			continue
+		}
+		rel := it.Item.Path
+		if it.basePath != "" {
+			rel = it.basePath
+		}
+		if rel == "" || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		paths = append(paths, rel)
+	}
+	if len(paths) == 0 {
+		return nil
+	}
+	blobs, err := gitdiff.ReadNavBaseBlobs(ctx, s.root, id.BaseTipSHA, paths)
+	if err != nil {
+		return s.gitFailure(ctx, err)
+	}
+	for _, it := range items {
+		if !it.fileExists || it.Item.Path == "" {
+			continue
+		}
+		rel := it.Item.Path
+		if it.basePath != "" {
+			rel = it.basePath
+		}
+		baseBlob, ok := blobs[rel]
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(it.Item.Path)))
+		if err != nil {
+			continue
+		}
+		n := CountChangedLines(string(baseBlob), string(data))
+		it.Item.ChangedLines = &n
+	}
+	return nil
+}
+
+func (s *Service) populateModifiedChangedLines(items map[finsql.ObjectKey]*resolvedItem, db map[finsql.ObjectKey]finsql.ObjectStatus) {
+	if s.opts.Cache == nil {
+		return
+	}
+	cacheKey := s.dbCacheKey()
+	for k, it := range items {
+		if !it.existingFile || it.Item.Path == "" {
+			continue
+		}
+		meta, ok := db[k]
+		if !ok {
+			continue
+		}
+		dbText, ok := s.opts.Cache.Get(cacheKey, k, meta.RowVersion)
+		if !ok {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(it.Item.Path)))
+		if err != nil {
+			continue
+		}
+		n := CountChangedLines(dbText, string(data))
+		it.Item.ChangedLines = &n
+	}
 }
 
 type resolvedItem struct {
@@ -591,6 +757,17 @@ func (ic *itemContext) build(mode string, keys []finsql.ObjectKey, includeMissin
 		if len(keys) == 0 {
 			for k, v := range ic.branch {
 				addRestore(k, v)
+			}
+			for k, meta := range ic.db {
+				if !meta.Modified {
+					continue
+				}
+				if _, already := result[k]; already {
+					continue
+				}
+				if _, inBase := ic.base[k]; inBase {
+					addRestore(k, nil)
+				}
 			}
 		} else {
 			for _, k := range keys {
