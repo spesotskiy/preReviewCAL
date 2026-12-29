@@ -68,6 +68,7 @@ type Options struct {
 	Config    *config.Config
 	Progress  func(done, total int, key finsql.ObjectKey, step string)
 	Guard     func(path string) error // optional unsaved-buffer check (absolute path)
+	Cache     *ExportCache            // optional in-memory exported object cache
 }
 
 // Base selects the Git base of a query. Ref is an explicit ref name, Auto
@@ -104,18 +105,19 @@ type BaseRefs struct {
 
 // Item describes one candidate object for a NAV Sync operation.
 type Item struct {
-	Key        finsql.ObjectKey `json:"key"`
-	Name       string           `json:"name"`
-	Path       string           `json:"path,omitempty"`
-	Action     string           `json:"action"` // "import" | "restore" | "export" | "compile"
-	ExistsInDB bool             `json:"existsInDB"`
-	Compiled   bool             `json:"compiled"`
-	DBModified bool             `json:"dbModified"`
-	Locked     bool             `json:"locked,omitempty"`
-	LockedBy   string           `json:"lockedBy,omitempty"`
-	Warning    string           `json:"warning,omitempty"`
-	Message    string           `json:"message,omitempty"`
-	Selectable bool             `json:"selectable"`
+	Key          finsql.ObjectKey `json:"key"`
+	Name         string           `json:"name"`
+	Path         string           `json:"path,omitempty"`
+	Action       string           `json:"action"` // "import" | "restore" | "export" | "compile"
+	ExistsInDB   bool             `json:"existsInDB"`
+	Compiled     bool             `json:"compiled"`
+	DBModified   bool             `json:"dbModified"`
+	Locked       bool             `json:"locked,omitempty"`
+	LockedBy     string           `json:"lockedBy,omitempty"`
+	Warning      string           `json:"warning,omitempty"`
+	Message      string           `json:"message,omitempty"`
+	Selectable   bool             `json:"selectable"`
+	ChangedLines *int             `json:"changedLines,omitempty"`
 }
 
 // ListRequest asks for the candidate objects of one mode.

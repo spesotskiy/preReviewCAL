@@ -14,6 +14,8 @@ export const navSyncMethods = {
   diff: "prereviewcal/navSyncDiff",
   check: "prereviewcal/navSyncCheck",
 } as const;
+export const navSyncUpdatedNotificationMethod = "prereviewcal/navSyncUpdated";
+export interface NavSyncUpdatedNotification { workspaceUri?: string; }
 export interface NavSyncObjectKey { type: string; id: number; }
 export interface NavSyncStatus {
   workspace: string; server: string; database: string; branch: string;
@@ -23,6 +25,7 @@ export interface NavSyncItem {
   key: NavSyncObjectKey; name: string; path?: string; action: string;
   existsInDB: boolean; compiled: boolean; dbModified: boolean;
   locked?: boolean; lockedBy?: string; warning?: string; message?: string; selectable: boolean;
+  changedLines?: number;
 }
 export interface NavSyncListResult { status: NavSyncStatus; mode: string; items: NavSyncItem[]; }
 export interface NavSyncSummaryResult {
@@ -66,8 +69,9 @@ export interface NavSyncControllerDeps {
   baseStore: NavSyncBaseStore; ui: NavSyncUi; onDidChange?: () => void;
 }
 export interface NavSyncController {
-  importBranch(): Promise<void>; restoreBase(): Promise<void>; exportModified(): Promise<void>;
-  exportById(): Promise<void>; compileExisting(): Promise<void>; selectBase(): Promise<void>;
+  importBranch(target?: unknown): Promise<void>; restoreBase(target?: unknown): Promise<void>;
+  exportModified(target?: unknown): Promise<void>; exportById(): Promise<void>;
+  compileExisting(target?: unknown): Promise<void>; selectBase(): Promise<void>;
   refresh(): Promise<void>; showDiff(target?: unknown): Promise<boolean>;
   copyFilter(keys?: readonly NavSyncObjectKey[]): Promise<void>;
   checkChanges(): Promise<void>;
@@ -81,8 +85,14 @@ export const navSyncObjectTypes = [...canonicalTypes.values()];
 export function formatObjectKey(key: NavSyncObjectKey): string {
   return `${key.type} ${key.id}`;
 }
+export function navSyncChangedLines(item: NavSyncItem): number | undefined {
+  const value = item.changedLines;
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
 export function formatNavSyncItemLabel(item: NavSyncItem): string {
-  return `${item.key.type} ${item.key.id}${item.name ? ` ${item.name}` : ""}`;
+  const base = `${item.key.type} ${item.key.id}${item.name ? ` ${item.name}` : ""}`;
+  const changed = navSyncChangedLines(item);
+  return changed === undefined ? base : `${base} (${changed})`;
 }
 const warningBadges: Record<string, string> = {
   DB_MODIFIED: "Modified in DB", NEW_OBJECT: "New", DELETED: "Deleted",
@@ -150,6 +160,30 @@ export function collectNavSyncKeys(arg: unknown): NavSyncObjectKey[] {
     return [{ type: value.type, id: value.id }];
   }
   return [];
+}
+export function isSingleNavSyncItemTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object" || Array.isArray(target)) return false;
+  const value = target as { kind?: unknown; key?: unknown; type?: unknown; id?: unknown; items?: unknown };
+  const isItem = value.kind === "item"
+    || (!Array.isArray(value.items) && Boolean(value.key || (value.type && value.id)));
+  return isItem && collectNavSyncKeys(target).length === 1;
+}
+function normalizeWorkspaceUri(uri: string): string {
+  let decoded = uri;
+  try {
+    decoded = decodeURIComponent(uri);
+  } catch {
+    // Keep the raw URI when it is not valid percent-encoding.
+  }
+  return decoded.replace(/^(file:\/\/\/)?([A-Za-z]):/, (_match, prefix: string | undefined, drive: string) =>
+    `${prefix ?? ""}${drive.toLowerCase()}:`);
+}
+export function shouldRefreshNavSyncForUpdate(
+  currentWorkspaceUri: string | undefined, notifiedWorkspaceUri?: string,
+): boolean {
+  if (!notifiedWorkspaceUri) return true;
+  if (!currentWorkspaceUri) return false;
+  return normalizeWorkspaceUri(currentWorkspaceUri) === normalizeWorkspaceUri(notifiedWorkspaceUri);
 }
 export function formatNavSyncFilter(keys: readonly NavSyncObjectKey[]): string {
   const grouped = new Map<string, Set<number>>();
@@ -266,16 +300,17 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
   };
   const runListMode = async (options: {
     mode: string; label: string; emptyMessage: string; warningUnpicked?: boolean; modified?: boolean;
-  }): Promise<void> => {
+  }, target?: unknown): Promise<void> => {
     const snapshot = requireWorkspace();
     if (!snapshot) return;
     const { workspaceUri } = snapshot;
     const base = baseSelectionToParams(deps.baseStore.get(workspaceUri));
+    const targetKeys = collectNavSyncKeys(target);
+    const listParams: Record<string, unknown> = { workspaceUri, ...base, mode: options.mode };
+    if (targetKeys.length > 0) listParams.keys = targetKeys;
     let listed: NavSyncListResult;
     try {
-      listed = await deps.sendRequest<NavSyncListResult>(navSyncMethods.list, {
-        workspaceUri, ...base, mode: options.mode,
-      });
+      listed = await deps.sendRequest<NavSyncListResult>(navSyncMethods.list, listParams);
     } catch (error) {
       if (!isWorkspaceCurrent(snapshot)) return;
       await ui.showErrorMessage(`PreReviewCAL: NAV Sync list failed: ${formatNavSyncError(error)}`);
@@ -284,6 +319,29 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     if (!isWorkspaceCurrent(snapshot)) return;
     const items = listed.items ?? [];
     if (items.length === 0) { await ui.showInformationMessage(`PreReviewCAL: ${options.emptyMessage}`); return; }
+    if (isSingleNavSyncItemTarget(target)) {
+      const single = items[0];
+      if (!isNavSyncItemSelectable(single)) {
+        await ui.showWarningMessage(
+          `PreReviewCAL: ${formatObjectKey(single.key)}: ${single.message || single.warning || "not selectable"}`,
+        );
+        return;
+      }
+      if (options.warningUnpicked && single.warning === "DB_MODIFIED") {
+        const choice = await ui.showWarningMessage(
+          `${formatObjectKey(single.key)} is Modified in NAV DB. Overwrite?`,
+          { modal: true },
+          "Overwrite",
+        );
+        if (choice !== "Overwrite" || !isWorkspaceCurrent(snapshot)) return;
+      }
+      const singleParams: Record<string, unknown> = {
+        workspaceUri, ...base, mode: options.mode, keys: [single.key],
+      };
+      if (options.modified !== undefined) singleParams.modified = options.modified;
+      await executeRun(options.mode, singleParams, `${options.label}...`, snapshot);
+      return;
+    }
     const selectable = items.filter(isNavSyncItemSelectable);
     const excluded = items.length - selectable.length;
     if (selectable.length === 0) {
@@ -411,6 +469,9 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         const left = virtual("NAV DB", diff.db);
         const right = fileUri ?? virtual("File", diff.file);
         await ui.executeCommand("vscode.diff", left, right, `${label} (NAV DB) ↔ ${diff.path || label}`);
+        if (diff.db.replace(/\r\n?/g, "\n") === diff.file.replace(/\r\n?/g, "\n")) {
+          await ui.showInformationMessage(`PreReviewCAL: ${label} matches the worktree file (no text differences).`);
+        }
       } else if (hasBase && hasDB) {
         const left = virtual("Base", diff.base);
         const right = virtual("NAV DB", diff.db);
@@ -481,22 +542,22 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
     }
   };
   return {
-    importBranch: () => runListMode({
+    importBranch: target => runListMode({
       mode: "importBranch", label: "Import Branch Changes",
       emptyMessage: "No branch changes to import.", warningUnpicked: true, modified: true,
-    }),
-    restoreBase: () => runListMode({
+    }, target),
+    restoreBase: target => runListMode({
       mode: "restoreBase", label: "Restore from Base Branch",
       emptyMessage: "No objects to restore from the base branch.", warningUnpicked: true, modified: false,
-    }),
-    exportModified: () => runListMode({
+    }, target),
+    exportModified: target => runListMode({
       mode: "exportModified", label: "Export Modified Objects",
       emptyMessage: "No modified objects in NAV DB to export.",
-    }),
-    compileExisting: () => runListMode({
+    }, target),
+    compileExisting: target => runListMode({
       mode: "compileExisting", label: "Compile Uncompiled Objects",
       emptyMessage: "No uncompiled objects in NAV DB.",
-    }),
+    }, target),
     exportById,
     selectBase,
     refresh: async () => { deps.onDidChange?.(); },

@@ -2,7 +2,7 @@
 // imports, so it can be tested directly under Node.
 import {
   formatNavSyncError, formatNavSyncItemDescription, formatNavSyncItemLabel,
-  navSyncErrorCode, navSyncMethods,
+  navSyncChangedLines, navSyncErrorCode, navSyncMethods,
   type NavSyncItem, type NavSyncStatus, type NavSyncSummaryResult,
 } from "./navSync";
 import { formatNavSyncBaseName, type NavSyncBaseOverride } from "./navSyncBase";
@@ -86,6 +86,12 @@ export function formatNavSyncItemTooltip(item: NavSyncItem): string {
   lines.push(`Compiled: ${item.compiled ? "Yes" : "No"}`);
   lines.push(`Modified in DB: ${item.dbModified ? "Yes" : "No"}`);
   lines.push(`Locked: ${item.locked ? (item.lockedBy ? `Yes (${item.lockedBy})` : "Yes") : "No"}`);
+  const changed = navSyncChangedLines(item);
+  if (changed !== undefined) {
+    lines.push(changed === 0 && item.dbModified
+      ? "Changed lines: 0 (Modified=Yes in NAV only)"
+      : `Changed lines: ${changed}`);
+  }
   if (item.message) lines.push(item.message);
   return lines.join("\n");
 }

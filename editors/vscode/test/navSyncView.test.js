@@ -577,3 +577,41 @@ test("single-root and folder-less states keep the original header without a fold
   assert.equal(missingRoot[0].description, "No workspace folder");
   assert.equal(missingRoot.some(node => node.kind === "workspace"), false);
 });
+
+test("formatNavSyncItemTooltip explains changed lines and keeps the legacy tooltip without a count", () => {
+  const item = makeItem("Codeunit", 2, { name: "Company-Initialize" });
+  assert.equal(
+    formatNavSyncItemTooltip(item),
+    "Codeunit 2 Company-Initialize\nPath: src/codeunit2.txt\nExists in DB: Yes\nCompiled: Yes\nModified in DB: No\nLocked: No",
+  );
+  assert.equal(formatNavSyncItemTooltip({ ...item, changedLines: 7 }).split("\n").at(-1), "Changed lines: 7");
+  assert.equal(formatNavSyncItemTooltip({ ...item, changedLines: 0 }).split("\n").at(-1), "Changed lines: 0");
+  assert.equal(
+    formatNavSyncItemTooltip({ ...item, changedLines: 0, dbModified: true }).split("\n").at(-1),
+    "Changed lines: 0 (Modified=Yes in NAV only)",
+  );
+  assert.equal(formatNavSyncItemTooltip({ ...item, changedLines: -1 }).includes("Changed lines"), false);
+});
+
+test("tree rows show changed-line counts from background updates only when present", async () => {
+  const zero = makeItem("Codeunit", 2, {
+    name: "Company-Initialize", changedLines: 0, dbModified: true, warning: "DB_MODIFIED",
+  });
+  const seven = makeItem("Codeunit", 11, { name: "Gen. Jnl.-Check Line", changedLines: 7 });
+  const plain = makeItem("Page", 18);
+  const { provider } = createView(summary({ branchChanges: [seven, plain], modified: [zero] }));
+  const root = await provider.getChildren();
+
+  const branchChildren = await provider.getChildren(root[1]);
+  assert.deepEqual(branchChildren.map(node => node.label), [
+    "Codeunit 11 Gen. Jnl.-Check Line (7)",
+    "Page 18",
+  ]);
+  assert.equal(provider.getTreeItem(branchChildren[0]).label, "Codeunit 11 Gen. Jnl.-Check Line (7)");
+  assert.match(branchChildren[0].tooltip, /Changed lines: 7/);
+  assert.doesNotMatch(branchChildren[1].tooltip, /Changed lines/);
+
+  const modifiedChildren = await provider.getChildren(root[2]);
+  assert.equal(modifiedChildren[0].label, "Codeunit 2 Company-Initialize (0)");
+  assert.match(modifiedChildren[0].tooltip, /Changed lines: 0 \(Modified=Yes in NAV only\)/);
+});

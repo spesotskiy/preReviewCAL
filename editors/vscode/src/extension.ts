@@ -27,9 +27,12 @@ import { buildInitializationOptions, inspectExplicitSetting } from "./initOption
 import {
   collectNavSyncKeys,
   createNavSyncController,
+  navSyncUpdatedNotificationMethod,
+  shouldRefreshNavSyncForUpdate,
   type NavSyncQuickPickItem,
   type NavSyncQuickPickOptions,
   type NavSyncUi,
+  type NavSyncUpdatedNotification,
 } from "./navSync";
 import {
   baseSelectionToParams,
@@ -69,6 +72,7 @@ let navStatus: NavStatusController | undefined;
 let navDbProvider: NavDbContentProvider<vscode.Uri> | undefined;
 let onTypeCursor: OnTypeCursorMiddleware | undefined;
 let navSyncView: NavSyncViewProvider | undefined;
+let currentNavSyncWorkspaceUri: (() => string | undefined) | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   let started = false;
@@ -240,6 +244,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   });
   const getWorkspaceUri = () => navWorkspace.current()?.uri;
+  currentNavSyncWorkspaceUri = getWorkspaceUri;
   const sendNavSyncRequest = async <T>(method: string, params: unknown): Promise<T> => {
     const generation = navWorkspace.generation();
     await ensureStarted();
@@ -533,6 +538,14 @@ async function startClient(): Promise<void> {
     nextClient.onNotification(
       navStatusNotificationMethod,
       (status: NavObjectStatusNotification) => navStatus?.handleStatus(status),
+    );
+    nextClient.onNotification(
+      navSyncUpdatedNotificationMethod,
+      (payload: NavSyncUpdatedNotification | undefined) => {
+        if (shouldRefreshNavSyncForUpdate(currentNavSyncWorkspaceUri?.(), payload?.workspaceUri)) {
+          navSyncView?.refresh();
+        }
+      },
     );
     await nextClient.start();
     navStatus?.notifyCurrentFocus();
