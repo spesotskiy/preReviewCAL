@@ -53,10 +53,10 @@ PreReviewCAL проверяет текстовые экспорты без за�
 
 | Где хранить | Какие настройки |
 | --- | --- |
-| В Git, в `.prereviewcal.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language` и общий относительный путь `symbolsDir` |
+| В Git, в `.prereviewcal.json` | `rules`, `review`, `diff`, `uniqueness`, `comments`, `textConst`, `maxLineLength`, `fileNaming`, `encoding`, `lineEnding`, язык отчётов `language`, общий относительный путь `symbolsDir`, а также общие адреса `gitlab` (`baseUrl`, `projectId`) и `jira` (`baseUrl`) |
 | Только в `.prereviewcal.local.json` | Вся секция `finsql`, включая путь, сервер, базу, авторизацию, параметры NAV Server, кодировку обмена, тайм-аут и `compileOnSave`. Сюда же относится `navSync.databaseAlias` |
-| В личном файле или как общие значения по умолчанию | Настройки редактора `lsp`, ветка сравнения `navSync.baseRef` и каталог экспорта `navSync.exportDir`. Общий каталог экспорта лучше оставить в проекте, если от него зависит структура репозитория |
-| В окружении или параметрах запуска | Пароль SQL только в `PREREVIEWCAL_FINSQL_PASSWORD`. Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
+| В личном файле или как общие значения по умолчанию | Настройки редактора `lsp`, ветка сравнения `navSync.baseRef`, каталог экспорта `navSync.exportDir`, а также локальные переопределения `gitlab` и `jira` (например, на локальный стенд). Общий каталог экспорта лучше оставить в проекте, если от него зависит структура репозитория |
+| В окружении или параметрах запуска | Пароль SQL (`PREREVIEWCAL_FINSQL_PASSWORD`), токены GitLab (`PREREVIEWCAL_GITLAB_TOKEN` / `GITLAB_TOKEN`) и Jira (`JIRA_TOKEN`). Для разового выбора языка или личного каталога схем используйте `--language` и `--symbols-dir` |
 
 **Переход со старой конфигурации.** Добавьте `.prereviewcal.local.json` в `.gitignore` репозитория с объектами NAV. Скопируйте [шаблон](.prereviewcal.local.example.json) под этим именем рядом с `.prereviewcal.json` и перенесите в него `finsql` и `navSync.databaseAlias`. Удалите их из общего файла. Эти поля в проектной конфигурации теперь игнорируются. Перед запуском укажите сервер и базу, а путь задайте в `finsql.path` или через `PREREVIEWCAL_FINSQL`. См. [пример подключения](docs/EDITOR_TASKS.md#что-нужно-заранее).
 
@@ -300,5 +300,29 @@ prereviewcal:
 ```
 
 Для локальной проверки без изменения MR используйте `--dry-run`.
+
+### Создание Merge Request из ветки (`gitlab-mr`)
+
+Когда изменения в ветке готовы, `prereviewcal gitlab-mr` формирует краткое описание по затронутым C/AL-объектам (поля, ключи, процедуры, события, триггеры, контролы, действия, dataset, RDLC и пометки об изменении публичного интерфейса) и создаёт или обновляет Merge Request через GitLab REST API v4.
+
+- **Заголовок MR:** для веток `feature/<JiraTaskNo>` (например `feature/NAV-45678`) команда запрашивает название задачи из Jira Server / Data Center (`GET /rest/api/2/issue/<KEY>?fields=summary` с `Authorization: Bearer $JIRA_TOKEN`) и формирует:
+  - `[<navSync.databaseAlias>] <JiraTaskNo> : <JiraTaskName>` — если задан `navSync.databaseAlias` в `.prereviewcal.local.json`;
+  - `<JiraTaskNo> : <JiraTaskName>` — если `databaseAlias` не задан.
+  - Если ветка не подходит под шаблон или Jira недоступна / `JIRA_TOKEN` не задан, выполняется мягкий fallback на имя ветки с предупреждением.
+- **Адреса GitLab и Jira:** задаются в секциях `gitlab` (`baseUrl`, `projectId`, `insecure`) и `jira` (`baseUrl`, `insecure`) в `.prereviewcal.json` и могут переопределяться в `.prereviewcal.local.json` (например, для локального стенда). Если `gitlab.baseUrl` / `gitlab.projectId` не указаны, они автоматически определяются из `git remote origin`. Токены передаются только через `PREREVIEWCAL_GITLAB_TOKEN` / `GITLAB_TOKEN` и `JIRA_TOKEN` (или флаги `--token` / `--jira-token`).
+- **VS Code:** в заголовке панели **NAV Sync** и в палитре команд доступна команда **PreReviewCAL: Create GitLab Merge Request…** с выбором режима (создать сразу, создать как Draft, открыть предпросмотр и редактирование Markdown перед отправкой или обновить существующий MR).
+- **Локальный стенд (mock Jira):** см. [tools/jira-mock/README.md](tools/jira-mock/README.md).
+
+```powershell
+# Предпросмотр заголовка и описания без обращения к GitLab
+.\prereviewcal.exe gitlab-mr --dry-run
+
+# Создать MR (целевая ветка берётся из navSync.baseRef или определяется автоматически)
+.\prereviewcal.exe gitlab-mr --push
+
+# Создать Draft MR или обновить уже открытый MR этой ветки
+.\prereviewcal.exe gitlab-mr --draft --target master
+.\prereviewcal.exe gitlab-mr --update
+```
 
 Created in [T3 Code](https://t3.codes).

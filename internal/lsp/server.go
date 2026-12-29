@@ -153,6 +153,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.HandleNotification(NotificationNavFocus, s.handleNavFocus)
 	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
 	s.registerNavSync()
+	s.registerGitLabMR()
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }

@@ -34,6 +34,7 @@ import {
   type NavSyncUi,
   type NavSyncUpdatedNotification,
 } from "./navSync";
+import { createGitLabMrController } from "./gitlabMr";
 import {
   baseSelectionToParams,
   createWorkspaceStateBaseStore,
@@ -310,6 +311,36 @@ export function activate(context: vscode.ExtensionContext): void {
     ui: navSyncUi,
     onDidChange: () => navSyncViewProvider.refresh(),
   });
+  const gitlabMrController = createGitLabMrController({
+    sendRequest: sendNavSyncRequest,
+    getWorkspaceUri,
+    baseStore,
+    ui: {
+      showInputBox: (options) => vscode.window.showInputBox(options),
+      showQuickPick: (items, options) =>
+        vscode.window.showQuickPick(items, options),
+      openMarkdownPreview: async (content) => {
+        const doc = await vscode.workspace.openTextDocument({
+          language: "markdown",
+          content,
+        });
+        await vscode.window.showTextDocument(doc, { preview: false });
+        return { getText: () => doc.getText() };
+      },
+      showInformationMessage: (message, ...items) =>
+        vscode.window.showInformationMessage(message, ...items),
+      showWarningMessage: (message, ...items) =>
+        vscode.window.showWarningMessage(message, ...items),
+      showErrorMessage: (message) => vscode.window.showErrorMessage(message),
+      withProgress: (title, task) =>
+        vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title, cancellable: false },
+          () => task(),
+        ),
+      openExternal: (url) => vscode.env.openExternal(vscode.Uri.parse(url)),
+      writeClipboard: (text) => vscode.env.clipboard.writeText(text),
+    },
+  });
   const navSyncTreeDataProvider: vscode.TreeDataProvider<NavSyncTreeNode> = {
     onDidChangeTreeData: navSyncViewProvider.onDidChangeTreeData as vscode.Event<NavSyncTreeNode | undefined>,
     getChildren: (element) => navSyncViewProvider.getChildren(element),
@@ -422,6 +453,8 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncController.selectBase()),
     vscode.commands.registerCommand("prereviewcal.navSync.checkChanges", () =>
       navSyncController.checkChanges()),
+    vscode.commands.registerCommand("prereviewcal.gitlab.createMr", () =>
+      gitlabMrController.createMergeRequest()),
     vscode.commands.registerCommand("prereviewcal.navSync.refresh", () =>
       navSyncController.refresh()),
     vscode.commands.registerCommand("prereviewcal.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
