@@ -290,13 +290,14 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
       return;
     }
     if (result === null) return;
+    // Refresh the tree immediately: VS Code notifications resolve only when dismissed.
+    deps.onDidChange?.();
     const message = `PreReviewCAL: ${formatNavSyncRunSummary(mode, result)}`;
     if (result.status === "succeeded" && (result.failed ?? 0) === 0 || result.status === "cancelled") {
-      await ui.showInformationMessage(message);
+      void ui.showInformationMessage(message);
     } else {
-      await ui.showWarningMessage(message);
+      void ui.showWarningMessage(message);
     }
-    deps.onDidChange?.();
   };
   const runListMode = async (options: {
     mode: string; label: string; emptyMessage: string; warningUnpicked?: boolean; modified?: boolean;
@@ -470,7 +471,7 @@ export function createNavSyncController(deps: NavSyncControllerDeps): NavSyncCon
         const right = fileUri ?? virtual("File", diff.file);
         await ui.executeCommand("vscode.diff", left, right, `${label} (NAV DB) ↔ ${diff.path || label}`);
         if (diff.db.replace(/\r\n?/g, "\n") === diff.file.replace(/\r\n?/g, "\n")) {
-          await ui.showInformationMessage(`PreReviewCAL: ${label} matches the worktree file (no text differences).`);
+          void ui.showInformationMessage(`PreReviewCAL: ${label} matches the worktree file (no text differences).`);
         }
       } else if (hasBase && hasDB) {
         const left = virtual("Base", diff.base);
