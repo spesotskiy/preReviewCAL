@@ -325,4 +325,24 @@ prereviewcal:
 .\prereviewcal.exe gitlab-mr --update
 ```
 
+### Аудит ветки `TEST` по статусам Jira (`test-audit`)
+
+Команда `prereviewcal test-audit` сравнивает `origin/master` и `origin/TEST`, для каждого отличающегося файла находит коммиты **после последнего совпадения `blob` файла с `origin/master`**, запрашивает статусы упомянутых задач в Jira Server / Data Center (REST API v2, `Bearer $JIRA_TOKEN`) и раскладывает файлы по 5 корзинам:
+
+- `behind_master` — файл менялся только в `master` (0 коммитов в `TEST` после границы); безопасен для обновления из `master`;
+- `safe_to_reset` — все упомянутые задачи найдены в Jira и неактивны (`Closed`, `Done`, `Cancelled`, `Rejected` и русские аналоги); кандидат на перезапись из `master` или удаление (для новых файлов);
+- `in_progress` — все задачи файла активны; не трогать;
+- `mixed` — есть и активные, и неактивные задачи; не трогать автоматически;
+- `unknown` — есть коммиты без ключа Jira или ключи, не найденные в Jira; требуется ручная проверка.
+
+В секции `jira` файла `.prereviewcal.json` (или `.prereviewcal.local.json`) можно дополнительно задать `issueKeyPattern` (кастомный regex ключа задачи) и `inactiveStatuses` (список статусов, считающихся неактивными).
+
+```powershell
+# Общий отчёт по 5 корзинам (text / markdown / json)
+.\prereviewcal.exe test-audit --master origin/master --test origin/TEST --format markdown objects
+
+# Точечный отчёт по одной задаче (разделение на чистые и пересекающиеся файлы)
+.\prereviewcal.exe test-audit --master origin/master --test origin/TEST --issue NAV-12345 objects
+```
+
 Created in [T3 Code](https://t3.codes).
