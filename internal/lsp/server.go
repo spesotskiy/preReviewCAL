@@ -78,6 +78,8 @@ type Server struct {
 	navSyncWarming map[string]bool
 	// navChecks tracks closed-document diagnostics per root under analysisMu.
 	navChecks map[string]*navCheckState
+	// testScenarios holds the test-scenario index of each workspace root.
+	testScenarios *testScenarioCache
 
 	// docCache is the single per-document cache (parsed layer, semantic bind
 	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
@@ -128,6 +130,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		navSyncWarmCancel: warmCancel,
 		navSyncWarming:    make(map[string]bool),
 		navChecks:         make(map[string]*navCheckState),
+		testScenarios:     newTestScenarioCache(),
 		encoding:          PositionEncodingUTF16,
 		pending:           make(map[string]*inflight),
 		workspaces:        make(map[string]*workspaceEntry),
@@ -154,6 +157,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.HandleRequest(RequestNavExportObject, s.handleNavExportObject)
 	s.registerNavSync()
 	s.registerGitLabMR()
+	s.registerTestScenarios()
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }
