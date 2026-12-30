@@ -339,12 +339,20 @@ ripside:
 
 В секции `jira` файла `.ripside.json` (или `.ripside.local.json`) можно дополнительно задать `issueKeyPattern` (кастомный regex ключа задачи) и `inactiveStatuses` (список статусов, считающихся неактивными).
 
+С флагом `--create-branch <name>` команда дополнительно собирает чистую ветку от `--test` со всеми безопасными изменениями (`behind_master` + `safe_to_reset`, либо `clean`-файлами в режиме `--issue`) через временный `GIT_INDEX_FILE` — **без переключения ветки и без касания рабочей копии**. Перед созданием коммита по умолчанию выполняется проверка обратных C/AL-зависимостей (`CAL080`–`CAL085`, отключается флагом `--no-check-deps`): если сброс/удаление кандидата ломает оставшийся активный объект, кандидат автоматически исключается из ветки и попадает в секцию `blocked_by_dep`. С флагами `--push` и `--create-mr` ветку можно сразу отправить в `origin` и открыть (или обновить с `--update`) Merge Request в `TEST` с Markdown-отчётом в описании.
+
 ```powershell
 # Общий отчёт по 5 корзинам (text / markdown / json)
 .\rs.exe test-audit --master origin/master --test origin/TEST --format markdown objects
 
 # Точечный отчёт по одной задаче (разделение на чистые и пересекающиеся файлы)
 .\rs.exe test-audit --master origin/master --test origin/TEST --issue NAV-12345 objects
+
+# Подготовить локальную ветку с безопасными изменениями (с проверкой C/AL-зависимостей)
+.\rs.exe test-audit --master origin/master --test origin/TEST --create-branch cleanup/test-2026-12-30 objects
+
+# Подготовить ветку, запушить и создать Draft MR в TEST с Markdown-отчётом в описании
+.\rs.exe test-audit --master origin/master --test origin/TEST --create-branch cleanup/test-2026-12-30 --push --create-mr --draft objects
 ```
 
 Created in [T3 Code](https://t3.codes).

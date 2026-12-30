@@ -126,6 +126,7 @@ type Report struct {
 	Counts       SummaryCounts        `json:"counts"`
 	Files        []FileReport         `json:"files"`
 	Issues       map[string]IssueInfo `json:"issues"`
+	Branch       *BranchResult        `json:"branch,omitempty"`
 }
 
 // DefaultInactiveStatuses returns the default case-insensitive list of Jira
