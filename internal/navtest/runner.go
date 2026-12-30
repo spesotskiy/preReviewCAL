@@ -259,6 +259,9 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (res RunResult, retErr
 
 	var extras []TestOutcome
 	for i, row := range rawResults {
+		if maxRunNo > 0 && row.TestRunNo != maxRunNo {
+			continue
+		}
 		key := targetKey{codeunitID: row.CodeunitID, method: strings.ToLower(strings.TrimSpace(row.FunctionName))}
 		if consumed[i] || seenTargets[key] {
 			continue

@@ -309,8 +309,7 @@ func encodePowerShellUTF16LE(script string) string {
 }
 
 func navTestTableName(company, tableSuffix string) string {
-	name := SanitizeNAVSQLCompanyName(company) + "$" + tableSuffix
-	return strings.ReplaceAll(name, "]", "]]")
+	return SanitizeNAVSQLCompanyName(company) + "$" + tableSuffix
 }
 
 func idsToEnv(ids []int) string {
