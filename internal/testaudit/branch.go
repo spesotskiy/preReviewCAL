@@ -319,7 +319,8 @@ func CreateCleanupBranch(ctx context.Context, r *Report, opts BranchOptions) (*B
 	if strings.TrimSpace(message) == "" {
 		message = DefaultBranchCommitMessage(r, resetPaths, deletePaths)
 	}
-	commitOut, err := runGitWithEnv(ctx, opts.RepoDir, nil, []byte(message), "commit-tree", newTree, "-p", testCommit, "-F", "-")
+	commitEnv := commitIdentEnv(ctx, opts.RepoDir)
+	commitOut, err := runGitWithEnv(ctx, opts.RepoDir, commitEnv, []byte(message), "commit-tree", newTree, "-p", testCommit, "-F", "-")
 	if err != nil {
 		return nil, fmt.Errorf("testaudit: create cleanup commit: %w", err)
 	}
@@ -431,6 +432,42 @@ func masterTreeEntries(ctx context.Context, repoDir, commit string, paths []stri
 		entries[path] = treeEntry{Mode: meta[0], Blob: meta[2]}
 	}
 	return entries, nil
+}
+
+func commitIdentEnv(ctx context.Context, repoDir string) []string {
+	hasName := strings.TrimSpace(os.Getenv("GIT_AUTHOR_NAME")) != "" && strings.TrimSpace(os.Getenv("GIT_COMMITTER_NAME")) != ""
+	hasEmail := strings.TrimSpace(os.Getenv("GIT_AUTHOR_EMAIL")) != "" && strings.TrimSpace(os.Getenv("GIT_COMMITTER_EMAIL")) != ""
+	if !hasName {
+		if out, err := runGit(ctx, repoDir, "config", "--get", "user.name"); err == nil && strings.TrimSpace(string(out)) != "" {
+			hasName = true
+		}
+	}
+	if !hasEmail {
+		if out, err := runGit(ctx, repoDir, "config", "--get", "user.email"); err == nil && strings.TrimSpace(string(out)) != "" {
+			hasEmail = true
+		}
+	}
+	if hasName && hasEmail {
+		return nil
+	}
+	env := os.Environ()
+	if !hasName {
+		if strings.TrimSpace(os.Getenv("GIT_AUTHOR_NAME")) == "" {
+			env = withEnvValue(env, "GIT_AUTHOR_NAME", "ripSide")
+		}
+		if strings.TrimSpace(os.Getenv("GIT_COMMITTER_NAME")) == "" {
+			env = withEnvValue(env, "GIT_COMMITTER_NAME", "ripSide")
+		}
+	}
+	if !hasEmail {
+		if strings.TrimSpace(os.Getenv("GIT_AUTHOR_EMAIL")) == "" {
+			env = withEnvValue(env, "GIT_AUTHOR_EMAIL", "ripside@localhost")
+		}
+		if strings.TrimSpace(os.Getenv("GIT_COMMITTER_EMAIL")) == "" {
+			env = withEnvValue(env, "GIT_COMMITTER_EMAIL", "ripside@localhost")
+		}
+	}
+	return env
 }
 
 func withEnvValue(env []string, key, value string) []string {

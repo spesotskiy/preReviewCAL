@@ -324,6 +324,8 @@ func TestRunTestAudit_CreateBranchWithDepsAndGitLabMR(t *testing.T) {
 
 	repo := t.TempDir()
 	runGitForAuditTest(t, repo, "init", "-b", "master")
+	runGitForAuditTest(t, repo, "config", "user.name", "Dev One")
+	runGitForAuditTest(t, repo, "config", "user.email", "dev1@example.com")
 	runGitForAuditTest(t, repo, "remote", "add", "origin", bare)
 
 	const svcBase = "OBJECT Codeunit 51000 Cleanup Service\r\n{\r\n  CODE\r\n  {\r\n    PROCEDURE PostEntry@1(EntryNo@1000 : Integer);\r\n    BEGIN\r\n    END;\r\n\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
