@@ -35,6 +35,7 @@ import {
   type NavSyncUpdatedNotification,
 } from "./navSync";
 import { createGitLabMrController } from "./gitlabMr";
+import { createTestScenariosController } from "./testScenariosPanel";
 import {
   baseSelectionToParams,
   createWorkspaceStateBaseStore,
@@ -345,6 +346,11 @@ export function activate(context: vscode.ExtensionContext): void {
       writeClipboard: (text) => vscode.env.clipboard.writeText(text),
     },
   });
+  const testScenariosController = createTestScenariosController({
+    sendRequest: sendNavSyncRequest,
+    getWorkspaceUri,
+    baseStore,
+  });
   const navSyncTreeDataProvider: vscode.TreeDataProvider<NavSyncTreeNode> = {
     onDidChangeTreeData: navSyncViewProvider.onDidChangeTreeData as vscode.Event<NavSyncTreeNode | undefined>,
     getChildren: (element) => navSyncViewProvider.getChildren(element),
@@ -459,6 +465,11 @@ export function activate(context: vscode.ExtensionContext): void {
       navSyncController.checkChanges()),
     vscode.commands.registerCommand("ripside.gitlab.createMr", () =>
       gitlabMrController.createMergeRequest()),
+    vscode.commands.registerCommand("ripside.testScenarios.open", () =>
+      testScenariosController.openPanel()),
+    vscode.commands.registerCommand("ripside.testScenarios.quickPick", () =>
+      testScenariosController.quickPick()),
+    new vscode.Disposable(() => testScenariosController.dispose()),
     vscode.commands.registerCommand("ripside.navSync.refresh", () =>
       navSyncController.refresh()),
     vscode.commands.registerCommand("ripside.navSync.diff", forCurrentFolder(navSyncController.showDiff)),
