@@ -328,6 +328,26 @@ func stripRemotePrefix(ref string) string {
 	return r
 }
 
+// ResolveGitLabTarget resolves the GitLab base URL and project ID/path from
+// explicit overrides, environment variables, config, and git remote origin.
+func ResolveGitLabTarget(ctx context.Context, repoDir string, cfg *config.Config, gitlabURL, projectID string) (glURL, glProject string) {
+	if cfg == nil {
+		cfg = config.Default()
+	}
+	dir := strings.TrimSpace(repoDir)
+	if dir == "" {
+		dir = "."
+	}
+	root := dir
+	if r, err := gitdiff.RepoRoot(dir); err == nil {
+		root = r
+	}
+	return resolveGitLabTarget(ctx, root, cfg, PrepareMRParams{
+		GitLabURL: gitlabURL,
+		ProjectID: projectID,
+	})
+}
+
 func resolveGitLabTarget(ctx context.Context, root string, cfg *config.Config, p PrepareMRParams) (glURL, glProject string) {
 	var remoteURL, remoteProject string
 	if out, err := runGitCmd(ctx, root, "remote", "get-url", "origin"); err == nil {

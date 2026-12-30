@@ -21,15 +21,29 @@ type BranchOptions struct {
 	ExcludePaths  []string // optional paths excluded from safe candidates (e.g. blocked by deps)
 }
 
+// MergeRequestResult describes a GitLab Merge Request created or updated for
+// the prepared cleanup branch.
+type MergeRequestResult struct {
+	IID          int    `json:"iid"`
+	Title        string `json:"title"`
+	WebURL       string `json:"webUrl,omitempty"`
+	TargetBranch string `json:"targetBranch"`
+	Updated      bool   `json:"updated,omitempty"`
+}
+
 // BranchResult describes the prepared cleanup branch.
 type BranchResult struct {
-	BranchName   string   `json:"branchName"`
-	BaseCommit   string   `json:"baseCommit"`
-	CommitHash   string   `json:"commitHash,omitempty"`
-	Created      bool     `json:"created"`
-	Updated      bool     `json:"updated,omitempty"`
-	ResetFiles   []string `json:"resetFiles"`
-	DeletedFiles []string `json:"deletedFiles"`
+	BranchName        string              `json:"branchName"`
+	BaseCommit        string              `json:"baseCommit"`
+	CommitHash        string              `json:"commitHash,omitempty"`
+	Created           bool                `json:"created"`
+	Updated           bool                `json:"updated,omitempty"`
+	Pushed            bool                `json:"pushed,omitempty"`
+	ResetFiles        []string            `json:"resetFiles"`
+	DeletedFiles      []string            `json:"deletedFiles"`
+	BlockedFiles      []BlockedFile       `json:"blockedFiles,omitempty"`
+	CheckedDependents int                 `json:"checkedDependents,omitempty"`
+	MergeRequest      *MergeRequestResult `json:"mergeRequest,omitempty"`
 }
 
 // SelectSafeCandidates returns paths that can be safely reset to master or
@@ -331,6 +345,29 @@ func CreateCleanupBranch(ctx context.Context, r *Report, opts BranchOptions) (*B
 		ResetFiles:   resetPaths,
 		DeletedFiles: deletePaths,
 	}, nil
+}
+
+// PushBranch pushes a local cleanup branch to remote without switching HEAD or
+// modifying the working tree. When force is true, --force-with-lease is used.
+func PushBranch(ctx context.Context, repoDir, remote, branchName string, force bool) error {
+	remote = strings.TrimSpace(remote)
+	if remote == "" {
+		remote = "origin"
+	}
+	branchName = strings.TrimSpace(branchName)
+	if branchName == "" {
+		return fmt.Errorf("testaudit: branch name is required for push")
+	}
+	args := []string{"push", "-u"}
+	if force {
+		args = append(args, "--force-with-lease")
+	}
+	refspec := "refs/heads/" + branchName + ":refs/heads/" + branchName
+	args = append(args, remote, refspec)
+	if _, err := runGit(ctx, repoDir, args...); err != nil {
+		return fmt.Errorf("testaudit: push branch %q to %s: %w", branchName, remote, err)
+	}
+	return nil
 }
 
 func filterExcludedPaths(paths []string, excluded map[string]struct{}) []string {

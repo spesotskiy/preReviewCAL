@@ -34,6 +34,18 @@ type renderLabels struct {
 	None            string
 	BucketDesc      map[Bucket]string
 	FileActionLabel string
+	BranchTitle     string
+	BranchName      string
+	BranchState     string
+	BranchCreated   string
+	BranchUpdated   string
+	BranchSkipped   string
+	BranchPushed    string
+	BranchCommit    string
+	BranchReset     string
+	BranchDeleted   string
+	BranchBlocked   string
+	BranchMR        string
 }
 
 func selectLabels(lang string) renderLabels {
@@ -64,6 +76,18 @@ func selectLabels(lang string) renderLabels {
 			NoFiles:         "no files",
 			None:            "none",
 			FileActionLabel: "action",
+			BranchTitle:     "Cleanup branch",
+			BranchName:      "Branch",
+			BranchState:     "State",
+			BranchCreated:   "created",
+			BranchUpdated:   "updated",
+			BranchSkipped:   "not created (no safe changes)",
+			BranchPushed:    "pushed to origin",
+			BranchCommit:    "Commit",
+			BranchReset:     "Reset to master",
+			BranchDeleted:   "Deleted from TEST",
+			BranchBlocked:   "Blocked by C/AL dependencies (blocked_by_dep)",
+			BranchMR:        "Merge Request",
 			BucketDesc: map[Bucket]string{
 				BucketBehindMaster: "changed only in master",
 				BucketSafeToReset:  "safe to reset or delete",
@@ -98,6 +122,18 @@ func selectLabels(lang string) renderLabels {
 			NoFiles:         "нет файлов",
 			None:            "нет",
 			FileActionLabel: "действие",
+			BranchTitle:     "Ветка очистки",
+			BranchName:      "Ветка",
+			BranchState:     "Состояние",
+			BranchCreated:   "создана",
+			BranchUpdated:   "обновлена",
+			BranchSkipped:   "не создана (нет безопасных изменений)",
+			BranchPushed:    "отправлена в origin",
+			BranchCommit:    "Коммит",
+			BranchReset:     "Восстановлены из master",
+			BranchDeleted:   "Удалены из TEST",
+			BranchBlocked:   "Заблокированы C/AL-зависимостями (blocked_by_dep)",
+			BranchMR:        "Merge Request",
 			BucketDesc: map[Bucket]string{
 				BucketBehindMaster: "файл менялся только в master",
 				BucketSafeToReset:  "можно безопасно сбросить или удалить",
@@ -251,6 +287,10 @@ func renderText(w io.Writer, r *Report, l renderLabels) error {
 	fmt.Fprintf(w, "  %s: %d\n", BucketMixed, r.Counts.Mixed)
 	fmt.Fprintf(w, "  %s: %d\n", BucketUnknown, r.Counts.Unknown)
 
+	if r.Branch != nil {
+		writeTextBranch(w, r.Branch, l)
+	}
+
 	if r.IssueFilter != "" {
 		fmt.Fprintf(w, "\n%s: %s", l.IssueFilter, r.IssueFilter)
 		if info, ok := r.Issues[r.IssueFilter]; ok && info.Found {
@@ -361,6 +401,10 @@ func renderMarkdown(w io.Writer, r *Report, l renderLabels) error {
 	fmt.Fprintf(w, "| `%s` | %d |\n", BucketMixed, r.Counts.Mixed)
 	fmt.Fprintf(w, "| `%s` | %d |\n", BucketUnknown, r.Counts.Unknown)
 
+	if r.Branch != nil {
+		writeMarkdownBranch(w, r.Branch, l)
+	}
+
 	if r.IssueFilter != "" {
 		fmt.Fprintf(w, "\n## %s: `%s`", l.IssueFilter, r.IssueFilter)
 		if info, ok := r.Issues[r.IssueFilter]; ok && info.Found {
@@ -423,4 +467,92 @@ func renderMarkdown(w io.Writer, r *Report, l renderLabels) error {
 		}
 	}
 	return nil
+}
+
+func branchStateText(br *BranchResult, l renderLabels) string {
+	var state string
+	switch {
+	case br.Updated:
+		state = l.BranchUpdated
+	case br.Created:
+		state = l.BranchCreated
+	default:
+		state = l.BranchSkipped
+	}
+	if br.Pushed {
+		state += ", " + l.BranchPushed
+	}
+	return state
+}
+
+func writeTextBranch(w io.Writer, br *BranchResult, l renderLabels) {
+	fmt.Fprintf(w, "\n=== %s ===\n", l.BranchTitle)
+	fmt.Fprintf(w, "  %s: %s (%s)\n", l.BranchName, br.BranchName, branchStateText(br, l))
+	if br.CommitHash != "" {
+		fmt.Fprintf(w, "  %s: %s\n", l.BranchCommit, shortSHA(br.CommitHash))
+	}
+	if len(br.ResetFiles) > 0 {
+		fmt.Fprintf(w, "  %s (%d):\n", l.BranchReset, len(br.ResetFiles))
+		for _, p := range br.ResetFiles {
+			fmt.Fprintf(w, "    - %s\n", p)
+		}
+	}
+	if len(br.DeletedFiles) > 0 {
+		fmt.Fprintf(w, "  %s (%d):\n", l.BranchDeleted, len(br.DeletedFiles))
+		for _, p := range br.DeletedFiles {
+			fmt.Fprintf(w, "    - %s\n", p)
+		}
+	}
+	if len(br.BlockedFiles) > 0 {
+		fmt.Fprintf(w, "  %s (%d):\n", l.BranchBlocked, len(br.BlockedFiles))
+		for _, b := range br.BlockedFiles {
+			fmt.Fprintf(w, "    - %s\n", b.Path)
+			for _, reason := range b.Reasons {
+				fmt.Fprintf(w, "      * %s\n", reason)
+			}
+		}
+	}
+	if br.MergeRequest != nil {
+		fmt.Fprintf(w, "  %s: !%d -> %s (%s)", l.BranchMR, br.MergeRequest.IID, br.MergeRequest.TargetBranch, br.MergeRequest.Title)
+		if br.MergeRequest.WebURL != "" {
+			fmt.Fprintf(w, " %s", br.MergeRequest.WebURL)
+		}
+		fmt.Fprintln(w)
+	}
+}
+
+func writeMarkdownBranch(w io.Writer, br *BranchResult, l renderLabels) {
+	fmt.Fprintf(w, "\n## %s\n\n", l.BranchTitle)
+	fmt.Fprintf(w, "- **%s:** `%s` (%s)\n", l.BranchName, br.BranchName, branchStateText(br, l))
+	if br.CommitHash != "" {
+		fmt.Fprintf(w, "- **%s:** `%s`\n", l.BranchCommit, shortSHA(br.CommitHash))
+	}
+	if len(br.ResetFiles) > 0 {
+		fmt.Fprintf(w, "- **%s (%d):**\n", l.BranchReset, len(br.ResetFiles))
+		for _, p := range br.ResetFiles {
+			fmt.Fprintf(w, "  - `%s`\n", p)
+		}
+	}
+	if len(br.DeletedFiles) > 0 {
+		fmt.Fprintf(w, "- **%s (%d):**\n", l.BranchDeleted, len(br.DeletedFiles))
+		for _, p := range br.DeletedFiles {
+			fmt.Fprintf(w, "  - `%s`\n", p)
+		}
+	}
+	if len(br.BlockedFiles) > 0 {
+		fmt.Fprintf(w, "\n### %s (%d)\n", l.BranchBlocked, len(br.BlockedFiles))
+		for _, b := range br.BlockedFiles {
+			fmt.Fprintf(w, "\n- `%s`\n", b.Path)
+			for _, reason := range b.Reasons {
+				fmt.Fprintf(w, "  - %s\n", reason)
+			}
+		}
+	}
+	if br.MergeRequest != nil {
+		fmt.Fprintf(w, "- **%s:** !%d → `%s` — %s", l.BranchMR, br.MergeRequest.IID, br.MergeRequest.TargetBranch, br.MergeRequest.Title)
+		if br.MergeRequest.WebURL != "" {
+			fmt.Fprintf(w, " ([link](%s))", br.MergeRequest.WebURL)
+		}
+		fmt.Fprintln(w)
+	}
 }

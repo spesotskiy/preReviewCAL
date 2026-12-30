@@ -316,3 +316,203 @@ func TestRunTestAudit_MissingJiraConfigErrorsClearly(t *testing.T) {
 		t.Fatalf("expected actionable error message, got: %s", stderr.String())
 	}
 }
+
+func TestRunTestAudit_CreateBranchWithDepsAndGitLabMR(t *testing.T) {
+	// Create a bare remote so --push can be tested end-to-end.
+	bare := t.TempDir()
+	runGitForAuditTest(t, bare, "init", "--bare")
+
+	repo := t.TempDir()
+	runGitForAuditTest(t, repo, "init", "-b", "master")
+	runGitForAuditTest(t, repo, "remote", "add", "origin", bare)
+
+	const svcBase = "OBJECT Codeunit 51000 Cleanup Service\r\n{\r\n  CODE\r\n  {\r\n    PROCEDURE PostEntry@1(EntryNo@1000 : Integer);\r\n    BEGIN\r\n    END;\r\n\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+	const svcTest = "OBJECT Codeunit 51000 Cleanup Service\r\n{\r\n  CODE\r\n  {\r\n    PROCEDURE PostEntry@1(EntryNo@1000 : Integer;Force@1001 : Boolean);\r\n    BEGIN\r\n    END;\r\n\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+	const safeBase = "OBJECT Codeunit 51005 Safe Helper\r\n{\r\n  CODE\r\n  {\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+	const safeTest = "OBJECT Codeunit 51005 Safe Helper\r\n{\r\n  CODE\r\n  {\r\n    BEGIN\r\n      // closed comment\r\n    END.\r\n  }\r\n}\r\n"
+	const callerBase = "OBJECT Codeunit 51001 Active Caller\r\n{\r\n  CODE\r\n  {\r\n    VAR\r\n      Svc@1000 : Codeunit 51000;\r\n\r\n    PROCEDURE RunWork@1();\r\n    BEGIN\r\n      Svc.PostEntry(1);\r\n    END;\r\n\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+	const callerTest = "OBJECT Codeunit 51001 Active Caller\r\n{\r\n  CODE\r\n  {\r\n    VAR\r\n      Svc@1000 : Codeunit 51000;\r\n\r\n    PROCEDURE RunWork@1();\r\n    BEGIN\r\n      Svc.PostEntry(1,TRUE);\r\n    END;\r\n\r\n    BEGIN\r\n    END.\r\n  }\r\n}\r\n"
+
+	writeAuditFile(t, repo, "objects/c51000 - Cleanup Service.txt", svcBase)
+	writeAuditFile(t, repo, "objects/c51001 - Active Caller.txt", callerBase)
+	writeAuditFile(t, repo, "objects/c51005 - Safe Helper.txt", safeBase)
+	runGitForAuditTest(t, repo, "add", ".")
+	runGitForAuditTest(t, repo, "commit", "-m", "initial")
+
+	runGitForAuditTest(t, repo, "checkout", "-b", "TEST")
+	writeAuditFile(t, repo, "objects/c51000 - Cleanup Service.txt", svcTest)
+	writeAuditFile(t, repo, "objects/c51005 - Safe Helper.txt", safeTest)
+	runGitForAuditTest(t, repo, "add", ".")
+	runGitForAuditTest(t, repo, "commit", "-m", "NAV-100: closed changes to service and safe helper")
+
+	writeAuditFile(t, repo, "objects/c51001 - Active Caller.txt", callerTest)
+	runGitForAuditTest(t, repo, "add", ".")
+	runGitForAuditTest(t, repo, "commit", "-m", "NAV-200: active caller using 2-arg PostEntry")
+
+	// Leave an uncommitted edit in working tree to verify it is untouched.
+	writeAuditFile(t, repo, "objects/c51005 - Safe Helper.txt", safeTest+"// dirty\r\n")
+
+	jiraSrv := newTestAuditJiraServer(t, "jira-tok", map[string]struct {
+		summary string
+		status  string
+	}{
+		"NAV-100": {summary: "Closed task", status: "Closed"},
+		"NAV-200": {summary: "Active task", status: "In Progress"},
+	})
+	defer jiraSrv.Close()
+
+	var (
+		createdMRs int
+		updatedMRs int
+		lastTitle  string
+		lastDesc   string
+		lastTarget string
+	)
+	glSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("PRIVATE-TOKEN") != "gl-tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/merge_requests"):
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			createdMRs++
+			lastTitle, _ = req["title"].(string)
+			lastDesc, _ = req["description"].(string)
+			lastTarget, _ = req["target_branch"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"iid":     42,
+				"title":   lastTitle,
+				"web_url": "https://gitlab.example/team/nav/-/merge_requests/42",
+			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/merge_requests"):
+			if createdMRs == 0 {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"iid":     42,
+				"title":   lastTitle,
+				"web_url": "https://gitlab.example/team/nav/-/merge_requests/42",
+			}})
+		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/merge_requests/42"):
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			updatedMRs++
+			lastTitle, _ = req["title"].(string)
+			lastDesc, _ = req["description"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"iid":     42,
+				"title":   lastTitle,
+				"web_url": "https://gitlab.example/team/nav/-/merge_requests/42",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer glSrv.Close()
+
+	t.Setenv("JIRA_TOKEN", "jira-tok")
+	t.Setenv("JIRA_URL", jiraSrv.URL)
+	t.Setenv("GITLAB_TOKEN", "gl-tok")
+
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{
+		"test-audit",
+		"--repo", repo,
+		"--master", "master",
+		"--test", "TEST",
+		"--create-branch", "cleanup/test-run",
+		"--push",
+		"--create-mr",
+		"--draft",
+		"--gitlab-url", glSrv.URL,
+		"--project-id", "team/nav",
+		"--format", "json",
+		"objects",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected exit 0, got %d; stderr=%s", code, stderr.String())
+	}
+
+	var rep testaudit.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("decode report JSON: %v\n%s", err, stdout.String())
+	}
+	if rep.Branch == nil || !rep.Branch.Created || !rep.Branch.Pushed || rep.Branch.CommitHash == "" {
+		t.Fatalf("expected created & pushed branch, got: %+v", rep.Branch)
+	}
+	if len(rep.Branch.ResetFiles) != 1 || rep.Branch.ResetFiles[0] != "objects/c51005 - Safe Helper.txt" {
+		t.Fatalf("expected only c51005 reset, got: %+v", rep.Branch.ResetFiles)
+	}
+	if len(rep.Branch.BlockedFiles) != 1 || rep.Branch.BlockedFiles[0].Path != "objects/c51000 - Cleanup Service.txt" {
+		t.Fatalf("expected c51000 blocked by CAL081, got: %+v", rep.Branch.BlockedFiles)
+	}
+	if rep.Branch.MergeRequest == nil || rep.Branch.MergeRequest.IID != 42 || rep.Branch.MergeRequest.Updated {
+		t.Fatalf("expected created MR !42, got: %+v", rep.Branch.MergeRequest)
+	}
+	if createdMRs != 1 || !strings.HasPrefix(lastTitle, "Draft: ") || lastTarget != "TEST" {
+		t.Fatalf("unexpected MR payload: created=%d title=%q target=%q", createdMRs, lastTitle, lastTarget)
+	}
+	if !strings.Contains(lastDesc, "blocked_by_dep") || !strings.Contains(lastDesc, "CAL081") {
+		t.Fatalf("expected blocked_by_dep and CAL081 in MR markdown description:\n%s", lastDesc)
+	}
+
+	// Verify working tree dirty edit was untouched and remote received the branch.
+	dirtyBytes, err := os.ReadFile(filepath.Join(repo, "objects", "c51005 - Safe Helper.txt"))
+	if err != nil || !strings.Contains(string(dirtyBytes), "// dirty") {
+		t.Fatalf("working tree edit was modified: %q, err=%v", string(dirtyBytes), err)
+	}
+	remoteSHA := runGitForAuditTest(t, bare, "rev-parse", "refs/heads/cleanup/test-run")
+	if remoteSHA != rep.Branch.CommitHash {
+		t.Fatalf("remote branch SHA=%s, want %s", remoteSHA, rep.Branch.CommitHash)
+	}
+
+	// Second run with --no-check-deps --force-branch --push --create-mr --update:
+	// now both c51000 and c51005 are included and existing MR !42 is updated.
+	stdout.Reset()
+	stderr.Reset()
+	code = Run([]string{
+		"test-audit",
+		"--repo", repo,
+		"--master", "master",
+		"--test", "TEST",
+		"--create-branch", "cleanup/test-run",
+		"--force-branch",
+		"--no-check-deps",
+		"--push",
+		"--create-mr",
+		"--draft",
+		"--update",
+		"--gitlab-url", glSrv.URL,
+		"--project-id", "team/nav",
+		"--format", "json",
+		"objects",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("expected exit 0 on update run, got %d; stderr=%s", code, stderr.String())
+	}
+	var rep2 testaudit.Report
+	if err := json.Unmarshal(stdout.Bytes(), &rep2); err != nil {
+		t.Fatal(err)
+	}
+	if !rep2.Branch.Updated || len(rep2.Branch.ResetFiles) != 2 || len(rep2.Branch.BlockedFiles) != 0 {
+		t.Fatalf("expected updated branch with 2 reset files and 0 blocked, got: %+v", rep2.Branch)
+	}
+	if updatedMRs != 1 || rep2.Branch.MergeRequest == nil || !rep2.Branch.MergeRequest.Updated {
+		t.Fatalf("expected MR !42 updated once, got updatedMRs=%d mr=%+v", updatedMRs, rep2.Branch.MergeRequest)
+	}
+}
+
+func TestRunTestAudit_BranchFlagsRequireCreateBranch(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{"test-audit", "--push"}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("expected exit 2, got %d", code)
+	}
+	if !strings.Contains(stderr.String(), "--create-branch") {
+		t.Fatalf("expected clear error about --create-branch, got: %s", stderr.String())
+	}
+}
