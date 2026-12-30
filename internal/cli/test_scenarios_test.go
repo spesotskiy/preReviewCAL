@@ -2,14 +2,18 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"ripside/internal/navtest"
 	"ripside/internal/testscenarios"
 )
 
@@ -378,5 +382,322 @@ func TestScenariosErrors(t *testing.T) {
 		if combined := stdout + stderr; !strings.Contains(combined, "Usage:") || !strings.Contains(combined, "rs test-scenarios") {
 			t.Errorf("%s: usage not printed:\n%s", help, combined)
 		}
+	}
+}
+
+// fakeNavTestRunner records the last request and returns a canned result.
+type fakeNavTestRunner struct {
+	req    navtest.RunRequest
+	calls  int
+	result navtest.RunResult
+	err    error
+}
+
+func (f *fakeNavTestRunner) Run(_ context.Context, req navtest.RunRequest) (navtest.RunResult, error) {
+	f.calls++
+	f.req = req
+	return f.result, f.err
+}
+
+func installFakeNavTestRunner(t *testing.T, fake *fakeNavTestRunner) {
+	t.Helper()
+	orig := newNavTestRunner
+	newNavTestRunner = func() navTestRunner { return fake }
+	t.Cleanup(func() { newNavTestRunner = orig })
+}
+
+func TestScenariosRunSuccessTextAndJSON(t *testing.T) {
+	root := t.TempDir()
+	writeTestScenariosFixture(t, root)
+	writeTestScenariosFile(t, filepath.Join(root, ".ripside.json"), `{}`)
+	writeTestScenariosFile(t, filepath.Join(root, ".ripside.local.json"), `{
+		"finsql": {
+			"servername": "local-server",
+			"database": "Local DB",
+			"company": "Local Company",
+			"clientPath": "C:\\Nav\\LocalClient.exe",
+			"testRunnerCodeunit": 130999,
+			"testLanguage": 1049,
+			"timeoutSeconds": 111
+		}
+	}`)
+
+	// Expected target derived from a plain (non-run) query.
+	code, stdout, stderr := runTestScenariosCLI(t, "--format", "json", "--tag", "Order", root)
+	if code != 0 {
+		t.Fatalf("plain exit code = %d, stderr=%s", code, stderr)
+	}
+	plain := decodeTestScenariosJSON(t, stdout)
+	if len(plain.Tests) != 1 {
+		t.Fatalf("plain tests = %+v", plain.Tests)
+	}
+	want := plain.Tests[0]
+	if plain.Run != nil {
+		t.Fatalf("plain run must be nil, got %+v", plain.Run)
+	}
+
+	fake := &fakeNavTestRunner{result: navtest.RunResult{
+		OK:             true,
+		TestRunNo:      7,
+		Company:        "Flag Company",
+		Database:       "Local DB",
+		ServerInstance: "NAVTEST",
+		RunnerCodeunit: 130402,
+		CodeunitIDs:    []int{130411},
+		CodeunitFilter: "130411",
+		Summary:        navtest.RunSummary{Total: 1, Passed: 1, DurationMs: 12},
+		Results: []navtest.TestOutcome{{
+			CodeunitID: want.CodeunitID, CodeunitName: want.CodeunitName, MethodName: want.MethodName,
+			Status: navtest.StatusPassed, Requested: true, DurationMs: 12,
+			Path: want.Path, MethodLine: want.MethodLine, ScenarioID: want.ScenarioID, ScenarioTitle: want.ScenarioTitle,
+		}},
+	}}
+	installFakeNavTestRunner(t, fake)
+
+	runArgs := []string{"--run", "--tag", "Order", "--timeout", "42",
+		"--company", "Flag Company", "--client", `D:\Nav\FlagClient.exe`,
+		"--runner-codeunit", "130402", "--language-id", "1033", root}
+
+	code, stdout, stderr = runTestScenariosCLI(t, runArgs...)
+	if code != 0 {
+		t.Fatalf("text run exit code = %d, stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("runner calls = %d, want 1", fake.calls)
+	}
+	checkRunRequest := func() {
+		t.Helper()
+		if len(fake.req.Targets) != 1 {
+			t.Fatalf("targets = %+v, want 1", fake.req.Targets)
+		}
+		got := fake.req.Targets[0]
+		if got.CodeunitID != want.CodeunitID || got.CodeunitName != want.CodeunitName ||
+			got.MethodName != want.MethodName || got.Path != want.Path ||
+			got.MethodLine != want.MethodLine || got.ScenarioID != want.ScenarioID ||
+			got.ScenarioTitle != want.ScenarioTitle {
+			t.Errorf("target = %+v, want %+v fields", got, want)
+		}
+		if fake.req.Timeout != 42*time.Second {
+			t.Errorf("Timeout = %v, want 42s", fake.req.Timeout)
+		}
+		if fake.req.Config.Company != "Flag Company" {
+			t.Errorf("Company = %q, want Flag Company (flag override)", fake.req.Config.Company)
+		}
+		if fake.req.Config.ClientPath != `D:\Nav\FlagClient.exe` {
+			t.Errorf("ClientPath = %q, want flag override", fake.req.Config.ClientPath)
+		}
+		if fake.req.Config.TestRunnerCodeunit != 130402 {
+			t.Errorf("TestRunnerCodeunit = %d, want 130402 (flag override)", fake.req.Config.TestRunnerCodeunit)
+		}
+		if fake.req.Config.TestLanguage != 1033 {
+			t.Errorf("TestLanguage = %d, want 1033 (flag override)", fake.req.Config.TestLanguage)
+		}
+		if fake.req.Config.ServerName != "local-server" || fake.req.Config.Database != "Local DB" {
+			t.Errorf("local config not loaded: server=%q database=%q", fake.req.Config.ServerName, fake.req.Config.Database)
+		}
+	}
+	checkRunRequest()
+	for _, wantText := range []string{
+		"Run #7 (Local DB / Flag Company, instance: NAVTEST, runner: 130402, filter: 130411)",
+		"Summary: total=1 passed=1 failed=0 inconclusive=0 incomplete=0 not_run=0 duration=12ms",
+		"[PASS] COD130411 TestOrderPosting (12ms)",
+	} {
+		if !strings.Contains(stdout, wantText) {
+			t.Errorf("text output missing %q\noutput:\n%s", wantText, stdout)
+		}
+	}
+
+	jsonArgs := append([]string{"--format", "json"}, runArgs...)
+	code, stdout, stderr = runTestScenariosCLI(t, jsonArgs...)
+	if code != 0 {
+		t.Fatalf("json run exit code = %d, stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	if fake.calls != 2 {
+		t.Fatalf("runner calls = %d, want 2", fake.calls)
+	}
+	checkRunRequest()
+	out := decodeTestScenariosJSON(t, stdout)
+	if out.Run == nil {
+		t.Fatalf("json run must be present\nstdout:\n%s", stdout)
+	}
+	if !out.Run.OK || out.Run.TestRunNo != 7 || out.Run.Summary.Passed != 1 || len(out.Run.Results) != 1 {
+		t.Errorf("json run = %+v", out.Run)
+	}
+}
+
+func TestScenariosRunFailureTextAndJSON(t *testing.T) {
+	root := t.TempDir()
+	writeTestScenariosFixture(t, root)
+
+	fake := &fakeNavTestRunner{result: navtest.RunResult{
+		OK:             false,
+		TestRunNo:      8,
+		Company:        "CRONUS",
+		Database:       "Demo DB",
+		ServerInstance: "NAVTEST",
+		RunnerCodeunit: 130402,
+		CodeunitIDs:    []int{130411, 130412},
+		CodeunitFilter: "130411|130412",
+		Summary: navtest.RunSummary{
+			Total: 2, Passed: 1, Failed: 1, DurationMs: 30, ExtraExecuted: 1, ExtraFailed: 1,
+		},
+		Results: []navtest.TestOutcome{
+			{CodeunitID: 130411, MethodName: "TestOrderPosting", Status: navtest.StatusPassed, Requested: true, DurationMs: 10},
+			{CodeunitID: 130412, MethodName: "TestPurchaseApproval", Status: navtest.StatusFailed, Requested: true, DurationMs: 20,
+				ErrorMessage: "Expected approval to be recorded",
+				CallStack:    "Codeunit 130412 TestPurchaseApproval line 20\nCodeunit 130411 Helper line 5"},
+		},
+		ExtraResults: []navtest.TestOutcome{
+			{CodeunitID: 130411, MethodName: "TestHelperInternal", Status: navtest.StatusFailed, Requested: false, DurationMs: 3,
+				ErrorMessage: "extra boom", CallStack: "Codeunit 130411 TestHelperInternal line 9"},
+		},
+	}}
+	installFakeNavTestRunner(t, fake)
+
+	code, stdout, stderr := runTestScenariosCLI(t, "--run", root)
+	if code != 1 {
+		t.Fatalf("text run exit code = %d, want 1; stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("runner calls = %d, want 1", fake.calls)
+	}
+	for _, wantText := range []string{
+		"Summary: total=2 passed=1 failed=1",
+		"extra=1 (failed: 1)",
+		"[PASS] COD130411 TestOrderPosting (10ms)",
+		"[FAIL] COD130412 TestPurchaseApproval (20ms)",
+		"Expected approval to be recorded",
+		"Codeunit 130412 TestPurchaseApproval line 20",
+		"Codeunit 130411 Helper line 5",
+		"Extra failed tests:",
+		"TestHelperInternal",
+		"extra boom",
+	} {
+		if !strings.Contains(stdout, wantText) {
+			t.Errorf("text output missing %q\noutput:\n%s", wantText, stdout)
+		}
+	}
+
+	code, stdout, stderr = runTestScenariosCLI(t, "--format", "json", "--run", root)
+	if code != 1 {
+		t.Fatalf("json run exit code = %d, want 1; stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	out := decodeTestScenariosJSON(t, stdout)
+	if out.Run == nil || out.Run.OK {
+		t.Fatalf("json run = %+v, want non-nil with OK=false", out.Run)
+	}
+	if len(out.Run.Results) != 2 || out.Run.Results[1].Status != navtest.StatusFailed ||
+		out.Run.Results[1].ErrorMessage == "" || !strings.Contains(out.Run.Results[1].CallStack, "Helper") {
+		t.Errorf("json run results = %+v", out.Run.Results)
+	}
+	if len(out.Run.ExtraResults) != 1 || out.Run.Summary.ExtraFailed != 1 {
+		t.Errorf("json extra = %+v summary=%+v", out.Run.ExtraResults, out.Run.Summary)
+	}
+}
+
+func TestScenariosRunClientError(t *testing.T) {
+	root := t.TempDir()
+	writeTestScenariosFixture(t, root)
+
+	const clientErr = "You do not have permissions to modify data in the CAL Test Enabled Codeunit table."
+	fake := &fakeNavTestRunner{result: navtest.RunResult{
+		OK:             false,
+		Company:        "CRONUS",
+		Database:       "Demo DB",
+		ServerInstance: "NAVTEST",
+		RunnerCodeunit: 130402,
+		CodeunitIDs:    []int{130411},
+		CodeunitFilter: "130411",
+		Error:          clientErr,
+		Summary:        navtest.RunSummary{Total: 1, NotRun: 1},
+		Results: []navtest.TestOutcome{
+			{CodeunitID: 130411, MethodName: "TestOrderPosting", Status: navtest.StatusNotRun, Requested: true},
+		},
+	}}
+	installFakeNavTestRunner(t, fake)
+
+	code, stdout, stderr := runTestScenariosCLI(t, "--run", "--tag", "Order", root)
+	if code != 1 {
+		t.Fatalf("text exit code = %d, want 1; stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	if !strings.Contains(stdout, "Error: "+clientErr) || !strings.Contains(stdout, "[NOT_RUN] COD130411") {
+		t.Errorf("text output missing client error / NOT_RUN:\n%s", stdout)
+	}
+
+	code, stdout, stderr = runTestScenariosCLI(t, "--format", "json", "--run", "--tag", "Order", root)
+	if code != 1 {
+		t.Fatalf("json exit code = %d, want 1; stderr=%s\nstdout:\n%s", code, stderr, stdout)
+	}
+	out := decodeTestScenariosJSON(t, stdout)
+	if out.Run == nil || out.Run.OK || out.Run.Error != clientErr || out.Run.Summary.NotRun != 1 {
+		t.Errorf("json run = %+v, want OK=false Error=%q NotRun=1", out.Run, clientErr)
+	}
+}
+
+func TestScenariosRunNegativeCases(t *testing.T) {
+	root := t.TempDir()
+	writeTestScenariosFixture(t, root)
+
+	fake := &fakeNavTestRunner{}
+	installFakeNavTestRunner(t, fake)
+
+	// No matched tests -> 2, runner not called (text and json).
+	for _, args := range [][]string{
+		{"--run", "--tag", "NoSuchTag", root},
+		{"--format", "json", "--run", "--tag", "NoSuchTag", root},
+	} {
+		code, _, stderr := runTestScenariosCLI(t, args...)
+		if code != 2 || !strings.Contains(stderr, "no tests matched the filter to run") {
+			t.Errorf("no matched %v: code=%d stderr=%q, want 2 with no-tests message", args, code, stderr)
+		}
+	}
+	if fake.calls != 0 {
+		t.Fatalf("runner must not be called for empty filter, calls=%d", fake.calls)
+	}
+
+	// Negative flag values -> 2, runner not called.
+	for _, tc := range []struct {
+		args    []string
+		wantSub string
+	}{
+		{[]string{"--run", "--timeout", "-1", root}, "--timeout"},
+		{[]string{"--run", "--runner-codeunit", "-1", root}, "--runner-codeunit"},
+		{[]string{"--run", "--language-id", "-1", root}, "--language-id"},
+	} {
+		code, _, stderr := runTestScenariosCLI(t, tc.args...)
+		if code != 2 || !strings.Contains(stderr, tc.wantSub) {
+			t.Errorf("negative %v: code=%d stderr=%q, want 2 with %s message", tc.args, code, stderr, tc.wantSub)
+		}
+	}
+	if fake.calls != 0 {
+		t.Fatalf("runner must not be called for negative flags, calls=%d", fake.calls)
+	}
+
+	// Runner error -> 1 with message in stderr.
+	fake.err = errors.New("navtest: finsql.servername is required")
+	code, _, stderr := runTestScenariosCLI(t, "--run", "--tag", "Order", root)
+	if code != 1 || !strings.Contains(stderr, "finsql.servername is required") {
+		t.Errorf("runner error: code=%d stderr=%q, want 1 with runner message", code, stderr)
+	}
+	if fake.calls != 1 {
+		t.Fatalf("runner calls = %d, want 1", fake.calls)
+	}
+	fake.err = nil
+
+	// Without --run the run field is absent from JSON (backward compatibility).
+	code, stdout, stderr := runTestScenariosCLI(t, "--format", "json", "--tag", "Order", root)
+	if code != 0 {
+		t.Fatalf("plain exit code = %d, stderr=%s", code, stderr)
+	}
+	out := decodeTestScenariosJSON(t, stdout)
+	if out.Run != nil {
+		t.Errorf("Run = %+v, want nil without --run", out.Run)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+		t.Fatalf("unmarshal raw json: %v\n%s", err, stdout)
+	}
+	if _, ok := raw["run"]; ok {
+		t.Errorf("json must omit \"run\" without --run\n%s", stdout)
 	}
 }
