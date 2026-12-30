@@ -3,6 +3,7 @@ package lsp
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"sync"
 
@@ -166,13 +167,19 @@ func testScenarioGit(ctx context.Context, root string, cfg *config.Config, base 
 		}
 		return nil, "", "", nil
 	}
-	changed := make(map[string]bool, len(sel.Paths))
-	for _, rel := range sel.Paths {
-		changed[rel] = true
-	}
 	var branch, baseRef string
+	repoRoot := root
 	if id, err := gitdiff.ReadNavIdentity(ctx, root, testScenarioBaseRef(base, cfg)); err == nil {
 		branch, baseRef = id.Branch, id.BaseRef
+		if id.Root != "" {
+			repoRoot = id.Root
+		}
+	}
+	changed := make(map[string]bool, len(sel.Paths)*2)
+	for _, rel := range sel.Paths {
+		slash := filepath.ToSlash(rel)
+		changed[slash] = true
+		changed[filepath.ToSlash(filepath.Join(repoRoot, filepath.FromSlash(slash)))] = true
 	}
 	return changed, branch, baseRef, nil
 }

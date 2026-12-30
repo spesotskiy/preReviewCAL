@@ -16,6 +16,7 @@ const {
   selectPackItemsForRun,
   formatPackCodeunitFilter,
   buildTestRunPlan,
+  createEmptyTestFilter,
   toggleFilterTag,
   buildQueryParams,
   buildScenarioQuickPickItems,
@@ -260,6 +261,9 @@ test('renderTestScenariosHtml: strict CSP with nonce, escaped input, key control
   // No unescaped dynamic innerHTML in the client script.
   assert.equal(html.includes('innerHTML'), false);
   assert.match(html, /textContent/);
+  assert.match(html, /post\(\{ type: 'ready' \}\)/);
+  assert.match(html, /PAGE_SIZE/);
+  assert.equal(createEmptyTestFilter().includeUntagged, false);
 
   assert.equal(escapeHtml('<script>&"\''), '&lt;script&gt;&amp;&quot;&#39;');
   assert.equal(escapeHtml('plain'), 'plain');

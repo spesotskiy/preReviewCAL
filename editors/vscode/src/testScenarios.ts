@@ -245,7 +245,7 @@ export interface TestFilterState {
 }
 
 export function createEmptyTestFilter(): TestFilterState {
-  return { selectedTags: [], format: "all", includeUntagged: true };
+  return { selectedTags: [], format: "all", includeUntagged: false };
 }
 
 export function toggleFilterTag(selectedTags: readonly string[], tag: string): string[] {
@@ -342,6 +342,7 @@ export function buildScenarioQuickPickItems(
 // --- Webview messages (host <-> client) ---
 
 export type TestScenariosHostMessage =
+  | { type: "ready" }
   | { type: "query"; filter: TestFilterState }
   | { type: "addToPack" }
   | { type: "addSingleToPack"; key: string }
@@ -375,7 +376,9 @@ export function escapeHtml(value: string): string {
 
 const clientScriptLines: string[] = [
   "const vscode = acquireVsCodeApi();",
-  "let state = { response: null, pack: [], filter: { selectedTags: [], format: 'all', includeUntagged: true }, error: '' };",
+  "let state = { response: null, pack: [], filter: { selectedTags: [], format: 'all', includeUntagged: false }, error: '' };",
+  "const PAGE_SIZE = 200;",
+  "let visibleLimit = PAGE_SIZE;",
   "function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }",
   "function post(msg) { vscode.postMessage(msg); }",
   "function currentFilter() {",
@@ -385,10 +388,10 @@ const clientScriptLines: string[] = [
   "    textQuery: document.getElementById('textQuery').value,",
   "    changedOnly: document.getElementById('changedOnly').checked,",
   "    format: document.getElementById('formatFilter').value,",
-  "    includeUntagged: true",
+  "    includeUntagged: false",
   "  };",
   "}",
-  "function query() { post({ type: 'query', filter: currentFilter() }); }",
+  "function query() { visibleLimit = PAGE_SIZE; post({ type: 'query', filter: currentFilter() }); }",
   "let debounceTimer = null;",
   "function querySoon() { if (debounceTimer) clearTimeout(debounceTimer); debounceTimer = setTimeout(query, 300); }",
   "function testKey(item) { return item.codeunitId + '|' + item.methodName.toLowerCase(); }",
@@ -396,7 +399,9 @@ const clientScriptLines: string[] = [
   "function openLocation(uri, line) { post({ type: 'openLocation', uri: uri, line: line }); }",
   "function renderHeader() {",
   "  const r = state.response; const box = document.getElementById('stats'); box.textContent = '';",
-  "  if (!r) { box.textContent = state.error || 'Загрузка…'; return; }",
+  "  const err = document.getElementById('errorBox');",
+  "  if (state.error) { err.textContent = state.error; err.style.display = 'block'; } else { err.textContent = ''; err.style.display = 'none'; }",
+  "  if (!r) { box.textContent = state.error ? '' : 'Загрузка…'; return; }",
   "  const s = r.stats || {};",
   "  const parts = [];",
   "  if (r.workspace) parts.push(r.workspace);",
@@ -406,8 +411,6 @@ const clientScriptLines: string[] = [
   "  const stats = el('div', 'stats-line');",
   "  stats.textContent = 'Всего тестов: ' + (s.totalTests || 0) + ' · Размеченных: ' + (s.taggedTests || 0) + ' · Без разметки: ' + (s.untaggedTests || 0) + ' · Найдено: ' + (s.matchedTests || 0) + ' · Изменённых: ' + (s.changedTests || 0);",
   "  box.appendChild(stats);",
-  "  const err = document.getElementById('errorBox');",
-  "  if (state.error) { err.textContent = state.error; err.style.display = 'block'; } else { err.textContent = ''; err.style.display = 'none'; }",
   "}",
   "function renderTagCloud() {",
   "  const cloud = document.getElementById('tagCloud'); cloud.textContent = '';",
@@ -420,6 +423,7 @@ const clientScriptLines: string[] = [
   "      const tags = (state.filter.selectedTags || []).slice();",
   "      const idx = tags.findIndex(function (t) { return t.toLowerCase() === tc.tag.toLowerCase(); });",
   "      if (idx >= 0) tags.splice(idx, 1); else tags.push(tc.tag);",
+  "      visibleLimit = PAGE_SIZE;",
   "      const f = currentFilter(); f.selectedTags = tags; post({ type: 'query', filter: f });",
   "    });",
   "    cloud.appendChild(btn);",
@@ -444,7 +448,8 @@ const clientScriptLines: string[] = [
   "  addBtn.textContent = 'Добавить все найденные в пакет (+' + count + ')';",
   "  if (!r || !r.tests || r.tests.length === 0) { list.appendChild(el('div', 'muted', 'Ничего не найдено по текущим фильтрам.')); return; }",
   "  const inPack = packKeys();",
-  "  r.tests.forEach(function (item) {",
+  "  const visible = r.tests.slice(0, visibleLimit);",
+  "  visible.forEach(function (item) {",
   "    const key = testKey(item);",
   "    const row = el('div', 'test-row');",
   "    const add = el('button', 'small', inPack[key] ? '✓' : '+');",
@@ -482,6 +487,14 @@ const clientScriptLines: string[] = [
   "    }",
   "    list.appendChild(row);",
   "  });",
+  "  if (r.tests.length > visible.length) {",
+  "    const moreBox = el('div', 'actions');",
+  "    moreBox.appendChild(el('span', 'muted', 'Показано ' + visible.length + ' из ' + r.tests.length + ' (кнопка «Добавить все» добавит все ' + r.tests.length + ').'));",
+  "    const moreBtn = el('button', 'small', 'Показать ещё');",
+  "    moreBtn.addEventListener('click', function () { visibleLimit += PAGE_SIZE; renderTests(); });",
+  "    moreBox.appendChild(moreBtn);",
+  "    list.appendChild(moreBox);",
+  "  }",
   "}",
   "function renderPack() {",
   "  const list = document.getElementById('packList'); list.textContent = '';",
@@ -515,6 +528,14 @@ const clientScriptLines: string[] = [
   "    row.appendChild(remove);",
   "    list.appendChild(row);",
   "  });",
+  "  if (r.tests.length > visible.length) {",
+  "    const moreBox = el('div', 'actions');",
+  "    moreBox.appendChild(el('span', 'muted', 'Показано ' + visible.length + ' из ' + r.tests.length + ' (кнопка «Добавить все» добавит все ' + r.tests.length + ').'));",
+  "    const moreBtn = el('button', 'small', 'Показать ещё');",
+  "    moreBtn.addEventListener('click', function () { visibleLimit += PAGE_SIZE; renderTests(); });",
+  "    moreBox.appendChild(moreBtn);",
+  "    list.appendChild(moreBox);",
+  "  }",
   "}",
   "function render() { renderHeader(); renderTagCloud(); renderFormats(); renderTests(); renderPack(); }",
   "window.addEventListener('message', function (event) {",
@@ -533,13 +554,14 @@ const clientScriptLines: string[] = [
   "document.getElementById('changedOnly').addEventListener('change', query);",
   "document.getElementById('formatFilter').addEventListener('change', query);",
   "document.getElementById('refreshBtn').addEventListener('click', query);",
-  "document.getElementById('resetTagsBtn').addEventListener('click', function () { const f = currentFilter(); f.selectedTags = []; post({ type: 'query', filter: f }); });",
+  "document.getElementById('resetTagsBtn').addEventListener('click', function () { visibleLimit = PAGE_SIZE; const f = currentFilter(); f.selectedTags = []; post({ type: 'query', filter: f }); });",
   "document.getElementById('resetFiltersBtn').addEventListener('click', function () {",
+  "  visibleLimit = PAGE_SIZE;",
   "  document.getElementById('codeunitFilter').value = '';",
   "  document.getElementById('textQuery').value = '';",
   "  document.getElementById('changedOnly').checked = false;",
   "  document.getElementById('formatFilter').value = 'all';",
-  "  post({ type: 'query', filter: { selectedTags: [], codeunitFilter: '', textQuery: '', changedOnly: false, format: 'all', includeUntagged: true } });",
+  "  post({ type: 'query', filter: { selectedTags: [], codeunitFilter: '', textQuery: '', changedOnly: false, format: 'all', includeUntagged: false } });",
   "});",
   "document.getElementById('addAllToPack').addEventListener('click', function () { post({ type: 'addToPack' }); });",
   "document.getElementById('clearPackBtn').addEventListener('click', function () { post({ type: 'clearPack' }); });",
@@ -548,10 +570,13 @@ const clientScriptLines: string[] = [
   "document.getElementById('runSelectedBtn').addEventListener('click', function () { post({ type: 'runPack', scope: 'selected' }); });",
   "document.getElementById('copyFilterBtn').addEventListener('click', function () { post({ type: 'copyFilter', scope: 'all' }); });",
   "document.getElementById('copyPlanBtn').addEventListener('click', function () { post({ type: 'copyPlan', scope: 'all' }); });",
+  "post({ type: 'ready' });",
 ];
 
 export function renderTestScenariosHtml(nonce: string, cspSource: string): string {
-  const csp = "default-src 'none'; style-src " + cspSource + " 'unsafe-inline'; script-src 'nonce-" + nonce + "';";
+  const safeNonce = escapeHtml(nonce);
+  const safeCsp = escapeHtml(cspSource);
+  const csp = "default-src 'none'; style-src " + safeCsp + " 'unsafe-inline'; script-src 'nonce-" + safeNonce + "';";
   const script = clientScriptLines.join("\n");
   return [
     "<!DOCTYPE html>",
@@ -581,7 +606,7 @@ export function renderTestScenariosHtml(nonce: string, cspSource: string): strin
     ".badge.feature { background: transparent; border: 1px solid var(--vscode-panel-border); margin-left: 0; margin-right: 4px; }",
     ".test-row, .pack-row { border-bottom: 1px solid var(--vscode-panel-border); padding: 6px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }",
     ".test-head { flex: 1; min-width: 200px; }",
-    ".step { display: block; margin-left: 14px; }",
+    ".step { display: block; margin-left: 14px; white-space: pre-wrap; font-family: var(--vscode-editor-font-family, monospace); }",
     ".block-head { display: block; font-weight: bold; margin-top: 4px; }",
     ".controls label { display: block; margin-top: 8px; }",
     "#errorBox { color: var(--vscode-errorForeground); border: 1px solid var(--vscode-panel-border); padding: 6px; margin-top: 8px; display: none; }",

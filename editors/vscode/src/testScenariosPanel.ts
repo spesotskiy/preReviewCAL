@@ -59,6 +59,7 @@ export function createTestScenariosController(
   let pack: TestPackState = createTestPackState();
   let response: TestScenariosResponse | undefined;
   let lastError: string | undefined;
+  let requestSeq = 0;
 
   function baseParams(workspaceUri: string | undefined) {
     if (!workspaceUri || !deps.baseStore) {
@@ -81,6 +82,7 @@ export function createTestScenariosController(
   }
 
   async function fetchState(requestFilter: TestFilterState): Promise<void> {
+    const seq = ++requestSeq;
     filter = requestFilter;
     const workspaceUri = deps.getWorkspaceUri();
     if (!workspaceUri) {
@@ -93,9 +95,16 @@ export function createTestScenariosController(
         workspaceUri,
         ...baseParams(workspaceUri),
       });
-      response = await deps.sendRequest<TestScenariosResponse>(testScenariosMethod, params);
+      const next = await deps.sendRequest<TestScenariosResponse>(testScenariosMethod, params);
+      if (seq !== requestSeq) {
+        return;
+      }
+      response = next;
       lastError = undefined;
     } catch (error) {
+      if (seq !== requestSeq) {
+        return;
+      }
       lastError = errorMessage(error);
     }
     postState();
@@ -173,6 +182,14 @@ export function createTestScenariosController(
 
   async function handleMessage(message: TestScenariosHostMessage): Promise<void> {
     switch (message.type) {
+      case "ready": {
+        if (response || lastError) {
+          postState();
+        } else {
+          await fetchState(filter);
+        }
+        return;
+      }
       case "query": {
         await fetchState({ ...createEmptyTestFilter(), ...message.filter });
         return;
