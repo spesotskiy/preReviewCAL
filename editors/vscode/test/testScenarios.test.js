@@ -22,6 +22,11 @@ const {
   buildScenarioQuickPickItems,
   renderTestScenariosHtml,
   escapeHtml,
+  testRunMethod,
+  buildTestRunParams,
+  indexRunOutcomes,
+  selectFailedPackItems,
+  formatDurationMs,
 } = require('../out/testScenarios.js');
 
 function item(overrides) {
@@ -267,6 +272,120 @@ test('renderTestScenariosHtml: strict CSP with nonce, escaped input, key control
 
   assert.equal(escapeHtml('<script>&"\''), '&lt;script&gt;&amp;&quot;&#39;');
   assert.equal(escapeHtml('plain'), 'plain');
+});
+
+function outcome(overrides) {
+  return {
+    codeunitId: 134000,
+    codeunitName: 'Sales Test',
+    methodName: 'TestOrder',
+    status: 'passed',
+    requested: true,
+    durationMs: 420,
+    ...overrides,
+  };
+}
+
+test('testRunMethod and buildTestRunParams: dedupe case-insensitive, forward fields, skip empties', () => {
+  assert.equal(testRunMethod, 'ripside/testRun');
+  const params = buildTestRunParams(
+    [
+      item({ methodName: 'TestA' }),
+      item({ methodName: 'testa' }),
+      item({ methodName: 'TestB', codeunitId: 137082, codeunitName: 'Purchase Test' }),
+      item({ methodName: '' }),
+      item({ methodName: '   ' }),
+      null,
+      undefined,
+    ],
+    'file:///repo',
+    120,
+  );
+  assert.equal(params.workspaceUri, 'file:///repo');
+  assert.equal(params.timeoutSeconds, 120);
+  assert.equal(params.targets.length, 2);
+  assert.deepEqual(params.targets[0], {
+    codeunitId: 134000,
+    codeunitName: 'Sales Test',
+    methodName: 'TestA',
+    path: 'codeunits/COD134000.txt',
+    methodLine: 10,
+    scenarioId: '363069',
+    scenarioTitle: 'Order posting',
+  });
+  assert.equal(params.targets[1].codeunitId, 137082);
+
+  const minimal = buildTestRunParams([item({ codeunitName: undefined, path: undefined, methodLine: undefined, scenarioId: undefined, scenarioTitle: undefined })]);
+  assert.deepEqual(minimal, { targets: [{ codeunitId: 134000, methodName: 'TestOrder' }] });
+  assert.deepEqual(buildTestRunParams([]), { targets: [] });
+});
+
+test('indexRunOutcomes indexes by codeunitId|lowercase method and handles undefined', () => {
+  assert.deepEqual(indexRunOutcomes(undefined), {});
+  assert.deepEqual(indexRunOutcomes({ results: [] }), {});
+  const failed = outcome({ methodName: 'TestFAIL', status: 'failed' });
+  const passed = outcome({ methodName: 'TestOK', status: 'passed' });
+  const index = indexRunOutcomes({ results: [failed, passed] });
+  assert.equal(index['134000|testfail'], failed);
+  assert.equal(index['134000|testok'], passed);
+  assert.equal(Object.keys(index).length, 2);
+});
+
+test('selectFailedPackItems selects failed/incomplete/not_run only, preserves pack order', () => {
+  const packItems = [
+    item({ methodName: 'TestPassed' }),
+    item({ methodName: 'TestFailed' }),
+    item({ methodName: 'TestInconclusive' }),
+    item({ methodName: 'TestIncomplete' }),
+    item({ methodName: 'TestNotRun' }),
+    item({ methodName: 'TestMissing' }),
+  ];
+  const state = addToTestPack(createTestPackState(), packItems).state;
+  const run = {
+    results: [
+      outcome({ methodName: 'TestNotRun', status: 'not_run' }),
+      outcome({ methodName: 'TestPassed', status: 'passed' }),
+      outcome({ methodName: 'TestFailed', status: 'failed' }),
+      outcome({ methodName: 'TestInconclusive', status: 'inconclusive' }),
+      outcome({ methodName: 'TestIncomplete', status: 'incomplete' }),
+    ],
+  };
+  assert.deepEqual(
+    selectFailedPackItems(state, run).map((i) => i.methodName),
+    ['TestFailed', 'TestIncomplete', 'TestNotRun'],
+  );
+  assert.deepEqual(selectFailedPackItems(state, undefined), []);
+});
+
+test('formatDurationMs formats ms, seconds and minutes', () => {
+  assert.equal(formatDurationMs(0), '0 ms');
+  assert.equal(formatDurationMs(420), '420 ms');
+  assert.equal(formatDurationMs(1500), '1.5 s');
+  assert.equal(formatDurationMs(2400), '2.4 s');
+  assert.equal(formatDurationMs(2000), '2 s');
+  assert.equal(formatDurationMs(65000), '1m 5s');
+  assert.equal(formatDurationMs(75000), '1m 15s');
+  assert.equal(formatDurationMs(-5), '0 ms');
+});
+
+test('renderTestScenariosHtml shows run results section with call stack and retry controls', () => {
+  const html = renderTestScenariosHtml('nonceXYZ', 'vscode-csp://test');
+  assert.match(html, /id="runResults"/);
+  assert.match(html, /Результаты запуска/);
+  assert.match(html, /callStackFrames/);
+  assert.match(html, /retryFailed/);
+  assert.match(html, /clearRunResult/);
+  assert.match(html, /Повторить упавшие/);
+  assert.match(html, /Скрыть результаты/);
+  assert.match(html, /Call Stack/);
+  assert.match(html, /Лог NAV Client/);
+  assert.match(html, /runRunning/);
+  assert.match(html, /\.disabled = running/);
+  assert.match(html, /default-src 'none';/);
+  assert.match(html, /script-src 'nonce-nonceXYZ';/);
+  assert.equal(html.includes('innerHTML'), false);
+  assert.match(html, /post\(\{ type: 'ready' \}\)/);
+  assert.match(html, /PAGE_SIZE/);
 });
 
 test('package.json contributes both test-scenario commands and the view-title button', () => {

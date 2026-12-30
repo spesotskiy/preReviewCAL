@@ -10,12 +10,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"ripside/internal/config"
 	"ripside/internal/gitdiff"
 	"ripside/internal/navsync"
+	"ripside/internal/navtest"
 	"ripside/internal/testscenarios"
 )
+
+// navTestRunner abstracts navtest.Runner execution for test-scenarios --run.
+type navTestRunner interface {
+	Run(context.Context, navtest.RunRequest) (navtest.RunResult, error)
+}
+
+// newNavTestRunner is the injection point replaced by tests so --run can be
+// exercised without a real SQL Server or NAV client.
+var newNavTestRunner = func() navTestRunner { return navtest.NewRunner(nil, nil) }
 
 // stringSliceFlag collects a repeatable string flag (e.g. --tag Order --tag Sales).
 type stringSliceFlag []string
@@ -42,6 +53,7 @@ type testScenariosCLIOutput struct {
 	TagCloud       []testscenarios.TagCount     `json:"tagCloud"`
 	Formats        []string                     `json:"formats"`
 	Stats          testscenarios.Stats          `json:"stats"`
+	Run            *navtest.RunResult           `json:"run,omitempty"`
 }
 
 func printTestScenariosUsage(w io.Writer) {
@@ -62,6 +74,12 @@ func printTestScenariosUsage(w io.Writer) {
 	fmt.Fprintln(w, "  --tags-only            Print only the tag cloud (text format)")
 	fmt.Fprintln(w, "  --id-filter            Print only the NAV codeunit ID filter for matched tests (text format)")
 	fmt.Fprintln(w, "  --format <fmt>         Output format: text (default), json")
+	fmt.Fprintln(w, "  --run                  Run matched tests through the NAV client (Microsoft.Dynamics.Nav.Client.exe -consolemode, runner 130402)")
+	fmt.Fprintln(w, "  --timeout <seconds>    Run timeout in seconds (0 = finsql.timeoutSeconds / default 300)")
+	fmt.Fprintln(w, "  --company <name>       Override finsql.company from config")
+	fmt.Fprintln(w, "  --client <path>        Override finsql.clientPath from config")
+	fmt.Fprintln(w, "  --runner-codeunit <id> Override finsql.testRunnerCodeunit (0 = default 130402)")
+	fmt.Fprintln(w, "  --language-id <lcid>   Override finsql.testLanguage (0 = default 1033)")
 }
 
 // loadTestScenariosConfig loads the explicit config, or discovers one from root
@@ -149,6 +167,70 @@ func writeTestScenariosText(w io.Writer, res testscenarios.QueryResult, codeunit
 	}
 }
 
+// navTestStatusLabel maps a navtest status to its short text label.
+func navTestStatusLabel(status string) string {
+	switch status {
+	case navtest.StatusPassed:
+		return "PASS"
+	case navtest.StatusFailed:
+		return "FAIL"
+	case navtest.StatusInconclusive:
+		return "INCONCLUSIVE"
+	case navtest.StatusIncomplete:
+		return "INCOMPLETE"
+	case navtest.StatusNotRun:
+		return "NOT_RUN"
+	default:
+		return strings.ToUpper(status)
+	}
+}
+
+func writeNavTestOutcome(w io.Writer, outcome navtest.TestOutcome) {
+	fmt.Fprintf(w, "[%s] COD%d %s (%dms)\n", navTestStatusLabel(outcome.Status), outcome.CodeunitID, outcome.MethodName, outcome.DurationMs)
+	if outcome.ErrorMessage != "" {
+		fmt.Fprintf(w, "  Error: %s\n", outcome.ErrorMessage)
+	}
+	if outcome.CallStack != "" {
+		for _, line := range strings.Split(outcome.CallStack, "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line != "" {
+				fmt.Fprintf(w, "  %s\n", line)
+			}
+		}
+	}
+}
+
+// writeNavTestRunText prints a human-readable summary of a NAV test run.
+func writeNavTestRunText(w io.Writer, run navtest.RunResult) {
+	fmt.Fprintf(w, "Run #%d (%s / %s, instance: %s, runner: %d, filter: %s)\n",
+		run.TestRunNo, run.Database, run.Company, run.ServerInstance, run.RunnerCodeunit, run.CodeunitFilter)
+	fmt.Fprintf(w, "Summary: total=%d passed=%d failed=%d inconclusive=%d incomplete=%d not_run=%d duration=%dms",
+		run.Summary.Total, run.Summary.Passed, run.Summary.Failed, run.Summary.Inconclusive,
+		run.Summary.Incomplete, run.Summary.NotRun, run.Summary.DurationMs)
+	if run.Summary.ExtraExecuted > 0 {
+		fmt.Fprintf(w, " extra=%d (failed: %d)", run.Summary.ExtraExecuted, run.Summary.ExtraFailed)
+	}
+	fmt.Fprintln(w)
+	if run.Error != "" {
+		fmt.Fprintf(w, "Error: %s\n", run.Error)
+	}
+	for _, outcome := range run.Results {
+		writeNavTestOutcome(w, outcome)
+	}
+	var extraFailed []navtest.TestOutcome
+	for _, outcome := range run.ExtraResults {
+		if outcome.Status == navtest.StatusFailed {
+			extraFailed = append(extraFailed, outcome)
+		}
+	}
+	if len(extraFailed) > 0 {
+		fmt.Fprintln(w, "Extra failed tests:")
+		for _, outcome := range extraFailed {
+			writeNavTestOutcome(w, outcome)
+		}
+	}
+}
+
 func runTestScenarios(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("test-scenarios", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -168,11 +250,30 @@ func runTestScenarios(args []string, stdout, stderr io.Writer) int {
 	tagsOnlyFlag := fs.Bool("tags-only", false, "print only the tag cloud (text format)")
 	idFilterFlag := fs.Bool("id-filter", false, "print only the NAV codeunit ID filter for matched tests (text format)")
 	formatFlag := fs.String("format", "text", "output format: text (default), json")
+	runFlag := fs.Bool("run", false, "run matched tests through the NAV client (Microsoft.Dynamics.Nav.Client.exe -consolemode, runner codeunit 130402)")
+	timeoutFlag := fs.Int("timeout", 0, "run timeout in seconds (0 = finsql.timeoutSeconds / default 300)")
+	companyFlag := fs.String("company", "", "override finsql.company from config")
+	clientFlag := fs.String("client", "", "override finsql.clientPath from config")
+	runnerCodeunitFlag := fs.Int("runner-codeunit", 0, "override finsql.testRunnerCodeunit (0 = default 130402)")
+	languageIDFlag := fs.Int("language-id", 0, "override finsql.testLanguage LCID (0 = default 1033)")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+
+	if *timeoutFlag < 0 {
+		fmt.Fprintf(stderr, "error: --timeout must be >= 0, got %d\n", *timeoutFlag)
+		return 2
+	}
+	if *runnerCodeunitFlag < 0 {
+		fmt.Fprintf(stderr, "error: --runner-codeunit must be >= 0, got %d\n", *runnerCodeunitFlag)
+		return 2
+	}
+	if *languageIDFlag < 0 {
+		fmt.Fprintf(stderr, "error: --language-id must be >= 0, got %d\n", *languageIDFlag)
 		return 2
 	}
 
@@ -217,6 +318,35 @@ func runTestScenarios(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "error loading config: %v\n", err)
 		return 1
+	}
+
+	if *runFlag {
+		localDir := rootAbs
+		resolvedConfigPath := strings.TrimSpace(*configPath)
+		if resolvedConfigPath == "" {
+			resolvedConfigPath = projectConfigPath(rootAbs)
+		}
+		if resolvedConfigPath != "" {
+			localDir = configDirFor(resolvedConfigPath)
+		}
+		merged, localErr := cfg.WithLocal(localDir)
+		if localErr != nil {
+			fmt.Fprintf(stderr, "error loading local config: %v\n", localErr)
+			return 1
+		}
+		cfg = merged
+		if strings.TrimSpace(*companyFlag) != "" {
+			cfg.Finsql.Company = *companyFlag
+		}
+		if strings.TrimSpace(*clientFlag) != "" {
+			cfg.Finsql.ClientPath = *clientFlag
+		}
+		if *runnerCodeunitFlag != 0 {
+			cfg.Finsql.TestRunnerCodeunit = *runnerCodeunitFlag
+		}
+		if *languageIDFlag != 0 {
+			cfg.Finsql.TestLanguage = *languageIDFlag
+		}
 	}
 
 	gitBase := strings.TrimSpace(*gitBaseFlag)
@@ -288,6 +418,43 @@ func runTestScenarios(args []string, stdout, stderr io.Writer) int {
 
 	codeunitFilter := buildTestScenariosCodeunitFilter(res.Tests)
 
+	var runResult *navtest.RunResult
+	if *runFlag {
+		if len(res.Tests) == 0 {
+			fmt.Fprintln(stderr, "error: no tests matched the filter to run")
+			return 2
+		}
+		targets := make([]navtest.TestTarget, 0, len(res.Tests))
+		for _, t := range res.Tests {
+			targets = append(targets, navtest.TestTarget{
+				CodeunitID:    t.CodeunitID,
+				CodeunitName:  t.CodeunitName,
+				MethodName:    t.MethodName,
+				Path:          t.Path,
+				MethodLine:    t.MethodLine,
+				ScenarioID:    t.ScenarioID,
+				ScenarioTitle: t.ScenarioTitle,
+			})
+		}
+		timeout := time.Duration(*timeoutFlag) * time.Second
+		result, runErr := newNavTestRunner().Run(ctx, navtest.RunRequest{
+			Config:  cfg.Finsql,
+			Targets: targets,
+			Timeout: timeout,
+		})
+		if runErr != nil {
+			fmt.Fprintf(stderr, "error: %v\n", runErr)
+			return 1
+		}
+		if result.Results == nil {
+			result.Results = []navtest.TestOutcome{}
+		}
+		if result.CodeunitIDs == nil {
+			result.CodeunitIDs = []int{}
+		}
+		runResult = &result
+	}
+
 	if outFormat == "json" {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -301,20 +468,30 @@ func runTestScenarios(args []string, stdout, stderr io.Writer) int {
 			TagCloud:       res.TagCloud,
 			Formats:        res.Formats,
 			Stats:          res.Stats,
+			Run:            runResult,
 		}
 		if err := enc.Encode(out); err != nil {
 			fmt.Fprintf(stderr, "error writing json output: %v\n", err)
 			return 1
 		}
+		if runResult != nil && !runResult.OK {
+			return 1
+		}
 		return 0
 	}
 
-	if *idFilterFlag {
+	if *idFilterFlag && runResult == nil {
 		if codeunitFilter != "" {
 			fmt.Fprintln(stdout, codeunitFilter)
 		}
 		return 0
 	}
 	writeTestScenariosText(stdout, res, codeunitFilter, *tagsOnlyFlag)
+	if runResult != nil {
+		writeNavTestRunText(stdout, *runResult)
+		if !runResult.OK {
+			return 1
+		}
+	}
 	return 0
 }

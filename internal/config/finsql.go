@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 // FinsqlPasswordEnv is the primary environment variable that holds the NAV
 // database password for finsql.exe. Passwords are never stored in .ripside.json.
 const FinsqlPasswordEnv = "RIPSIDE_FINSQL_PASSWORD"
+
+// NavClientPathEnv overrides the path to Microsoft.Dynamics.Nav.Client.exe.
+const NavClientPathEnv = "RIPSIDE_NAV_CLIENT"
 
 // LegacyFinsqlPasswordEnv is the deprecated password environment variable name
 // kept as a fallback during the PreReviewCAL -> ripSide transition.
@@ -63,6 +67,22 @@ type FinsqlConfig struct {
 	// TimeoutSeconds caps one finsql operation (startup, compile, cancel).
 	// 0 means the default (300 seconds).
 	TimeoutSeconds int `json:"timeoutSeconds"`
+	// ClientPath is the path to Microsoft.Dynamics.Nav.Client.exe used to run
+	// NAV C/AL tests in console mode. It can be overridden by the
+	// RIPSIDE_NAV_CLIENT environment variable.
+	ClientPath string `json:"clientPath"`
+	// NavServerClientServicesPort is the Client Services port used in the
+	// dynamicsnav:// URL (0 means the default 7046).
+	NavServerClientServicesPort int `json:"navserverclientservicesport"`
+	// Company is the NAV company name. When empty the first company from
+	// [dbo].[Company] is used.
+	Company string `json:"company"`
+	// TestLanguage is the LCID passed to the NAV client (0 or negative means
+	// the default 1033).
+	TestLanguage int `json:"testLanguage"`
+	// TestRunnerCodeunit is the codeunit ID of the CAL test runner (0 or
+	// negative means the default 130402).
+	TestRunnerCodeunit int `json:"testRunnerCodeunit"`
 }
 
 // DefaultFinsql returns the default adapter configuration.
@@ -134,6 +154,40 @@ func (c FinsqlConfig) EffectiveSynchronizeSchemaChanges() string {
 	default:
 		return v
 	}
+}
+
+// EffectiveTestLanguage returns the configured NAV client language LCID,
+// defaulting to 1033 when unset or non-positive.
+func (c FinsqlConfig) EffectiveTestLanguage() int {
+	if c.TestLanguage <= 0 {
+		return 1033
+	}
+	return c.TestLanguage
+}
+
+// EffectiveTestRunnerCodeunit returns the configured CAL test runner
+// codeunit ID, defaulting to 130402 when unset or non-positive.
+func (c FinsqlConfig) EffectiveTestRunnerCodeunit() int {
+	if c.TestRunnerCodeunit <= 0 {
+		return 130402
+	}
+	return c.TestRunnerCodeunit
+}
+
+// EffectiveClientPath resolves the path to Microsoft.Dynamics.Nav.Client.exe.
+// Precedence: RIPSIDE_NAV_CLIENT env var, then ClientPath, then a client next
+// to finsql.exe (Path), otherwise an empty string.
+func (c FinsqlConfig) EffectiveClientPath() string {
+	if v := strings.TrimSpace(os.Getenv(NavClientPathEnv)); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(c.ClientPath); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(c.Path); v != "" {
+		return filepath.Join(filepath.Dir(v), "Microsoft.Dynamics.Nav.Client.exe")
+	}
+	return ""
 }
 
 // EffectiveTimeout returns the operation timeout, defaulting to 300 seconds.
@@ -221,6 +275,15 @@ func (c FinsqlConfig) Validate() error {
 	if c.NavServerManagementPort < 0 || c.NavServerManagementPort > 65535 {
 		return fmt.Errorf("finsql.navservermanagementport must be between 0 and 65535, got %d", c.NavServerManagementPort)
 	}
+	if c.NavServerClientServicesPort < 0 || c.NavServerClientServicesPort > 65535 {
+		return fmt.Errorf("finsql.navserverclientservicesport must be between 0 and 65535, got %d", c.NavServerClientServicesPort)
+	}
+	if c.TestLanguage < 0 {
+		return fmt.Errorf("finsql.testLanguage must be >= 0, got %d", c.TestLanguage)
+	}
+	if c.TestRunnerCodeunit < 0 {
+		return fmt.Errorf("finsql.testRunnerCodeunit must be >= 0, got %d", c.TestRunnerCodeunit)
+	}
 	if strings.TrimSpace(c.DateFormat) != "" {
 		if _, err := DateFormatToGoLayout(c.DateFormat); err != nil {
 			return err
@@ -244,19 +307,24 @@ func MergeFinsql(base FinsqlConfig, data []byte) (FinsqlConfig, error) {
 	cfg := base
 	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && string(trimmed) != "null" {
 		var raw struct {
-			Path                     *string `json:"path"`
-			ServerName               *string `json:"servername"`
-			Database                 *string `json:"database"`
-			NTAuthentication         *bool   `json:"ntauthentication"`
-			Username                 *string `json:"username"`
-			NavServerName            *string `json:"navservername"`
-			NavServerInstance        *string `json:"navserverinstance"`
-			NavServerManagementPort  *int    `json:"navservermanagementport"`
-			SynchronizeSchemaChanges *string `json:"synchronizeschemachanges"`
-			Encoding                 *string `json:"encoding"`
-			DateFormat               *string `json:"dateFormat"`
-			CompileOnSave            *bool   `json:"compileOnSave"`
-			TimeoutSeconds           *int    `json:"timeoutSeconds"`
+			Path                        *string `json:"path"`
+			ServerName                  *string `json:"servername"`
+			Database                    *string `json:"database"`
+			NTAuthentication            *bool   `json:"ntauthentication"`
+			Username                    *string `json:"username"`
+			NavServerName               *string `json:"navservername"`
+			NavServerInstance           *string `json:"navserverinstance"`
+			NavServerManagementPort     *int    `json:"navservermanagementport"`
+			SynchronizeSchemaChanges    *string `json:"synchronizeschemachanges"`
+			Encoding                    *string `json:"encoding"`
+			DateFormat                  *string `json:"dateFormat"`
+			CompileOnSave               *bool   `json:"compileOnSave"`
+			TimeoutSeconds              *int    `json:"timeoutSeconds"`
+			ClientPath                  *string `json:"clientPath"`
+			NavServerClientServicesPort *int    `json:"navserverclientservicesport"`
+			Company                     *string `json:"company"`
+			TestLanguage                *int    `json:"testLanguage"`
+			TestRunnerCodeunit          *int    `json:"testRunnerCodeunit"`
 		}
 		if err := json.Unmarshal(trimmed, &raw); err != nil {
 			return FinsqlConfig{}, fmt.Errorf("parse finsql config: %w", err)
@@ -299,6 +367,21 @@ func MergeFinsql(base FinsqlConfig, data []byte) (FinsqlConfig, error) {
 		}
 		if raw.TimeoutSeconds != nil {
 			cfg.TimeoutSeconds = *raw.TimeoutSeconds
+		}
+		if raw.ClientPath != nil {
+			cfg.ClientPath = *raw.ClientPath
+		}
+		if raw.NavServerClientServicesPort != nil {
+			cfg.NavServerClientServicesPort = *raw.NavServerClientServicesPort
+		}
+		if raw.Company != nil {
+			cfg.Company = *raw.Company
+		}
+		if raw.TestLanguage != nil {
+			cfg.TestLanguage = *raw.TestLanguage
+		}
+		if raw.TestRunnerCodeunit != nil {
+			cfg.TestRunnerCodeunit = *raw.TestRunnerCodeunit
 		}
 	}
 	if err := cfg.Validate(); err != nil {

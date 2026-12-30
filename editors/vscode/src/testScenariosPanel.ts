@@ -8,20 +8,25 @@ import {
   buildQueryParams,
   buildScenarioQuickPickItems,
   buildTestRunPlan,
+  buildTestRunParams,
   clearTestPack,
   createEmptyTestFilter,
   createTestPackState,
+  formatDurationMs,
   formatPackCodeunitFilter,
   removeFromTestPack,
   renderTestScenariosHtml,
+  selectFailedPackItems,
   selectPackItemsForRun,
   setAllPackChecked,
+  testRunMethod,
   testScenarioKey,
   testScenariosMethod,
   togglePackEntryChecked,
   type TestFilterState,
   type TestPackRunScope,
   type TestPackState,
+  type TestRunResponse,
   type TestScenariosHostMessage,
   type TestScenariosResponse,
 } from "./testScenarios";
@@ -59,6 +64,9 @@ export function createTestScenariosController(
   let pack: TestPackState = createTestPackState();
   let response: TestScenariosResponse | undefined;
   let lastError: string | undefined;
+  let runResult: TestRunResponse | undefined;
+  let runRunning = false;
+  let runError: string | undefined;
   let requestSeq = 0;
 
   function baseParams(workspaceUri: string | undefined) {
@@ -78,6 +86,9 @@ export function createTestScenariosController(
       pack: pack.entries,
       filter,
       error: lastError,
+      runResult,
+      runRunning,
+      runError,
     });
   }
 
@@ -154,30 +165,63 @@ export function createTestScenariosController(
     );
   }
 
-  async function runPack(scope?: TestPackRunScope, singleKey?: string): Promise<void> {
-    const items = itemsForScope(scope, singleKey);
-    if (items.length === 0) {
-      void vscode.window.showInformationMessage("ripSide: Нет тестов для запуска в пакете.");
+  async function runTestItems(
+    items: ReturnType<typeof itemsForScope>,
+    emptyMessage = "ripSide: Нет тестов для запуска в пакете.",
+  ): Promise<void> {
+    if (runRunning) {
       return;
     }
-    const plan = buildTestRunPlan(items, {
-      workspace: response?.workspace,
-      branch: response?.branch,
-      baseRef: response?.baseRef,
-    });
-    const codeunitCount = plan.codeunits.length;
-    const chosen = await vscode.window.showInformationMessage(
-      `ripSide: Пакет запуска: ${plan.totalMethods} метод(ов) в ${codeunitCount} codeunit-ах ` +
-        `(ID-фильтр: ${plan.codeunitFilter}). Выполнение в БД NAV подключается на Этапе 2 — ` +
-        "пока скопируйте фильтр или JSON-план.",
-      "Копировать ID-фильтр",
-      "Копировать JSON-план",
-    );
-    if (chosen === "Копировать ID-фильтр") {
-      await vscode.env.clipboard.writeText(plan.codeunitFilter);
-    } else if (chosen === "Копировать JSON-план") {
-      await vscode.env.clipboard.writeText(JSON.stringify(plan, null, 2));
+    if (items.length === 0) {
+      void vscode.window.showInformationMessage(emptyMessage);
+      return;
     }
+    const params = buildTestRunParams(items, deps.getWorkspaceUri());
+    runRunning = true;
+    runError = undefined;
+    postState();
+    try {
+      const res = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: "ripSide: Выполняется прогон тестов в NAV…",
+          cancellable: false,
+        },
+        () => deps.sendRequest<TestRunResponse>(testRunMethod, params),
+      );
+      runResult = res;
+      runRunning = false;
+      postState();
+      const summary = res?.summary;
+      const summaryText =
+        `Passed ${summary?.passed ?? 0} · Failed ${summary?.failed ?? 0} · ` +
+        `Inconclusive ${summary?.inconclusive ?? 0} · Not Run ${summary?.notRun ?? 0}` +
+        (summary ? ` · ${formatDurationMs(summary.durationMs)}` : "");
+      if (!res || res.error || (summary?.failed ?? 0) > 0 || (summary?.incomplete ?? 0) > 0) {
+        void vscode.window.showWarningMessage(
+          `ripSide: Прогон тестов завершён с проблемами: ${summaryText}` +
+            (res?.error ? ` — ${res.error}` : ""),
+        );
+      } else if (res.ok) {
+        void vscode.window.showInformationMessage(
+          `ripSide: Прогон тестов завершён: ${summaryText}`,
+        );
+      }
+    } catch (error) {
+      runError = errorMessage(error);
+      runRunning = false;
+      postState();
+      void vscode.window.showErrorMessage(
+        `ripSide: Не удалось запустить тесты: ${runError}`,
+      );
+    }
+  }
+
+  async function runPack(scope?: TestPackRunScope, singleKey?: string): Promise<void> {
+    if (runRunning) {
+      return;
+    }
+    await runTestItems(itemsForScope(scope, singleKey));
   }
 
   async function handleMessage(message: TestScenariosHostMessage): Promise<void> {
@@ -243,6 +287,19 @@ export function createTestScenariosController(
       }
       case "runPack": {
         await runPack(message.scope, message.singleKey);
+        return;
+      }
+      case "retryFailed": {
+        await runTestItems(
+          selectFailedPackItems(pack, runResult),
+          "ripSide: Нет упавших или незапущенных тестов для повтора.",
+        );
+        return;
+      }
+      case "clearRunResult": {
+        runResult = undefined;
+        runError = undefined;
+        postState();
         return;
       }
       default:

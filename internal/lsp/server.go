@@ -80,6 +80,10 @@ type Server struct {
 	navChecks map[string]*navCheckState
 	// testScenarios holds the test-scenario index of each workspace root.
 	testScenarios *testScenarioCache
+	// testRunnerFactory builds the NAV test runner of one request; nil uses navtest.NewRunner.
+	testRunnerFactory navTestRunnerFactory
+	// testRunLocks serializes NAV test runs per database (see testRunDBKey).
+	testRunLocks map[string]chan struct{}
 
 	// docCache is the single per-document cache (parsed layer, semantic bind
 	// layer, Tier-1/Tier-2 incremental analysis and diagnostics state).
@@ -131,6 +135,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 		navSyncWarming:    make(map[string]bool),
 		navChecks:         make(map[string]*navCheckState),
 		testScenarios:     newTestScenarioCache(),
+		testRunLocks:      make(map[string]chan struct{}),
 		encoding:          PositionEncodingUTF16,
 		pending:           make(map[string]*inflight),
 		workspaces:        make(map[string]*workspaceEntry),
@@ -158,6 +163,7 @@ func NewServer(stdout io.Writer, logger *slog.Logger) *Server {
 	s.registerNavSync()
 	s.registerGitLabMR()
 	s.registerTestScenarios()
+	s.registerTestRun()
 	s.HandleRequest("workspace/executeCommand", s.handleExecuteCommand)
 	return s
 }
