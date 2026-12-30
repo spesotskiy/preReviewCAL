@@ -86,9 +86,16 @@ func isRipSideGWTHeader(body string) (kind, text string, ok bool) {
 				continue
 			}
 		}
-		tail := strings.TrimSpace(rest[len(kw):])
+		tail := strings.TrimLeft(rest[len(kw):], " \t")
 		if strings.HasPrefix(tail, "-") {
-			tail = strings.TrimSpace(tail[1:])
+			tail = tail[1:]
+			// Remove only the single separating space; keep alignment spaces.
+			if strings.HasPrefix(tail, " ") {
+				tail = tail[1:]
+			}
+			tail = strings.TrimRight(tail, " \t")
+		} else {
+			tail = strings.TrimSpace(tail)
 		}
 		return kw, tail, true
 	}

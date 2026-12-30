@@ -2,15 +2,15 @@ package testscenarios
 
 // PackItem is a lightweight scenario card used by the scenario launch pack.
 type PackItem struct {
-	CodeunitID    int
-	CodeunitName  string
-	MethodName    string
-	Path          string
-	MethodLine    int
-	ScenarioID    string
-	ScenarioTitle string
-	Features      []string
-	Format        string
+	CodeunitID    int      `json:"codeunitId"`
+	CodeunitName  string   `json:"codeunitName"`
+	MethodName    string   `json:"methodName"`
+	Path          string   `json:"path"`
+	MethodLine    int      `json:"methodLine"`
+	ScenarioID    string   `json:"scenarioId,omitempty"`
+	ScenarioTitle string   `json:"scenarioTitle,omitempty"`
+	Features      []string `json:"features,omitempty"`
+	Format        string   `json:"format,omitempty"`
 }
 
 // PackItemFromScenario converts a parsed scenario into a PackItem.
