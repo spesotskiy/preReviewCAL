@@ -2,6 +2,7 @@
 // Kept free of vscode runtime imports so everything can be tested in Node.
 
 export const testScenariosMethod = "ripside/testScenarios";
+export const testRunMethod = "ripside/testRun";
 
 export interface TestScenariosRequestParams {
   workspaceUri?: string;
@@ -68,6 +69,180 @@ export interface TestScenariosResponse {
   tagCloud: TestScenarioTagCount[];
   formats: string[];
   stats: TestScenarioStats;
+}
+
+// --- Real NAV test run (ripside/testRun, mirrors internal/lsp/test_run.go) ---
+
+export interface TestRunTarget {
+  codeunitId: number;
+  codeunitName?: string;
+  methodName: string;
+  path?: string;
+  methodLine?: number;
+  scenarioId?: string;
+  scenarioTitle?: string;
+}
+
+export interface TestRunRequestParams {
+  workspaceUri?: string;
+  targets: TestRunTarget[];
+  timeoutSeconds?: number;
+}
+
+export interface TestRunCallStackFrame {
+  objectType?: string;
+  objectId?: number;
+  objectName?: string;
+  procedure?: string;
+  line?: number;
+  uri?: string;
+  path?: string;
+  raw: string;
+}
+
+export interface TestRunOutcome {
+  codeunitId: number;
+  codeunitName: string;
+  methodName: string;
+  status: "passed" | "failed" | "inconclusive" | "incomplete" | "not_run";
+  requested: boolean;
+  durationMs: number;
+  errorCode?: string;
+  errorMessage?: string;
+  callStack?: string;
+  callStackFrames?: TestRunCallStackFrame[];
+  startTime?: string;
+  finishTime?: string;
+  path?: string;
+  uri?: string;
+  methodLine?: number;
+  scenarioId?: string;
+  scenarioTitle?: string;
+}
+
+export interface TestRunSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  inconclusive: number;
+  incomplete: number;
+  notRun: number;
+  extraExecuted: number;
+  extraFailed: number;
+  durationMs: number;
+}
+
+export interface TestRunResponse {
+  ok: boolean;
+  testRunNo?: number;
+  company: string;
+  database: string;
+  serverInstance: string;
+  runnerCodeunit: number;
+  codeunitIds: number[];
+  codeunitFilter: string;
+  summary: TestRunSummary;
+  results: TestRunOutcome[];
+  extraResults?: TestRunOutcome[];
+  clientExitCode: number;
+  clientOutput?: string;
+  error?: string;
+  workspace: string;
+  workspaceUri: string;
+}
+
+export function buildTestRunParams(
+  items: readonly TestScenarioItem[],
+  workspaceUri?: string,
+  timeoutSeconds?: number,
+): TestRunRequestParams {
+  const targets: TestRunTarget[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!item || !item.methodName || !item.methodName.trim() || !item.codeunitId) {
+      continue;
+    }
+    const key = testScenarioKey(item);
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const target: TestRunTarget = {
+      codeunitId: item.codeunitId,
+      methodName: item.methodName,
+    };
+    if (item.codeunitName) {
+      target.codeunitName = item.codeunitName;
+    }
+    if (item.path) {
+      target.path = item.path;
+    }
+    if (item.methodLine !== undefined) {
+      target.methodLine = item.methodLine;
+    }
+    if (item.scenarioId !== undefined) {
+      target.scenarioId = item.scenarioId;
+    }
+    if (item.scenarioTitle !== undefined) {
+      target.scenarioTitle = item.scenarioTitle;
+    }
+    targets.push(target);
+  }
+  const params: TestRunRequestParams = { targets };
+  if (workspaceUri) {
+    params.workspaceUri = workspaceUri;
+  }
+  if (timeoutSeconds !== undefined) {
+    params.timeoutSeconds = timeoutSeconds;
+  }
+  return params;
+}
+
+export function indexRunOutcomes(run?: TestRunResponse): Record<string, TestRunOutcome> {
+  const index: Record<string, TestRunOutcome> = {};
+  if (!run || !run.results) {
+    return index;
+  }
+  for (const outcome of run.results) {
+    if (outcome && outcome.methodName) {
+      index[testScenarioKey(outcome)] = outcome;
+    }
+  }
+  return index;
+}
+
+export function selectFailedPackItems(
+  state: TestPackState,
+  run?: TestRunResponse,
+): TestScenarioItem[] {
+  if (!run) {
+    return [];
+  }
+  const index = indexRunOutcomes(run);
+  const retryStatuses = new Set(["failed", "incomplete", "not_run"]);
+  return state.entries
+    .filter((entry) => {
+      const outcome = index[entry.key];
+      return outcome !== undefined && retryStatuses.has(outcome.status);
+    })
+    .map((entry) => entry.item);
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return "0 ms";
+  }
+  if (ms < 1000) {
+    return `${Math.floor(ms)} ms`;
+  }
+  if (ms < 60000) {
+    const seconds = (ms / 1000).toFixed(1).replace(/\.0$/, "");
+    return `${seconds} s`;
+  }
+  const totalSeconds = Math.round(ms / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${minutes}m ${seconds}s`;
 }
 
 // --- Test pack (run selection accumulated across several filter passes) ---
@@ -353,7 +528,9 @@ export type TestScenariosHostMessage =
   | { type: "openLocation"; uri: string; line: number }
   | { type: "copyFilter"; scope?: TestPackRunScope; singleKey?: string }
   | { type: "copyPlan"; scope?: TestPackRunScope; singleKey?: string }
-  | { type: "runPack"; scope?: TestPackRunScope; singleKey?: string };
+  | { type: "runPack"; scope?: TestPackRunScope; singleKey?: string }
+  | { type: "retryFailed" }
+  | { type: "clearRunResult" };
 
 export interface TestScenariosStateMessage {
   type: "state";
@@ -361,6 +538,9 @@ export interface TestScenariosStateMessage {
   pack: TestPackEntry[];
   filter: TestFilterState;
   error?: string;
+  runResult?: TestRunResponse;
+  runRunning?: boolean;
+  runError?: string;
 }
 
 // --- HTML rendering ---
@@ -376,7 +556,8 @@ export function escapeHtml(value: string): string {
 
 const clientScriptLines: string[] = [
   "const vscode = acquireVsCodeApi();",
-  "let state = { response: null, pack: [], filter: { selectedTags: [], format: 'all', includeUntagged: false }, error: '' };",
+  "let state = { response: null, pack: [], filter: { selectedTags: [], format: 'all', includeUntagged: false }, error: '', runResult: null, runRunning: false, runError: '' };",
+  "let onlyFailed = false;",
   "const PAGE_SIZE = 200;",
   "let visibleLimit = PAGE_SIZE;",
   "function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }",
@@ -397,6 +578,31 @@ const clientScriptLines: string[] = [
   "function testKey(item) { return item.codeunitId + '|' + item.methodName.toLowerCase(); }",
   "function packKeys() { const s = {}; state.pack.forEach(function (e) { s[e.key] = true; }); return s; }",
   "function openLocation(uri, line) { post({ type: 'openLocation', uri: uri, line: line }); }",
+  "function formatDurationMs(ms) {",
+  "  if (!ms || !(ms > 0)) return '0 ms';",
+  "  if (ms < 1000) return Math.floor(ms) + ' ms';",
+  "  if (ms < 60000) return (ms / 1000).toFixed(1).replace(/\\.0$/, '') + ' s';",
+  "  const total = Math.round(ms / 1000); return Math.floor(total / 60) + 'm ' + (total % 60) + 's';",
+  "}",
+  "function statusLabel(status) {",
+  "  if (status === 'passed') return 'PASS';",
+  "  if (status === 'failed') return 'FAIL';",
+  "  if (status === 'inconclusive') return 'INCONCL';",
+  "  if (status === 'incomplete') return 'INCOMP';",
+  "  if (status === 'not_run') return 'NOT RUN';",
+  "  return String(status || '').toUpperCase();",
+  "}",
+  "function statusBadge(status) { return el('span', 'status-badge status-' + String(status || ''), statusLabel(status)); }",
+  "function runOutcomeIndex() {",
+  "  const idx = {}; const run = state.runResult;",
+  "  if (run && run.results) run.results.forEach(function (o) { if (o && o.methodName) idx[testKey(o)] = o; });",
+  "  return idx;",
+  "}",
+  "function retryCount() {",
+  "  const idx = runOutcomeIndex(); let n = 0;",
+  "  (state.pack || []).forEach(function (e) { const o = idx[e.key]; if (o && (o.status === 'failed' || o.status === 'incomplete' || o.status === 'not_run')) n++; });",
+  "  return n;",
+  "}",
   "function renderHeader() {",
   "  const r = state.response; const box = document.getElementById('stats'); box.textContent = '';",
   "  const err = document.getElementById('errorBox');",
@@ -506,9 +712,14 @@ const clientScriptLines: string[] = [
   "  const checkedCount = entries.filter(function (e) { return e.checked; }).length;",
   "  document.getElementById('runAllBtn').textContent = 'Запустить все (' + entries.length + ')';",
   "  document.getElementById('runSelectedBtn').textContent = 'Запустить выбранные (' + checkedCount + ')';",
+  "  const running = !!state.runRunning;",
+  "  document.getElementById('runAllBtn').disabled = running;",
+  "  document.getElementById('runSelectedBtn').disabled = running;",
+  "  const runStatus = document.getElementById('runStatus'); if (runStatus) runStatus.textContent = running ? 'Выполняется прогон тестов в NAV…' : '';",
   "  const allChecked = document.getElementById('selectAllPack');",
   "  allChecked.checked = entries.length > 0 && checkedCount === entries.length;",
   "  if (entries.length === 0) { list.appendChild(el('div', 'muted', 'Пакет пуст. Добавляйте тесты кнопками «+» или «Добавить все найденные в пакет».')); return; }",
+  "  const outcomeIdx = runOutcomeIndex();",
   "  entries.forEach(function (entry) {",
   "    const item = entry.item;",
   "    const row = el('div', 'pack-row');",
@@ -520,7 +731,9 @@ const clientScriptLines: string[] = [
   "    link.addEventListener('click', function () { openLocation(item.uri, item.scenarioLine || item.methodLine); });",
   "    row.appendChild(link);",
   "    if (item.scenarioTitle) row.appendChild(el('span', 'muted', item.scenarioTitle));",
-  "    const run = el('button', 'small', '▶'); run.title = 'Запустить один';",
+  "    const outcome = outcomeIdx[entry.key];",
+  "    if (outcome) { row.appendChild(statusBadge(outcome.status)); row.appendChild(el('span', 'muted', formatDurationMs(outcome.durationMs))); }",
+  "    const run = el('button', 'small', '▶'); run.title = 'Запустить один'; run.disabled = running;",
   "    run.addEventListener('click', function () { post({ type: 'runPack', scope: 'single', singleKey: entry.key }); });",
   "    row.appendChild(run);",
   "    const remove = el('button', 'small', '×'); remove.title = 'Убрать из пакета';",
@@ -528,16 +741,102 @@ const clientScriptLines: string[] = [
   "    row.appendChild(remove);",
   "    list.appendChild(row);",
   "  });",
-  "  if (r.tests.length > visible.length) {",
-  "    const moreBox = el('div', 'actions');",
-  "    moreBox.appendChild(el('span', 'muted', 'Показано ' + visible.length + ' из ' + r.tests.length + ' (кнопка «Добавить все» добавит все ' + r.tests.length + ').'));",
-  "    const moreBtn = el('button', 'small', 'Показать ещё');",
-  "    moreBtn.addEventListener('click', function () { visibleLimit += PAGE_SIZE; renderTests(); });",
-  "    moreBox.appendChild(moreBtn);",
-  "    list.appendChild(moreBox);",
+  "}",
+  "function renderOutcomeFrames(box, outcome) {",
+  "  const frames = outcome.callStackFrames || [];",
+  "  if (frames.length > 0) {",
+  "    box.appendChild(el('div', 'run-detail-head', 'Call Stack'));",
+  "    frames.forEach(function (frame) {",
+  "      const text = frame.raw || String(frame.objectName || frame.procedure || frame.path || '');",
+  "      if (frame.uri) {",
+  "        const btn = el('button', 'link mono', text);",
+  "        btn.addEventListener('click', function () { openLocation(frame.uri, frame.line || 1); });",
+  "        box.appendChild(btn);",
+  "      } else { box.appendChild(el('div', 'mono', text)); }",
+  "    });",
+  "  } else if (outcome.callStack) { box.appendChild(el('pre', 'run-callstack', outcome.callStack)); }",
+  "}",
+  "function renderOutcomeRow(outcome) {",
+  "  const row = el('div', 'run-row');",
+  "  const head = el('div', 'run-head');",
+  "  const name = 'COD' + outcome.codeunitId + ' ' + (outcome.codeunitName || '') + ' · ' + outcome.methodName;",
+  "  if (outcome.uri) {",
+  "    const link = el('button', 'link', name);",
+  "    link.addEventListener('click', function () { openLocation(outcome.uri, outcome.methodLine || 1); });",
+  "    head.appendChild(link);",
+  "  } else { head.appendChild(el('span', null, name)); }",
+  "  head.appendChild(statusBadge(outcome.status));",
+  "  head.appendChild(el('span', 'muted', formatDurationMs(outcome.durationMs)));",
+  "  row.appendChild(head);",
+  "  if (outcome.scenarioTitle) row.appendChild(el('span', 'muted', outcome.scenarioTitle));",
+  "  const hasDetail = outcome.errorCode || outcome.errorMessage || (outcome.callStackFrames && outcome.callStackFrames.length > 0) || outcome.callStack;",
+  "  if (hasDetail) {",
+  "    const details = document.createElement('details'); details.open = true; details.className = 'run-detail';",
+  "    details.appendChild(el('summary', null, 'Ошибка и Call Stack'));",
+  "    const errText = [outcome.errorCode, outcome.errorMessage].filter(Boolean).join(' — ');",
+  "    if (errText) details.appendChild(el('div', 'run-error-text', errText));",
+  "    renderOutcomeFrames(details, outcome);",
+  "    row.appendChild(details);",
+  "  }",
+  "  return row;",
+  "}",
+  "function resultRank(o) { if (o.status === 'failed') return 0; if (o.status === 'incomplete' || o.status === 'not_run') return 1; return 2; }",
+  "function isRetryStatus(o) { return o.status === 'failed' || o.status === 'incomplete' || o.status === 'not_run'; }",
+  "function renderRunResults() {",
+  "  const box = document.getElementById('runResults'); if (!box) return; box.textContent = '';",
+  "  const run = state.runResult; const running = !!state.runRunning;",
+  "  const runErrorText = state.runError || (run && run.error) || '';",
+  "  if (running) box.appendChild(el('div', 'run-running', 'Выполняется прогон тестов в NAV…'));",
+  "  if (runErrorText) box.appendChild(el('div', 'run-error', runErrorText));",
+  "  if (!run) return;",
+  "  const summary = run.summary || {};",
+  "  const headText = 'Прогон #' + (run.testRunNo || 0) + ' · ' + (run.database || '') + ' / ' + (run.company || '') + ' · ' + (run.serverInstance || '') + ' · Codeunit-ы: ' + (((run.codeunitIds || []).join('|')) || run.codeunitFilter || '');",
+  "  box.appendChild(el('div', 'run-headline', headText));",
+  "  const chips = el('div', 'run-chips');",
+  "  chips.appendChild(el('span', 'chip', 'Всего: ' + (summary.total || 0)));",
+  "  chips.appendChild(el('span', 'chip chip-passed', 'Passed: ' + (summary.passed || 0)));",
+  "  chips.appendChild(el('span', 'chip chip-failed', 'Failed: ' + (summary.failed || 0)));",
+  "  chips.appendChild(el('span', 'chip', 'Inconclusive: ' + (summary.inconclusive || 0)));",
+  "  chips.appendChild(el('span', 'chip', 'Not Run: ' + (summary.notRun || 0)));",
+  "  chips.appendChild(el('span', 'chip', 'Время: ' + formatDurationMs(summary.durationMs || 0)));",
+  "  if ((summary.extraExecuted || 0) > 0) chips.appendChild(el('span', 'chip', 'Попутно в codeunit: ' + summary.extraExecuted + ' (упало: ' + (summary.extraFailed || 0) + ')'));",
+  "  box.appendChild(chips);",
+  "  if ((summary.extraExecuted || 0) > 0) box.appendChild(el('div', 'muted', 'Стандартный раннер 130402 выполняет codeunit целиком, поэтому могли выполниться дополнительные методы.'));",
+  "  const actions = el('div', 'actions');",
+  "  const failedN = retryCount();",
+  "  if (failedN > 0) {",
+  "    const retry = el('button', null, 'Повторить упавшие (' + failedN + ')'); retry.disabled = running;",
+  "    retry.addEventListener('click', function () { post({ type: 'retryFailed' }); });",
+  "    actions.appendChild(retry);",
+  "  }",
+  "  const clearBtn = el('button', null, 'Скрыть результаты');",
+  "  clearBtn.addEventListener('click', function () { post({ type: 'clearRunResult' }); });",
+  "  actions.appendChild(clearBtn);",
+  "  const onlyLabel = document.createElement('label');",
+  "  const onlyCb = document.createElement('input'); onlyCb.type = 'checkbox'; onlyCb.checked = onlyFailed;",
+  "  onlyCb.addEventListener('change', function () { onlyFailed = onlyCb.checked; renderRunResults(); });",
+  "  onlyLabel.appendChild(onlyCb); onlyLabel.appendChild(el('span', null, 'Только упавшие'));",
+  "  actions.appendChild(onlyLabel);",
+  "  box.appendChild(actions);",
+  "  const results = (run.results || []).slice();",
+  "  results.sort(function (a, b) { return resultRank(a) - resultRank(b); });",
+  "  const visibleResults = onlyFailed ? results.filter(isRetryStatus) : results;",
+  "  if (visibleResults.length === 0) { box.appendChild(el('div', 'muted', 'Нет результатов, подходящих под текущий фильтр.')); }",
+  "  visibleResults.forEach(function (o) { box.appendChild(renderOutcomeRow(o)); });",
+  "  if (run.extraResults && run.extraResults.length > 0) {",
+  "    const extra = document.createElement('details'); extra.className = 'run-extra'; extra.open = (summary.extraFailed || 0) > 0;",
+  "    extra.appendChild(el('summary', null, 'Попутно выполненные методы в тех же codeunit-ах (' + run.extraResults.length + ')'));",
+  "    run.extraResults.forEach(function (o) { extra.appendChild(renderOutcomeRow(o)); });",
+  "    box.appendChild(extra);",
+  "  }",
+  "  if (run.clientOutput) {",
+  "    const log = document.createElement('details'); log.className = 'run-log';",
+  "    log.appendChild(el('summary', null, 'Лог NAV Client'));",
+  "    log.appendChild(el('pre', 'run-client-output', run.clientOutput));",
+  "    box.appendChild(log);",
   "  }",
   "}",
-  "function render() { renderHeader(); renderTagCloud(); renderFormats(); renderTests(); renderPack(); }",
+  "function render() { renderHeader(); renderTagCloud(); renderFormats(); renderTests(); renderPack(); renderRunResults(); }",
   "window.addEventListener('message', function (event) {",
   "  const msg = event.data;",
   "  if (msg && msg.type === 'state') {",
@@ -612,6 +911,27 @@ export function renderTestScenariosHtml(nonce: string, cspSource: string): strin
     "#errorBox { color: var(--vscode-errorForeground); border: 1px solid var(--vscode-panel-border); padding: 6px; margin-top: 8px; display: none; }",
     "#packFilterPreview { font-family: monospace; word-break: break-all; }",
     ".actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }",
+    "button:disabled { opacity: 0.5; cursor: default; }",
+    ".status-badge { border: 1px solid var(--vscode-panel-border); border-radius: 8px; padding: 0 6px; font-size: 11px; font-weight: bold; }",
+    ".status-passed { color: var(--vscode-testing-iconPassed, #2ea043); }",
+    ".status-failed { color: var(--vscode-testing-iconFailed, #f85149); }",
+    ".status-inconclusive { color: var(--vscode-testing-iconQueued, #d29922); }",
+    ".status-incomplete { color: var(--vscode-testing-iconQueued, #d29922); }",
+    ".status-not_run { color: var(--vscode-descriptionForeground); }",
+    ".chip { background: var(--vscode-badge-background); color: var(--vscode-badge-foreground); border-radius: 10px; padding: 2px 8px; margin-right: 4px; }",
+    ".chip-passed { color: var(--vscode-testing-iconPassed, #2ea043); }",
+    ".chip-failed { color: var(--vscode-testing-iconFailed, #f85149); }",
+    ".run-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }",
+    ".run-running { border: 1px solid var(--vscode-panel-border); padding: 6px; margin: 8px 0; }",
+    ".run-error { color: var(--vscode-errorForeground); border: 1px solid var(--vscode-errorForeground, var(--vscode-panel-border)); padding: 6px; margin: 8px 0; white-space: pre-wrap; }",
+    ".run-error-text { color: var(--vscode-errorForeground); white-space: pre-wrap; }",
+    ".run-headline { font-weight: bold; margin: 6px 0; }",
+    ".run-row { border-bottom: 1px solid var(--vscode-panel-border); padding: 6px 0; }",
+    ".run-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; }",
+    ".run-detail { margin-left: 14px; }",
+    ".mono { font-family: var(--vscode-editor-font-family, monospace); white-space: pre-wrap; display: block; margin-left: 14px; }",
+    "pre.run-callstack, pre.run-client-output { white-space: pre-wrap; font-family: var(--vscode-editor-font-family, monospace); }",
+    "#runStatus { min-height: 1em; }",
     "</style>",
     "</head>",
     "<body>",
@@ -646,7 +966,10 @@ export function renderTestScenariosHtml(nonce: string, cspSource: string): strin
     '<button id="copyFilterBtn">Копировать ID-фильтр</button>',
     '<button id="copyPlanBtn">Копировать JSON-план</button>',
     "</div>",
+    '<div id="runStatus" class="muted"></div>',
     '<div id="packList"></div>',
+    "<h2>Результаты запуска</h2>",
+    '<div id="runResults"></div>',
     "</section>",
     "</div>",
     '<script nonce="' + escapeHtml(nonce) + '">',
