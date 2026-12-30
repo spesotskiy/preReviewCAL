@@ -8,7 +8,7 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/spesotskiy/preReviewCAL"
+    "url": "https://github.com/spesotskiy/ripSide"
   },
   "engines": {
     "vscode": "^1.85.0"

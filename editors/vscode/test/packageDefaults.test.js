@@ -48,11 +48,11 @@ describe('package.json configurationDefaults', () => {
 });
 
 describe('package.json ripSide identity and activation', () => {
-  it('is published as ripside with the ripSide display name and unchanged repository URL', () => {
+  it('is published as ripside with the ripSide display name and ripSide repository URL', () => {
     const pkg = loadPackageJson();
     assert.equal(pkg.name, 'ripside');
     assert.equal(pkg.displayName, 'ripSide (C/AL for NAV 2017)');
-    assert.equal(pkg.repository.url, 'https://github.com/spesotskiy/preReviewCAL');
+    assert.equal(pkg.repository.url, 'https://github.com/spesotskiy/ripSide');
     assert.equal(pkg.contributes.configuration.title, 'ripSide');
   });
 
@@ -84,12 +84,12 @@ describe('package.json ripSide identity and activation', () => {
     assert.equal(pkg.contributes.grammars[0].scopeName, 'source.cal');
   });
 
-  it('keeps legacy prereviewcal names only in the repository URL and the legacy config activation', () => {
+  it('keeps legacy prereviewcal name only in the legacy config activation', () => {
     const text = fs.readFileSync(PACKAGE_JSON_PATH, 'utf8');
     const legacy = text.split('\n').filter(line => /prereviewcal|PreReviewCAL|preReviewCAL/.test(line));
-    assert.equal(legacy.length, 2);
+    assert.equal(legacy.length, 1);
     assert.deepEqual(
-      legacy.filter(line => !/github\.com\/spesotskiy\/preReviewCAL|"workspaceContains:\.prereviewcal\.json"/.test(line)),
+      legacy.filter(line => !/"workspaceContains:\.prereviewcal\.json"/.test(line)),
       [],
     );
   });

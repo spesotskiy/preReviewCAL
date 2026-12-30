@@ -16,7 +16,7 @@
     "license": "AGPL-3.0-only",
     "description": "Tree-sitter grammar for NAV 2017 C/AL object (.txt) files",
     "links": {
-      "repository": "https://github.com/spesotskiy/preReviewCAL"
+      "repository": "https://github.com/spesotskiy/ripSide"
     }
   },
   "bindings": {
