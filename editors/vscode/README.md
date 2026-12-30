@@ -72,7 +72,7 @@ npm run package -- --out ripside-vscode-0.3.0.vsix
 ```
 
 - `npm run package` проверяет типы и собирает клиент вместе с `vscode-languageclient` в один файл через esbuild. Модуль `vscode` предоставляет редактор. В VSIX входят тексты лицензий зависимостей (`out/ThirdPartyNotices.txt`), грамматика и настройки языка. Папка `node_modules` для запуска расширения не нужна.
-- Расширение распространяется по [GNU AGPL v3](LICENSE) (`AGPL-3.0-only`). [Исходный код](https://github.com/spesotskiy/preReviewCAL/tree/master/editors/vscode) доступен в репозитории проекта.
+- Расширение распространяется по [GNU AGPL v3](LICENSE) (`AGPL-3.0-only`). [Исходный код](https://github.com/spesotskiy/ripSide/tree/master/editors/vscode) доступен в репозитории проекта.
 - Артефакты `out/`, `node_modules/` и `*.vsix` не попадают в git (см. `.gitignore`).
 
 ## Структура
