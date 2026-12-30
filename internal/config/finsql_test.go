@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -177,5 +179,155 @@ func TestFinsqlConfigValidation(t *testing.T) {
 	}
 	if strings.Contains(cfg.PasswordFromEnv(), "ntauthentication") {
 		t.Fatalf("unexpected password value")
+	}
+}
+
+func TestFinsqlTestDefaults(t *testing.T) {
+	cfg := DefaultFinsql()
+	if got := cfg.EffectiveTestLanguage(); got != 1033 {
+		t.Fatalf("EffectiveTestLanguage default = %d, want 1033", got)
+	}
+	if got := cfg.EffectiveTestRunnerCodeunit(); got != 130402 {
+		t.Fatalf("EffectiveTestRunnerCodeunit default = %d, want 130402", got)
+	}
+	if got := cfg.EffectiveTestLanguage(); got != 1033 {
+		t.Fatalf("EffectiveTestLanguage zero = %d, want 1033", got)
+	}
+	cfg.TestLanguage = 1049
+	cfg.TestRunnerCodeunit = 134000
+	if got := cfg.EffectiveTestLanguage(); got != 1049 {
+		t.Fatalf("EffectiveTestLanguage explicit = %d, want 1049", got)
+	}
+	if got := cfg.EffectiveTestRunnerCodeunit(); got != 134000 {
+		t.Fatalf("EffectiveTestRunnerCodeunit explicit = %d, want 134000", got)
+	}
+}
+
+func TestFinsqlEffectiveClientPath(t *testing.T) {
+	t.Setenv(NavClientPathEnv, "")
+	base := DefaultFinsql()
+	if got := base.EffectiveClientPath(); got != "" {
+		t.Fatalf("EffectiveClientPath with no paths = %q, want empty", got)
+	}
+
+	base.Path = filepath.Join("nav", "bin", "finsql.exe")
+	wantSibling := filepath.Join("nav", "bin", "Microsoft.Dynamics.Nav.Client.exe")
+	if got := base.EffectiveClientPath(); got != wantSibling {
+		t.Fatalf("EffectiveClientPath sibling = %q, want %q", got, wantSibling)
+	}
+
+	base.ClientPath = `  C:\Client\Microsoft.Dynamics.Nav.Client.exe  `
+	if got := base.EffectiveClientPath(); got != `C:\Client\Microsoft.Dynamics.Nav.Client.exe` {
+		t.Fatalf("EffectiveClientPath clientPath = %q", got)
+	}
+
+	t.Setenv(NavClientPathEnv, "  D:\\Override\\Microsoft.Dynamics.Nav.Client.exe  ")
+	if got := base.EffectiveClientPath(); got != `D:\Override\Microsoft.Dynamics.Nav.Client.exe` {
+		t.Fatalf("EffectiveClientPath env override = %q", got)
+	}
+	if got := os.Getenv(NavClientPathEnv); got == "" {
+		t.Fatal("t.Setenv did not set NavClientPathEnv")
+	}
+}
+
+func TestParseFinsqlTestFields(t *testing.T) {
+	cfg, err := ParseFinsql([]byte(`{
+		"clientPath": "C:\\NAV\\Microsoft.Dynamics.Nav.Client.exe",
+		"navserverclientservicesport": 7046,
+		"company": "CRONUS Россия ЗАО",
+		"testLanguage": 1049,
+		"testRunnerCodeunit": 134000
+	}`))
+	if err != nil {
+		t.Fatalf("ParseFinsql failed: %v", err)
+	}
+	if cfg.ClientPath != `C:\NAV\Microsoft.Dynamics.Nav.Client.exe` {
+		t.Fatalf("clientPath = %q", cfg.ClientPath)
+	}
+	if cfg.NavServerClientServicesPort != 7046 {
+		t.Fatalf("navserverclientservicesport = %d", cfg.NavServerClientServicesPort)
+	}
+	if cfg.Company != "CRONUS Россия ЗАО" {
+		t.Fatalf("company = %q", cfg.Company)
+	}
+	if cfg.TestLanguage != 1049 || cfg.EffectiveTestLanguage() != 1049 {
+		t.Fatalf("testLanguage = %d", cfg.TestLanguage)
+	}
+	if cfg.TestRunnerCodeunit != 134000 || cfg.EffectiveTestRunnerCodeunit() != 134000 {
+		t.Fatalf("testRunnerCodeunit = %d", cfg.TestRunnerCodeunit)
+	}
+}
+
+func TestMergeFinsqlTestFieldsExplicitReset(t *testing.T) {
+	base := DefaultFinsql()
+	base.ClientPath = `C:\Old\Microsoft.Dynamics.Nav.Client.exe`
+	base.NavServerClientServicesPort = 7046
+	base.Company = "CRONUS"
+	base.TestLanguage = 1049
+	base.TestRunnerCodeunit = 134000
+
+	cfg, err := MergeFinsql(base, []byte(`{
+		"clientPath": "",
+		"navserverclientservicesport": 0,
+		"company": "",
+		"testLanguage": 0,
+		"testRunnerCodeunit": 0
+	}`))
+	if err != nil {
+		t.Fatalf("MergeFinsql failed: %v", err)
+	}
+	if cfg.ClientPath != "" || cfg.NavServerClientServicesPort != 0 || cfg.Company != "" || cfg.TestLanguage != 0 || cfg.TestRunnerCodeunit != 0 {
+		t.Fatalf("explicit zero values must override base: %+v", cfg)
+	}
+	if cfg.EffectiveTestLanguage() != 1033 || cfg.EffectiveTestRunnerCodeunit() != 130402 {
+		t.Fatalf("effective defaults after reset: lang=%d runner=%d", cfg.EffectiveTestLanguage(), cfg.EffectiveTestRunnerCodeunit())
+	}
+}
+
+func TestFinsqlOldJSONBackwardCompatible(t *testing.T) {
+	cfg, err := ParseFinsql([]byte(`{
+		"path": "C:\\NAV\\finsql.exe",
+		"servername": ".\\NAVDEMO",
+		"database": "Demo Database NAV (10-0)"
+	}`))
+	if err != nil {
+		t.Fatalf("old JSON without test fields must validate: %v", err)
+	}
+	if cfg.ClientPath != "" || cfg.NavServerClientServicesPort != 0 || cfg.Company != "" || cfg.TestLanguage != 0 || cfg.TestRunnerCodeunit != 0 {
+		t.Fatalf("unexpected defaults for missing test fields: %+v", cfg)
+	}
+	if cfg.EffectiveTestLanguage() != 1033 || cfg.EffectiveTestRunnerCodeunit() != 130402 {
+		t.Fatalf("effective defaults for old JSON: lang=%d runner=%d", cfg.EffectiveTestLanguage(), cfg.EffectiveTestRunnerCodeunit())
+	}
+}
+
+func TestFinsqlConfigValidationTestFields(t *testing.T) {
+	cases := []struct {
+		name    string
+		json    string
+		wantErr string
+	}{
+		{"negative client services port", `{"navserverclientservicesport":-1}`, "navserverclientservicesport"},
+		{"client services port too large", `{"navserverclientservicesport":70000}`, "navserverclientservicesport"},
+		{"negative test language", `{"testLanguage":-1}`, "testLanguage"},
+		{"negative test runner codeunit", `{"testRunnerCodeunit":-1}`, "testRunnerCodeunit"},
+	}
+	for _, tc := range cases {
+		_, err := ParseFinsql([]byte(tc.json))
+		if err == nil {
+			t.Fatalf("%s: ParseFinsql must fail", tc.name)
+		}
+		if !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("%s: error %q does not contain %q", tc.name, err.Error(), tc.wantErr)
+		}
+	}
+
+	for _, valid := range []string{
+		`{"navserverclientservicesport":0,"testLanguage":0,"testRunnerCodeunit":0}`,
+		`{"navserverclientservicesport":65535,"testLanguage":1033,"testRunnerCodeunit":130402}`,
+	} {
+		if _, err := ParseFinsql([]byte(valid)); err != nil {
+			t.Fatalf("valid test fields %s failed: %v", valid, err)
+		}
 	}
 }
